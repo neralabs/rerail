@@ -596,17 +596,26 @@ describe("hook host durable state", () => {
     expect(await readFile(path, "utf8")).not.toContain(secret);
   });
 
-  // A steer holds more text than its content, its rules' titles among it. Each hook that writes held steers writes them
-  // as `rerail scrub` does, so the scrub finds nothing left to do in a file a hook wrote.
-  it("holds steers on disk as rerail scrub writes them, a rule's title scrubbed with the rest", async () => {
+  // A steer holds more text than its content: its rules' titles, origins and pages, a conflict's line, and a key a later
+  // build may add. Each hook that writes held steers writes them as `rerail scrub` does, so the scrub finds nothing left
+  // to do in a file a hook wrote. The added key is named for each run, so a writer that scrubs a list of names, however
+  // long, fails this case.
+  it("holds steers on disk as rerail scrub writes them, every string of a steer scrubbed whatever its key", async () => {
     const root = await temporaryDirectory();
     const path = pendingPath(root, "claude-code", "session-1");
     // Assembled from parts, so no secret scanner takes this file for one holding a key.
     const secret = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
-    const titled: AdapterDelivery = { ...delivery("plain"), rules: [{ id: "acme:no-key", state: "steered", title: `Never paste ${secret}` }] };
+    const added = `note-${randomUUID().slice(0, 8)}`;
+    const rule = { id: "acme:no-key", state: "steered", title: `Never paste ${secret}`, origin: `From ${secret}`, url: `http://127.0.0.1:4000/rules/${secret}` } as const;
+    const conflict = { id: "c1", text: `your edit overlaps ${secret}`, url: `http://127.0.0.1:4000/conflicts/${secret}` };
+    const titled: AdapterDelivery = { ...delivery("plain"), rules: [{ ...rule, [added]: `key ${secret}` }], conflict, [added]: `key ${secret}` };
+    const marker = `[redacted:gitlab-token:${createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`;
+    const stored = JSON.parse(JSON.stringify(titled).replaceAll(secret, marker)) as AdapterDelivery;
     const asTheScrubWrites = async () => {
       const text = await readFile(path, "utf8");
       expect(text).not.toContain(secret);
+      // Each text is written, scrubbed: none is dropped.
+      expect(JSON.parse(text)).toContainEqual(expect.objectContaining(stored));
       expect(scrubbedPendingText(text)).toBeUndefined();
     };
 

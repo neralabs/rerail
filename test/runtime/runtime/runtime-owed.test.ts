@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,6 +89,17 @@ const DIGEST = renderSteer([finding("a.ts")], { kind: "late" });
 const SECRET = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
 const REDACTED = `[redacted:gitlab-token:${createHash("sha256").update(SECRET).digest("hex").slice(0, 6)}]`;
 
+/** `STEER` for session `sessionId` as a ledger records it. */
+function ledgerDelivery(sessionId: string) {
+  return { sessionId, requested: "steer", mechanism: "additional-context", content: STEER, ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered" }] };
+}
+
+/** A ledger line, as far as the steers it records. */
+type LedgerLine =
+  | { type: "delivery"; delivery: { rules: unknown[]; conflict?: unknown } }
+  | { type: "owed"; steers: { delivery: { rules: unknown[]; conflict?: unknown } }[] }
+  | { type: "other" };
+
 /** What `a.ts` holds once an edit writes `bad`, which its rule steers on. */
 const BAD = "export const a = 1;\nconst bad = 2;\n";
 
@@ -164,9 +175,9 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
     get evaluators() {
       return evaluators;
     },
-    /** A steer for `a.ts`, pending for the session's next answer; its rule's title is `title`, where one is given. */
-    steer: async (content = STEER, title?: string) => await delivery!.requestSteer(session.sessionId, "steer", content, {
-      revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered", ...(title === undefined ? {} : { title }) }],
+    /** A steer for `a.ts`, pending for the session's next answer; its rule holds `texts` too (a title, an origin). */
+    steer: async (content = STEER, texts: Readonly<Record<string, string>> = {}) => await delivery!.requestSteer(session.sessionId, "steer", content, {
+      revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered", ...texts }],
     }),
     /** `path`'s finding, held for the yield's digest (with the experimental digest on), its rule from `source`. */
     hold: async (path = "a.ts", source?: SteerRuleSource) => await delivery!.requestSteer(session.sessionId, "steer", renderSteer([finding(path)]), {
@@ -415,18 +426,35 @@ describe("what a session owes its agent while it is closed", () => {
     }
   });
 
-  // A steer holds more text than its content, its rules' titles among it. Each line the session writes is the one
-  // `rerail scrub` writes, so the scrub finds nothing left to do in a ledger the session wrote.
-  it("keeps an owed steer in the ledger as rerail scrub writes it, its rule's title scrubbed with the rest", async () => {
+  // A steer holds more text than its content: its rules' titles, origins and pages, a conflict's line, and a key a later
+  // build may add. Each line the session writes is the one `rerail scrub` writes, so the scrub finds nothing left to do
+  // in a ledger the session wrote. The added key is named for each run, so a writer that scrubs a list of names, however
+  // long, fails this case.
+  it("keeps delivered and owed steers in the ledger as rerail scrub writes them, every string scrubbed whatever its key", async () => {
     const owing = await owingSession();
     try {
-      await owing.steer(STEER, `Never paste ${SECRET}`);
+      const added = `note-${randomUUID().slice(0, 8)}`;
+      const texts = { title: `Never paste ${SECRET}`, origin: `From ${SECRET}`, url: `http://127.0.0.1:4000/rules/${SECRET}`, [added]: `key ${SECRET}` };
+      const stored = JSON.parse(JSON.stringify({ id: "test:no-bad", state: "steered", ...texts }).replaceAll(SECRET, REDACTED)) as unknown;
+      // Given with the next prompt: a delivery line.
+      await owing.steer(STEER, texts);
+      expect((await owing.prompt("first")).map(delivery => delivery.content)).toEqual([STEER]);
+      // Owed as the runtime closes, as at a daemon restart: an owed line.
+      await owing.steer(`${STEER}\nAgain.`, texts);
       await owing.reopen();
-      const [steer] = await owing.prompt("after-restart");
-      expect(steer?.rules).toEqual([expect.objectContaining({ id: "test:no-bad", title: `Never paste ${REDACTED}` })]);
-      const lines = (await readFile(owing.ledger, "utf8")).split("\n").filter(Boolean);
-      expect(lines.join("\n")).not.toContain(SECRET);
-      for (const line of lines) expect(scrubbedLedgerLine(line), line).toBeUndefined();
+      // Only Merge Assist puts a conflict's line in a steer. Here an owed line written before steers were scrubbed holds
+      // one: the session takes it back and records it as given.
+      const conflict = { id: "c1", text: `your edit overlaps ${SECRET}` };
+      const older = JSON.stringify({ type: "owed", steers: [{ delivery: { ...ledgerDelivery(owing.session.sessionId), conflict }, scope: ["a.ts"], digests: {} }], findings: [] });
+      await appendFile(owing.ledger, `${older}\n`);
+      expect((await owing.prompt("after-restart")).map(delivery => delivery.conflict)).toEqual([conflict]);
+
+      const written = (await readFile(owing.ledger, "utf8")).split("\n").filter(line => line !== "" && line !== older);
+      expect(written.join("\n")).not.toContain(SECRET);
+      for (const line of written) expect(scrubbedLedgerLine(line), line).toBeUndefined();
+      // Each text is written, scrubbed: none is dropped.
+      const deliveries = written.map(line => JSON.parse(line) as LedgerLine).flatMap(line => (line.type === "owed" ? line.steers.map(steer => steer.delivery) : line.type === "delivery" ? [line.delivery] : []));
+      expect(deliveries.map(delivery => [delivery.rules[0], delivery.conflict])).toEqual([[stored, undefined], [stored, undefined], [ledgerDelivery("").rules[0], { ...conflict, text: `your edit overlaps ${REDACTED}` }]]);
     } finally {
       await owing.runtime.dispose();
     }

@@ -161,14 +161,15 @@ function recordHeldSteersDropped(path: string, why: string, event: string): void
 }
 
 /**
- * Held steers as a pending file holds them, as every hook that writes one (`writePending`) and `rerail scrub`
- * (`scrubbedPendingText`) write them, so the two cannot differ: every string of each steer scrubbed of secrets
- * (`scrubValue`), under whatever key and at whatever depth, keys included, as the session ledger stores a delivery. A
- * held steer keeps nothing as written. The caller keeps the original, so a steer delivered now carries its text whole;
- * one held for a later event goes out as it was written here. `steers` itself when nothing changes.
+ * A pending file's value as every hook that writes one (`writePending`) and `rerail scrub` (`scrubbedPendingText`)
+ * write it, so the two cannot differ: every string scrubbed of secrets (`scrubValue`), under whatever key and at
+ * whatever depth, keys included, as the session ledger stores a delivery. A held steer keeps nothing as written. A hook
+ * writes a list of steers; the scrub walks whatever JSON value the file holds, a list or not. The caller keeps the
+ * original, so a steer delivered now carries its text whole; one held for a later event goes out as it was written
+ * here. `held` itself when nothing changes.
  */
-function pendingForDisk<Steer>(steers: readonly Steer[]): readonly Steer[] {
-  return scrubValue(steers);
+function pendingForDisk<Held>(held: Held): Held {
+  return scrubValue(held);
 }
 
 /** Writes `steers` as the steers held at `path`, in their disk form (`pendingForDisk`). */
@@ -197,9 +198,10 @@ export async function replacePending(path: string, deliveries: readonly HeldDeli
 }
 
 /**
- * A pending file's text as `rerail scrub` rewrites it: its steers in the form every hook writes them
+ * A pending file's text as `rerail scrub` rewrites it: its value in the form every hook writes held steers
  * (`pendingForDisk`), so a text under a key a damaged byte or a hand edit renamed or added is scrubbed as a steer's
- * `content` is; undefined when nothing changes or the text is not a JSON array.
+ * `content` is, and so is one in a file a hand edit left holding JSON that is no list, which a hook drops unread
+ * (`readPending`). Undefined when nothing changes or the text is no JSON.
  */
 export function scrubbedPendingText(text: string): string | undefined {
   let parsed: unknown;
@@ -208,7 +210,6 @@ export function scrubbedPendingText(text: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (!Array.isArray(parsed)) return undefined;
   const stored = pendingForDisk(parsed);
   return stored === parsed ? undefined : JSON.stringify(stored);
 }
