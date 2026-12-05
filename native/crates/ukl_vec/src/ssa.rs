@@ -378,7 +378,7 @@ pub const CALL_LANES_APART: u8 = 1;
 pub const CALL_LANES_SAME: u8 = 2;
 pub const CALL_ALL_SAME: u8 = 4;
 /// The most rounds of versions for calls' uniform arguments (`build`'s `sites`).
-const SITE_ROUNDS: usize = 5;
+const SITE_ROUNDS: usize = 12;
 
 /// A call's node as a site of `Fb::assumed` (its version for uniform arguments), apart from a condition's node.
 const SITE: usize = 1 << 40;
@@ -988,16 +988,19 @@ pub fn build_with(
         // each it keeps one still can: a variable's writes may be under masks of values read from others (each one
         // only where all are), which a set grown from none would never take.
         let mut ones = HashSet::new();
-        let mut refuted = HashSet::new();
+        // Refuted in the build with no variable one, and in those with variables one: a variable one makes values
+        // uniform that are each lane's in the other.
+        let (mut refuted_none, mut refuted) = (HashSet::new(), HashSet::new());
         let mut tries = 0;
         let mut fallback = None;
         let func = loop {
-            let func = match one_build(&ones, &refuted) {
+            let func = match one_build(&ones, if tries == 0 { &refuted_none } else { &refuted }) {
                 Err(e) if e.0.starts_with(NOT_AGREED) => {
                     // Its conditions found to differ in lanes: built again with them so.
-                    let before = refuted.len();
-                    refuted.extend(e.0[NOT_AGREED.len()..].trim().split(',').filter_map(|n| n.parse::<usize>().ok()));
-                    if refuted.len() == before {
+                    let r = if tries == 0 { &mut refuted_none } else { &mut refuted };
+                    let before = r.len();
+                    r.extend(e.0[NOT_AGREED.len()..].trim().split(',').filter_map(|n| n.parse::<usize>().ok()));
+                    if r.len() == before {
                         return Err(Error(format!("{name}: {}", e.0)));
                     }
                     continue;
