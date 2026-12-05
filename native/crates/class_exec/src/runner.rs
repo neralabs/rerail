@@ -47,9 +47,11 @@ impl Hasher for FxHasher {
 
 type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
-/// Lazy per-cone hash index built on demand when probing an unindexed `HeldView` key so repeated
-/// probes run in O(1) instead of O(N) linear view scans.
+/// Lazy per-cone hash index built on demand when probing an unindexed `HeldView` key or when an
+/// unselective single-column index lookup rejects more candidates than a full view pass (`Counting` -> `One`/`Many`).
 pub enum ViewKeyMap {
+    /// Tracks rejected candidates on a filtered index lookup before promoting to a hash map (2-competitive online).
+    Counting { cols: Vec<usize>, rejected: usize },
     One { col: usize, map: FxHashMap<i64, Vec<u32>> },
     Many { cols: Vec<usize>, map: FxHashMap<Vec<i64>, Vec<u32>> },
 }
@@ -57,9 +59,14 @@ pub enum ViewKeyMap {
 impl ViewKeyMap {
     fn matches_cols(&self, key_cols: &[usize]) -> bool {
         match self {
+            ViewKeyMap::Counting { cols, .. } => cols.as_slice() == key_cols,
             ViewKeyMap::One { col, .. } => key_cols.len() == 1 && key_cols[0] == *col,
             ViewKeyMap::Many { cols, .. } => cols.as_slice() == key_cols,
         }
+    }
+
+    fn is_built(&self) -> bool {
+        !matches!(self, ViewKeyMap::Counting { .. })
     }
 
     fn build(rel: &HeldRel, view: &HeldView, src_cols: &[usize], key_cols: &[usize]) -> Self {
@@ -103,6 +110,7 @@ impl ViewKeyMap {
 
     fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
         match self {
+            ViewKeyMap::Counting { .. } => {}
             ViewKeyMap::One { map, .. } => {
                 if let Some(rows) = map.get(&key_vals[0]) {
                     matches.extend_from_slice(rows);
@@ -1223,6 +1231,37 @@ fn probe_held_view(
         return false;
     }
 
+    // If a hash map was already built for `key_cols` (either unindexed fallback or promoted after excess rejects), use it in O(1).
+    if let Some(m) = view_maps.iter().find(|m| m.is_built() && m.matches_cols(key_cols)) {
+        m.probe(key_vals, matches);
+        return false;
+    }
+
+    // Helper: track rejected candidates from a filtered index lookup and promote to `ViewKeyMap` once cumulative
+    // wasted reads exceed one pass over the view (2-competitive online switch, eliminating O(N²) blowups).
+    let note_rejected = |view_maps: &mut Vec<ViewKeyMap>, rejected: usize| {
+        if rejected < 64 {
+            return;
+        }
+        let view_len = view.src.len();
+        if view_len > 2_000_000 {
+            return;
+        }
+        let threshold = view_len.max(4096);
+        let pos = if let Some(pos) = view_maps.iter().position(|m| m.matches_cols(key_cols)) {
+            pos
+        } else {
+            view_maps.push(ViewKeyMap::Counting { cols: key_cols.to_vec(), rejected: 0 });
+            view_maps.len() - 1
+        };
+        if let ViewKeyMap::Counting { rejected: total, .. } = &mut view_maps[pos] {
+            *total = total.saturating_add(rejected);
+            if *total >= threshold {
+                view_maps[pos] = ViewKeyMap::build(rel, view, src_cols, key_cols);
+            }
+        }
+    };
+
     // Fast path: whole view OR constant-filtered view (`!view.eqs.is_empty()`), with no dead rows.
     // Probes `view.src` directly via indexed lookup (`lookup_in` / `lookup_columns` / `lookup_eq` / `lookup_each`),
     // avoiding O(N) `view.ids()` materialization and O(N²) linear scans on `field`/`kind`/`nearest` views.
@@ -1235,13 +1274,17 @@ fn probe_held_view(
             && let Some(i) = key_cols.iter().position(|&c| view.src.kept_to_doc(src_cols[c]))
             && let Some(cands) = view.src.lookup_in(src_cols[key_cols[i]], &[key_vals[i]], key_vals[j])
         {
+            let mut rejected = 0usize;
             for r in cands {
                 if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
                     && key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == i || idx == j || view.src.value_memo(r, src_cols[c], memo) == v)
                 {
                     matches.push(r as u32);
+                } else {
+                    rejected += 1;
                 }
             }
+            note_rejected(view_maps, rejected);
             return true;
         }
         // Multi-column source lookup (also applies to eqs-filtered views).
@@ -1258,11 +1301,15 @@ fn probe_held_view(
                 &ksc_dyn
             };
             if let Some(cands) = view.src.lookup_columns(ksc, key_vals) {
+                let mut rejected = 0usize;
                 for r in cands {
                     if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev) {
                         matches.push(r as u32);
+                    } else {
+                        rejected += 1;
                     }
                 }
+                note_rejected(view_maps, rejected);
                 return true;
             }
         }
@@ -1277,34 +1324,46 @@ fn probe_held_view(
             if !eqs.is_empty()
                 && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, eqs)
             {
+                let mut rejected = 0usize;
                 for r in cands {
                     if key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v) {
                         matches.push(r as u32);
+                    } else {
+                        rejected += 1;
                     }
                 }
+                note_rejected(view_maps, rejected);
                 return true;
             }
             let mut ran = false;
+            let mut rejected = 0usize;
             if view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
                 if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
                     && key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v)
                 {
                     matches.push(r as u32);
+                } else {
+                    rejected += 1;
                 }
             }) {
                 ran = true;
             }
             if ran {
+                note_rejected(view_maps, rejected);
                 return true;
             }
             if let Some(cands) = view.src.lookup(lead_col, &[lead_val]) {
+                let mut rejected = 0usize;
                 for r in cands {
                     if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
                         && key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v)
                     {
                         matches.push(r as u32);
+                    } else {
+                        rejected += 1;
                     }
                 }
+                note_rejected(view_maps, rejected);
                 return true;
             }
         }
@@ -1313,6 +1372,9 @@ fn probe_held_view(
     // Fallback when no source index applies: build a lazy O(1) per-cone hash index on `key_cols` once
     // instead of scanning the entire view on every probe.
     let mi = if let Some(pos) = view_maps.iter().position(|m| m.matches_cols(key_cols)) {
+        if !view_maps[pos].is_built() {
+            view_maps[pos] = ViewKeyMap::build(rel, view, src_cols, key_cols);
+        }
         pos
     } else {
         view_maps.push(ViewKeyMap::build(rel, view, src_cols, key_cols));

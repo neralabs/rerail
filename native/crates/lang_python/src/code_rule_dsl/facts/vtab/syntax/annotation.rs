@@ -130,31 +130,34 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
     }
     let has_type_alias = source.contains("TypeAlias");
     let mut aliased_checked = false;
-    let mut has_callable_alias = false;
-    let mut has_subscript_alias = false;
-    let mut check_aliased = |f: crate::code_rule_dsl::facts::core::FactsIn<'_>, for_call: bool| -> bool {
+    let mut callable_aliases: Vec<&str> = Vec::new();
+    let mut subscript_aliases: Vec<&str> = Vec::new();
+    let mut is_aliased_name = |f: crate::code_rule_dsl::facts::core::FactsIn<'_>, ident: &str, for_call: bool| -> bool {
         if !aliased_checked {
             aliased_checked = true;
             if let Some(ac) = alias_code {
                 f.each_of_kind(kind_atom(tag, ac), &mut |aid| {
-                    if has_callable_alias && has_subscript_alias {
-                        return;
-                    }
                     let (a, b) = (f.start(aid) as usize, f.end(aid) as usize);
-                    if let Some(seg) = source.get(a..b) {
-                        let orig = seg.split_once(" as ").map_or(seg, |(l, _)| l).trim();
+                    if let Some(seg) = source.get(a..b)
+                        && let Some((left, right)) = seg.split_once(" as ")
+                    {
+                        let orig = left.trim();
+                        let alias = right.trim();
+                        if alias.is_empty() {
+                            return;
+                        }
                         let last = orig.rsplit('.').next().unwrap_or(orig);
                         if TYPING_CALLABLES.contains(&last) {
-                            has_callable_alias = true;
+                            callable_aliases.push(alias);
                         }
                         if last != "Literal" && SUBSCRIPT_MEMBERS.contains(&last) {
-                            has_subscript_alias = true;
+                            subscript_aliases.push(alias);
                         }
                     }
                 });
             }
         }
-        if for_call { has_callable_alias } else { has_subscript_alias }
+        if for_call { callable_aliases.contains(&ident) } else { subscript_aliases.contains(&ident) }
     };
 
     let mut may = false;
@@ -166,10 +169,41 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
             if may {
                 return;
             }
+            // Fast skip f/b/t-prefixed strings (`typedefs::plain_string` rejects them).
+            if let Some(s) = source.get(f.start(sid) as usize..f.end(sid) as usize) {
+                let prefix = &s[..s.find(['\'', '"']).unwrap_or(0)];
+                if prefix.bytes().any(|b| matches!(b, b'f' | b'F' | b'b' | b'B' | b't' | b'T')) {
+                    return;
+                }
+            }
+            let mut prev = sid;
             let mut cur = f.parent(sid);
             while let Some(p) = cur {
                 match dialect.name(f, p) {
-                    "type" | "type_alias_statement" | "type_parameter" | "generic_type" => {
+                    "type" | "type_alias_statement" | "type_parameter" => {
+                        may = true;
+                        return;
+                    }
+                    "generic_type" => {
+                        // In `Annotated[T, "meta", ...]`, only the 1st type argument (index 0) is a type definition;
+                        // in `Literal[...]`, no string inside is a type definition.
+                        let children = f.children(p);
+                        if let Some(&head) = children.first()
+                            && let Some(s) = source.get(f.start(head) as usize..f.end(head) as usize)
+                        {
+                            let ident = last_ident(s);
+                            if ident == "Literal" {
+                                return;
+                            }
+                            if ident == "Annotated"
+                                && let Some(&tp) = children.iter().find(|&&c| dialect.name(f, c) == "type_parameter")
+                            {
+                                let first_arg = f.children(tp).into_iter().find(|&c| f.named(c) && dialect.name(f, c) != "comment");
+                                if first_arg.is_some_and(|a| sid >= f.subtree_end(a) || sid < a) {
+                                    return;
+                                }
+                            }
+                        }
                         may = true;
                         return;
                     }
@@ -178,40 +212,62 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                         return;
                     }
                     "call" => {
-                        if let Some(&func) = f.children(p).first() {
-                            let (a, b) = (f.start(func) as usize, f.end(func) as usize);
-                            if source.get(a..b).is_some_and(|s| TYPING_CALLABLES.contains(&last_ident(s))) {
+                        if let Some(&func) = f.children(p).first()
+                            && let Some(s) = source.get(f.start(func) as usize..f.end(func) as usize)
+                        {
+                            let ident = last_ident(s);
+                            if TYPING_CALLABLES.contains(&ident) || is_aliased_name(f, ident, true) {
                                 may = true;
                                 return;
                             }
                         }
-                        if check_aliased(f, true) {
-                            may = true;
-                            return;
-                        }
                     }
                     "subscript" => {
-                        if let Some(&val) = f.children(p).first() {
-                            let (a, b) = (f.start(val) as usize, f.end(val) as usize);
-                            if let Some(s) = source.get(a..b) {
-                                let ident = last_ident(s);
-                                // `Literal[...]` sets `TYPING_LITERAL = true`: no string inside it is a type definition.
-                                if ident == "Literal" {
-                                    return;
-                                }
-                                if SUBSCRIPT_MEMBERS.contains(&ident) {
+                        let children = f.children(p);
+                        if let Some(&val) = children.first()
+                            && let Some(s) = source.get(f.start(val) as usize..f.end(val) as usize)
+                        {
+                            let ident = last_ident(s);
+                            // `Literal[...]` sets `TYPING_LITERAL = true`: no string inside it is a type definition.
+                            if ident == "Literal" {
+                                return;
+                            }
+                            if ident == "Annotated" {
+                                // Only the first slice element of `Annotated[T, ...]` is a type definition;
+                                // metadata elements (index >= 1) set `definition = false`.
+                                let slices: Vec<u32> = children
+                                    .iter()
+                                    .copied()
+                                    .skip(1)
+                                    .filter(|&c| f.named(c) && dialect.name(f, c) != "comment")
+                                    .collect();
+                                let first_elem = match slices.as_slice() {
+                                    [single] if dialect.name(f, *single) == "tuple" => f
+                                        .children(*single)
+                                        .into_iter()
+                                        .find(|&c| f.named(c) && dialect.name(f, c) != "comment"),
+                                    [first, _, ..] => Some(*first),
+                                    _ => None,
+                                };
+                                if let Some(first) = first_elem {
+                                    if sid >= f.subtree_end(first) || sid < first {
+                                        return;
+                                    }
                                     may = true;
                                     return;
                                 }
                             }
-                        }
-                        if check_aliased(f, false) {
-                            may = true;
-                            return;
+                            if (SUBSCRIPT_MEMBERS.contains(&ident) || is_aliased_name(f, ident, false))
+                                && prev != val
+                            {
+                                may = true;
+                                return;
+                            }
                         }
                     }
                     _ => {}
                 }
+                prev = p;
                 cur = f.parent(p);
             }
         });

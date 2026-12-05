@@ -361,11 +361,13 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
         let Some(name) = rel.name.clone() else {
             return Err(anyhow::anyhow!("class executor exit relation has no name"));
         };
-        let rec = Arc::new(rel);
+        // Expose zero-copy to any downstream setfix fallback stratum, compute column sketches, and update planner stats
+        // (`live_stats`) so downstream strata see the true row count, NDV, fanout, frequencies, and key sets.
+        let (rec, live) = super::native::component::hold_held(self.db, &name, rel);
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
-        held.publish_derived(&name, Arc::clone(&rec));
-        // Expose zero-copy to any downstream setfix fallback stratum.
-        super::native::component::hold_held(self.db, &name, rec);
+        held.publish_derived(&name, rec);
+        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+        live_stats(&mut self.model, &name, live);
         self.native_rels.insert(name);
         Ok(())
     }
@@ -4392,12 +4394,17 @@ impl<'a> Run<'a, '_> {
             }
         }
         let mut specs = Vec::with_capacity(cone.strata.len());
+        let mut ran_keys: Vec<PlanKey> = Vec::new();
         let mut ok = true;
         for &m in &cone.strata {
             let scc = super::front::CompAt::of(sccs, m);
             let rules = &by_stratum[m];
             match self.setfix_spec(&scc, rules) {
-                Ok(Specced::Made(specd)) => specs.push(specd.spec),
+                Ok(Specced::Made(specd)) => {
+                    ran_keys.extend(specd.keys.into_iter().flatten());
+                    ran_keys.extend(specd.whole_lines.keys.into_values());
+                    specs.push(specd.spec);
+                }
                 Ok(Specced::Ended(_)) | Err(_) => {
                     ok = false;
                     break;
@@ -4436,7 +4443,12 @@ impl<'a> Run<'a, '_> {
             return Ok(false);
         };
         match prep.run(self) {
-            Ok(rerail_exec::Ran::Done) => Ok(true),
+            Ok(rerail_exec::Ran::Done) => {
+                for key in ran_keys {
+                    Model::ran(key, 1.0);
+                }
+                Ok(true)
+            }
             Ok(_) => Ok(false),
             Err(e) => Err(Error::Plan(format!("fused cone {cone_name}: {e:#}"))),
         }
@@ -4490,6 +4502,16 @@ impl<'a> Run<'a, '_> {
         };
         if let Some(ref ce) = class_exec {
             if let Some(res) = try_exec(self, ce)? {
+                if matches!(res, Native::Ran) {
+                    if let Some(specd) = self.specd.take() {
+                        for key in specd.keys.into_iter().flatten() {
+                            Model::ran(key, 1.0);
+                        }
+                        for key in specd.whole_lines.keys.into_values() {
+                            Model::ran(key, 1.0);
+                        }
+                    }
+                }
                 return Ok(res);
             }
         }

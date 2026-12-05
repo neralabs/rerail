@@ -3321,54 +3321,79 @@ struct FieldRows {
 
 impl FieldRows {
     fn new(b: &Batch) -> Self {
-        // The scratch the index is sorted in: the index itself is the block's.
-        let mut all: Vec<(i64, [u32; 4])> = Vec::new();
+        // Count-scatter by field atom in O(N) instead of O(N log N) stable merge sort over ~100k rows,
+        // and fuse `repeated` detection into the single `by_up` sort instead of sorting `(doc, up)` twice.
+        let est: usize = (0..b.docs.len()).map(|doc| b.docs[doc].ranks().count(Item::Field) as usize).sum();
+        let mut raw_bucket: Vec<u16> = Vec::with_capacity(est);
+        let mut raw_at: Vec<[u32; 4]> = Vec::with_capacity(est);
+        let mut bucket_of: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
+        let mut atoms: Vec<(i64, u32)> = Vec::new();
         for doc in 0..b.docs.len() {
             let p = &b.docs[doc];
+            let f = p.f();
+            let tag = p.tag();
             for (r, x) in p.ranks().iter(Item::Field) {
                 let l = p.local_of_node(x);
                 if l == NONE {
                     continue;
                 }
                 let up = if l == 0 { NONE } else { p.parent_of_node(x) };
-                all.push((i64::from(field_atom(p.tag(), p.f().field(x))), [doc as u32, r, l, up]));
+                let atom = i64::from(field_atom(tag, f.field(x)));
+                let bi = match bucket_of.get(&atom) {
+                    Some(&bi) => {
+                        atoms[bi as usize].1 += 1;
+                        bi
+                    }
+                    None => {
+                        let bi = atoms.len() as u16;
+                        bucket_of.insert(atom, bi);
+                        atoms.push((atom, 1));
+                        bi
+                    }
+                };
+                raw_bucket.push(bi);
+                raw_at.push([doc as u32, r, l, up]);
             }
         }
-        // Stable: within a field, the rows stay in order.
-        all.sort_by_key(|e| e.0);
-        let (mut keys, mut starts) = (Vec::new(), Vec::new());
-        for (i, e) in all.iter().enumerate() {
-            if keys.last() != Some(&e.0) {
-                keys.push(e.0);
-                starts.push(i as u32);
-            }
+        let n = raw_at.len();
+        // Order the ~40-60 distinct field atoms ascending, then scatter into `at` preserving exact document/row order.
+        let mut order: Vec<usize> = (0..atoms.len()).collect();
+        order.sort_unstable_by_key(|&i| atoms[i].0);
+        let mut keys: Vec<i64> = Vec::with_capacity(order.len());
+        let mut starts: Vec<u32> = Vec::with_capacity(order.len() + 1);
+        let mut remap: Vec<u32> = vec![0; atoms.len()];
+        let mut pos = 0u32;
+        for &oi in &order {
+            keys.push(atoms[oi].0);
+            starts.push(pos);
+            remap[oi] = pos;
+            pos += atoms[oi].1;
         }
-        starts.push(all.len() as u32);
-        // A field some parent holds twice: its rows' parents, by document, sorted, a pair alike.
+        starts.push(pos);
+        let mut at: Vec<[u32; 4]> = vec![[0; 4]; n];
+        for (bi, entry) in raw_bucket.into_iter().zip(raw_at) {
+            let dst = &mut remap[bi as usize];
+            at[*dst as usize] = entry;
+            *dst += 1;
+        }
+        // Single `(doc, up)` sort per field produces BOTH `by_up` and `repeated` (eliminating the duplicate `ups` sort).
+        let mut keyed: Vec<(u64, u32)> = at.iter().enumerate().map(|(i, e)| ((u64::from(e[0]) << 32) | u64::from(e[3]), i as u32)).collect();
         let mut repeated = Vec::new();
-        let mut ups: Vec<(u32, u32)> = Vec::new();
         for (k, w) in starts.windows(2).enumerate() {
-            ups.clear();
-            ups.extend(all[w[0] as usize..w[1] as usize].iter().filter(|e| e.1[3] != NONE).map(|e| (e.1[0], e.1[3])));
-            ups.sort_unstable();
-            if ups.windows(2).any(|p| p[0] == p[1]) {
+            let slice = &mut keyed[w[0] as usize..w[1] as usize];
+            if !slice.is_sorted_by_key(|&(key, _)| key) {
+                slice.sort_unstable();
+            }
+            if slice.windows(2).any(|p| p[0].0 == p[1].0 && (p[0].0 as u32) != NONE) {
                 repeated.push(keys[k]);
             }
-        }
-        // Ordered by `(document, parent)`, then the index itself (a parent's rows stay in row order): one 64-bit key
-        // and the index, sorted in place (a stable sort's buffer and its key calls were about as much as the probes
-        // saved). The entries come in document order, and nearly in their parents'.
-        // bits: a sort key, the document's index above the parent's position, no id.
-        let mut keyed: Vec<(u64, u32)> = all.iter().enumerate().map(|(i, e)| ((u64::from(e.1[0]) << 32) | u64::from(e.1[3]), i as u32)).collect();
-        for w in starts.windows(2) {
-            keyed[w[0] as usize..w[1] as usize].sort_unstable();
         }
         let by_up: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
         FieldRows {
             keys: in_block(&b.block, &keys),
             repeated: in_block(&b.block, &repeated),
             starts: in_block(&b.block, &starts),
-            at: in_block(&b.block, &all.iter().map(|e| e.1).collect::<Vec<_>>()),
+            at: in_block(&b.block, &at),
             by_up: in_block(&b.block, &by_up),
         }
     }
@@ -8543,26 +8568,62 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
     let rows = source.len();
     let names = source.columns();
     let width = names.len();
+    if rows == 0 {
+        return names.into_iter().map(|name| (name, 0, 0, 0, 0)).collect();
+    }
     let all: Vector<usize> = (0..width).collect();
-    // The first walk: each column's strictly increasing, and the documents' order.
-    let (mut increasing, mut ordered) = (vec![true; width], true);
+    // The first walk: each column's strictly increasing, documents' order, and column 0's run stats when non-decreasing
+    // (100% of sorted `retain_cells` outputs, avoiding per-value HashMaps on col 0 completely).
+    let (mut increasing, mut ordered, mut nondec0) = (vec![true; width], true, true);
     let mut last: Option<Vector<i64>> = None;
+    let (mut ndv0, mut sq0, mut sqd0) = (0i64, 0i64, 0i64);
+    let (mut run0, mut run_doc0, mut prev_doc0) = (0i64, 0i64, 0i64);
     source.for_rows(&all, &mut |_, row| {
+        let d = rerail_blocks::located::Located::key_wide(row[0]);
         if let Some(was) = &mut last {
-            ordered &= rerail_blocks::located::Located::key_wide(was[0]) <= rerail_blocks::located::Located::key_wide(row[0]);
+            ordered &= prev_doc0 <= d;
+            nondec0 &= was[0] <= row[0];
+            if nondec0 {
+                if row[0] == was[0] {
+                    run0 += 1;
+                    if d == prev_doc0 {
+                        run_doc0 += 1;
+                    } else {
+                        sqd0 += run_doc0 * run_doc0;
+                        run_doc0 = 1;
+                    }
+                } else {
+                    ndv0 += 1;
+                    sq0 += run0 * run0;
+                    sqd0 += run_doc0 * run_doc0;
+                    run0 = 1;
+                    run_doc0 = 1;
+                }
+            }
             for c in 0..width {
                 increasing[c] &= was[c] < row[c];
             }
             was.copy_from_slice(row);
+            prev_doc0 = d;
         } else {
             last = Some(row.iter().copied().collect::<rerail_blocks::vector::Vector<_>>());
+            prev_doc0 = d;
+            ndv0 = 1;
+            run0 = 1;
+            run_doc0 = 1;
         }
     });
+    if nondec0 {
+        sq0 += run0 * run0;
+        sqd0 += run_doc0 * run_doc0;
+    }
     if !ordered {
         return measured_sorted(source);
     }
+    let shadow = crate::code_rule_dsl::logic::plan::sketch::shadowing();
     let key = (rows as i64, rows as i64, rows as i64, rows as i64);
-    let counted: Vector<usize> = (0..width).filter(|&c| !increasing[c]).collect();
+    let col0_done = nondec0 && !increasing[0] && !shadow;
+    let counted: Vector<usize> = (0..width).filter(|&c| !increasing[c] && !(c == 0 && col0_done)).collect();
     // The second walk, of the other columns: every value's count, and its count in the document under way.
     struct Count {
         all: rustc_hash::FxHashMap<i64, i64>,
@@ -8593,7 +8654,6 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
         });
         counts.iter_mut().for_each(Count::close);
     }
-    let shadow = crate::code_rule_dsl::logic::plan::sketch::shadowing();
     let mut counts = counts.into_iter();
     names
         .into_iter()
@@ -8601,6 +8661,9 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
         .map(|(c, name)| {
             if increasing[c] {
                 return (name, key.0, key.1, key.2, key.3);
+            }
+            if c == 0 && col0_done {
+                return (name, rows as i64, ndv0, sq0, sqd0);
             }
             let count = counts.next().expect("a count per counted column");
             let sq = count.all.values().map(|n| n * n).sum::<i64>();
