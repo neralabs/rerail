@@ -1,6 +1,6 @@
 # SDK clients list Rerail's tools with a quarter of the CPU
 
-For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head 8d8117a267. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head 15894be51f. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 637 lines in 5 files: 91 ship, 546 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 3 |
+| 649 lines in 5 files: 91 ship, 558 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -100,6 +100,6 @@ The description is the record: "How you tested it" holds the measurement, the re
 | Both | 30 runs of the test file at the head beside CI's shard neighbours | 30 of 30 on each system, each neighbour too; on Windows 11, 170 cases passed and 3 skipped in each. GitHub's runner repeats Linux x64's 30 before the ready mark. |
 | Linux x64 | The test files that reach the changed modules, at b20dcb2683 and over `main` f7f1feb6de's source | At b20dcb2683 125 of 127 files passed and 1 was skipped; one attribution timing case failed once under load, as it did over `main`'s source in 1 of 10 runs. Over `main`'s source this change's three cases failed. Integration 19 of 19 at both. Windows 11 not run: no machine had 16.6 GB free. The list is the same at this head; not run again. |
 
-**Sources.** The branch at 8d8117a267 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at 15894be51f and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
