@@ -20,11 +20,11 @@
 #define RX_IN_ESC 10u
 
 // `rx::GroupOf`: the name's bytes (a text read as written), the state, the class depth, the named groups so far,
-// where the name's comparison is, whether it still holds, and the group found (NONE: none).
+// where the name's comparison is, whether it still holds, and the group found (NONE: none). Words only: a thread's
+// struct the vector backend keeps as an array is of one width.
 typedef struct RxGroupOf {
     TextIt name;
-    uint32_t st, depth, ord, found;
-    bool same;
+    uint32_t st, depth, ord, found, backref, same;
 } RxGroupOf;
 
 UKL_INLINE void rx_out(UKL_PRIVATE RxGroupOf* g, uint32_t b) {
@@ -42,14 +42,14 @@ UKL_INLINE void rx_class(UKL_PRIVATE RxGroupOf* g, uint32_t b) {
 }
 
 UKL_INLINE void rx_name_byte(UKL_PRIVATE RxGroupOf* g, uint32_t b) {
-    g->same = g->same && text_byte(&g->name) == (int32_t)b;
+    g->same = (uint32_t)(g->same != 0u && text_byte(&g->name) == (int32_t)b);
 }
 
 // The pattern's next byte (`GroupOf::feed`).
 UKL_INLINE void rx_feed(UKL_PRIVATE RxGroupOf* g, uint32_t b, Text name) {
     uint32_t st = g->st;
     if (st == RX_OUT) rx_out(g, b);
-    else if (st == RX_ESC) g->st = RX_OUT;
+    else if (st == RX_ESC) { g->backref |= (uint32_t)(b >= '0' && b <= '9'); g->st = RX_OUT; }
     else if (st == RX_PAREN && b == '?') g->st = RX_Q;
     else if (st == RX_Q && b == 'P') g->st = RX_QP;
     else if ((st == RX_Q || st == RX_QP) && b == '<') g->st = RX_LT;
@@ -58,16 +58,16 @@ UKL_INLINE void rx_feed(UKL_PRIVATE RxGroupOf* g, uint32_t b, Text name) {
     else if (st == RX_LT) {
         g->st = RX_NAME;
         g->name = text_it(name);
-        g->same = true;
+        g->same = 1u;
         rx_name_byte(g, b);
     } else if (st == RX_NAME && b == '>') {
-        if (g->same && text_byte(&g->name) == -1 && g->found == NONE) g->found = g->ord;
+        if (g->same != 0u && text_byte(&g->name) == -1 && g->found == NONE) g->found = g->ord;
         g->ord++;
         g->st = RX_OUT;
     } else if (st == RX_NAME) rx_name_byte(g, b);
     else if (st == RX_OPEN && b == '^') g->st = RX_CARET;
     else if ((st == RX_OPEN || st == RX_CARET) && b == ']') g->st = RX_IN;
-    else if (st == RX_IN_ESC) g->st = RX_IN;
+    else if (st == RX_IN_ESC) { g->backref |= (uint32_t)(b >= '0' && b <= '9'); g->st = RX_IN; }
     else rx_class(g, b);
 }
 
@@ -80,10 +80,26 @@ UKL_INLINE uint32_t rx_group_of(Text p, Text name) {
     g.depth = 0u;
     g.ord = 0u;
     g.found = NONE;
-    g.same = true;
+    g.same = 1u;
+    g.backref = 0u;
     TextIt it = text_it(p);
     for (int32_t b = text_byte(&it); b >= 0; b = text_byte(&it)) rx_feed(&g, (uint32_t)b, name);
     return g.found;
+}
+
+// Whether pattern `p` holds a backreference, a digit escaped (`GroupOf::backreference`): banned (the R13 page §7b).
+UKL_INLINE bool rx_backreference(Text p) {
+    RxGroupOf g;
+    g.name = text_it(p);
+    g.st = RX_OUT;
+    g.depth = 0u;
+    g.ord = 0u;
+    g.found = NONE;
+    g.same = 1u;
+    g.backref = 0u;
+    TextIt it = text_it(p);
+    for (int32_t b = text_byte(&it); b >= 0; b = text_byte(&it)) rx_feed(&g, (uint32_t)b, p);
+    return g.backref != 0u;
 }
 
 // ---- the Pike VM (`rx::search`) ------------------------------------------------------------------------------------

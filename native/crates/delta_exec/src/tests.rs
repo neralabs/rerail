@@ -426,6 +426,20 @@ fn k0_pass_refuses_a_match_over_a_node() {
     }
 }
 
+/// A pattern with a backreference (a digit escaped, in a class or not) is refused, negated or not, naming it (the R13
+/// page §7b); an escaped backslash before a digit is none.
+#[test]
+fn k0_pass_refuses_a_backreference() {
+    let mut fx = Fx::new();
+    for src in [r#"p(s) :- t(s), match("(?s).*(.).*\\1.*", s)."#, r#"p(s) :- t(s), !match_all("[a\\0]", s)."#, r#"p(c) :- t(s), match_all("(?<c>x)\\9", s)."#] {
+        let doc = fx.doc(&format!("{src}\n"), "backref.rerail");
+        let e = fx.rows(&doc, 1).expect_err("a backreference is banned");
+        assert!(e.contains("backreference") && e.contains("§7b"), "{src}: {e}");
+    }
+    let doc = fx.doc(r#"p(s) :- t(s), match("\\\\1[a1]", s)."#, "escaped.rerail");
+    fx.rows(&doc, 1).expect("an escaped backslash, then a digit, is no backreference");
+}
+
 /// `bootstrap-l0.rerail` is K0: the pass reads every rule of it, and each writes a K-form relation.
 #[test]
 fn l0_is_k0() {

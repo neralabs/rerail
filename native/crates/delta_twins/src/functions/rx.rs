@@ -50,18 +50,22 @@ pub struct GroupOf<'n> {
     at: usize,
     same: bool,
     found: Option<u32>,
+    backref: bool,
 }
 
 impl<'n> GroupOf<'n> {
     pub fn new(name: &'n [u8]) -> GroupOf<'n> {
-        GroupOf { name, st: St::Out, depth: 0, ord: 0, at: 0, same: true, found: None }
+        GroupOf { name, st: St::Out, depth: 0, ord: 0, at: 0, same: true, found: None, backref: false }
     }
 
     /// The pattern's next byte.
     pub fn feed(&mut self, b: u8) {
         match self.st {
             St::Out => self.out(b),
-            St::Esc => self.st = St::Out,
+            St::Esc => {
+                self.backref |= b.is_ascii_digit();
+                self.st = St::Out;
+            }
             St::Paren if b == b'?' => self.st = St::Q,
             St::Q if b == b'P' => self.st = St::Qp,
             St::Q | St::Qp if b == b'<' => self.st = St::Lt,
@@ -82,8 +86,17 @@ impl<'n> GroupOf<'n> {
             St::Open if b == b'^' => self.st = St::Caret,
             St::Open | St::Caret if b == b']' => self.st = St::In,
             St::Open | St::Caret | St::In => self.class(b),
-            St::InEsc => self.st = St::In,
+            St::InEsc => {
+                self.backref |= b.is_ascii_digit();
+                self.st = St::In;
+            }
         }
+    }
+
+    /// Whether the pattern so far holds a backreference: a digit escaped, in a class or not (`\0` to `\9`, which
+    /// regex-syntax refuses as `UnsupportedBackreference`). The R13 page §7b bans them: a rule says it in Datalog.
+    pub fn backreference(&self) -> bool {
+        self.backref
     }
 
     /// The group `name` is, by its place among the named groups, once the whole pattern is fed.
@@ -501,6 +514,113 @@ fn search_from(p: &[u8], x: &[u8], start: usize, anchored: bool, sc: &mut [u32],
         at += 1;
     }
     found
+}
+
+// ---- the functions' reads of a search (R13 T10) --------------------------------------------------------------------
+
+/// Program `p`'s named groups: how many.
+pub fn named_count(p: &[u8]) -> u32 {
+    let at = header(p, P_NAMES_AT) as usize;
+    word::<u32>(p, 4 * at)
+}
+
+/// The group of program `p`'s named group `k` (its place among the named, in the pattern's order).
+pub fn named(p: &[u8], k: u32) -> Option<u32> {
+    let at = header(p, P_NAMES_AT) as usize;
+    (k < named_count(p)).then(|| word::<u32>(p, 4 * (at + 1 + k as usize)))
+}
+
+/// Group `g`'s span in the last search's slots (`sc` at `out_at(p)`): `None` past the groups, or where it took no part.
+pub fn group_span(p: &[u8], sc: &[u32], g: u32) -> Option<(usize, usize)> {
+    if 2 * g as usize >= header(p, P_SLOTS) as usize {
+        return None;
+    }
+    let at = out_at(p) + 2 * g as usize;
+    (sc[at] != NO_POS).then(|| (sc[at] as usize, sc[at + 1] as usize))
+}
+
+/// Where a walk over a text's matches is: the next search's start, and the last match's end (`NO_POS`: none yet).
+#[derive(Clone, Copy, Debug)]
+pub struct Walk {
+    pub at: u32,
+    pub last: u32,
+}
+
+impl Walk {
+    pub const NEW: Walk = Walk { at: 0, last: NO_POS };
+}
+
+/// The next of program `p`'s matches in `x` after `w` (its slots at `out_at(p)` of `sc`): regex's iterators
+/// (`find_iter`, `captures_iter`: regex-automata's `Searcher::advance`), each search from where the last match ended; an
+/// empty match where the last ended is passed over by a search a byte on.
+pub fn next_match(p: &[u8], x: &[u8], w: &mut Walk, sc: &mut [u32], work: &core::cell::Cell<u64>) -> bool {
+    if w.at as usize > x.len() || !search(p, x, w.at as usize, false, sc, work) {
+        return false;
+    }
+    let o = out_at(p);
+    if sc[o] == sc[o + 1] && sc[o + 1] == w.last {
+        w.at += 1;
+        if w.at as usize > x.len() || !search(p, x, w.at as usize, false, sc, work) {
+            return false;
+        }
+    }
+    let e = sc[o + 1];
+    w.at = e;
+    w.last = e;
+    true
+}
+
+/// A capture reference's name or number in a replacement (`$name`, `${name}`): `usize::from_str`'s number (a `+`
+/// first, then digits), else a name.
+fn cap_number(name: &[u8]) -> Option<u64> {
+    let d = name.strip_prefix(b"+").unwrap_or(name);
+    if d.is_empty() || !d.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    d.iter().try_fold(0u64, |v, &c| v.checked_mul(10)?.checked_add(u64::from(c - b'0')))
+}
+
+/// Replacement `rep` for the last search's match in `x`, its capture references read (`$$` a `$`; `$n`, `$name`,
+/// `${…}` a group's text, nothing where it took no part or there is none): regex-automata's `interpolate::string`.
+/// A name is read against pattern `pat` (`group_of`). Each piece is given to `put`.
+pub fn expand(p: &[u8], pat: &[u8], x: &[u8], sc: &[u32], rep: &[u8], put: &mut dyn FnMut(&[u8])) {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut r = rep;
+    while let Some(i) = r.iter().position(|&b| b == b'$') {
+        put(&r[..i]);
+        r = &r[i..];
+        if r.get(1) == Some(&b'$') {
+            put(b"$");
+            r = &r[2..];
+            continue;
+        }
+        // The reference's name and where the text after it starts.
+        let reference = if r.get(1) == Some(&b'{') {
+            r[2..].iter().position(|&b| b == b'}').map(|k| (&r[2..2 + k], 3 + k)).filter(|(n, _)| core::str::from_utf8(n).is_ok())
+        } else {
+            let k = r[1..].iter().take_while(|&&b| valid(b)).count();
+            (k > 0).then(|| (&r[1..1 + k], 1 + k))
+        };
+        let Some((name, end)) = reference else {
+            put(b"$");
+            r = &r[1..];
+            continue;
+        };
+        r = &r[end..];
+        let g = match cap_number(name) {
+            Some(n) => u32::try_from(n).ok(),
+            None => group_of(pat, name).and_then(|k| named(p, k)),
+        };
+        if let Some((a, b)) = g.and_then(|g| group_span(p, sc, g)) {
+            put(&x[a..b]);
+        }
+    }
+    put(r);
+}
+
+/// The Unicode scalars of `x[from..to]` (a match's offsets, as `match_all` gives them).
+pub fn scalars(x: &[u8], from: usize, to: usize) -> u32 {
+    x[from..to].iter().filter(|&&b| (b & 0xC0) != 0x80).count() as u32
 }
 
 #[cfg(test)]
