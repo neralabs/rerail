@@ -74,9 +74,34 @@ pub trait RowsW {
 
     /// Claims `n` rows: one atomic add, and chunks made under `lock` only when the claim passes what is reserved.
     fn claim(&self, block: &Block, lock: &Mutex<()>, n: u32) -> u32;
+
+    /// The bytes rows `from..to` take (rows reserved), each column's chunk by chunk, raw chunks only: where their
+    /// values are written, for a writer whose memory is made ahead (a device that would fault each page in,
+    /// `rerail_device::device::populate`).
+    fn spans(&self, from: u64, to: u64, f: impl FnMut(*mut u8, usize));
 }
 
 impl RowsW for Rows {
+    fn spans(&self, from: u64, to: u64, mut f: impl FnMut(*mut u8, usize)) {
+        let nchunks = self.nchunks.load(Relaxed) as usize;
+        for c in 0..self.ncols as usize {
+            let d = self.col(c);
+            let w = u64::from(d.width);
+            for k in 0..nchunks {
+                let first = chunk_first(k, self.min_log);
+                let (a, b) = (from.max(first), to.min(first + chunk_rows(k, self.min_log)));
+                let off = d.chunk[k].load(Relaxed);
+                if a >= b || off & SEALED != 0 {
+                    continue;
+                }
+                // SAFETY: a raw chunk's offset from its column's directory, in the block.
+                let p = unsafe { (d as *const ColDir as *const u8).offset(off as isize) as *mut u8 };
+                // SAFETY: within the chunk (its rows from `first`).
+                f(unsafe { p.add(((a - first) * w) as usize) }, ((b - a) * w) as usize);
+            }
+        }
+    }
+
     unsafe fn init(this: *mut Rows, block: &Block, widths: &[u32], min_log: u32) {
         assert!(unsafe { Rows::try_init(this, block, widths, min_log) }, "block full: {} columns' directories", widths.len());
     }
@@ -290,6 +315,32 @@ mod tests {
         for i in 0..n {
             assert_eq!((next.rows.get(i, 0), next.rows.get(i, 1)), (i64::from(i), 3 * i64::from(i)), "row {i}");
             assert_eq!(kept.rows.get(i, 1), -i64::from(i), "row {i}");
+        }
+    }
+
+    /// `spans` gives each column's bytes of rows `from..to` in its raw chunks, chunk by chunk: they add up to the rows
+    /// times the column's width, and each lies where the rows' values are (`put` through the span reads back by `get`).
+    #[test]
+    fn spans_are_where_the_rows_values_lie() {
+        let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
+        let rows: &Rows = unsafe { &*block.alloc_t_zeroed::<Rows>(1) };
+        unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[8, 4], MIN_LOG) };
+        let n = 10_000u32;
+        rows.reserve(&block, u64::from(n));
+        unsafe { rows.claim_reserved(n) };
+        let (from, to) = (37u64, 9_001u64);
+        let (mut bytes, mut pieces) = (0usize, 0usize);
+        rows.spans(from, to, |p, len| {
+            bytes += len;
+            pieces += 1;
+            // SAFETY: the span's bytes, in the block.
+            unsafe { core::ptr::write_bytes(p, 0xAB, len) };
+        });
+        assert_eq!(bytes as u64, (to - from) * 12, "the rows' bytes in both columns");
+        assert!(pieces > 2, "chunk by chunk: {pieces} pieces");
+        for i in 0..n {
+            let inside = (from..to).contains(&u64::from(i));
+            assert_eq!(rows.get(i, 0) == -0x5454_5454_5454_5455, inside, "row {i}'s first column");
         }
     }
 
