@@ -1,6 +1,6 @@
 # Hooks: a damaged file kept between hooks costs only its entries
 
-For [pull request #1449](https://github.com/neralabs/rerail/pull/1449), head c2d1d27001. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-codex-patch-calls-file-that-does-not-parse-costs-only-its-calls`, not opened yet, head 16edf462f1. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1449](https://github.com/neralabs/rerail/pull/1449), head c2d
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 792 lines in 20 files: 517 ship, 275 are tests and text | Code owner. User-facing text in rerail status; no high-risk path. | Nothing. No CI run at this head yet. | 4 |
+| 889 lines in 22 files: 517 ship, 372 are tests and text | Code owner. User-facing text in rerail status; no high-risk path. | Nothing. No CI run at this head yet. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -36,7 +36,7 @@ Found on 3 and 5 December 2026 in the code of the readers of `<host>-pending/`, 
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, One reader for held files, low risk, 286 lines; B, A check and the log line, low risk, 231 lines. Read first: held-file.ts, check-owned-builtins.mjs, cursor-cloud-session.ts. To skim: 250 lines of tests and 25 lines of two release notes, troubleshooting and privacy lines.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, One reader for held files, low risk, 286 lines; B, A check and the log line, low risk, 231 lines. Read first: held-file.ts, check-owned-builtins.mjs, cursor-cloud-session.ts. To skim: 347 lines of tests and 25 lines of two release notes, troubleshooting and privacy lines.">
 
 1. **Read first**, 4 min: `held-file.ts`: `readHeldFile`, `heldValue`, `putInPlace`. Is each damaged file named once, never by its text, and put right as its kind says?
 2. **Read first**, 4 min: `check-owned-builtins.mjs`: `FileTexts`, `checkDecode`. Does the row catch a reader written as `main`'s five were?
@@ -71,8 +71,8 @@ Two low-risk changes: start with the reader.
 - **What it does:** `readHeldFile` reads the file, decodes it by its kind, and for damage writes one hook failure line with its path and fixed words, then removes it or writes back what it reads as. The five readers declare their kind and read through it.
 - **Risk:** Low: what a whole file holds is read as at `main`; only damage changes, and each file's put-right has its own case.
 - **Check:** Whether removing a list and writing back the cloud start and the transcript mark is right for each file, and whether each line says what its loss costs.
-- **Picture:** The seven new cases of the reader: none passes over main's source, all seven pass at the head, on Linux x64 and on Windows 11.
-- **Method:** The five changed test files run once over `main`'s source and once at the head on each system; the seven cases are those of `codex-hook.test.ts` and `cursor-cloud-hooks.test.ts`.
+- **Picture:** The reader's new cases: on Linux x64 none of the ten passes over main's source and all ten pass at the head; on Windows 11 the seven of the earlier head, none over main's source and all seven at that head.
+- **Method:** The changed test files run once over `main`'s source and once at the head; the cases are those of `codex-hook.test.ts` and `cursor-cloud-hooks.test.ts`, ten at the head on Linux x64 and seven at `e0e43eca74` on Windows 11.
 
 **B. A check and the log line**, low risk. `npm run check` fails a parse of a file's text outside the reader; a parser's error is logged by kind.
 
@@ -146,6 +146,6 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 | Linux x64 | The 498 unit and 34 integration importers at the head, then over `main`'s source | 10684 passed and 1 failed, then 10676 and 9: the eight new cases and `main`'s own timed-out case; integration 134 and 8 on each side, all a missing OMP executable. |
 | Both | The changed test files with their CI shard neighbours, 30 rounds at the head | 30 of 30 on each system, each changed file and each neighbour; no round failed. |
 
-**Sources.** The branch at c2d1d27001 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at 16edf462f1 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
