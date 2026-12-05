@@ -10,6 +10,7 @@
 //!   every stratum while signature coverage and unfit/unbuilt counts are gathered.
 
 pub mod aot;
+pub mod jit;
 pub mod runner;
 #[cfg(test)]
 mod runner_tests;
@@ -151,7 +152,8 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         }
         let name = c.heads.first().map_or("cone", |h| h.name.as_str());
         let plan = ConePlan::from_comp_plan(name, c)?;
-        let state = runner::ConeState::new(&plan);
+        let mut state = runner::ConeState::new(&plan);
+        state.prepare_jit(&plan, &*self.jit);
         Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit) }))
     }
 }

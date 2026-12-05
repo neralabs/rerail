@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use rerail_exec::local::{LocalOrder, LocalRel, LocalRels};
 use rerail_exec::pipeline::{
-    AggKind, CHUNK, ChunkBuf, ConePlan, ConeStage, FlatChunk, JitRegistry, KeyPlan, LIVE_WORDS, OpPlan, PipelinePlan,
-    ProbeSrc, RangePlan, ScanSrc, SinkPlan, TermPlan,
+    AggKind, CHUNK, ChunkBuf, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitRegistry, KeyPlan,
+    LIVE_WORDS, NoJit, OpPlan, PipelinePlan, ProbeSrc, RangePlan, ScanSrc, SinkPlan, StepJitFn, TermPlan,
 };
 use rerail_exec::plan_at::held::{HeldRel, HeldView};
 use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
@@ -31,6 +31,11 @@ pub struct ConeState {
     pub gates_fired: Vec<bool>,
     pub posted_upto: Vec<u32>,
     pub total_rounds: u64,
+    /// Pre-compiled fused Tier 1 step-run JIT kernels indexed by `[pipeline][op_idx] -> (run_len, fn, ctx)`.
+    pub step_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>>,
+    /// Pre-compiled Tier 2 whole-cone Cranelift JIT kernel (taking `*mut JitConeVtable`).
+    pub compiled_cone: Option<ConeJitFn>,
+    pub jit_prepared: bool,
 }
 
 impl ConeState {
@@ -43,6 +48,48 @@ impl ConeState {
             gates_fired: vec![false; plan.gates.len()],
             posted_upto: vec![0; plan.requests.len()],
             total_rounds: 0,
+            step_runs: Vec::new(),
+            compiled_cone: None,
+            jit_prepared: false,
+        }
+    }
+
+    /// Pre-compiles/retrieves cached Tier 1 fused step-run kernels and Tier 2 whole-cone kernel once per prepare/run.
+    pub fn prepare_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry) {
+        if self.jit_prepared {
+            return;
+        }
+        self.jit_prepared = true;
+        if plan.gates.is_empty() && plan.requests.is_empty() {
+            if let Some((cfn, _)) = jit.compile_cone(plan) {
+                self.compiled_cone = Some(cfn);
+            }
+        }
+        let mut any_step = false;
+        let mut all_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>> = Vec::with_capacity(plan.pipelines.len());
+        for p in &plan.pipelines {
+            let nops = p.ops.len();
+            let mut row = vec![None; nops];
+            let mut i = 1usize;
+            while i < nops {
+                if jit.supports_step_op(&p.ops[i]) {
+                    let mut end = i + 1;
+                    while end < nops && jit.supports_step_op(&p.ops[end]) {
+                        end += 1;
+                    }
+                    if let Some((f, c)) = jit.compile_step_run(&p.ops[i..end]) {
+                        row[i] = Some((end - i, f, c));
+                        any_step = true;
+                    }
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            all_runs.push(row);
+        }
+        if any_step {
+            self.step_runs = all_runs;
         }
     }
 }
@@ -58,6 +105,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     /// Lazy per-input `lying`-run fence arrays (`FENCE = 64` stride over each run's leading column) for fast binary search.
     pub input_lying_fences: Vec<Vec<Vec<i64>>>,
     pub locals: LocalRels,
+    /// Borrowed pre-compiled fused Tier 1 step-run table (empty when no step JIT is installed).
+    pub step_runs: &'a [Vec<Option<(usize, StepJitFn, *mut u8)>>],
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
@@ -70,13 +119,14 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
         let input_orders = vec![Vec::new(); inputs.len()];
         let input_lying_fences = vec![Vec::new(); inputs.len()];
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
-        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals })
+        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals, step_runs: &[] })
     }
 }
 
 /// Runs `plan` over `at`, consulting `jit` for whole-cone and per-step native kernels.
 pub fn run_cone<R: RunAt + ?Sized>(plan: &ConePlan, at: &mut R, jit: &dyn JitRegistry) -> anyhow::Result<()> {
     let mut state = ConeState::new(plan);
+    state.prepare_jit(plan, jit);
     match run_cone_state(plan, &mut state, at, jit)? {
         Ran::Done => Ok(()),
         Ran::Asking(_) => Err(anyhow::anyhow!("cone {} suspended on requests in synchronous run_cone", plan.name)),
@@ -93,6 +143,7 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
 ) -> anyhow::Result<Ran> {
     let t0 = Instant::now();
+    state.prepare_jit(plan, jit);
     let mut inputs = Vec::with_capacity(plan.inputs.len());
     for s in &plan.inputs {
         let rel = at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?;
@@ -101,10 +152,12 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
     let input_orders = vec![Vec::new(); inputs.len()];
     let input_lying_fences = vec![Vec::new(); inputs.len()];
     let locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
-    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals };
+    let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
+    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals, step_runs: step_runs_ref };
 
     // Whole-cone JIT fast path (only when fresh, no gates/requests).
     if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
+        // 1) Custom pre-registered `cone_kernel` (takes `*mut ConeRuntimeCtx`).
         if let Some((cone_fn, _jctx)) = jit.cone_kernel(plan.digest) {
             let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
             if rc != 0 {
@@ -115,6 +168,39 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
             state.locals = ctx.locals;
             res?;
             return Ok(Ran::Done);
+        }
+        // 2) Cranelift Tier 2 `compile_cone` (takes `*mut JitConeVtable`) when all scanned inputs are stored rows.
+        if let Some(cone_fn) = state.compiled_cone {
+            let all_stored = plan.pipelines.iter().all(|p| match p.ops.first() {
+                Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => {
+                    let rel = &ctx.inputs[*i];
+                    rel.view.is_none() && rel.k > 0
+                }
+                Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => {
+                    ctx.locals.get(*h).is_none_or(|l| l.k > 0)
+                }
+                _ => false,
+            });
+            if all_stored {
+                let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
+                let mut chunk_buf = ChunkBuf::new(max_slots);
+                let mut vtable = JitConeVtable {
+                    ctx: (&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>(),
+                    chunk: chunk_buf.as_chunk_mut() as *mut FlatChunk,
+                    scan_next: jit_scan_next::<R>,
+                    emit_head: jit_emit_head::<R>,
+                    advance_all: jit_advance_all::<R>,
+                };
+                let rc = unsafe { cone_fn((&mut vtable as *mut JitConeVtable).cast::<u8>()) };
+                if rc != 0 {
+                    state.locals = ctx.locals;
+                    return Err(anyhow::anyhow!("compiled cone JIT {} failed with status {rc}", plan.name));
+                }
+                let res = finish_exits(&mut ctx, plan.stages.len() as u64, t0);
+                state.locals = ctx.locals;
+                res?;
+                return Ok(Ran::Done);
+            }
         }
     }
 
@@ -674,7 +760,17 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
         let step_digest = p.step_digests[idx];
         let op = &p.ops[idx];
 
-        // Step-level JIT hook for any in-place operator.
+        // Step-level JIT hooks for in-place operators:
+        // 1) Pre-compiled fused Tier 1 step run (zero locks, executes `run_len` ops in one native loop).
+        if let Some((run_len, step_fn, step_ctx)) = ctx.step_runs.get(pi).and_then(|v| v.get(idx)).and_then(|x| *x) {
+            let kept = unsafe { step_fn(step_ctx, chunk as *mut FlatChunk) };
+            if kept == 0 {
+                return Ok(());
+            }
+            idx += run_len;
+            continue;
+        }
+        // 2) Single-op pre-registered `step_kernel` override.
         if op.is_in_place() {
             if let Some((step_fn, step_ctx)) = jit.step_kernel(step_digest) {
                 let kept = unsafe { step_fn(step_ctx, chunk as *mut FlatChunk) };
@@ -1692,4 +1788,117 @@ fn eval_term<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, chunk: &FlatChu
             ctx.at.atom(&s)
         }
     }
+}
+
+/// Tier 2 whole-cone JIT trampoline: scans up to `CHUNK` rows of root pipeline `pi` into `chunk`, advancing `*cursor`.
+unsafe extern "C" fn jit_scan_next<R: RunAt + ?Sized>(
+    ctx_raw: *mut u8,
+    pi: u32,
+    cursor: *mut u64,
+    chunk_ptr: *mut FlatChunk,
+) -> i32 {
+    // SAFETY: called from Cranelift `ConeJitFn` with valid pointers created in `run_cone_state`.
+    let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+    let chunk = unsafe { &mut *chunk_ptr };
+    let cur = unsafe { &mut *cursor };
+    let p = &ctx.plan.pipelines[pi as usize];
+    let OpPlan::Scan { src, binds, consts, tests, range, .. } = &p.ops[0] else {
+        return -1;
+    };
+    chunk.clear();
+    match *src {
+        ScanSrc::Input(i) => {
+            let rel = &ctx.inputs[i];
+            let (start_id, end_id) = ranged_scan_bounds(rel, *range);
+            let mut id = if *cur == 0 { start_id } else { (*cur as u32).max(start_id) };
+            if id >= end_id {
+                return 0;
+            }
+            if rel.ndead == 0 && consts.is_empty() && tests.is_empty() && range.is_none() {
+                let len = ((end_id - id) as usize).min(CHUNK);
+                for &(col, slot) in binds {
+                    rel.rows.read_range(col, id, &mut chunk.col_mut(slot)[..len]);
+                }
+                chunk.set_live_prefix(len);
+                *cur = u64::from(id + len as u32);
+                return len as i32;
+            }
+            let mut lane = 0usize;
+            while id < end_id && lane < CHUNK {
+                let ok = !is_dead(rel, id)
+                    && consts.iter().all(|&(c, v)| rel.rows.get(id, c) == v)
+                    && tests.iter().all(|&(a, b)| rel.rows.get(id, a) == rel.rows.get(id, b))
+                    && range.is_none_or(|r| range_match(rel.rows.get(id, r.col), r, None));
+                if ok {
+                    for &(col, slot) in binds {
+                        chunk.set(slot, lane, rel.rows.get(id, col));
+                    }
+                    chunk.set_live(lane);
+                    lane += 1;
+                }
+                id += 1;
+            }
+            *cur = u64::from(id);
+            lane as i32
+        }
+        ScanSrc::HeadFull(h) => {
+            let Some(loc) = ctx.locals.get(h) else { return 0 };
+            let end_id = loc.n;
+            let mut id = *cur as u32;
+            if id >= end_id {
+                return 0;
+            }
+            if loc.ndead == 0 && consts.is_empty() && tests.is_empty() && range.is_none() {
+                let len = ((end_id - id) as usize).min(CHUNK);
+                for &(col, slot) in binds {
+                    loc.rows.read_range(col, id, &mut chunk.col_mut(slot)[..len]);
+                }
+                chunk.set_live_prefix(len);
+                *cur = u64::from(id + len as u32);
+                return len as i32;
+            }
+            let mut lane = 0usize;
+            while id < end_id && lane < CHUNK {
+                let ok = !loc.is_dead(id)
+                    && consts.iter().all(|&(c, v)| loc.get(id, c) == v)
+                    && tests.iter().all(|&(a, b)| loc.get(id, a) == loc.get(id, b))
+                    && range.is_none_or(|r| range_match(loc.get(id, r.col), r, None));
+                if ok {
+                    for &(col, slot) in binds {
+                        chunk.set(slot, lane, loc.get(id, col));
+                    }
+                    chunk.set_live(lane);
+                    lane += 1;
+                }
+                id += 1;
+            }
+            *cur = u64::from(id);
+            lane as i32
+        }
+        _ => -1,
+    }
+}
+
+/// Tier 2 whole-cone JIT trampoline: emits `chunk`'s live rows into root pipeline `pi`'s `SinkPlan::Head`.
+unsafe extern "C" fn jit_emit_head<R: RunAt + ?Sized>(
+    ctx_raw: *mut u8,
+    pi: u32,
+    chunk_ptr: *const FlatChunk,
+) -> i32 {
+    // SAFETY: called from Cranelift `ConeJitFn` with valid pointers created in `run_cone_state`.
+    let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+    let chunk = unsafe { &*chunk_ptr };
+    let p = &ctx.plan.pipelines[pi as usize];
+    match emit_sink(ctx, p, chunk, &NoJit) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+/// Tier 2 whole-cone JIT trampoline: advances working head rounds after an acyclic stage.
+unsafe extern "C" fn jit_advance_all<R: RunAt + ?Sized>(ctx_raw: *mut u8) -> i32 {
+    // SAFETY: called from Cranelift `ConeJitFn` with valid pointer created in `run_cone_state`.
+    let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+    let _ = ctx.locals.advance_all();
+    0
 }

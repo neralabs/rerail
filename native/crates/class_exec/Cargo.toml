@@ -16,3 +16,9 @@ rerail-join-gen = { path = "../join_gen" }
 rerail-join-site = { path = "../join_site" }
 rerail-jp-rowprog = { path = "../jp_rowprog" }
 rerail-logic-core = { path = "../logic_core", default-features = false }
+cranelift-codegen = "=0.125.4"
+cranelift-frontend = "=0.125.4"
+cranelift-module = "=0.125.4"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cranelift-jit = "=0.125.4"

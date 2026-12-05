@@ -177,13 +177,45 @@ pub type StepJitFn = unsafe extern "C" fn(step_ctx: *mut u8, chunk: *mut FlatChu
 /// Whole-cone JIT kernel C ABI: executes a compiled `ConePlan` over `cone_ctx` and returns `0` on success.
 pub type ConeJitFn = unsafe extern "C" fn(cone_ctx: *mut u8) -> i32;
 
-/// Optional JIT kernel provider consulted by the generic runner for both individual steps (`step_kernel`, keyed by
-/// `OpPlan` digest) and whole cones (`cone_kernel`, keyed by `ConePlan::digest`).
+/// Non-generic C-ABI vtable passed to Cranelift-compiled whole-cone JIT kernels (`compile_cone`), allowing
+/// monomorphized native cone code to drive scans, head emits, and round advancement over any `RunAt` without knowing
+/// concrete `R`.
+#[repr(C)]
+pub struct JitConeVtable {
+    /// Opaque pointer to `ConeRuntimeCtx<'_, R>`.
+    pub ctx: *mut u8,
+    /// Caller-owned reusable `FlatChunk` backed by `ChunkBuf::new(max_slots)`.
+    pub chunk: *mut FlatChunk,
+    /// Fills `chunk` with up to `CHUNK` rows from root pipeline `pi`'s `Scan` starting at `*cursor` (updating `*cursor`).
+    /// Returns the number of live rows placed (`0` when scan is exhausted, `-1` on error).
+    pub scan_next: unsafe extern "C" fn(ctx: *mut u8, pi: u32, cursor: *mut u64, chunk: *mut FlatChunk) -> i32,
+    /// Emits all live rows of `chunk` into root pipeline `pi`'s `SinkPlan::Head`. Returns `0` on success, `-1` on error.
+    pub emit_head: unsafe extern "C" fn(ctx: *mut u8, pi: u32, chunk: *const FlatChunk) -> i32,
+    /// Advances `ctx.locals` after an acyclic stage. Returns `0` on success.
+    pub advance_all: unsafe extern "C" fn(ctx: *mut u8) -> i32,
+}
+
+/// Optional JIT kernel provider consulted by the generic runner for both individual/fused steps (`step_kernel`,
+/// `compile_step_run`) and whole cones (`cone_kernel`, `compile_cone`).
 pub trait JitRegistry: Send + Sync {
+    /// Pre-registered step kernel lookup by single `OpPlan` digest (used by custom/test registries).
     fn step_kernel(&self, _step_digest: u64) -> Option<(StepJitFn, *mut u8)> {
         None
     }
+    /// Pre-registered whole-cone kernel lookup by `ConePlan::digest` (receives `*mut ConeRuntimeCtx`).
     fn cone_kernel(&self, _cone_digest: u64) -> Option<(ConeJitFn, *mut u8)> {
+        None
+    }
+    /// Whether this JIT can compile `op` into a fused in-place `StepJitFn` over `FlatChunk`.
+    fn supports_step_op(&self, _op: &OpPlan) -> bool {
+        false
+    }
+    /// Compiles (or retrieves from cache) a fused native `StepJitFn` executing `ops[0..]` in order over `FlatChunk`.
+    fn compile_step_run(&self, _ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
+        None
+    }
+    /// Compiles (or retrieves from cache) a whole-cone `ConeJitFn` taking `*mut JitConeVtable` as its `cone_ctx`.
+    fn compile_cone(&self, _plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
         None
     }
 }

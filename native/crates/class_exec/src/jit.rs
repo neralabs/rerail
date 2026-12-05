@@ -1,0 +1,693 @@
+//! Cranelift JIT backend implementing `rerail_exec::pipeline::JitRegistry`.
+//!
+//! Two native compilation tiers over the `#[repr(C)] FlatChunk` ABI (zero dependency on `rerail-setfix`):
+//! 1. **Tier 1 (`compile_step_run` → `StepJitFn`)**: fuses any contiguous run of in-place operators (`Eq`, `Ne`, `Lt`,
+//!    `Doc`, `InSet` (≤16 elements), `Let`, `DocOf`, and checked integer arithmetic `Func`: `add`/`sub`/`mul`/`div`/
+//!    `mod`/`min`/`max`) into a single tight Cranelift loop over `FlatChunk`'s 4×64-bit `live` words and contiguous
+//!    column buffer, with per-lane SSA register caching and short-circuit exits.
+//! 2. **Tier 2 (`compile_cone` → `ConeJitFn`)**: compiles an entire acyclic `ConePlan` (multi-pipeline scan + fused
+//!    in-place filter/map/arith + emit + stage advance) into one native function cached by `ConePlan::digest()`,
+//!    invoking `JitConeVtable` trampolines for scan/emit/advance with the fused operator body inlined directly.
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use rerail_exec::pipeline::{
+    CHUNK, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitRegistry, KeyPlan, LIVE_WORDS, OpPlan,
+    ScanSrc, SinkPlan, StepJitFn, TermPlan,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Min,
+    Max,
+}
+
+fn arith_op(name: &str, nargs: usize) -> Option<ArithOp> {
+    if nargs != 2 {
+        return None;
+    }
+    match name {
+        "add" | "rr_add" => Some(ArithOp::Add),
+        "sub" | "rr_sub" => Some(ArithOp::Sub),
+        "mul" | "rr_mul" => Some(ArithOp::Mul),
+        "div" | "rr_div" => Some(ArithOp::Div),
+        "mod" => Some(ArithOp::Rem),
+        "min" | "rr_min" => Some(ArithOp::Min),
+        "max" | "rr_max" => Some(ArithOp::Max),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `op` can be compiled natively into a fused `StepJitFn` over `FlatChunk`.
+pub fn is_jit_step_op(op: &OpPlan) -> bool {
+    match op {
+        OpPlan::Eq { .. }
+        | OpPlan::Ne { .. }
+        | OpPlan::Lt { .. }
+        | OpPlan::Doc { .. }
+        | OpPlan::Let { .. }
+        | OpPlan::DocOf { .. } => true,
+        OpPlan::InSet { set, .. } => set.len() <= 16,
+        OpPlan::Func { name, args, .. } => arith_op(name, args.len()).is_some(),
+        _ => false,
+    }
+}
+
+fn step_run_digest(ops: &[OpPlan]) -> u64 {
+    let mut h = DefaultHasher::new();
+    ops.hash(&mut h);
+    h.finish()
+}
+
+/// Returns `true` if `plan` is eligible for Tier 2 whole-cone Cranelift compilation (`ConeJitFn` over `JitConeVtable`).
+pub fn is_jit_cone_eligible(plan: &ConePlan) -> bool {
+    if !plan.gates.is_empty() || !plan.requests.is_empty() || plan.stages.is_empty() {
+        return false;
+    }
+    let mut any_ops = false;
+    for stage in &plan.stages {
+        let ConeStage::Acyclic { roots } = stage else {
+            return false;
+        };
+        for &pi in roots {
+            let p = &plan.pipelines[pi];
+            if p.ops.len() < 2 {
+                return false;
+            }
+            match &p.ops[0] {
+                OpPlan::Scan { src: ScanSrc::Input(_) | ScanSrc::HeadFull(_), .. } => {}
+                _ => return false,
+            }
+            if !p.ops[1..].iter().all(is_jit_step_op) {
+                return false;
+            }
+            match &p.sink {
+                SinkPlan::Head { out, .. } if !out.iter().any(|t| matches!(t, TermPlan::Cat(..))) => {}
+                _ => return false,
+            }
+            any_ops = true;
+        }
+    }
+    any_ops
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod native {
+    use super::*;
+    use std::sync::Mutex;
+
+    use cranelift_codegen::ir::condcodes::IntCC;
+    use cranelift_codegen::ir::{
+        AbiParam, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, UserFuncName, Value, types,
+    };
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
+    use cranelift_module::{Linkage, Module};
+
+    const CODE_RESERVE: usize = 32 << 20;
+
+    struct JitInner {
+        module: JITModule,
+        step_cache: HashMap<u64, StepJitFn>,
+        cone_cache: HashMap<u64, ConeJitFn>,
+        seq: u64,
+    }
+
+    // SAFETY: `JITModule` is only accessed while holding `Mutex<JitInner>`, and finalized code pointers live for the
+    // lifetime of `CraneliftJit` (`Arc<CraneliftJit>`).
+    unsafe impl Send for JitInner {}
+
+    /// Cranelift JIT kernel compiler and cache behind `rerail_exec::pipeline::JitRegistry`.
+    pub struct CraneliftJit {
+        inner: Mutex<JitInner>,
+        step_compiles: AtomicU64,
+        step_hits: AtomicU64,
+        cone_compiles: AtomicU64,
+        cone_hits: AtomicU64,
+    }
+
+    impl CraneliftJit {
+        /// Creates a fresh Cranelift JIT instance with its own code arena and cache.
+        pub fn new() -> anyhow::Result<Self> {
+            let mut flags = vec![("opt_level", "speed"), ("enable_multi_ret_implicit_sret", "true")];
+            if cfg!(target_arch = "x86_64") {
+                flags.push(("preserve_frame_pointers", "true"));
+            }
+            let mut builder = JITBuilder::with_flags(&flags, cranelift_module::default_libcall_names())
+                .map_err(|e| anyhow::anyhow!("cranelift JITBuilder: {e}"))?;
+            let arena = ArenaMemoryProvider::new_with_size(CODE_RESERVE)
+                .map_err(|e| anyhow::anyhow!("cranelift ArenaMemoryProvider: {e}"))?;
+            builder.memory_provider(Box::new(arena));
+            let module = JITModule::new(builder);
+            Ok(CraneliftJit {
+                inner: Mutex::new(JitInner {
+                    module,
+                    step_cache: HashMap::new(),
+                    cone_cache: HashMap::new(),
+                    seq: 0,
+                }),
+                step_compiles: AtomicU64::new(0),
+                step_hits: AtomicU64::new(0),
+                cone_compiles: AtomicU64::new(0),
+                cone_hits: AtomicU64::new(0),
+            })
+        }
+
+        /// Returns a process-wide shared `Arc<CraneliftJit>` so compiled step/cone kernels persist across strata and runs.
+        pub fn shared() -> Arc<Self> {
+            static SHARED: OnceLock<Arc<CraneliftJit>> = OnceLock::new();
+            Arc::clone(SHARED.get_or_init(|| Arc::new(CraneliftJit::new().expect("init CraneliftJit"))))
+        }
+
+        pub fn compiled_steps(&self) -> u64 {
+            self.step_compiles.load(Ordering::Relaxed)
+        }
+
+        pub fn step_cache_hits(&self) -> u64 {
+            self.step_hits.load(Ordering::Relaxed)
+        }
+
+        pub fn compiled_cones(&self) -> u64 {
+            self.cone_compiles.load(Ordering::Relaxed)
+        }
+
+        pub fn cone_cache_hits(&self) -> u64 {
+            self.cone_hits.load(Ordering::Relaxed)
+        }
+
+        fn compile_step_inner(&self, ops: &[OpPlan]) -> Option<StepJitFn> {
+            if ops.is_empty() || !ops.iter().all(is_jit_step_op) {
+                return None;
+            }
+            let key = step_run_digest(ops);
+            let mut g = self.inner.lock().ok()?;
+            if let Some(&f) = g.step_cache.get(&key) {
+                self.step_hits.fetch_add(1, Ordering::Relaxed);
+                return Some(f);
+            }
+            let ptr_ty = g.module.target_config().pointer_type();
+            let cc = g.module.isa().default_call_conv();
+            let mut sig = Signature::new(cc);
+            sig.params.push(AbiParam::new(ptr_ty)); // step_ctx: *mut u8
+            sig.params.push(AbiParam::new(ptr_ty)); // chunk: *mut FlatChunk
+            sig.returns.push(AbiParam::new(types::I32)); // kept: u32
+
+            let name = format!("rr_step_{}_{key:016x}", g.seq);
+            g.seq += 1;
+            let func_id = g.module.declare_function(&name, Linkage::Export, &sig).ok()?;
+            let mut ctx = g.module.make_context();
+            ctx.func.signature = sig;
+            ctx.func.name = UserFuncName::user(0, func_id.as_u32());
+
+            {
+                let mut fb_ctx = FunctionBuilderContext::new();
+                let mut f = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+                let entry = f.create_block();
+                f.append_block_params_for_function_params(entry);
+                f.switch_to_block(entry);
+                f.seal_block(entry);
+
+                let chunk_ptr = f.block_params(entry)[1];
+                let kept_u32 = emit_fused_ops_body(&mut f, ptr_ty, chunk_ptr, ops);
+                f.ins().return_(&[kept_u32]);
+                f.finalize();
+            }
+
+            g.module.define_function(func_id, &mut ctx).ok()?;
+            g.module.clear_context(&mut ctx);
+            g.module.finalize_definitions().ok()?;
+            let code_ptr = g.module.get_finalized_function(func_id);
+            // SAFETY: `sig` matches `unsafe extern "C" fn(*mut u8, *mut FlatChunk) -> u32`.
+            let func: StepJitFn = unsafe { std::mem::transmute(code_ptr) };
+            g.step_cache.insert(key, func);
+            self.step_compiles.fetch_add(1, Ordering::Relaxed);
+            Some(func)
+        }
+
+        fn compile_cone_inner(&self, plan: &ConePlan) -> Option<ConeJitFn> {
+            if !is_jit_cone_eligible(plan) {
+                return None;
+            }
+            let key = plan.digest;
+            let mut g = self.inner.lock().ok()?;
+            if let Some(&f) = g.cone_cache.get(&key) {
+                self.cone_hits.fetch_add(1, Ordering::Relaxed);
+                return Some(f);
+            }
+            let ptr_ty = g.module.target_config().pointer_type();
+            let cc = g.module.isa().default_call_conv();
+            let mut sig = Signature::new(cc);
+            sig.params.push(AbiParam::new(ptr_ty)); // vtable: *mut JitConeVtable
+            sig.returns.push(AbiParam::new(types::I32)); // rc: i32
+
+            let name = format!("rr_cone_{}_{key:016x}", g.seq);
+            g.seq += 1;
+            let func_id = g.module.declare_function(&name, Linkage::Export, &sig).ok()?;
+            let mut ctx = g.module.make_context();
+            ctx.func.signature = sig;
+            ctx.func.name = UserFuncName::user(0, func_id.as_u32());
+
+            {
+                let mut fb_ctx = FunctionBuilderContext::new();
+                let mut f = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+                let entry = f.create_block();
+                f.append_block_params_for_function_params(entry);
+                f.switch_to_block(entry);
+                f.seal_block(entry);
+
+                let vt = f.block_params(entry)[0];
+                let flags = MemFlags::trusted();
+
+                let off_ctx = std::mem::offset_of!(JitConeVtable, ctx) as i32;
+                let off_chunk = std::mem::offset_of!(JitConeVtable, chunk) as i32;
+                let off_scan = std::mem::offset_of!(JitConeVtable, scan_next) as i32;
+                let off_emit = std::mem::offset_of!(JitConeVtable, emit_head) as i32;
+                let off_adv = std::mem::offset_of!(JitConeVtable, advance_all) as i32;
+
+                let ctx_ptr = f.ins().load(ptr_ty, flags, vt, off_ctx);
+                let chunk_ptr = f.ins().load(ptr_ty, flags, vt, off_chunk);
+                let scan_fn = f.ins().load(ptr_ty, flags, vt, off_scan);
+                let emit_fn = f.ins().load(ptr_ty, flags, vt, off_emit);
+                let adv_fn = f.ins().load(ptr_ty, flags, vt, off_adv);
+
+                let mut scan_sig = Signature::new(cc);
+                scan_sig.params.push(AbiParam::new(ptr_ty));
+                scan_sig.params.push(AbiParam::new(types::I32));
+                scan_sig.params.push(AbiParam::new(ptr_ty));
+                scan_sig.params.push(AbiParam::new(ptr_ty));
+                scan_sig.returns.push(AbiParam::new(types::I32));
+                let scan_sig_ref = f.import_signature(scan_sig);
+
+                let mut emit_sig = Signature::new(cc);
+                emit_sig.params.push(AbiParam::new(ptr_ty));
+                emit_sig.params.push(AbiParam::new(types::I32));
+                emit_sig.params.push(AbiParam::new(ptr_ty));
+                emit_sig.returns.push(AbiParam::new(types::I32));
+                let emit_sig_ref = f.import_signature(emit_sig);
+
+                let mut adv_sig = Signature::new(cc);
+                adv_sig.params.push(AbiParam::new(ptr_ty));
+                adv_sig.returns.push(AbiParam::new(types::I32));
+                let adv_sig_ref = f.import_signature(adv_sig);
+
+                let cursor_slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                let cursor_ptr = f.ins().stack_addr(ptr_ty, cursor_slot, 0);
+
+                let fail_blk = f.create_block();
+
+                for stage in &plan.stages {
+                    let ConeStage::Acyclic { roots } = stage else { unreachable!() };
+                    for &pi in roots {
+                        let p = &plan.pipelines[pi];
+                        let zero64 = f.ins().iconst(types::I64, 0);
+                        f.ins().stack_store(zero64, cursor_slot, 0);
+
+                        let loop_hdr = f.create_block();
+                        let loop_body = f.create_block();
+                        let loop_emit = f.create_block();
+                        let loop_done = f.create_block();
+
+                        f.ins().jump(loop_hdr, &[]);
+                        f.switch_to_block(loop_hdr);
+
+                        let pi_val = f.ins().iconst(types::I32, pi as i64);
+                        let call = f.ins().call_indirect(scan_sig_ref, scan_fn, &[ctx_ptr, pi_val, cursor_ptr, chunk_ptr]);
+                        let scanned = f.inst_results(call)[0];
+                        let is_err = f.ins().icmp_imm(IntCC::SignedLessThan, scanned, 0);
+                        let check_empty = f.create_block();
+                        f.ins().brif(is_err, fail_blk, &[], check_empty, &[]);
+
+                        f.switch_to_block(check_empty);
+                        f.seal_block(check_empty);
+                        let is_done = f.ins().icmp_imm(IntCC::Equal, scanned, 0);
+                        f.ins().brif(is_done, loop_done, &[], loop_body, &[]);
+
+                        f.switch_to_block(loop_body);
+                        f.seal_block(loop_body);
+                        // Inline the fused operator loop directly into the cone function!
+                        let kept = emit_fused_ops_body(&mut f, ptr_ty, chunk_ptr, &p.ops[1..]);
+                        let any_kept = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
+                        f.ins().brif(any_kept, loop_emit, &[], loop_hdr, &[]);
+
+                        f.switch_to_block(loop_emit);
+                        f.seal_block(loop_emit);
+                        let ecall = f.ins().call_indirect(emit_sig_ref, emit_fn, &[ctx_ptr, pi_val, chunk_ptr]);
+                        let erc = f.inst_results(ecall)[0];
+                        let emit_err = f.ins().icmp_imm(IntCC::NotEqual, erc, 0);
+                        f.ins().brif(emit_err, fail_blk, &[], loop_hdr, &[]);
+
+                        f.seal_block(loop_hdr);
+                        f.switch_to_block(loop_done);
+                        f.seal_block(loop_done);
+                    }
+                    let acall = f.ins().call_indirect(adv_sig_ref, adv_fn, &[ctx_ptr]);
+                    let arc = f.inst_results(acall)[0];
+                    let adv_err = f.ins().icmp_imm(IntCC::NotEqual, arc, 0);
+                    let next_stage = f.create_block();
+                    f.ins().brif(adv_err, fail_blk, &[], next_stage, &[]);
+                    f.switch_to_block(next_stage);
+                    f.seal_block(next_stage);
+                }
+
+                let ok = f.ins().iconst(types::I32, 0);
+                f.ins().return_(&[ok]);
+
+                f.switch_to_block(fail_blk);
+                f.seal_block(fail_blk);
+                let err = f.ins().iconst(types::I32, -1);
+                f.ins().return_(&[err]);
+
+                f.finalize();
+            }
+
+            g.module.define_function(func_id, &mut ctx).ok()?;
+            g.module.clear_context(&mut ctx);
+            g.module.finalize_definitions().ok()?;
+            let code_ptr = g.module.get_finalized_function(func_id);
+            // SAFETY: `sig` matches `unsafe extern "C" fn(*mut u8) -> i32`.
+            let func: ConeJitFn = unsafe { std::mem::transmute(code_ptr) };
+            g.cone_cache.insert(key, func);
+            self.cone_compiles.fetch_add(1, Ordering::Relaxed);
+            Some(func)
+        }
+    }
+
+    impl JitRegistry for CraneliftJit {
+        fn supports_step_op(&self, op: &OpPlan) -> bool {
+            is_jit_step_op(op)
+        }
+
+        fn compile_step_run(&self, ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
+            self.compile_step_inner(ops).map(|f| (f, std::ptr::null_mut()))
+        }
+
+        fn compile_cone(&self, plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
+            self.compile_cone_inner(plan).map(|f| (f, std::ptr::null_mut()))
+        }
+    }
+
+    /// Emits a tight native loop executing all fused in-place `ops` over `FlatChunk`'s 4×64-bit `live` words.
+    /// Returns an `I32` `Value` holding the total number of surviving live lanes across the chunk.
+    fn emit_fused_ops_body(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        chunk_ptr: Value,
+        ops: &[OpPlan],
+    ) -> Value {
+        let flags = MemFlags::trusted();
+        let off_cols = std::mem::offset_of!(FlatChunk, cols) as i32;
+        let off_live = std::mem::offset_of!(FlatChunk, live) as i32;
+        let cols_ptr = f.ins().load(ptr_ty, flags, chunk_ptr, off_cols);
+
+        let kept_var = f.declare_var(types::I64);
+        let zero64 = f.ins().iconst(types::I64, 0);
+        f.def_var(kept_var, zero64);
+
+        let m_var = f.declare_var(types::I64);
+        let out_mask_var = f.declare_var(types::I64);
+        let one64 = f.ins().iconst(types::I64, 1);
+
+        for wi in 0..LIVE_WORDS {
+            let word_off = off_live + (wi * 8) as i32;
+            let word = f.ins().load(types::I64, flags, chunk_ptr, word_off);
+            let is_zero = f.ins().icmp_imm(IntCC::Equal, word, 0);
+
+            let word_body = f.create_block();
+            let word_done = f.create_block();
+            f.ins().brif(is_zero, word_done, &[], word_body, &[]);
+
+            f.switch_to_block(word_body);
+            f.seal_block(word_body);
+            f.def_var(m_var, word);
+            f.def_var(out_mask_var, zero64);
+
+            let lane_hdr = f.create_block();
+            let lane_body = f.create_block();
+            let lane_next = f.create_block();
+            let word_store = f.create_block();
+
+            f.ins().jump(lane_hdr, &[]);
+
+            f.switch_to_block(lane_hdr);
+            let m_cur = f.use_var(m_var);
+            let m_empty = f.ins().icmp_imm(IntCC::Equal, m_cur, 0);
+            f.ins().brif(m_empty, word_store, &[], lane_body, &[]);
+
+            f.switch_to_block(lane_body);
+            f.seal_block(lane_body);
+            let bit = f.ins().ctz(m_cur);
+            let m_minus_1 = f.ins().iadd_imm(m_cur, -1);
+            let m_rem = f.ins().band(m_cur, m_minus_1);
+            f.def_var(m_var, m_rem);
+
+            let lane = if wi == 0 { bit } else { f.ins().iadd_imm(bit, (wi * 64) as i64) };
+            let lane_bytes = f.ins().ishl_imm(lane, 3);
+            let lane_base = f.ins().iadd(cols_ptr, lane_bytes);
+
+            // Per-lane SSA cache: repeated reads of the same slot stay in a CPU register!
+            let mut slot_cache: HashMap<usize, Value> = HashMap::new();
+            let mut failed_always = false;
+
+            for op in ops {
+                if failed_always {
+                    break;
+                }
+                match op {
+                    OpPlan::Eq { a, b } => {
+                        let va = load_key(f, lane_base, *a, &mut slot_cache);
+                        let vb = load_key(f, lane_base, *b, &mut slot_cache);
+                        let cond = f.ins().icmp(IntCC::Equal, va, vb);
+                        branch_keep(f, cond, lane_next);
+                    }
+                    OpPlan::Ne { a, b } => {
+                        let va = load_key(f, lane_base, *a, &mut slot_cache);
+                        let vb = load_key(f, lane_base, *b, &mut slot_cache);
+                        let cond = f.ins().icmp(IntCC::NotEqual, va, vb);
+                        branch_keep(f, cond, lane_next);
+                    }
+                    OpPlan::Lt { a, b, or_eq } => {
+                        let va = load_key(f, lane_base, *a, &mut slot_cache);
+                        let vb = load_key(f, lane_base, *b, &mut slot_cache);
+                        let cc = if *or_eq { IntCC::SignedLessThanOrEqual } else { IntCC::SignedLessThan };
+                        let cond = f.ins().icmp(cc, va, vb);
+                        branch_keep(f, cond, lane_next);
+                    }
+                    OpPlan::Doc { a, b, eq } => {
+                        let va = load_key(f, lane_base, *a, &mut slot_cache);
+                        let vb = load_key(f, lane_base, *b, &mut slot_cache);
+                        let da = f.ins().sshr_imm(va, 32);
+                        let db = f.ins().sshr_imm(vb, 32);
+                        let cc = if *eq { IntCC::Equal } else { IntCC::NotEqual };
+                        let cond = f.ins().icmp(cc, da, db);
+                        branch_keep(f, cond, lane_next);
+                    }
+                    OpPlan::InSet { a, set, want } => {
+                        if set.is_empty() {
+                            if *want {
+                                f.ins().jump(lane_next, &[]);
+                                failed_always = true;
+                            }
+                        } else {
+                            let va = load_key(f, lane_base, *a, &mut slot_cache);
+                            let mut any = f.ins().icmp_imm(IntCC::Equal, va, set[0]);
+                            for &sv in &set[1..] {
+                                let eq = f.ins().icmp_imm(IntCC::Equal, va, sv);
+                                any = f.ins().bor(any, eq);
+                            }
+                            if *want {
+                                branch_keep(f, any, lane_next);
+                            } else {
+                                let not_any = f.ins().icmp_imm(IntCC::Equal, any, 0);
+                                branch_keep(f, not_any, lane_next);
+                            }
+                        }
+                    }
+                    OpPlan::Let { out, src } => {
+                        let v = load_key(f, lane_base, *src, &mut slot_cache);
+                        store_slot(f, lane_base, *out, v, &mut slot_cache);
+                    }
+                    OpPlan::DocOf { out, n, bind } => {
+                        let vn = load_key(f, lane_base, *n, &mut slot_cache);
+                        let doc = f.ins().sshr_imm(vn, 32);
+                        if *bind {
+                            store_slot(f, lane_base, *out, doc, &mut slot_cache);
+                        } else {
+                            let cur = load_slot(f, lane_base, *out, &mut slot_cache);
+                            let cond = f.ins().icmp(IntCC::Equal, cur, doc);
+                            branch_keep(f, cond, lane_next);
+                        }
+                    }
+                    OpPlan::Func { name, args, out, bind, .. } => {
+                        let aop = arith_op(name, args.len()).expect("checked is_jit_step_op");
+                        let va = load_key(f, lane_base, args[0], &mut slot_cache);
+                        let vb = load_key(f, lane_base, args[1], &mut slot_cache);
+                        let res = match aop {
+                            ArithOp::Add => {
+                                let (v, ovf) = f.ins().sadd_overflow(va, vb);
+                                let ok = f.ins().icmp_imm(IntCC::Equal, ovf, 0);
+                                branch_keep(f, ok, lane_next);
+                                v
+                            }
+                            ArithOp::Sub => {
+                                let (v, ovf) = f.ins().ssub_overflow(va, vb);
+                                let ok = f.ins().icmp_imm(IntCC::Equal, ovf, 0);
+                                branch_keep(f, ok, lane_next);
+                                v
+                            }
+                            ArithOp::Mul => {
+                                let (v, ovf) = f.ins().smul_overflow(va, vb);
+                                let ok = f.ins().icmp_imm(IntCC::Equal, ovf, 0);
+                                branch_keep(f, ok, lane_next);
+                                v
+                            }
+                            ArithOp::Div | ArithOp::Rem => {
+                                // Guard `vb == 0 || (va == i64::MIN && vb == -1)` before `sdiv`/`srem` so we never trap!
+                                let b_zero = f.ins().icmp_imm(IntCC::Equal, vb, 0);
+                                let a_min = f.ins().icmp_imm(IntCC::Equal, va, i64::MIN);
+                                let b_neg1 = f.ins().icmp_imm(IntCC::Equal, vb, -1);
+                                let min_div = f.ins().band(a_min, b_neg1);
+                                let bad = f.ins().bor(b_zero, min_div);
+                                let ok = f.ins().icmp_imm(IntCC::Equal, bad, 0);
+                                branch_keep(f, ok, lane_next);
+                                if aop == ArithOp::Div {
+                                    f.ins().sdiv(va, vb)
+                                } else {
+                                    f.ins().srem(va, vb)
+                                }
+                            }
+                            ArithOp::Min => f.ins().smin(va, vb),
+                            ArithOp::Max => f.ins().smax(va, vb),
+                        };
+                        if *bind {
+                            store_slot(f, lane_base, *out, res, &mut slot_cache);
+                        } else {
+                            let cur = load_slot(f, lane_base, *out, &mut slot_cache);
+                            let cond = f.ins().icmp(IntCC::Equal, cur, res);
+                            branch_keep(f, cond, lane_next);
+                        }
+                    }
+                    _ => unreachable!("is_jit_step_op checked"),
+                }
+            }
+
+            if !failed_always {
+                let bit_mask = f.ins().ishl(one64, bit);
+                let prev = f.use_var(out_mask_var);
+                let updated = f.ins().bor(prev, bit_mask);
+                f.def_var(out_mask_var, updated);
+                f.ins().jump(lane_next, &[]);
+            }
+
+            f.switch_to_block(lane_next);
+            f.seal_block(lane_next);
+            f.ins().jump(lane_hdr, &[]);
+
+            f.seal_block(lane_hdr);
+            f.switch_to_block(word_store);
+            f.seal_block(word_store);
+            let final_mask = f.use_var(out_mask_var);
+            f.ins().store(flags, final_mask, chunk_ptr, word_off);
+            let cnt = f.ins().popcnt(final_mask);
+            let kept_so_far = f.use_var(kept_var);
+            let kept_next = f.ins().iadd(kept_so_far, cnt);
+            f.def_var(kept_var, kept_next);
+            f.ins().jump(word_done, &[]);
+
+            f.switch_to_block(word_done);
+            f.seal_block(word_done);
+        }
+
+        let total64 = f.use_var(kept_var);
+        f.ins().ireduce(types::I32, total64)
+    }
+
+    #[inline]
+    fn load_slot(
+        f: &mut FunctionBuilder<'_>,
+        lane_base: Value,
+        slot: usize,
+        cache: &mut HashMap<usize, Value>,
+    ) -> Value {
+        if let Some(&v) = cache.get(&slot) {
+            return v;
+        }
+        let off = (slot * CHUNK * 8) as i32;
+        let v = f.ins().load(types::I64, MemFlags::trusted(), lane_base, off);
+        cache.insert(slot, v);
+        v
+    }
+
+    #[inline]
+    fn load_key(
+        f: &mut FunctionBuilder<'_>,
+        lane_base: Value,
+        k: KeyPlan,
+        cache: &mut HashMap<usize, Value>,
+    ) -> Value {
+        match k {
+            KeyPlan::Slot(s) => load_slot(f, lane_base, s, cache),
+            KeyPlan::Const(c) => f.ins().iconst(types::I64, c),
+        }
+    }
+
+    #[inline]
+    fn store_slot(
+        f: &mut FunctionBuilder<'_>,
+        lane_base: Value,
+        slot: usize,
+        val: Value,
+        cache: &mut HashMap<usize, Value>,
+    ) {
+        let off = (slot * CHUNK * 8) as i32;
+        f.ins().store(MemFlags::trusted(), val, lane_base, off);
+        cache.insert(slot, val);
+    }
+
+    #[inline]
+    fn branch_keep(f: &mut FunctionBuilder<'_>, cond: Value, drop_blk: cranelift_codegen::ir::Block) {
+        let cont = f.create_block();
+        f.ins().brif(cond, cont, &[], drop_blk, &[]);
+        f.switch_to_block(cont);
+        f.seal_block(cont);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub use native::CraneliftJit;
+
+#[cfg(target_family = "wasm")]
+pub struct CraneliftJit;
+
+#[cfg(target_family = "wasm")]
+impl CraneliftJit {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(CraneliftJit)
+    }
+    pub fn shared() -> Arc<Self> {
+        Arc::new(CraneliftJit)
+    }
+    pub fn compiled_steps(&self) -> u64 {
+        0
+    }
+    pub fn step_cache_hits(&self) -> u64 {
+        0
+    }
+    pub fn compiled_cones(&self) -> u64 {
+        0
+    }
+    pub fn cone_cache_hits(&self) -> u64 {
+        0
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl JitRegistry for CraneliftJit {}

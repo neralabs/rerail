@@ -1330,4 +1330,187 @@ fn bench_aot_vs_generic_and_fused_cones() {
         w3_per_rows.len(),
         m3_per / m3_fused
     );
+
+    // --- Workload 4: 100,000-row Filter + Checked Arithmetic pipeline (Generic vs Cranelift Tier 2 Cone JIT) ---
+    let n4 = 100_000i64;
+    let mut w4_rows: Vec<Vec<i64>> = Vec::with_capacity(n4 as usize);
+    for i in 0..n4 {
+        w4_rows.push(vec![i, (i * 7) % 97 + 1]);
+    }
+    let w4_refs: Vec<&[i64]> = w4_rows.iter().map(Vec::as_slice).collect();
+    let w4_spec = ComponentSpec {
+        name: "w4_arith_filter".into(),
+        lines: vec![
+            SLine::Rel { name: "res".into(), types: "iii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom {
+                        neg: false,
+                        src: Source::Native("src".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))],
+                    },
+                    JoinItem::Lt { a: Tok::Int(10), b: Tok::Slot(1), or_eq: true },
+                    JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(2), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(3), args: vec![Tok::Slot(2), Tok::Int(3)] },
+                    JoinItem::Func { name: "mod".into(), out: Tok::Slot(4), args: vec![Tok::Slot(3), Tok::Int(11)] },
+                    JoinItem::In { a: Tok::Slot(4), want: true, set: vec![Tok::Int(0), Tok::Int(3), Tok::Int(7)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3)), HeadTok::Tok(Tok::Slot(4))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n4 as f64]),
+            },
+        ],
+    };
+    let enc_w4 = w4_spec.encode();
+    let mut r4_plan = TestRun::new();
+    r4_plan.add_rel("src", 2, &w4_refs, vec![(0, n4 as u32, vec![0, 1])], true);
+    let planned_w4 = plan_component(&enc_w4, &mut r4_plan, CLASS_LIMITS).expect("plan w4");
+
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+    let exec_gen = ClassExecutor::executing(Arc::new(NoJit));
+    let exec_jit = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
+
+    let mut t4_gen = Vec::new();
+    let mut t4_jit = Vec::new();
+    let mut w4_gen_rows = BTreeSet::new();
+    let mut w4_jit_rows = BTreeSet::new();
+    for iter in 0..6 {
+        let mut rg = TestRun::new();
+        rg.rels.insert("src".into(), Arc::clone(&r4_plan.rels["src"]));
+        let t0 = Instant::now();
+        let mut pg = exec_gen.prepare(&planned_w4.as_comp_plan()).expect("prep w4 gen");
+        assert!(matches!(pg.run(&mut rg).expect("run w4 gen"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            w4_gen_rows = rg.exit_rows("res");
+        } else {
+            t4_gen.push(ms);
+        }
+
+        let mut rj = TestRun::new();
+        rj.rels.insert("src".into(), Arc::clone(&r4_plan.rels["src"]));
+        let t0 = Instant::now();
+        let mut pj = exec_jit.prepare(&planned_w4.as_comp_plan()).expect("prep w4 jit");
+        assert!(matches!(pj.run(&mut rj).expect("run w4 jit"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            w4_jit_rows = rj.exit_rows("res");
+        } else {
+            t4_jit.push(ms);
+        }
+    }
+    assert_eq!(w4_gen_rows, w4_jit_rows, "W4 Cranelift JIT parity mismatch");
+    assert!(jit.compiled_cones() >= 1 && jit.cone_cache_hits() >= 5, "W4 must compile once and hit cache");
+    let m4_gen = median_ms(t4_gen);
+    let m4_jit = median_ms(t4_jit);
+    println!(
+        "[W4 100k filter+arith+inset] rows={} | generic={m4_gen:.2} ms | cranelift_cone_JIT={m4_jit:.2} ms | speedup={:.2}x",
+        w4_gen_rows.len(),
+        m4_gen / m4_jit
+    );
+}
+
+#[test]
+fn cranelift_jit_tier1_step_and_tier2_cone_parity() {
+    // Tests both Tier 1 (fused StepJitFn after a Probe) and Tier 2 (whole-cone ConeJitFn over Scan + filters/arith/
+    // Doc/DocOf/InSet + overflow & div-by-zero edge cases) against the generic chunk runner.
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+    let exec_gen = ClassExecutor::executing(Arc::new(NoJit));
+    let exec_jit = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
+
+    // --- Part A: Tier 2 whole-cone JIT including overflow, div-by-zero, i64::MIN / -1, Doc, DocOf, InSet ---
+    let rows_a: Vec<Vec<i64>> = vec![
+        vec![10, 3],
+        vec![10, 0],            // div/mod by 0 -> dropped
+        vec![i64::MAX, 1],      // add overflow -> dropped
+        vec![i64::MIN, -1],     // div/mod overflow -> dropped
+        vec![(2i64 << 32) | 5, 4],
+        vec![(2i64 << 32) | 9, 4],
+        vec![-15, 4],
+        vec![7, 2],
+    ];
+    let refs_a: Vec<&[i64]> = rows_a.iter().map(Vec::as_slice).collect();
+    let spec_a = ComponentSpec {
+        name: "jit_tier2_edge".into(),
+        lines: vec![
+            SLine::Rel { name: "out_a".into(), types: "iiii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom {
+                        neg: false,
+                        src: Source::Native("nums".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))],
+                    },
+                    JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(2), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "rr_div".into(), out: Tok::Slot(3), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "mod".into(), out: Tok::Slot(4), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "min".into(), out: Tok::Slot(5), args: vec![Tok::Slot(3), Tok::Slot(4)] },
+                    JoinItem::DocOf { out: Tok::Slot(6), n: Tok::Slot(0) },
+                    JoinItem::In { a: Tok::Slot(1), want: true, set: vec![Tok::Int(2), Tok::Int(3), Tok::Int(4)] },
+                    JoinItem::Head(vec![
+                        HeadTok::Tok(Tok::Slot(2)),
+                        HeadTok::Tok(Tok::Slot(5)),
+                        HeadTok::Tok(Tok::Slot(6)),
+                        HeadTok::Tok(Tok::Slot(1)),
+                    ]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![8.0]),
+            },
+        ],
+    };
+    let enc_a = spec_a.encode();
+    let mut ra_gen = TestRun::new();
+    let mut ra_jit = TestRun::new();
+    ra_gen.add_rel("nums", 2, &refs_a, vec![], true);
+    ra_jit.add_rel("nums", 2, &refs_a, vec![], true);
+    let pa = plan_component(&enc_a, &mut ra_gen, CLASS_LIMITS).expect("plan a");
+    exec_gen.prepare(&pa.as_comp_plan()).unwrap().run(&mut ra_gen).unwrap();
+    exec_jit.prepare(&pa.as_comp_plan()).unwrap().run(&mut ra_jit).unwrap();
+    assert_eq!(ra_gen.exit_rows("out_a"), ra_jit.exit_rows("out_a"), "Tier 2 cone JIT parity");
+    assert_eq!(jit.compiled_cones(), 1, "Tier 2 must compile the cone");
+
+    // Second run must hit the cone cache!
+    let mut ra_jit2 = TestRun::new();
+    ra_jit2.add_rel("nums", 2, &refs_a, vec![], true);
+    exec_jit.prepare(&pa.as_comp_plan()).unwrap().run(&mut ra_jit2).unwrap();
+    assert_eq!(ra_gen.exit_rows("out_a"), ra_jit2.exit_rows("out_a"));
+    assert_eq!(jit.cone_cache_hits(), 1, "second prepare must hit cone cache");
+
+    // --- Part B: Tier 1 fused StepJitFn after a Probe (not eligible for Tier 2 cone JIT, not in AOT BUILT) ---
+    let mut rb_gen = TestRun::new();
+    let mut rb_jit = TestRun::new();
+    let p_rows: Vec<&[i64]> = vec![&[1, 10], &[2, 20], &[3, 30], &[4, 40]];
+    let q_rows: Vec<&[i64]> = vec![&[1, 5], &[2, 0], &[3, 7], &[4, 8]];
+    rb_gen.add_rel("p", 2, &p_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_gen.add_rel("q", 2, &q_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_jit.add_rel("p", 2, &p_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_jit.add_rel("q", 2, &q_rows, vec![(0, 4, vec![0, 1])], true);
+
+    let spec_b = ComponentSpec {
+        name: "jit_tier1_probe_arith".into(),
+        lines: vec![
+            SLine::Rel { name: "out_b".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Func { name: "rr_sub".into(), out: Tok::Slot(3), args: vec![Tok::Slot(1), Tok::Slot(2)] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(4), args: vec![Tok::Slot(3), Tok::Int(2)] },
+                    JoinItem::Lt { a: Tok::Int(15), b: Tok::Slot(4), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(4))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+    let enc_b = spec_b.encode();
+    let pb = plan_component(&enc_b, &mut rb_gen, CLASS_LIMITS).expect("plan b");
+    exec_gen.prepare(&pb.as_comp_plan()).unwrap().run(&mut rb_gen).unwrap();
+    exec_jit.prepare(&pb.as_comp_plan()).unwrap().run(&mut rb_jit).unwrap();
+    assert_eq!(rb_gen.exit_rows("out_b"), rb_jit.exit_rows("out_b"), "Tier 1 fused step JIT parity");
+    assert!(jit.compiled_steps() >= 1, "Tier 1 must compile the fused step run");
+    let want_b: BTreeSet<Vec<i64>> = [vec![2, 40], vec![3, 46], vec![4, 64]].into_iter().collect();
+    assert_eq!(rb_jit.exit_rows("out_b"), want_b);
 }

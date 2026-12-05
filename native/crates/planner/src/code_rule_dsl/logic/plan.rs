@@ -4503,7 +4503,15 @@ impl<'a> Run<'a, '_> {
                 Err(_) => return Ok(false),
             }
         };
-        let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
+        let jit: Arc<dyn rerail_exec::pipeline::JitRegistry> = if matches!(
+            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_JIT").as_deref(),
+            Ok("on" | "1" | "true")
+        ) {
+            rerail_class_exec::jit::CraneliftJit::shared()
+        } else {
+            Arc::new(rerail_exec::pipeline::NoJit)
+        };
+        let mut ce = rerail_class_exec::ClassExecutor::executing(jit);
         ce.allow_requests = false;
         let Ok(mut prep) = rerail_exec::Executor::<Self>::prepare(&ce, &planned.as_comp_plan()) else {
             return Ok(false);
@@ -4524,7 +4532,15 @@ impl<'a> Run<'a, '_> {
             Ok("on" | "1" | "true")
         );
         let class_exec = if exec_on {
-            rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit))
+            let jit: Arc<dyn rerail_exec::pipeline::JitRegistry> = if matches!(
+                rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_JIT").as_deref(),
+                Ok("on" | "1" | "true")
+            ) {
+                rerail_class_exec::jit::CraneliftJit::shared()
+            } else {
+                Arc::new(rerail_exec::pipeline::NoJit)
+            };
+            rerail_class_exec::ClassExecutor::executing(jit)
         } else {
             rerail_class_exec::ClassExecutor::declining()
         };
