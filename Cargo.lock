@@ -4690,6 +4690,10 @@ name = "rerail-class-exec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
  "rerail-blocks",
  "rerail-exec",
  "rerail-join-chunk",
