@@ -598,7 +598,7 @@ unsafe fn b0_parent_group_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 		v8 = (*cx.argv.add(3) as u64);
 		v9 = (*cx.argv.add(4) as *const u64).read_unaligned();
 		v10 = (*cx.argv.add(5) as *const u32).read_unaligned();
-		v14 = (cx.tg as u64 + 0);
+		v14 = (cx.tg as u64).wrapping_add(0);
 		v17 = 0u64;
 		v20 = (((v8 as u64)) as *const u32).read_unaligned();
 		if ((v9 != 0)) {
@@ -828,7 +828,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 	let mut v316: R<8>;
 	let mut v318: R<16>;
 	v51 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
-	v14 = (cx.tg as u64 + 0);
+	v14 = (cx.tg as u64).wrapping_add(0);
 	v5 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	v6 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	v17 = 0u64;
@@ -848,7 +848,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 				v140 = any(&v137);
 				if v140 {
 					'b9: {
-						v152 = (words8(clt_r(v138, splat(7u32 as u32)))[first(&v137)] != 0);
+						v152 = (words8(clt_r(v138, splat(7u32 as u32)))[first(&v137) & 31] != 0);
 						if v152 {
 							v156 = bsl_r(v137, cne_r(v139, splat(4294967295u32 as u32)), splat(if v152 { u32::MAX } else { 0 }));
 							v159 = v156;
@@ -1118,7 +1118,7 @@ unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
 		v8 = (*cx.argv.add(3) as u64);
 		v9 = (*cx.argv.add(4) as *const u64).read_unaligned();
 		v10 = (*cx.argv.add(5) as *const u32).read_unaligned();
-		v14 = (cx.tg as u64 + 0);
+		v14 = (cx.tg as u64).wrapping_add(0);
 		v17 = 0u64;
 		v20 = (((v8 as u64)) as *const u32).read_unaligned();
 		if ((v9 != 0)) {
@@ -1346,7 +1346,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 	let mut v316: R<16>;
 	v51 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
 	v4 = R([vdupq_n_u32(u32::MAX); 8]);
-	v14 = (cx.tg as u64 + 0);
+	v14 = (cx.tg as u64).wrapping_add(0);
 	v5 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	v6 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	v17 = 0u64;
@@ -1364,7 +1364,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 				v138 = any(&v135);
 				if v138 {
 					'b9: {
-						v150 = (words8(clt_r(v136, splat(7u32 as u32)))[first(&v135)] != 0);
+						v150 = (words8(clt_r(v136, splat(7u32 as u32)))[first(&v135) & 31] != 0);
 						if v150 {
 							v154 = bsl_r(v135, cne_r(v137, splat(4294967295u32 as u32)), splat(if v150 { u32::MAX } else { 0 }));
 							v157 = v154;

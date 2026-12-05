@@ -2,7 +2,7 @@
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
 //!
-//! Groups of one chunk: Reduce in `merge_sketch`.
+//! Groups of one chunk: Reduce in `ukl_tg_min`.
 
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
@@ -38,8 +38,8 @@ pub unsafe fn merge_sketch_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(2), fp.add(512 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(3), fp.add(768 + lane * 24), 24); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(8), fp.add(2560 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(10), fp.add(3072 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(22), fp.add(6144 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(23), fp.add(6400 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(25), fp.add(6912 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(26), fp.add(7168 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(27), fp.add(7424 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(28), fp.add(7680 + lane * 4), 4); } 
+		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(2).read_unaligned(), fp.add(512 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(5).read_unaligned(), fp.add(1792 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(6).read_unaligned(), fp.add(2048 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(8).read_unaligned(), fp.add(2560), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(9).read_unaligned(), fp.add(2816 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(11).read_unaligned(), fp.add(3328 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(13).read_unaligned(), fp.add(3840 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(14).read_unaligned(), fp.add(4096 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(6912 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(26).read_unaligned(), fp.add(7168 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(27).read_unaligned(), fp.add(7424 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680 + lane * 4), 4); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4b9f2c57ee098372(cx);
+		i034015d38f86d713(cx);
 	}
 }

@@ -213,7 +213,7 @@ unsafe fn b0_parent_link_p(cx: Cx, k: R<8>) {
 				v60 = any(&v57);
 				if v60 {
 					'b18: {
-						v76 = (words8(clt_r(v58, splat(7u32 as u32)))[first(&v57)] != 0);
+						v76 = (words8(clt_r(v58, splat(7u32 as u32)))[first(&v57) & 31] != 0);
 						if v76 {
 							v80 = bsl_r(v57, cne_r(v59, splat(4294967295u32 as u32)), splat(if v76 { u32::MAX } else { 0 }));
 							v83 = v80;
@@ -361,7 +361,7 @@ unsafe fn b0_parent_link_f(cx: Cx) {
 				v59 = any(&v56);
 				if v59 {
 					'b18: {
-						v75 = (words8(clt_r(v57, splat(7u32 as u32)))[first(&v56)] != 0);
+						v75 = (words8(clt_r(v57, splat(7u32 as u32)))[first(&v56) & 31] != 0);
 						if v75 {
 							v79 = bsl_r(v56, cne_r(v58, splat(4294967295u32 as u32)), splat(if v75 { u32::MAX } else { 0 }));
 							v82 = v79;

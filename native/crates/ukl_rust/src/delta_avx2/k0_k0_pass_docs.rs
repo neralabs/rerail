@@ -2,7 +2,7 @@
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
 //!
-//! Groups of one chunk: Reduce in `k0_pass_docs`.
+//! Groups of one chunk: Reduce in `ukl_tg_sum`.
 
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
@@ -38,8 +38,8 @@ pub unsafe fn k0_pass_docs_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(3), fp.add(768 + lane * 24), 24); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(4), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(7), fp.add(2304 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(8), fp.add(2560 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(23), fp.add(6400 + lane * 8), 8); } 
+		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(4).read_unaligned(), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(7).read_unaligned(), fp.add(2304 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(8).read_unaligned(), fp.add(2560 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibf175f491b0cfc54(cx);
+		i527490aa470b0339(cx);
 	}
 }

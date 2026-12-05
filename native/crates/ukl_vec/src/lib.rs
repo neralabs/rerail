@@ -179,7 +179,7 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, w
     }
     // One library for every kernel (`rsa::library`): its functions built alike in each, so written once (`rs::share`).
     let all: Vec<(&lower::Program, &vector::Kernel)> = kernels.iter().zip(&progs).flat_map(|(ks, p)| ks.iter().map(move |(_, vk)| (p, vk))).collect();
-    let lib = rsa::library(&all, rsa::SHARED_INLINED_VALUES)?;
+    let lib = rsa::library(&all, rsa::SHARED_INLINED_VALUES, true)?;
     if std::env::var("RERAIL_UKL_VEC_TRACE").is_ok() {
         eprintln!("the kernels' library: {:.2} s", tv.elapsed().as_secs_f64());
     }

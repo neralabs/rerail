@@ -352,6 +352,12 @@ impl<'a> S<'a> {
                     };
                     r.filter(|&r| small(r, i.m)).map(|r| self.constant(i.m, r))
                 }
+                // A value against itself (an integer's: a float may be NaN).
+                (_, _, op) if self.resolve(i.a) == self.resolve(i.b) && !M(i.d).float() && !i.m.float() => match op {
+                    Op::Eq | Op::Le | Op::Ge => Some(self.constant(i.m, 1)),
+                    Op::Ne | Op::Lt | Op::Gt | Op::Sub | Op::Xor => Some(self.constant(i.m, 0)),
+                    _ => None,
+                },
                 _ => None,
             },
             O::Un if Op::of(u32::from(i.sub)) == Op::LNot => self.known(i.a).map(|v| self.constant(i.m, u64::from(v == 0))),

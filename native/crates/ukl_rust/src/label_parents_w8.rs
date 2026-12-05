@@ -1263,8 +1263,8 @@ unsafe fn b0_label_parents_p0(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 		v26 = (*cx.argv.add(12) as *const u64).read_unaligned();
 		v27 = (*cx.argv.add(13) as *const u32).read_unaligned();
 		v31 = R([vdupq_n_u32(0); 2]);
-		v32 = (cx.tg as u64 + 0);
-		v33 = (cx.tg as u64 + 8192);
+		v32 = (cx.tg as u64).wrapping_add(0);
+		v33 = (cx.tg as u64).wrapping_add(8192);
 		v37 = 0u64;
 		v39 = 0u32;
 		v47 = 0u64;
@@ -1297,41 +1297,41 @@ unsafe fn b0_label_parents_p0(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	v91 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
 	v92 = (if (0u32 as usize) < 3 { cx.l.group[(0u32 as usize)] } else { 0 }) as u32;
 	v93 = iota(cx.lid0);
-	v94 = (cx.fp as u64 + 12032);
-	v95 = (cx.fp as u64 + 29440);
+	v94 = (cx.fp as u64).wrapping_add(12032);
+	v95 = (cx.fp as u64).wrapping_add(29440);
 	(((v95 as u64)) as *mut u64).write_unaligned(v17);
-	v97 = (cx.fp as u64 + 29448);
+	v97 = (cx.fp as u64).wrapping_add(29448);
 	(((v97 as u64)) as *mut u64).write_unaligned(v18);
-	v99 = (cx.fp as u64 + 29456);
+	v99 = (cx.fp as u64).wrapping_add(29456);
 	(((v99 as u64)) as *mut u64).write_unaligned(v19);
-	v101 = (cx.fp as u64 + 29464);
+	v101 = (cx.fp as u64).wrapping_add(29464);
 	(((v101 as u64)) as *mut u64).write_unaligned(v20);
-	v103 = (cx.fp as u64 + 29472);
+	v103 = (cx.fp as u64).wrapping_add(29472);
 	(((v103 as u64)) as *mut u64).write_unaligned(v21);
-	v105 = (cx.fp as u64 + 29480);
+	v105 = (cx.fp as u64).wrapping_add(29480);
 	(((v105 as u64)) as *mut u64).write_unaligned(v22);
-	v107 = (cx.fp as u64 + 29488);
+	v107 = (cx.fp as u64).wrapping_add(29488);
 	(((v107 as u64)) as *mut u64).write_unaligned(v23);
-	v109 = (cx.fp as u64 + 29496);
+	v109 = (cx.fp as u64).wrapping_add(29496);
 	(((v109 as u64)) as *mut u64).write_unaligned(v24);
-	v111 = (cx.fp as u64 + 29504);
+	v111 = (cx.fp as u64).wrapping_add(29504);
 	(((v111 as u64)) as *mut u64).write_unaligned(v25);
-	v113 = (cx.fp as u64 + 31744);
-	{ let f = [(v95 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v113 as u64) as *mut u8, 72); }
-	v115 = (cx.fp as u64 + 17152);
-	{ let f = [(v113 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v115 as u64) as *mut u8, 72); }
-	v117 = (cx.fp as u64 + 27136);
-	{ let f = [(v115 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v117 as u64) as *mut u8, 72); }
-	v119 = (cx.fp as u64 + 29952);
-	{ let f = [(v117 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v119 as u64) as *mut u8, 72); }
-	v121 = (cx.fp as u64 + 30024);
+	v113 = (cx.fp as u64).wrapping_add(31744);
+	core::ptr::copy((v95 as u64) as *const u8, (v113 as u64) as *mut u8, 72);
+	v115 = (cx.fp as u64).wrapping_add(17152);
+	core::ptr::copy((v113 as u64) as *const u8, (v115 as u64) as *mut u8, 72);
+	v117 = (cx.fp as u64).wrapping_add(27136);
+	core::ptr::copy((v115 as u64) as *const u8, (v117 as u64) as *mut u8, 72);
+	v119 = (cx.fp as u64).wrapping_add(29952);
+	core::ptr::copy((v117 as u64) as *const u8, (v119 as u64) as *mut u8, 72);
+	v121 = (cx.fp as u64).wrapping_add(30024);
 	v124 = (((v58 as u64)).wrapping_mul(136u64)).wrapping_add(63u64);
 	(((v121 as u64)) as *mut u64).write_unaligned(v14.wrapping_add(((((v124 & ((!63u64)))) as u64))));
-	v130 = (cx.fp as u64 + 32768);
-	{ let f = [(v119 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v130 as u64) as *mut u8, 80); }
-	v132 = (cx.fp as u64 + 14592);
-	{ let f = [(v130 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v132 as u64) as *mut u8, 80); }
-	{ let f = [(v132 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v94 as u64) as *mut u8, 80); }
+	v130 = (cx.fp as u64).wrapping_add(32768);
+	core::ptr::copy((v119 as u64) as *const u8, (v130 as u64) as *mut u8, 80);
+	v132 = (cx.fp as u64).wrapping_add(14592);
+	core::ptr::copy((v130 as u64) as *const u8, (v132 as u64) as *mut u8, 80);
+	core::ptr::copy((v132 as u64) as *const u8, (v94 as u64) as *mut u8, 80);
 	if ((v58 == 0u32)) {
 		return 4294967295;
 	} else {
@@ -1875,8 +1875,8 @@ unsafe fn b0_label_parents_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	v37 = 0u64;
 	v39 = 0u32;
 	v93 = iota(cx.lid0);
-	v32 = (cx.tg as u64 + 0);
-	v33 = (cx.tg as u64 + 8192);
+	v32 = (cx.tg as u64).wrapping_add(0);
+	v33 = (cx.tg as u64).wrapping_add(8192);
 	v13 = (st.add(16) as *const R<2>).read_unaligned();
 	v58 = (st.add(48) as *const u32).read_unaligned();
 	v94 = (st.add(64) as *const u64).read_unaligned();
@@ -1901,10 +1901,10 @@ unsafe fn b0_label_parents_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 					v472 = v94.wrapping_add(72u64);
 					v473 = (((v472 as u64)) as *const u64).read_unaligned();
 					v474 = sub_r(v457, splat(1u32 as u32));
-					v475 = (l64(v229)[first(&v464)] as u64);
+					v475 = (l64(v229)[first(&v464) & 7] as u64);
 					v477 = eq64(v229, splat64(v475 as u64));
 					v478 = bic_r(v464, v477);
-					v479 = (l64(v146)[first(&v464)] as u64);
+					v479 = (l64(v146)[first(&v464) & 7] as u64);
 					v481 = eq64(v146, splat64(v479 as u64));
 					v482 = bic_r(v464, v481);
 					v483 = orr_r(v478, v482);
@@ -1971,10 +1971,10 @@ unsafe fn b0_label_parents_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 							if v575 {
 								'b27: {
 									v578 = sub_r(v539, splat(1u32 as u32));
-									v579 = (l64(v229)[first(&v574)] as u64);
+									v579 = (l64(v229)[first(&v574) & 7] as u64);
 									v581 = eq64(v229, splat64(v579 as u64));
 									v582 = bic_r(v574, v581);
-									v583 = (l64(v146)[first(&v574)] as u64);
+									v583 = (l64(v146)[first(&v574) & 7] as u64);
 									v585 = eq64(v146, splat64(v583 as u64));
 									v586 = bic_r(v574, v585);
 									v587 = orr_r(v582, v586);
@@ -2055,10 +2055,10 @@ unsafe fn b0_label_parents_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 											if v669 {
 												'b43: {
 													v672 = sub_r(v663, splat(1u32 as u32));
-													v673 = (l64(v229)[first(&v668)] as u64);
+													v673 = (l64(v229)[first(&v668) & 7] as u64);
 													v675 = eq64(v229, splat64(v673 as u64));
 													v676 = bic_r(v668, v675);
-													v677 = (l64(v146)[first(&v668)] as u64);
+													v677 = (l64(v146)[first(&v668) & 7] as u64);
 													v679 = eq64(v146, splat64(v677 as u64));
 													v680 = bic_r(v668, v679);
 													v681 = orr_r(v676, v680);
@@ -2475,13 +2475,13 @@ unsafe fn b0_label_parents_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	let mut v1061: R<2>;
 	let mut v1064: R<4>;
 	let mut v1066: R<4>;
-	v33 = (cx.tg as u64 + 8192);
+	v33 = (cx.tg as u64).wrapping_add(8192);
 	v93 = iota(cx.lid0);
 	v47 = 0u64;
 	v37 = 0u64;
 	v39 = 0u32;
 	v14 = (*cx.argv.add(0) as *const u64).read_unaligned();
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v31 = R([vdupq_n_u32(0); 2]);
 	v13 = (st.add(16) as *const R<2>).read_unaligned();
 	v58 = (st.add(48) as *const u32).read_unaligned();
@@ -2812,10 +2812,10 @@ unsafe fn b0_label_parents_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 							if v863 {
 								'b32: {
 									v1068 = sub_r(v856, splat(1u32 as u32));
-									v1069 = (l64(v851)[first(&v862)] as u64);
+									v1069 = (l64(v851)[first(&v862) & 7] as u64);
 									v1071 = eq64(v851, splat64(v1069 as u64));
 									v1072 = bic_r(v862, v1071);
-									v1073 = (l64(v787)[first(&v862)] as u64);
+									v1073 = (l64(v787)[first(&v862) & 7] as u64);
 									v1075 = eq64(v787, splat64(v1073 as u64));
 									v1076 = bic_r(v862, v1075);
 									v1077 = orr_r(v1072, v1076);
@@ -2896,10 +2896,10 @@ unsafe fn b0_label_parents_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 											if v1160 {
 												'b59: {
 													v1163 = sub_r(v1154, splat(1u32 as u32));
-													v1164 = (l64(v851)[first(&v1159)] as u64);
+													v1164 = (l64(v851)[first(&v1159) & 7] as u64);
 													v1166 = eq64(v851, splat64(v1164 as u64));
 													v1167 = bic_r(v1159, v1166);
-													v1168 = (l64(v787)[first(&v1159)] as u64);
+													v1168 = (l64(v787)[first(&v1159) & 7] as u64);
 													v1170 = eq64(v787, splat64(v1168 as u64));
 													v1171 = bic_r(v1159, v1170);
 													v1172 = orr_r(v1167, v1171);
@@ -3053,7 +3053,7 @@ unsafe fn b0_label_parents_p4(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	let mut v1281: R<2>;
 	let mut v1285: u32;
 	v93 = iota(cx.lid0);
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v13 = (st.add(16) as *const R<2>).read_unaligned();
 	v151 = (st.add(144) as *const R<2>).read_unaligned();
 	v156 = (st.add(176) as *const R<2>).read_unaligned();
@@ -3160,7 +3160,7 @@ unsafe fn b0_label_parents_p5(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	v91 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
 	v15 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	v93 = iota(cx.lid0);
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v13 = (st.add(16) as *const R<2>).read_unaligned();
 	v151 = (st.add(144) as *const R<2>).read_unaligned();
 	v156 = (st.add(176) as *const R<2>).read_unaligned();
@@ -3504,8 +3504,8 @@ unsafe fn b0_label_parents_f0(cx: Cx, st: *mut u8) -> u32 {
 		v26 = (*cx.argv.add(12) as *const u64).read_unaligned();
 		v27 = (*cx.argv.add(13) as *const u32).read_unaligned();
 		v31 = R([vdupq_n_u32(0); 2]);
-		v32 = (cx.tg as u64 + 0);
-		v33 = (cx.tg as u64 + 8192);
+		v32 = (cx.tg as u64).wrapping_add(0);
+		v33 = (cx.tg as u64).wrapping_add(8192);
 		v37 = 0u64;
 		v39 = 0u32;
 		v47 = 0u64;
@@ -3538,41 +3538,41 @@ unsafe fn b0_label_parents_f0(cx: Cx, st: *mut u8) -> u32 {
 	v91 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
 	v92 = (if (0u32 as usize) < 3 { cx.l.group[(0u32 as usize)] } else { 0 }) as u32;
 	v93 = iota(cx.lid0);
-	v94 = (cx.fp as u64 + 12032);
-	v95 = (cx.fp as u64 + 29440);
+	v94 = (cx.fp as u64).wrapping_add(12032);
+	v95 = (cx.fp as u64).wrapping_add(29440);
 	(((v95 as u64)) as *mut u64).write_unaligned(v17);
-	v97 = (cx.fp as u64 + 29448);
+	v97 = (cx.fp as u64).wrapping_add(29448);
 	(((v97 as u64)) as *mut u64).write_unaligned(v18);
-	v99 = (cx.fp as u64 + 29456);
+	v99 = (cx.fp as u64).wrapping_add(29456);
 	(((v99 as u64)) as *mut u64).write_unaligned(v19);
-	v101 = (cx.fp as u64 + 29464);
+	v101 = (cx.fp as u64).wrapping_add(29464);
 	(((v101 as u64)) as *mut u64).write_unaligned(v20);
-	v103 = (cx.fp as u64 + 29472);
+	v103 = (cx.fp as u64).wrapping_add(29472);
 	(((v103 as u64)) as *mut u64).write_unaligned(v21);
-	v105 = (cx.fp as u64 + 29480);
+	v105 = (cx.fp as u64).wrapping_add(29480);
 	(((v105 as u64)) as *mut u64).write_unaligned(v22);
-	v107 = (cx.fp as u64 + 29488);
+	v107 = (cx.fp as u64).wrapping_add(29488);
 	(((v107 as u64)) as *mut u64).write_unaligned(v23);
-	v109 = (cx.fp as u64 + 29496);
+	v109 = (cx.fp as u64).wrapping_add(29496);
 	(((v109 as u64)) as *mut u64).write_unaligned(v24);
-	v111 = (cx.fp as u64 + 29504);
+	v111 = (cx.fp as u64).wrapping_add(29504);
 	(((v111 as u64)) as *mut u64).write_unaligned(v25);
-	v113 = (cx.fp as u64 + 31744);
-	{ let f = [(v95 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v113 as u64) as *mut u8, 72); }
-	v115 = (cx.fp as u64 + 17152);
-	{ let f = [(v113 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v115 as u64) as *mut u8, 72); }
-	v117 = (cx.fp as u64 + 27136);
-	{ let f = [(v115 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v117 as u64) as *mut u8, 72); }
-	v119 = (cx.fp as u64 + 29952);
-	{ let f = [(v117 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v119 as u64) as *mut u8, 72); }
-	v121 = (cx.fp as u64 + 30024);
+	v113 = (cx.fp as u64).wrapping_add(31744);
+	core::ptr::copy((v95 as u64) as *const u8, (v113 as u64) as *mut u8, 72);
+	v115 = (cx.fp as u64).wrapping_add(17152);
+	core::ptr::copy((v113 as u64) as *const u8, (v115 as u64) as *mut u8, 72);
+	v117 = (cx.fp as u64).wrapping_add(27136);
+	core::ptr::copy((v115 as u64) as *const u8, (v117 as u64) as *mut u8, 72);
+	v119 = (cx.fp as u64).wrapping_add(29952);
+	core::ptr::copy((v117 as u64) as *const u8, (v119 as u64) as *mut u8, 72);
+	v121 = (cx.fp as u64).wrapping_add(30024);
 	v124 = (((v58 as u64)).wrapping_mul(136u64)).wrapping_add(63u64);
 	(((v121 as u64)) as *mut u64).write_unaligned(v14.wrapping_add(((((v124 & ((!63u64)))) as u64))));
-	v130 = (cx.fp as u64 + 32768);
-	{ let f = [(v119 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v130 as u64) as *mut u8, 80); }
-	v132 = (cx.fp as u64 + 14592);
-	{ let f = [(v130 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v132 as u64) as *mut u8, 80); }
-	{ let f = [(v132 as u64); 8]; core::ptr::copy(f[first(&v13)] as *const u8, (v94 as u64) as *mut u8, 80); }
+	v130 = (cx.fp as u64).wrapping_add(32768);
+	core::ptr::copy((v119 as u64) as *const u8, (v130 as u64) as *mut u8, 80);
+	v132 = (cx.fp as u64).wrapping_add(14592);
+	core::ptr::copy((v130 as u64) as *const u8, (v132 as u64) as *mut u8, 80);
+	core::ptr::copy((v132 as u64) as *const u8, (v94 as u64) as *mut u8, 80);
 	if ((v58 == 0u32)) {
 		return 4294967295;
 	} else {
@@ -4111,9 +4111,9 @@ unsafe fn b0_label_parents_f1(cx: Cx, st: *mut u8) -> u32 {
 	v37 = 0u64;
 	v39 = 0u32;
 	v93 = iota(cx.lid0);
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v13 = R([vdupq_n_u32(u32::MAX); 2]);
-	v33 = (cx.tg as u64 + 8192);
+	v33 = (cx.tg as u64).wrapping_add(8192);
 	v58 = (st.add(400) as *const u32).read_unaligned();
 	v94 = (st.add(416) as *const u64).read_unaligned();
 	v146 = (st.add(432) as *const R<4>).read_unaligned();
@@ -4136,10 +4136,10 @@ unsafe fn b0_label_parents_f1(cx: Cx, st: *mut u8) -> u32 {
 					v464 = v94.wrapping_add(72u64);
 					v465 = (((v464 as u64)) as *const u64).read_unaligned();
 					v466 = sub_r(v455, splat(1u32 as u32));
-					v467 = (l64(v228)[first(&v461)] as u64);
+					v467 = (l64(v228)[first(&v461) & 7] as u64);
 					v469 = eq64(v228, splat64(v467 as u64));
 					v470 = bic_r(v461, v469);
-					v471 = (l64(v146)[first(&v461)] as u64);
+					v471 = (l64(v146)[first(&v461) & 7] as u64);
 					v473 = eq64(v146, splat64(v471 as u64));
 					v474 = bic_r(v461, v473);
 					v475 = orr_r(v470, v474);
@@ -4206,10 +4206,10 @@ unsafe fn b0_label_parents_f1(cx: Cx, st: *mut u8) -> u32 {
 							if v568 {
 								'b22: {
 									v571 = sub_r(v532, splat(1u32 as u32));
-									v572 = (l64(v228)[first(&v567)] as u64);
+									v572 = (l64(v228)[first(&v567) & 7] as u64);
 									v574 = eq64(v228, splat64(v572 as u64));
 									v575 = bic_r(v567, v574);
-									v576 = (l64(v146)[first(&v567)] as u64);
+									v576 = (l64(v146)[first(&v567) & 7] as u64);
 									v578 = eq64(v146, splat64(v576 as u64));
 									v579 = bic_r(v567, v578);
 									v580 = orr_r(v575, v579);
@@ -4290,10 +4290,10 @@ unsafe fn b0_label_parents_f1(cx: Cx, st: *mut u8) -> u32 {
 											if v662 {
 												'b38: {
 													v665 = sub_r(v656, splat(1u32 as u32));
-													v666 = (l64(v228)[first(&v661)] as u64);
+													v666 = (l64(v228)[first(&v661) & 7] as u64);
 													v668 = eq64(v228, splat64(v666 as u64));
 													v669 = bic_r(v661, v668);
-													v670 = (l64(v146)[first(&v661)] as u64);
+													v670 = (l64(v146)[first(&v661) & 7] as u64);
 													v672 = eq64(v146, splat64(v670 as u64));
 													v673 = bic_r(v661, v672);
 													v674 = orr_r(v669, v673);
@@ -4695,14 +4695,14 @@ unsafe fn b0_label_parents_f2(cx: Cx, st: *mut u8) -> u32 {
 	let mut v1052: R<2>;
 	let mut v1055: R<4>;
 	let mut v1057: R<4>;
-	v33 = (cx.tg as u64 + 8192);
+	v33 = (cx.tg as u64).wrapping_add(8192);
 	v13 = R([vdupq_n_u32(u32::MAX); 2]);
 	v93 = iota(cx.lid0);
 	v47 = 0u64;
 	v37 = 0u64;
 	v39 = 0u32;
 	v14 = (*cx.argv.add(0) as *const u64).read_unaligned();
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v31 = R([vdupq_n_u32(0); 2]);
 	v58 = (st.add(400) as *const u32).read_unaligned();
 	v94 = (st.add(416) as *const u64).read_unaligned();
@@ -5031,10 +5031,10 @@ unsafe fn b0_label_parents_f2(cx: Cx, st: *mut u8) -> u32 {
 							if v854 {
 								'b32: {
 									v1059 = sub_r(v847, splat(1u32 as u32));
-									v1060 = (l64(v842)[first(&v853)] as u64);
+									v1060 = (l64(v842)[first(&v853) & 7] as u64);
 									v1062 = eq64(v842, splat64(v1060 as u64));
 									v1063 = bic_r(v853, v1062);
-									v1064 = (l64(v778)[first(&v853)] as u64);
+									v1064 = (l64(v778)[first(&v853) & 7] as u64);
 									v1066 = eq64(v778, splat64(v1064 as u64));
 									v1067 = bic_r(v853, v1066);
 									v1068 = orr_r(v1063, v1067);
@@ -5115,10 +5115,10 @@ unsafe fn b0_label_parents_f2(cx: Cx, st: *mut u8) -> u32 {
 											if v1151 {
 												'b59: {
 													v1154 = sub_r(v1145, splat(1u32 as u32));
-													v1155 = (l64(v842)[first(&v1150)] as u64);
+													v1155 = (l64(v842)[first(&v1150) & 7] as u64);
 													v1157 = eq64(v842, splat64(v1155 as u64));
 													v1158 = bic_r(v1150, v1157);
-													v1159 = (l64(v778)[first(&v1150)] as u64);
+													v1159 = (l64(v778)[first(&v1150) & 7] as u64);
 													v1161 = eq64(v778, splat64(v1159 as u64));
 													v1162 = bic_r(v1150, v1161);
 													v1163 = orr_r(v1158, v1162);
@@ -5262,7 +5262,7 @@ unsafe fn b0_label_parents_f4(cx: Cx, st: *mut u8) -> u32 {
 	let mut v1266: u32;
 	let mut v1271: u32;
 	v93 = iota(cx.lid0);
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v13 = R([vdupq_n_u32(u32::MAX); 2]);
 	v151 = (st.add(496) as *const R<2>).read_unaligned();
 	v156 = (st.add(528) as *const R<2>).read_unaligned();
@@ -5338,7 +5338,7 @@ unsafe fn b0_label_parents_f5(cx: Cx, st: *mut u8) -> u32 {
 	v91 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
 	v15 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	v93 = iota(cx.lid0);
-	v32 = (cx.tg as u64 + 0);
+	v32 = (cx.tg as u64).wrapping_add(0);
 	v151 = (st.add(496) as *const R<2>).read_unaligned();
 	v156 = (st.add(528) as *const R<2>).read_unaligned();
 	v229 = (st.add(704) as *const u32).read_unaligned();

@@ -962,7 +962,7 @@ unsafe fn b0_parent_back_p(cx: Cx, k: R<2>) {
 			v84 = v74.wrapping_add(0u64);
 			v85 = (if any(&v79) { AtomicU32::from_ptr((v84 as u64) as *mut u32).load(Relaxed) } else { 0 }) as u32;
 			v86 = bsl_r(v79, splat(v85 as u32), v80);
-			v88 = (words2(clt_r(v86, splat(v77 as u32)))[first(&v79)] != 0);
+			v88 = (words2(clt_r(v86, splat(v77 as u32)))[first(&v79) & 7] != 0);
 			if v88 {
 				v90 = { let b = bits(&v79); let x = (1u32 as u32); let o = if b == 0 { 0 } else { AtomicU32::from_ptr((v84 as u64) as *mut u32).fetch_add(x.wrapping_mul(b.count_ones()), Relaxed) }; regs2(core::array::from_fn(|j| o.wrapping_add(x.wrapping_mul((b & ((1u32 << j) - 1)).count_ones())))) };
 				v91 = bsl_r(v79, v90, v81);
@@ -1301,7 +1301,7 @@ unsafe fn b0_parent_back_p(cx: Cx, k: R<2>) {
 								v421 = any(&v413);
 								if v421 {
 									'b85: {
-										v433 = (words2(clt_r(v414, splat(7u32 as u32)))[first(&v413)] != 0);
+										v433 = (words2(clt_r(v414, splat(7u32 as u32)))[first(&v413) & 7] != 0);
 										if v433 {
 											v437 = cne_r(and_r(v415, splat(2147483648u32 as u32)), splat(0u32 as u32));
 											v440 = bsl_r(v413, and_r(v437, clt_r(v415, splat(4294967294u32 as u32))), splat(if v433 { u32::MAX } else { 0 }));
@@ -2017,7 +2017,7 @@ unsafe fn b0_parent_back_f(cx: Cx) {
 			v84 = v74.wrapping_add(0u64);
 			v85 = (if any(&v79) { AtomicU32::from_ptr((v84 as u64) as *mut u32).load(Relaxed) } else { 0 }) as u32;
 			v86 = bsl_r(v79, splat(v85 as u32), v80);
-			v88 = (words2(clt_r(v86, splat(v77 as u32)))[first(&v79)] != 0);
+			v88 = (words2(clt_r(v86, splat(v77 as u32)))[first(&v79) & 7] != 0);
 			if v88 {
 				v90 = { let b = bits(&v79); let x = (1u32 as u32); let o = if b == 0 { 0 } else { AtomicU32::from_ptr((v84 as u64) as *mut u32).fetch_add(x.wrapping_mul(b.count_ones()), Relaxed) }; regs2(core::array::from_fn(|j| o.wrapping_add(x.wrapping_mul((b & ((1u32 << j) - 1)).count_ones())))) };
 				v91 = bsl_r(v79, v90, v81);
@@ -2352,7 +2352,7 @@ unsafe fn b0_parent_back_f(cx: Cx) {
 								v417 = any(&v409);
 								if v417 {
 									'b85: {
-										v429 = (words2(clt_r(v410, splat(7u32 as u32)))[first(&v409)] != 0);
+										v429 = (words2(clt_r(v410, splat(7u32 as u32)))[first(&v409) & 7] != 0);
 										if v429 {
 											v433 = cne_r(and_r(v411, splat(2147483648u32 as u32)), splat(0u32 as u32));
 											v436 = bsl_r(v409, and_r(v433, clt_r(v411, splat(4294967294u32 as u32))), splat(if v429 { u32::MAX } else { 0 }));
