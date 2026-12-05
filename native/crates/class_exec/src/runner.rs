@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use rerail_exec::local::{LocalOrder, LocalRel, LocalRels};
 use rerail_exec::pipeline::{
-    AggKind, CHUNK, ChunkBuf, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitRegistry, KeyPlan,
-    LIVE_WORDS, NoJit, OpPlan, PipelinePlan, ProbeSrc, RangePlan, ScanSrc, SinkPlan, StepJitFn, TermPlan,
+    AggKind, CHUNK, ChunkBuf, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitContFn, JitRegistry,
+    KeyPlan, LIVE_WORDS, NoJit, OpPlan, PipelinePlan, ProbeSrc, RangePlan, ScanSrc, SinkPlan, StepJitFn, TermPlan,
 };
 use rerail_exec::plan_at::held::{HeldRel, HeldView};
 use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
@@ -169,18 +169,29 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
             res?;
             return Ok(Ran::Done);
         }
-        // 2) Cranelift Tier 2 `compile_cone` (takes `*mut JitConeVtable`) when all scanned inputs are stored rows.
+        // 2) Cranelift Tier 2 `compile_cone` (takes `*mut JitConeVtable`) when all scanned root inputs are stored rows
+        //    (when AOT `BUILT` is enabled, let single-pipeline non-streamed probe-only shapes keep their zero-copy
+        //    `Emit<ToHead>` AOT fast path; streamed cones, arith/InSet cones, and non-BUILT shapes run Tier 2 JIT!).
         if let Some(cone_fn) = state.compiled_cone {
-            let all_stored = plan.pipelines.iter().all(|p| match p.ops.first() {
-                Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => {
-                    let rel = &ctx.inputs[*i];
-                    rel.view.is_none() && rel.k > 0
-                }
-                Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => {
-                    ctx.locals.get(*h).is_none_or(|l| l.k > 0)
-                }
-                _ => false,
-            });
+            let prefer_aot = crate::aot::is_enabled()
+                && plan.pipelines.len() == 1
+                && matches!(plan.pipelines[0].sink, SinkPlan::Head { .. })
+                && plan.pipelines[0].ops[1..].iter().any(|op| matches!(op, OpPlan::Probe { .. }))
+                && !plan.pipelines[0].ops[1..]
+                    .iter()
+                    .any(|op| matches!(op, OpPlan::Func { .. } | OpPlan::InSet { .. }));
+            let all_stored = !prefer_aot
+                && plan.pipelines.iter().all(|p| match p.ops.first() {
+                    Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => {
+                        let rel = &ctx.inputs[*i];
+                        rel.view.is_none() && rel.k > 0
+                    }
+                    Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => {
+                        ctx.locals.get(*h).is_none_or(|l| l.k > 0)
+                    }
+                    Some(OpPlan::Scan { src: ScanSrc::Streamed, .. }) => true,
+                    _ => false,
+                });
             if all_stored {
                 let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
                 let mut chunk_buf = ChunkBuf::new(max_slots);
@@ -188,6 +199,8 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                     ctx: (&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>(),
                     chunk: chunk_buf.as_chunk_mut() as *mut FlatChunk,
                     scan_next: jit_scan_next::<R>,
+                    semi_anti: jit_semi_anti::<R>,
+                    probe_expand: jit_probe_expand::<R>,
                     emit_head: jit_emit_head::<R>,
                     advance_all: jit_advance_all::<R>,
                 };
@@ -1877,6 +1890,139 @@ unsafe extern "C" fn jit_scan_next<R: RunAt + ?Sized>(
         }
         _ => -1,
     }
+}
+
+/// Tier 2 whole-cone JIT trampoline: executes an in-place `Semi` or `Anti` probe at `(pi, op_idx)` over `chunk`.
+unsafe extern "C" fn jit_semi_anti<R: RunAt + ?Sized>(
+    ctx_raw: *mut u8,
+    pi: u32,
+    op_idx: u32,
+    chunk_ptr: *mut FlatChunk,
+) -> i32 {
+    // SAFETY: called from Cranelift `ConeJitFn` with valid pointers created in `run_cone_state`.
+    let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+    let chunk = unsafe { &mut *chunk_ptr };
+    let OpPlan::Probe { src, form, keys, tests, range, neg, semi, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
+        return 0;
+    };
+    debug_assert!(*neg || *semi);
+    exec_semi_or_anti(ctx, *src, *form, keys, tests, *range, *neg, chunk);
+    chunk.live_count() as i32
+}
+
+/// Tier 2 whole-cone JIT trampoline: expands an inner `Probe` at `(pi, op_idx)` into child chunks and invokes the
+/// Cranelift-compiled native continuation `cont(vtable, child_chunk)` on every filled batch.
+/// Carefully drops the `&mut ConeRuntimeCtx` borrow before each `cont` call so there is zero mutable aliasing.
+unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
+    vtable_raw: *mut u8,
+    pi: u32,
+    op_idx: u32,
+    chunk_ptr: *const FlatChunk,
+    cont: JitContFn,
+) -> i32 {
+    // SAFETY: `vtable_raw` points to the live `JitConeVtable` created on the stack in `run_cone_state`.
+    let ctx_raw = unsafe { (*vtable_raw.cast::<JitConeVtable>()).ctx };
+    let chunk = unsafe { &*chunk_ptr };
+    let (nslots, child_slots, nk, src, form, range) = {
+        let ctx = unsafe { &*ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+        let p = &ctx.plan.pipelines[pi as usize];
+        let OpPlan::Probe { src, form, keys, range, .. } = &p.ops[op_idx as usize] else {
+            return -1;
+        };
+        (p.nslots, (chunk.nslots as usize).max(p.nslots), keys.len(), *src, *form, *range)
+    };
+    let mut kv_stack = [0i64; 8];
+    let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
+    let mut kc_stack = [0usize; 8];
+    let mut kc_dyn = if nk > 8 { vec![0usize; nk] } else { Vec::new() };
+    {
+        let ctx = unsafe { &*ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+        let OpPlan::Probe { keys, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
+            return -1;
+        };
+        let key_cols: &mut [usize] = if nk <= 8 { &mut kc_stack[..nk] } else { &mut kc_dyn[..nk] };
+        for (i, &(c, _)) in keys.iter().enumerate() {
+            key_cols[i] = c;
+        }
+    }
+    let key_cols: &[usize] = if nk <= 8 { &kc_stack[..nk] } else { &kc_dyn[..nk] };
+    let mut matches = Vec::new();
+    let mut child = ChunkBuf::new(child_slots);
+    let mut out_lane = 0usize;
+    let mut probes = 0u64;
+    let mut found_total = 0u64;
+
+    for wi in 0..LIVE_WORDS {
+        let mut m = chunk.live[wi];
+        let base = wi * 64;
+        while m != 0 {
+            let b = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let lane = base + b;
+            let key_vals: &mut [i64] = if nk <= 8 { &mut kv_stack[..nk] } else { &mut kv_dyn[..nk] };
+            {
+                let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+                let OpPlan::Probe { keys, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
+                    return -1;
+                };
+                for (ki, &(_, kp)) in keys.iter().enumerate() {
+                    key_vals[ki] = eval_key(chunk, lane, kp);
+                }
+                probes += 1;
+                probe_source(ctx, src, form, key_cols, key_vals, &mut matches);
+            }
+            let mut mi = 0usize;
+            while mi < matches.len() {
+                let mut filled = false;
+                {
+                    let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+                    let OpPlan::Probe { binds, tests, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
+                        return -1;
+                    };
+                    while mi < matches.len() {
+                        let id = matches[mi];
+                        mi += 1;
+                        if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
+                            continue;
+                        }
+                        if let Some(r) = range
+                            && !range_match(read_src_val(ctx, src, id, r.col), r, Some((chunk, lane)))
+                        {
+                            continue;
+                        }
+                        found_total += 1;
+                        let dst = child.as_chunk_mut();
+                        dst.copy_lane_from(out_lane, chunk, lane, nslots);
+                        for &(col, slot) in binds {
+                            dst.set(slot, out_lane, read_src_val(ctx, src, id, col));
+                        }
+                        out_lane += 1;
+                        if out_lane == CHUNK {
+                            filled = true;
+                            break;
+                        }
+                    }
+                }
+                if filled {
+                    let rc = unsafe { cont(vtable_raw, child.as_chunk_mut() as *mut FlatChunk) };
+                    if rc != 0 {
+                        return rc;
+                    }
+                    child.as_chunk_mut().clear();
+                    out_lane = 0;
+                }
+            }
+        }
+    }
+    if out_lane > 0 {
+        let rc = unsafe { cont(vtable_raw, child.as_chunk_mut() as *mut FlatChunk) };
+        if rc != 0 {
+            return rc;
+        }
+    }
+    let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+    observe_probe(ctx, src, key_cols, probes, found_total, false);
+    0
 }
 
 /// Tier 2 whole-cone JIT trampoline: emits `chunk`'s live rows into root pipeline `pi`'s `SinkPlan::Head`.

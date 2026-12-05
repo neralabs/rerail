@@ -1221,13 +1221,33 @@ fn bench_aot_vs_generic_and_fused_cones() {
             t_fused.push(ms);
         }
     }
+    // Also measure W2 with Cranelift Tier 2 Cone JIT (inlined Probes + Anti + 3 Streamed edges!).
+    let w2_jit = Arc::new(crate::jit::CraneliftJit::new().expect("w2 jit"));
+    let exec_w2_jit = ClassExecutor::executing(Arc::clone(&w2_jit) as Arc<dyn JitRegistry>);
+    let mut t_fused_jit = Vec::new();
+    let mut fused_jit_rows = BTreeSet::new();
+    for iter in 0..6 {
+        let mut rj = make_run2();
+        let t0 = Instant::now();
+        let pf = plan_component_with_roles(&enc_fused, &mut rj, CLASS_LIMITS, Some(&fused.roles)).expect("plan fj");
+        let mut prep = exec_w2_jit.prepare(&pf.as_comp_plan()).expect("prep fj");
+        assert!(matches!(prep.run(&mut rj).expect("run fj"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            fused_jit_rows = rj.exit_rows("out");
+        } else {
+            t_fused_jit.push(ms);
+        }
+    }
     assert_eq!(per_rows, fused_rows, "W2 parity mismatch");
+    assert_eq!(per_rows, fused_jit_rows, "W2 Cranelift JIT parity mismatch");
     let m_per = median_ms(t_per);
     let m_fused = median_ms(t_fused);
+    let m_fused_jit = median_ms(t_fused_jit);
     println!(
-        "[W2 30k 4-stratum chain (3 Streamed, generic fused)] rows={} | per_stratum={m_per:.2} ms | fused_cone={m_fused:.2} ms | speedup={:.2}x",
+        "[W2 30k 4-stratum chain (3 Streamed)] rows={} | per_stratum={m_per:.2} ms | fused_cone={m_fused:.2} ms | fused_cone_JIT={m_fused_jit:.2} ms | speedup={:.2}x",
         per_rows.len(),
-        m_per / m_fused
+        m_per / m_fused_jit
     );
 
     // --- Workload 3: 3-stratum cone collapsing into ONE monomorphic AOT BUILT class ---
@@ -1483,40 +1503,63 @@ fn cranelift_jit_tier1_step_and_tier2_cone_parity() {
     assert_eq!(ra_gen.exit_rows("out_a"), ra_jit2.exit_rows("out_a"));
     assert_eq!(jit.cone_cache_hits(), 1, "second prepare must hit cone cache");
 
-    // --- Part B: Tier 1 fused StepJitFn after a Probe (not eligible for Tier 2 cone JIT, not in AOT BUILT) ---
+    // --- Part B: Tier 2 whole-cone JIT over expanding Probe + Anti + checked Arith + multi-stratum Streamed remap ---
+    // Tests both `jit_probe_expand`, `jit_semi_anti`, and zero-alias SIMD `emit_stream_remap` (slot swap 0 <-> 1)!
     let mut rb_gen = TestRun::new();
     let mut rb_jit = TestRun::new();
     let p_rows: Vec<&[i64]> = vec![&[1, 10], &[2, 20], &[3, 30], &[4, 40]];
     let q_rows: Vec<&[i64]> = vec![&[1, 5], &[2, 0], &[3, 7], &[4, 8]];
+    let ban_rows: Vec<&[i64]> = vec![&[3]];
     rb_gen.add_rel("p", 2, &p_rows, vec![(0, 4, vec![0, 1])], true);
     rb_gen.add_rel("q", 2, &q_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_gen.add_rel("ban", 1, &ban_rows, vec![(0, 1, vec![0])], true);
     rb_jit.add_rel("p", 2, &p_rows, vec![(0, 4, vec![0, 1])], true);
     rb_jit.add_rel("q", 2, &q_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_jit.add_rel("ban", 1, &ban_rows, vec![(0, 1, vec![0])], true);
 
-    let spec_b = ComponentSpec {
-        name: "jit_tier1_probe_arith".into(),
+    let s_prod = ComponentSpec {
+        name: "jit_stream_prod".into(),
         lines: vec![
-            SLine::Rel { name: "out_b".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
             SLine::Seed {
                 head: 0,
                 join: jspec(vec![
                     JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
                     JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Atom { neg: true, src: Source::Native("ban".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
                     JoinItem::Func { name: "rr_sub".into(), out: Tok::Slot(3), args: vec![Tok::Slot(1), Tok::Slot(2)] },
-                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(4), args: vec![Tok::Slot(3), Tok::Int(2)] },
-                    JoinItem::Lt { a: Tok::Int(15), b: Tok::Slot(4), or_eq: false },
-                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(4))]),
+                    // Emit (slot 3, slot 0) so consumer reads swapped order (slot 0 = diff, slot 1 = key)!
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(3)), HeadTok::Tok(Tok::Slot(0))]),
                 ]).encode(),
                 est: Est(rerail_blocks::vector![4.0]),
             },
         ],
     };
-    let enc_b = spec_b.encode();
-    let pb = plan_component(&enc_b, &mut rb_gen, CLASS_LIMITS).expect("plan b");
+    let s_cons = ComponentSpec {
+        name: "jit_stream_cons".into(),
+        lines: vec![
+            SLine::Rel { name: "out_b".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("mid".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(2), args: vec![Tok::Slot(0), Tok::Int(2)] },
+                    JoinItem::Lt { a: Tok::Int(15), b: Tok::Slot(2), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+    let exits_b: BTreeSet<String> = ["out_b".to_owned()].into_iter().collect();
+    let fused_b = rerail_exec::cones::fuse_specs("jit_probe_stream", &[&s_prod, &s_cons], &exits_b).expect("fuse b");
+    let enc_b = fused_b.spec.encode();
+    let pb = plan_component_with_roles(&enc_b, &mut rb_gen, CLASS_LIMITS, Some(&fused_b.roles)).expect("plan b");
     exec_gen.prepare(&pb.as_comp_plan()).unwrap().run(&mut rb_gen).unwrap();
+    let cones_before = jit.compiled_cones();
     exec_jit.prepare(&pb.as_comp_plan()).unwrap().run(&mut rb_jit).unwrap();
-    assert_eq!(rb_gen.exit_rows("out_b"), rb_jit.exit_rows("out_b"), "Tier 1 fused step JIT parity");
-    assert!(jit.compiled_steps() >= 1, "Tier 1 must compile the fused step run");
-    let want_b: BTreeSet<Vec<i64>> = [vec![2, 40], vec![3, 46], vec![4, 64]].into_iter().collect();
+    assert_eq!(rb_gen.exit_rows("out_b"), rb_jit.exit_rows("out_b"), "Tier 2 probe+anti+stream cone JIT parity");
+    assert!(jit.compiled_cones() > cones_before, "Tier 2 must compile probe+anti+streamed cone");
+    let want_b: BTreeSet<Vec<i64>> = [vec![2, 40], vec![4, 64]].into_iter().collect();
     assert_eq!(rb_jit.exit_rows("out_b"), want_b);
 }

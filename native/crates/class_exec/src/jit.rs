@@ -68,36 +68,61 @@ fn step_run_digest(ops: &[OpPlan]) -> u64 {
     h.finish()
 }
 
-/// Returns `true` if `plan` is eligible for Tier 2 whole-cone Cranelift compilation (`ConeJitFn` over `JitConeVtable`).
+/// Returns `true` if `plan` is eligible for Tier 2 whole-cone Cranelift compilation (`ConeJitFn` over `JitConeVtable`),
+/// supporting acyclic cones with `Scan`, fused SIMD in-place ops (`Eq`/`Ne`/`Lt`/`Doc`/`InSet`/`Let`/`DocOf`/checked
+/// arithmetic), `Probe`/`Semi`/`Anti`, inlined `SinkPlan::Stream` chains, and `SinkPlan::Head`.
 pub fn is_jit_cone_eligible(plan: &ConePlan) -> bool {
     if !plan.gates.is_empty() || !plan.requests.is_empty() || plan.stages.is_empty() {
         return false;
     }
-    let mut any_ops = false;
+    let mut any_work = false;
     for stage in &plan.stages {
         let ConeStage::Acyclic { roots } = stage else {
             return false;
         };
         for &pi in roots {
-            let p = &plan.pipelines[pi];
-            if p.ops.len() < 2 {
-                return false;
+            let mut cur = pi;
+            let mut depth = 0usize;
+            loop {
+                if depth > plan.pipelines.len() {
+                    return false;
+                }
+                let p = &plan.pipelines[cur];
+                if p.ops.is_empty() {
+                    return false;
+                }
+                match &p.ops[0] {
+                    OpPlan::Scan { src: ScanSrc::Input(_) | ScanSrc::HeadFull(_), .. } if depth == 0 => {}
+                    OpPlan::Scan { src: ScanSrc::Streamed, .. } if depth > 0 => {}
+                    _ => return false,
+                }
+                for op in &p.ops[1..] {
+                    match op {
+                        OpPlan::Probe { .. } => any_work = true,
+                        other if is_jit_step_op(other) => any_work = true,
+                        _ => return false,
+                    }
+                }
+                match &p.sink {
+                    SinkPlan::Head { out, .. } => {
+                        if out.iter().any(|t| matches!(t, TermPlan::Cat(..))) {
+                            return false;
+                        }
+                        break;
+                    }
+                    SinkPlan::Stream { consumer, out, .. } => {
+                        if out.iter().any(|t| matches!(t, TermPlan::Cat(..))) {
+                            return false;
+                        }
+                        any_work = true;
+                        cur = *consumer;
+                        depth += 1;
+                    }
+                }
             }
-            match &p.ops[0] {
-                OpPlan::Scan { src: ScanSrc::Input(_) | ScanSrc::HeadFull(_), .. } => {}
-                _ => return false,
-            }
-            if !p.ops[1..].iter().all(is_jit_step_op) {
-                return false;
-            }
-            match &p.sink {
-                SinkPlan::Head { out, .. } if !out.iter().any(|t| matches!(t, TermPlan::Cat(..))) => {}
-                _ => return false,
-            }
-            any_ops = true;
         }
     }
-    any_ops
+    any_work
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -111,7 +136,7 @@ mod native {
     };
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
-    use cranelift_module::{Linkage, Module};
+    use cranelift_module::{FuncId, Linkage, Module};
 
     const CODE_RESERVE: usize = 32 << 20;
 
@@ -245,10 +270,87 @@ mod native {
             }
             let ptr_ty = g.module.target_config().pointer_type();
             let cc = g.module.isa().default_call_conv();
-            let mut sig = Signature::new(cc);
-            sig.params.push(AbiParam::new(ptr_ty)); // vtable: *mut JitConeVtable
-            sig.returns.push(AbiParam::new(types::I32)); // rc: i32
 
+            // Signature for continuation functions: `extern "C" fn(vtable: *mut u8, chunk: *mut FlatChunk) -> i32`.
+            let mut cont_sig = Signature::new(cc);
+            cont_sig.params.push(AbiParam::new(ptr_ty));
+            cont_sig.params.push(AbiParam::new(ptr_ty));
+            cont_sig.returns.push(AbiParam::new(types::I32));
+
+            // Pass 1: Collect every `(pi, start_op)` entry point needed (each root's `(pi, 1)` plus each expanding
+            // `Probe`'s `(pi, op_idx + 1)` continuation across the root and any `SinkPlan::Stream` consumers).
+            let mut entries: Vec<(usize, usize)> = Vec::new();
+            let mut entry_ids: HashMap<(usize, usize), FuncId> = HashMap::new();
+            let mut add_entry = |g: &mut JitInner, pi: usize, start_op: usize| -> Option<FuncId> {
+                if let Some(&id) = entry_ids.get(&(pi, start_op)) {
+                    return Some(id);
+                }
+                let name = format!("rr_cont_{}_{key:016x}_{pi}_{start_op}", g.seq);
+                g.seq += 1;
+                let id = g.module.declare_function(&name, Linkage::Local, &cont_sig).ok()?;
+                entry_ids.insert((pi, start_op), id);
+                entries.push((pi, start_op));
+                Some(id)
+            };
+
+            for stage in &plan.stages {
+                let ConeStage::Acyclic { roots } = stage else { unreachable!() };
+                for &root_pi in roots {
+                    add_entry(&mut g, root_pi, 1)?;
+                    let mut cur = root_pi;
+                    loop {
+                        let p = &plan.pipelines[cur];
+                        for (oi, op) in p.ops.iter().enumerate().skip(1) {
+                            if matches!(op, OpPlan::Probe { neg: false, semi: false, .. }) {
+                                add_entry(&mut g, cur, oi + 1)?;
+                            }
+                        }
+                        match p.sink {
+                            SinkPlan::Stream { consumer, .. } => cur = consumer,
+                            SinkPlan::Head { .. } => break,
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: Define every `(pi, start_op)` continuation function.
+            for (pi, start_op) in entries {
+                let func_id = entry_ids[&(pi, start_op)];
+                let mut ctx = g.module.make_context();
+                ctx.func.signature = cont_sig.clone();
+                ctx.func.name = UserFuncName::user(0, func_id.as_u32());
+                {
+                    let mut fb_ctx = FunctionBuilderContext::new();
+                    let mut f = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+                    let entry = f.create_block();
+                    f.append_block_params_for_function_params(entry);
+                    f.switch_to_block(entry);
+                    f.seal_block(entry);
+
+                    let vt = f.block_params(entry)[0];
+                    let chunk_ptr = f.block_params(entry)[1];
+                    emit_pipeline_tail(
+                        &mut g.module,
+                        &mut f,
+                        ptr_ty,
+                        cc,
+                        plan,
+                        &entry_ids,
+                        vt,
+                        chunk_ptr,
+                        pi,
+                        start_op,
+                    );
+                    f.finalize();
+                }
+                g.module.define_function(func_id, &mut ctx).ok()?;
+                g.module.clear_context(&mut ctx);
+            }
+
+            // Pass 3: Define the top-level cone driver `extern "C" fn(vtable: *mut JitConeVtable) -> i32`.
+            let mut sig = Signature::new(cc);
+            sig.params.push(AbiParam::new(ptr_ty));
+            sig.returns.push(AbiParam::new(types::I32));
             let name = format!("rr_cone_{}_{key:016x}", g.seq);
             g.seq += 1;
             let func_id = g.module.declare_function(&name, Linkage::Export, &sig).ok()?;
@@ -270,13 +372,11 @@ mod native {
                 let off_ctx = std::mem::offset_of!(JitConeVtable, ctx) as i32;
                 let off_chunk = std::mem::offset_of!(JitConeVtable, chunk) as i32;
                 let off_scan = std::mem::offset_of!(JitConeVtable, scan_next) as i32;
-                let off_emit = std::mem::offset_of!(JitConeVtable, emit_head) as i32;
                 let off_adv = std::mem::offset_of!(JitConeVtable, advance_all) as i32;
 
                 let ctx_ptr = f.ins().load(ptr_ty, flags, vt, off_ctx);
                 let chunk_ptr = f.ins().load(ptr_ty, flags, vt, off_chunk);
                 let scan_fn = f.ins().load(ptr_ty, flags, vt, off_scan);
-                let emit_fn = f.ins().load(ptr_ty, flags, vt, off_emit);
                 let adv_fn = f.ins().load(ptr_ty, flags, vt, off_adv);
 
                 let mut scan_sig = Signature::new(cc);
@@ -286,13 +386,6 @@ mod native {
                 scan_sig.params.push(AbiParam::new(ptr_ty));
                 scan_sig.returns.push(AbiParam::new(types::I32));
                 let scan_sig_ref = f.import_signature(scan_sig);
-
-                let mut emit_sig = Signature::new(cc);
-                emit_sig.params.push(AbiParam::new(ptr_ty));
-                emit_sig.params.push(AbiParam::new(types::I32));
-                emit_sig.params.push(AbiParam::new(ptr_ty));
-                emit_sig.returns.push(AbiParam::new(types::I32));
-                let emit_sig_ref = f.import_signature(emit_sig);
 
                 let mut adv_sig = Signature::new(cc);
                 adv_sig.params.push(AbiParam::new(ptr_ty));
@@ -307,13 +400,12 @@ mod native {
                 for stage in &plan.stages {
                     let ConeStage::Acyclic { roots } = stage else { unreachable!() };
                     for &pi in roots {
-                        let p = &plan.pipelines[pi];
+                        let root_tail_ref = g.module.declare_func_in_func(entry_ids[&(pi, 1)], f.func);
                         let zero64 = f.ins().iconst(types::I64, 0);
                         f.ins().stack_store(zero64, cursor_slot, 0);
 
                         let loop_hdr = f.create_block();
                         let loop_body = f.create_block();
-                        let loop_emit = f.create_block();
                         let loop_done = f.create_block();
 
                         f.ins().jump(loop_hdr, &[]);
@@ -333,17 +425,10 @@ mod native {
 
                         f.switch_to_block(loop_body);
                         f.seal_block(loop_body);
-                        // Inline the fused operator loop directly into the cone function!
-                        let kept = emit_fused_ops_body(&mut f, ptr_ty, chunk_ptr, &p.ops[1..]);
-                        let any_kept = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
-                        f.ins().brif(any_kept, loop_emit, &[], loop_hdr, &[]);
-
-                        f.switch_to_block(loop_emit);
-                        f.seal_block(loop_emit);
-                        let ecall = f.ins().call_indirect(emit_sig_ref, emit_fn, &[ctx_ptr, pi_val, chunk_ptr]);
-                        let erc = f.inst_results(ecall)[0];
-                        let emit_err = f.ins().icmp_imm(IntCC::NotEqual, erc, 0);
-                        f.ins().brif(emit_err, fail_blk, &[], loop_hdr, &[]);
+                        let tcall = f.ins().call(root_tail_ref, &[vt, chunk_ptr]);
+                        let trc = f.inst_results(tcall)[0];
+                        let tail_err = f.ins().icmp_imm(IntCC::NotEqual, trc, 0);
+                        f.ins().brif(tail_err, fail_blk, &[], loop_hdr, &[]);
 
                         f.seal_block(loop_hdr);
                         f.switch_to_block(loop_done);
@@ -379,6 +464,354 @@ mod native {
             self.cone_compiles.fetch_add(1, Ordering::Relaxed);
             Some(func)
         }
+    }
+
+    /// Emits the body of a continuation `(pi, start_op..)` including fused SIMD in-place runs, `Semi`/`Anti`
+    /// trampolines, expanding `Probe` continuations, inlined zero-alias SIMD `SinkPlan::Stream` remaps, and
+    /// `SinkPlan::Head` emits. Always terminates the current block with `return_`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_pipeline_tail(
+        module: &mut JITModule,
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        cc: cranelift_codegen::isa::CallConv,
+        plan: &ConePlan,
+        entry_ids: &HashMap<(usize, usize), FuncId>,
+        vt: Value,
+        chunk_ptr: Value,
+        start_pi: usize,
+        start_op: usize,
+    ) {
+        let flags = MemFlags::trusted();
+        let off_ctx = std::mem::offset_of!(JitConeVtable, ctx) as i32;
+        let off_semi = std::mem::offset_of!(JitConeVtable, semi_anti) as i32;
+        let off_probe = std::mem::offset_of!(JitConeVtable, probe_expand) as i32;
+        let off_emit = std::mem::offset_of!(JitConeVtable, emit_head) as i32;
+
+        let ctx_ptr = f.ins().load(ptr_ty, flags, vt, off_ctx);
+
+        let mut cur_pi = start_pi;
+        let mut idx = start_op;
+
+        loop {
+            let p = &plan.pipelines[cur_pi];
+            let nops = p.ops.len();
+            while idx < nops {
+                if is_jit_step_op(&p.ops[idx]) {
+                    let mut end = idx + 1;
+                    while end < nops && is_jit_step_op(&p.ops[end]) {
+                        end += 1;
+                    }
+                    let kept = emit_fused_ops_body(f, ptr_ty, chunk_ptr, &p.ops[idx..end]);
+                    let any = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
+                    let next_blk = f.create_block();
+                    let ret_zero = f.create_block();
+                    f.ins().brif(any, next_blk, &[], ret_zero, &[]);
+                    f.switch_to_block(ret_zero);
+                    f.seal_block(ret_zero);
+                    let z = f.ins().iconst(types::I32, 0);
+                    f.ins().return_(&[z]);
+                    f.switch_to_block(next_blk);
+                    f.seal_block(next_blk);
+                    idx = end;
+                    continue;
+                }
+                match &p.ops[idx] {
+                    OpPlan::Probe { neg: true, .. } | OpPlan::Probe { semi: true, .. } => {
+                        let semi_fn = f.ins().load(ptr_ty, flags, vt, off_semi);
+                        let mut sig = Signature::new(cc);
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.returns.push(AbiParam::new(types::I32));
+                        let sig_ref = f.import_signature(sig);
+                        let pi_v = f.ins().iconst(types::I32, cur_pi as i64);
+                        let oi_v = f.ins().iconst(types::I32, idx as i64);
+                        let call = f.ins().call_indirect(sig_ref, semi_fn, &[ctx_ptr, pi_v, oi_v, chunk_ptr]);
+                        let kept = f.inst_results(call)[0];
+                        let any = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
+                        let next_blk = f.create_block();
+                        let ret_zero = f.create_block();
+                        f.ins().brif(any, next_blk, &[], ret_zero, &[]);
+                        f.switch_to_block(ret_zero);
+                        f.seal_block(ret_zero);
+                        let z = f.ins().iconst(types::I32, 0);
+                        f.ins().return_(&[z]);
+                        f.switch_to_block(next_blk);
+                        f.seal_block(next_blk);
+                        idx += 1;
+                    }
+                    OpPlan::Probe { neg: false, semi: false, .. } => {
+                        let probe_fn = f.ins().load(ptr_ty, flags, vt, off_probe);
+                        let mut sig = Signature::new(cc);
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.returns.push(AbiParam::new(types::I32));
+                        let sig_ref = f.import_signature(sig);
+                        let cont_ref = module.declare_func_in_func(entry_ids[&(cur_pi, idx + 1)], f.func);
+                        let cont_addr = f.ins().func_addr(ptr_ty, cont_ref);
+                        let pi_v = f.ins().iconst(types::I32, cur_pi as i64);
+                        let oi_v = f.ins().iconst(types::I32, idx as i64);
+                        let call = f.ins().call_indirect(sig_ref, probe_fn, &[vt, pi_v, oi_v, chunk_ptr, cont_addr]);
+                        let rc = f.inst_results(call)[0];
+                        f.ins().return_(&[rc]);
+                        return;
+                    }
+                    _ => unreachable!("checked by is_jit_cone_eligible"),
+                }
+            }
+
+            // Reached sink of `cur_pi`: either emit to head or remap in-place and fuse directly into `consumer`!
+            match &p.sink {
+                SinkPlan::Head { .. } => {
+                    let emit_fn = f.ins().load(ptr_ty, flags, vt, off_emit);
+                    let mut sig = Signature::new(cc);
+                    sig.params.push(AbiParam::new(ptr_ty));
+                    sig.params.push(AbiParam::new(types::I32));
+                    sig.params.push(AbiParam::new(ptr_ty));
+                    sig.returns.push(AbiParam::new(types::I32));
+                    let sig_ref = f.import_signature(sig);
+                    let pi_v = f.ins().iconst(types::I32, cur_pi as i64);
+                    let call = f.ins().call_indirect(sig_ref, emit_fn, &[ctx_ptr, pi_v, chunk_ptr]);
+                    let rc = f.inst_results(call)[0];
+                    f.ins().return_(&[rc]);
+                    return;
+                }
+                SinkPlan::Stream { consumer, out, target_binds, target_consts, target_tests } => {
+                    let kept = emit_stream_remap(
+                        f,
+                        ptr_ty,
+                        chunk_ptr,
+                        out,
+                        target_binds,
+                        target_consts,
+                        target_tests,
+                    );
+                    let any = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
+                    let next_blk = f.create_block();
+                    let ret_zero = f.create_block();
+                    f.ins().brif(any, next_blk, &[], ret_zero, &[]);
+                    f.switch_to_block(ret_zero);
+                    f.seal_block(ret_zero);
+                    let z = f.ins().iconst(types::I32, 0);
+                    f.ins().return_(&[z]);
+                    f.switch_to_block(next_blk);
+                    f.seal_block(next_blk);
+                    cur_pi = *consumer;
+                    idx = 1;
+                }
+            }
+        }
+    }
+
+    /// Inlined zero-allocation `SinkPlan::Stream` transition directly on `FlatChunk`: evaluates `target_consts` and
+    /// `target_tests`, loads all `target_binds` source columns into SSA registers BEFORE writing any destination slot
+    /// (guaranteeing zero slot-swap aliasing), and uses `I64X2` SIMD on dense words / `ctz` on sparse words.
+    fn emit_stream_remap(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        chunk_ptr: Value,
+        out: &[TermPlan],
+        target_binds: &[(usize, usize)],
+        target_consts: &[(usize, i64)],
+        target_tests: &[(usize, usize)],
+    ) -> Value {
+        let term_key = |col: usize| -> KeyPlan {
+            match out[col] {
+                TermPlan::Slot(s) => KeyPlan::Slot(s),
+                TermPlan::Const(c) => KeyPlan::Const(c),
+                TermPlan::Cat(..) => unreachable!("checked by is_jit_cone_eligible"),
+            }
+        };
+        let flags = MemFlags::trusted();
+        let off_cols = std::mem::offset_of!(FlatChunk, cols) as i32;
+        let off_live = std::mem::offset_of!(FlatChunk, live) as i32;
+        let cols_ptr = f.ins().load(ptr_ty, flags, chunk_ptr, off_cols);
+
+        let kept_var = f.declare_var(types::I64);
+        let zero64 = f.ins().iconst(types::I64, 0);
+        let one64 = f.ins().iconst(types::I64, 1);
+        let neg1_64 = f.ins().iconst(types::I64, -1);
+        f.def_var(kept_var, zero64);
+
+        let all_ones_v = f.ins().splat(types::I64X2, neg1_64);
+        let m_var = f.declare_var(types::I64);
+        let k_var = f.declare_var(types::I64);
+        let out_mask_var = f.declare_var(types::I64);
+
+        for wi in 0..LIVE_WORDS {
+            let word_off = off_live + (wi * 8) as i32;
+            let word = f.ins().load(types::I64, flags, chunk_ptr, word_off);
+            let is_zero = f.ins().icmp_imm(IntCC::Equal, word, 0);
+
+            let word_check = f.create_block();
+            let dense_blk = f.create_block();
+            let sparse_blk = f.create_block();
+            let word_store = f.create_block();
+            let word_done = f.create_block();
+            f.ins().brif(is_zero, word_done, &[], word_check, &[]);
+
+            f.switch_to_block(word_check);
+            f.seal_block(word_check);
+            let in_cnt = f.ins().popcnt(word);
+            let is_dense = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, in_cnt, 16);
+            f.ins().brif(is_dense, dense_blk, &[], sparse_blk, &[]);
+
+            // Dense `I64X2` SIMD remap (4 lanes per iteration).
+            f.switch_to_block(dense_blk);
+            f.seal_block(dense_blk);
+            f.def_var(k_var, zero64);
+            f.def_var(out_mask_var, zero64);
+            let word_base = if wi == 0 {
+                cols_ptr
+            } else {
+                f.ins().iadd_imm(cols_ptr, (wi * 64 * 8) as i64)
+            };
+
+            let vec_hdr = f.create_block();
+            let vec_body = f.create_block();
+            let vec_finish = f.create_block();
+            f.ins().jump(vec_hdr, &[]);
+
+            f.switch_to_block(vec_hdr);
+            let k_cur = f.use_var(k_var);
+            let k_done = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, k_cur, 64);
+            f.ins().brif(k_done, vec_finish, &[], vec_body, &[]);
+
+            f.switch_to_block(vec_body);
+            f.seal_block(vec_body);
+            let k_bytes = f.ins().ishl_imm(k_cur, 3);
+            let pair0_base = f.ins().iadd(word_base, k_bytes);
+            let pair1_base = f.ins().iadd_imm(pair0_base, 16);
+
+            let remap_pair = |f: &mut FunctionBuilder<'_>, pbase: Value| -> Value {
+                let mut cache: HashMap<usize, Value> = HashMap::new();
+                let mut active = all_ones_v;
+                for &(c, val) in target_consts {
+                    let va = load_key_v(f, pbase, term_key(c), &mut cache);
+                    let vb = load_key_v(f, pbase, KeyPlan::Const(val), &mut cache);
+                    let m = f.ins().icmp(IntCC::Equal, va, vb);
+                    active = f.ins().band(active, m);
+                }
+                for &(a, b) in target_tests {
+                    let va = load_key_v(f, pbase, term_key(a), &mut cache);
+                    let vb = load_key_v(f, pbase, term_key(b), &mut cache);
+                    let m = f.ins().icmp(IntCC::Equal, va, vb);
+                    active = f.ins().band(active, m);
+                }
+                // Load ALL source vectors into SSA registers before storing ANY destination slot (no aliasing!).
+                let loaded: Vec<(usize, Value)> = target_binds
+                    .iter()
+                    .map(|&(col, dst)| (dst, load_key_v(f, pbase, term_key(col), &mut cache)))
+                    .collect();
+                for (dst, v) in loaded {
+                    let off = (dst * CHUNK * 8) as i32;
+                    f.ins().store(MemFlags::trusted(), v, pbase, off);
+                }
+                let hi32 = f.ins().vhigh_bits(types::I32, active);
+                f.ins().uextend(types::I64, hi32)
+            };
+
+            let b0 = remap_pair(f, pair0_base);
+            let b1 = remap_pair(f, pair1_base);
+            let b1_hi = f.ins().ishl_imm(b1, 2);
+            let bits4 = f.ins().bor(b0, b1_hi);
+            let shifted = f.ins().ishl(bits4, k_cur);
+            let prev_mask = f.use_var(out_mask_var);
+            let next_mask = f.ins().bor(prev_mask, shifted);
+            f.def_var(out_mask_var, next_mask);
+
+            let k_next = f.ins().iadd_imm(k_cur, 4);
+            f.def_var(k_var, k_next);
+            f.ins().jump(vec_hdr, &[]);
+
+            f.seal_block(vec_hdr);
+            f.switch_to_block(vec_finish);
+            f.seal_block(vec_finish);
+            let vec_mask = f.use_var(out_mask_var);
+            let masked = f.ins().band(vec_mask, word);
+            f.def_var(out_mask_var, masked);
+            f.ins().jump(word_store, &[]);
+
+            // Sparse scalar `ctz` remap.
+            f.switch_to_block(sparse_blk);
+            f.seal_block(sparse_blk);
+            f.def_var(m_var, word);
+            f.def_var(out_mask_var, zero64);
+
+            let lane_hdr = f.create_block();
+            let lane_body = f.create_block();
+            let lane_next = f.create_block();
+            f.ins().jump(lane_hdr, &[]);
+
+            f.switch_to_block(lane_hdr);
+            let m_cur = f.use_var(m_var);
+            let m_empty = f.ins().icmp_imm(IntCC::Equal, m_cur, 0);
+            f.ins().brif(m_empty, word_store, &[], lane_body, &[]);
+
+            f.switch_to_block(lane_body);
+            f.seal_block(lane_body);
+            let bit = f.ins().ctz(m_cur);
+            let m_minus_1 = f.ins().iadd_imm(m_cur, -1);
+            let m_rem = f.ins().band(m_cur, m_minus_1);
+            f.def_var(m_var, m_rem);
+
+            let lane = if wi == 0 { bit } else { f.ins().iadd_imm(bit, (wi * 64) as i64) };
+            let lane_bytes = f.ins().ishl_imm(lane, 3);
+            let lane_base = f.ins().iadd(cols_ptr, lane_bytes);
+            let mut cache: HashMap<usize, Value> = HashMap::new();
+
+            for &(c, val) in target_consts {
+                let va = load_key(f, lane_base, term_key(c), &mut cache);
+                let vb = load_key(f, lane_base, KeyPlan::Const(val), &mut cache);
+                let cond = f.ins().icmp(IntCC::Equal, va, vb);
+                branch_keep(f, cond, lane_next);
+            }
+            for &(a, b) in target_tests {
+                let va = load_key(f, lane_base, term_key(a), &mut cache);
+                let vb = load_key(f, lane_base, term_key(b), &mut cache);
+                let cond = f.ins().icmp(IntCC::Equal, va, vb);
+                branch_keep(f, cond, lane_next);
+            }
+            let loaded: Vec<(usize, Value)> = target_binds
+                .iter()
+                .map(|&(col, dst)| (dst, load_key(f, lane_base, term_key(col), &mut cache)))
+                .collect();
+            for (dst, v) in loaded {
+                let off = (dst * CHUNK * 8) as i32;
+                f.ins().store(MemFlags::trusted(), v, lane_base, off);
+            }
+            let bit_mask = f.ins().ishl(one64, bit);
+            let prev = f.use_var(out_mask_var);
+            let updated = f.ins().bor(prev, bit_mask);
+            f.def_var(out_mask_var, updated);
+            f.ins().jump(lane_next, &[]);
+
+            f.switch_to_block(lane_next);
+            f.seal_block(lane_next);
+            f.ins().jump(lane_hdr, &[]);
+
+            f.seal_block(lane_hdr);
+            f.switch_to_block(word_store);
+            f.seal_block(word_store);
+            let final_mask = f.use_var(out_mask_var);
+            f.ins().store(flags, final_mask, chunk_ptr, word_off);
+            let cnt = f.ins().popcnt(final_mask);
+            let kept_so_far = f.use_var(kept_var);
+            let kept_next = f.ins().iadd(kept_so_far, cnt);
+            f.def_var(kept_var, kept_next);
+            f.ins().jump(word_done, &[]);
+
+            f.switch_to_block(word_done);
+            f.seal_block(word_done);
+        }
+
+        let total64 = f.use_var(kept_var);
+        f.ins().ireduce(types::I32, total64)
     }
 
     impl JitRegistry for CraneliftJit {

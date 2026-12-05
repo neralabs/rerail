@@ -177,9 +177,12 @@ pub type StepJitFn = unsafe extern "C" fn(step_ctx: *mut u8, chunk: *mut FlatChu
 /// Whole-cone JIT kernel C ABI: executes a compiled `ConePlan` over `cone_ctx` and returns `0` on success.
 pub type ConeJitFn = unsafe extern "C" fn(cone_ctx: *mut u8) -> i32;
 
+/// Native continuation invoked by `JitConeVtable::probe_expand` on each filled child chunk after an expanding `Probe`.
+pub type JitContFn = unsafe extern "C" fn(vtable: *mut u8, chunk: *mut FlatChunk) -> i32;
+
 /// Non-generic C-ABI vtable passed to Cranelift-compiled whole-cone JIT kernels (`compile_cone`), allowing
-/// monomorphized native cone code to drive scans, head emits, and round advancement over any `RunAt` without knowing
-/// concrete `R`.
+/// monomorphized native cone code to drive scans, probes, head emits, and round advancement over any `RunAt` without
+/// knowing concrete `R`.
 #[repr(C)]
 pub struct JitConeVtable {
     /// Opaque pointer to `ConeRuntimeCtx<'_, R>`.
@@ -189,6 +192,17 @@ pub struct JitConeVtable {
     /// Fills `chunk` with up to `CHUNK` rows from root pipeline `pi`'s `Scan` starting at `*cursor` (updating `*cursor`).
     /// Returns the number of live rows placed (`0` when scan is exhausted, `-1` on error).
     pub scan_next: unsafe extern "C" fn(ctx: *mut u8, pi: u32, cursor: *mut u64, chunk: *mut FlatChunk) -> i32,
+    /// Executes an in-place `Semi` or `Anti` probe at `(pi, op_idx)` over `chunk`, returning remaining live lane count.
+    pub semi_anti: unsafe extern "C" fn(ctx: *mut u8, pi: u32, op_idx: u32, chunk: *mut FlatChunk) -> i32,
+    /// Executes an expanding inner `Probe` at `(pi, op_idx)` over `chunk`, invoking `cont(vtable, child_chunk)` on
+    /// each filled child chunk. Returns `0` on success, `-1` on error.
+    pub probe_expand: unsafe extern "C" fn(
+        vtable: *mut u8,
+        pi: u32,
+        op_idx: u32,
+        chunk: *const FlatChunk,
+        cont: JitContFn,
+    ) -> i32,
     /// Emits all live rows of `chunk` into root pipeline `pi`'s `SinkPlan::Head`. Returns `0` on success, `-1` on error.
     pub emit_head: unsafe extern "C" fn(ctx: *mut u8, pi: u32, chunk: *const FlatChunk) -> i32,
     /// Advances `ctx.locals` after an acyclic stage. Returns `0` on success.

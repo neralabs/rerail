@@ -41,6 +41,11 @@ pub fn set_enabled(on: bool) {
     AOT_ENABLED.store(on, Ordering::Relaxed);
 }
 
+/// Returns whether AOT `BUILT` fast-path dispatch is enabled.
+pub fn is_enabled() -> bool {
+    AOT_ENABLED.load(Ordering::Relaxed)
+}
+
 /// Total number of pipeline executions dispatched through pre-compiled monomorphic `BUILT` classes.
 pub fn aot_hits() -> u64 {
     AOT_HITS.load(Ordering::Relaxed)
