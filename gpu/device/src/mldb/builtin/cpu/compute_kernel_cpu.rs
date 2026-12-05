@@ -796,6 +796,16 @@ enum Grid {
 const POOL_GROUPS: u64 = 32;
 const POOL_TASK_GROUPS: u64 = 4;
 
+/// Runs `f` over ranges of `0..n` (in chunks of at least `grain`) across the shared CPU pool (`rerail_context::cores_map`)
+/// when inside a run; outside any run (standalone tests), runs inline to keep decision 0442's invariant.
+pub fn cores_map(n: usize, grain: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync)) {
+    if rerail_context::shared_object().is_some() || rerail_context::on_engine_pool() {
+        rerail_context::cores_map(n, grain, 0, f);
+    } else {
+        f(0..n);
+    }
+}
+
 /// A Rust launch's arguments (`Run::Host`), read by its groups on the pool's threads: the addresses of the launch's
 /// bound rows and of the shim's two words, which the launch keeps until its last group has run.
 struct Argv(Vec<*const u8>);
