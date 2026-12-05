@@ -1,16 +1,16 @@
 # Scrub: a secret under any key its store does not keep goes
 
-For the pull request of branch `JeanFrancoisGagne/the-scrub-scrubs-every-string-whatever-its-key`, not opened yet, head 5489f8c029. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/the-scrub-scrubs-every-string-whatever-its-key`, not opened yet, head 8ffb9d8a2b. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
 **May findings, ledger lines and held steers be written by their writers and `rerail scrub` alike, every string scrubbed but what the store keeps?**
 
-**We recommend:** approve it: a secret under a key no list named goes, the writers and the scrub share one form per store, and what identifies a finding, a conversation rule and a preimage's digest stay.
+**We recommend:** approve it: a secret under a key no list named goes, the writers and the scrub share one form per store, and what a session reads back, a conversation rule and a preimage's digest stay.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 639 lines in 11 files: 0 ship, 252 run in every test run, 387 are tests and text | Person approves. A raw-text check in src/cli/, a high-risk path. | Nothing. No CI run at this head yet. | 4 |
+| 836 lines in 11 files: 0 ship, 330 run in every test run, 506 are tests and text | Person approves. A raw-text check in src/cli/, a high-risk path. | Nothing. No CI run at this head yet. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ Found on 1 December 2026: the built CLI, a real daemon and the Claude Code hook,
 
 ## 3. Where to look
 
-1. **Read first**, 3 min: `runtime.ts`: `ledgerLineForDisk`, `appendLedgerEntry`. Does every ledger append go through the function the scrub calls, keeping only a rule and a preimage's text?
+1. **Read first**, 3 min: `runtime.ts`: `ledgerLineForDisk` and its kept sets, `appendLedgerEntry`. Does each ledger append use the scrub's function, keeping a rule, a preimage's text and what a session reads back?
 2. 4 min: `hook-adapter.ts`, `owed-ledger.ts`, `secret-scrub.ts`, `audit-store.ts`, `scrub-cli.ts`.
 
 **Then skim**, 1 min: The reference's lines on what the scrub covers, and the release note.
@@ -81,7 +81,7 @@ Nothing merges first: it holds today's `main` 328864acf9; one draft conflicts on
 
 1. **A value under an identity name** of a violation or a failure is kept as written, a secret a hand edit puts there included; a case pins each name.
 2. **A held-steers file that is no JSON** is left as it is and not counted, as at main; the next hook of that session drops it.
-3. **A file path holding a secret** is redacted in a ledger line: after a restart, an open call of that file is not checked again, and its owed steer counts as stale.
+3. **A file path holding a secret** stays in a ledger line, as at main, as it does in a stored violation; a case pins each value.
 4. **macOS** never ran.
 
 </details>
@@ -96,13 +96,13 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | The three changed test files at this head | 134 passed. |
-| Linux x64 | The same files over `main` 328864acf9's source | 123 passed, 11 failed (new cases). |
-| Linux x64 | Six mutants of the last commit's lines, each alone | Each fails its one case. |
-| Linux x64 | The 140 test files that reach `hook-adapter.ts`, at this head | 3,517 passed, 45 skipped. |
-| Windows 11 | The three changed test files at this head, and over the earlier head | 131 passed; over the earlier head, 1 failed (the new case). |
-| Windows 11 | Each changed test file beside its shard neighbours, 30 rounds | 30 of 30, 245 passed a round. |
+| Linux x64 | The changed test files and steer-strategy at this head | 162 passed. |
+| Linux x64 | The same files over the last head's source | 8 failed: the new and changed cases. |
+| Linux x64 | Each kept set emptied, and the other mutants, each alone | Each fails a case; one, the preimage's text walked, cannot. |
+| Windows 11 | The same cases over the last head's source | 7 failed; all pass at the fix. |
+| Linux x64 | Each changed test file beside its shard neighbours, 30 rounds | 30 of 30. |
+| Windows 11 | Each changed test file beside its shard neighbours, 30 rounds | 30 of 30. |
 
-**Sources.** The branch at 5489f8c029 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at 8ffb9d8a2b and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
