@@ -12,6 +12,7 @@
 pub mod aot;
 pub mod jit;
 pub mod runner;
+pub mod tape;
 #[cfg(test)]
 mod runner_tests;
 

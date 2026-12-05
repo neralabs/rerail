@@ -227,6 +227,215 @@ pub struct JitConeVtable {
     pub emit_head: unsafe extern "C" fn(ctx: *mut u8, pi: u32, chunk: *const FlatChunk) -> i32,
     /// Advances `ctx.locals` after an acyclic stage. Returns `0` on success.
     pub advance_all: unsafe extern "C" fn(ctx: *mut u8) -> i32,
+    /// Resolves `TapeHandle` for `tape_id` into `*out`. Returns `1` if found, `0` if absent.
+    pub tape_handle: unsafe extern "C" fn(ctx: *mut u8, tape_id: u32, out: *mut TapeHandle) -> i32,
+    /// Expands an expanding `OpPlan::TapeAxis` (`Children`/`Descendants`/`Ancestors`) at `(pi, op_idx)` into child
+    /// `FlatChunk`s, invoking Cranelift continuation `cont(vtable, child_chunk)` on every filled batch.
+    pub tape_expand: unsafe extern "C" fn(
+        vtable: *mut u8,
+        pi: u32,
+        op_idx: u32,
+        chunk: *const FlatChunk,
+        cont: JitContFn,
+    ) -> i32,
+    /// Executes a branching `OpPlan::AstMatch` at `(pi, op_idx)` over `TapeView`, emitting matches into child
+    /// `FlatChunk`s and invoking Cranelift continuation `cont(vtable, child_chunk)` on every filled batch.
+    pub ast_match: unsafe extern "C" fn(
+        vtable: *mut u8,
+        pi: u32,
+        op_idx: u32,
+        chunk: *const FlatChunk,
+        cont: JitContFn,
+    ) -> i32,
+}
+
+/// Per-code metadata matching `DeviceCode` / language code tables so `OpPlan::TapeAxis` and `OpPlan::AstMatch` check
+/// `kind`, `field`, and `flags` (bit 0 = named) in O(1) on both CPU JIT and GPU UKL without tree-sitter or SQLite.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TapeCode {
+    pub kind: u16,
+    pub field: u16,
+    /// Bit 0 = named, bit 1 = extra, bit 2 = missing, bit 3 = error (matching `rerail_compiler::program`).
+    pub flags: u8,
+    pub _pad: [u8; 3],
+}
+
+/// C-ABI shared handle to a document's tape in memory (format 16, 16z, or 17), matching `rerail_reads::view::TapeView`
+/// and `rerail_clif::reads` (`Family::Tape`) so Rust, Cranelift CLIF JIT, and GPU UKL read the exact same tape bytes
+/// zero-copy.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TapeHandle {
+    pub bytes_ptr: *const u8,
+    pub bytes_len: usize,
+    pub view: *const rerail_reads::view::TapeView,
+    pub cache: *const u8,
+    pub codes_ptr: *const TapeCode,
+    pub codes_len: u32,
+    pub node_base: u32,
+    pub doc_id: i64,
+}
+
+impl Default for TapeHandle {
+    fn default() -> Self {
+        TapeHandle {
+            bytes_ptr: core::ptr::null(),
+            bytes_len: 0,
+            view: core::ptr::null(),
+            cache: core::ptr::null(),
+            codes_ptr: core::ptr::null(),
+            codes_len: 0,
+            node_base: 0,
+            doc_id: 0,
+        }
+    }
+}
+
+/// Structural AST axis / property operation executed directly over a shared `TapeView` block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TapeAxisKind {
+    /// In-place scalar: `tape_parent(node)` (lanes with `NONE` die).
+    Parent,
+    /// In-place scalar: `tape_first_child(node)` (lanes with `NONE` die).
+    FirstChild,
+    /// In-place scalar: `tape_next(node)` (lanes with `NONE` die).
+    NextSibling,
+    /// In-place scalar: `codes[tape_number(node)].kind`.
+    Kind,
+    /// In-place scalar: `codes[tape_number(node)].field`.
+    Field,
+    /// In-place scalar: `tape_size(node)`.
+    Size,
+    /// In-place scalar: `tape_start(node)`.
+    Start,
+    /// In-place scalar: `tape_end(node)`.
+    End,
+    /// Expanding: every direct child of `node`.
+    Children,
+    /// Expanding: every descendant of `node` (`node + 1 .. node + size(node)`).
+    Descendants,
+    /// Expanding: every ancestor of `node` (climbing `parent` until `NONE`).
+    Ancestors,
+}
+
+impl TapeAxisKind {
+    #[inline]
+    pub const fn is_scalar(self) -> bool {
+        !matches!(self, TapeAxisKind::Children | TapeAxisKind::Descendants | TapeAxisKind::Ancestors)
+    }
+
+    #[inline]
+    pub const fn returns_node(self) -> bool {
+        matches!(
+            self,
+            TapeAxisKind::Parent
+                | TapeAxisKind::FirstChild
+                | TapeAxisKind::NextSibling
+                | TapeAxisKind::Children
+                | TapeAxisKind::Descendants
+                | TapeAxisKind::Ancestors
+        )
+    }
+}
+
+/// Structural AST matcher / transducer VM instruction (1-to-1 with `rerail_compiler::program` packed word opcodes),
+/// executing zero-copy over `TapeView` + `TapeCode` and emitting captures directly into `FlatChunk` slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AstInst {
+    /// Fail unless `codes[tape_number(cur)].kind == kind`.
+    Kind(u16),
+    /// Fail unless `codes[tape_number(cur)].field == field`.
+    Field(u16),
+    /// Fail unless `(codes[tape_number(cur)].flags & mask) == want`.
+    Flags { mask: u8, want: u8 },
+    /// Fail unless `tape_size(cur) >= min_size`.
+    MinSize(u32),
+    /// Move cursor to first child (`named`: first named child); fail if none.
+    FirstChild { named: bool },
+    /// Move cursor to next sibling (`named`: next named sibling); fail if none.
+    NextSibling { named: bool },
+    /// Move cursor to parent; fail if root.
+    Parent,
+    /// Non-deterministically branch over every direct child (`named`: named only) of cursor.
+    EachChild { named: bool },
+    /// Non-deterministically branch over every descendant (`named`: named only) in cursor's subtree.
+    Descend { named: bool },
+    /// Non-deterministically branch over every following sibling (`named`: named only) of cursor.
+    Following { named: bool },
+    /// Save current cursor into cursor register `reg` (`0..16`).
+    SaveCursor(u8),
+    /// Restore current cursor from cursor register `reg` (`0..16`).
+    RestoreCursor(u8),
+    /// Record current cursor node id into capture register `cap` (`0..16`).
+    Capture(u8),
+    /// Push branch `target` onto the work stack and continue at `pc + 1`.
+    Fork { target: u16, greedy: bool },
+    /// Unconditional jump to `target`.
+    Goto(u16),
+    /// Emit current capture registers into downstream `FlatChunk` slots.
+    Emit,
+    /// Terminate this thread without emitting.
+    Stop,
+}
+
+impl AstInst {
+    /// Decodes a `rerail_compiler::program` packed `u32` word sequence (`opcode | mode << 8 | operand << 16`)
+    /// directly into `AstInst`s so any compiled transducer / AST matcher program executes inside `ConePlan`.
+    pub fn from_packed_words(words: &[u32]) -> Result<Vec<AstInst>, u8> {
+        let mut out = Vec::with_capacity(words.len());
+        for &w in words {
+            let op = w as u8;
+            let mode = (w >> 8) as u8;
+            let operand = (w >> 16) as u16;
+            let inst = match op {
+                0x00 => AstInst::Stop,
+                0x01 => AstInst::Kind(operand),
+                0x02 => AstInst::Field(operand),
+                0x03 => AstInst::Flags { mask: mode, want: operand as u8 },
+                0x05 => AstInst::MinSize(u32::from(operand)),
+                0x10 => AstInst::EachChild { named: (mode & 1) != 0 },
+                0x11 => AstInst::NextSibling { named: (mode & 1) != 0 },
+                0x12 => AstInst::Parent,
+                0x13 => AstInst::Descend { named: (mode & 1) != 0 },
+                0x14 => AstInst::Following { named: (mode & 1) != 0 },
+                0x15 => AstInst::SaveCursor(operand as u8),
+                0x16 => AstInst::RestoreCursor(operand as u8),
+                0x20 => AstInst::Capture(operand as u8),
+                0x30 => AstInst::Fork { target: operand, greedy: (mode & 1) != 0 },
+                0x31 => AstInst::Goto(operand),
+                0x40 => AstInst::Emit,
+                other => return Err(other),
+            };
+            out.push(inst);
+        }
+        Ok(out)
+    }
+
+    /// Returns `true` if `program` is strictly linear (deterministic, 0-or-1 match per lane, no branching/loops),
+    /// making it eligible for direct in-place Cranelift CLIF lowering with inlined `rerail_clif::reads`!
+    pub fn is_linear_program(program: &[AstInst]) -> bool {
+        if program.is_empty() {
+            return false;
+        }
+        let mut emits = 0usize;
+        for (i, inst) in program.iter().enumerate() {
+            match *inst {
+                AstInst::Kind(_)
+                | AstInst::Field(_)
+                | AstInst::Flags { .. }
+                | AstInst::MinSize(_)
+                | AstInst::FirstChild { named: false }
+                | AstInst::NextSibling { named: false }
+                | AstInst::Parent => {}
+                AstInst::SaveCursor(r) | AstInst::RestoreCursor(r) if r < 8 => {}
+                AstInst::Capture(c) if c < 16 => {}
+                AstInst::Emit if i + 1 == program.len() => emits += 1,
+                _ => return false,
+            }
+        }
+        emits == 1
+    }
 }
 
 /// Optional JIT kernel provider consulted by the generic runner for both individual/fused steps (`step_kernel`,
@@ -427,6 +636,28 @@ pub enum OpPlan {
         out: usize,
         bind: bool,
     },
+    /// First-class structural AST axis / property read directly over a shared `TapeView` block (in-place for scalar
+    /// axes, expanding for `Children`/`Descendants`/`Ancestors`; inlines `rerail_clif::reads` in Tier 2 JIT).
+    TapeAxis {
+        tape: usize,
+        axis: TapeAxisKind,
+        node: KeyPlan,
+        out: usize,
+        bind: bool,
+        kind_filter: Option<u16>,
+        field_filter: Option<u16>,
+        named_only: bool,
+    },
+    /// First-class compiled AST matcher / transducer program executing zero-copy over `TapeView` and streaming
+    /// captures directly into `FlatChunk` slots (linear patterns compile to inlined CLIF in Tier 2 JIT; branching
+    /// patterns stream through a stack VM into Cranelift continuations).
+    AstMatch {
+        tape: usize,
+        root: KeyPlan,
+        program: Vec<AstInst>,
+        captures: Vec<(u8, usize)>,
+        max_matches: u32,
+    },
 }
 
 impl OpPlan {
@@ -488,7 +719,7 @@ pub struct PipelinePlan {
 }
 
 impl PipelinePlan {
-    fn finalize(mut self) -> Self {
+    pub fn finalize(mut self) -> Self {
         self.step_digests = self.ops.iter().map(OpPlan::digest).collect();
         let mut h = DefaultHasher::new();
         self.nslots.hash(&mut h);
@@ -1138,6 +1369,25 @@ fn inline_stream_consumer(
                 sep: *sep,
                 out: map_slot(*out),
                 bind: *bind,
+            },
+            OpPlan::TapeAxis { tape, axis, node, out, bind, kind_filter, field_filter, named_only } => {
+                OpPlan::TapeAxis {
+                    tape: *tape,
+                    axis: *axis,
+                    node: map_key(*node),
+                    out: map_slot(*out),
+                    bind: *bind,
+                    kind_filter: *kind_filter,
+                    field_filter: *field_filter,
+                    named_only: *named_only,
+                }
+            }
+            OpPlan::AstMatch { tape, root, program, captures, max_matches } => OpPlan::AstMatch {
+                tape: *tape,
+                root: map_key(*root),
+                program: program.clone(),
+                captures: captures.iter().map(|&(cap, s)| (cap, map_slot(s))).collect(),
+                max_matches: *max_matches,
             },
         };
         ops.push(mapped);

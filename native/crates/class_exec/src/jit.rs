@@ -16,9 +16,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rerail_exec::pipeline::{
-    CHUNK, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitRegistry, KeyPlan, LIVE_WORDS, OpPlan,
-    ScanSrc, SinkPlan, StepJitFn, TermPlan,
+    AstInst, CHUNK, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitRegistry, KeyPlan, LIVE_WORDS,
+    OpPlan, ScanSrc, SinkPlan, StepJitFn, TapeAxisKind, TapeCode, TapeHandle, TermPlan,
 };
+use rerail_reads::view::TapeView;
+
+const _: () = assert!(std::mem::size_of::<TapeCode>() == 8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ArithOp {
@@ -98,7 +101,7 @@ pub fn is_jit_cone_eligible(plan: &ConePlan) -> bool {
                 }
                 for op in &p.ops[1..] {
                     match op {
-                        OpPlan::Probe { .. } => any_work = true,
+                        OpPlan::Probe { .. } | OpPlan::TapeAxis { .. } | OpPlan::AstMatch { .. } => any_work = true,
                         other if is_jit_step_op(other) => any_work = true,
                         _ => return false,
                     }
@@ -138,12 +141,23 @@ mod native {
     use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
     use cranelift_module::{FuncId, Linkage, Module};
 
-    const CODE_RESERVE: usize = 32 << 20;
+    const CODE_RESERVE: usize = 64 << 20;
+
+    fn cone_uses_inline_tape(plan: &ConePlan) -> bool {
+        plan.pipelines.iter().any(|p| {
+            p.ops.iter().any(|op| match op {
+                OpPlan::TapeAxis { axis, .. } => axis.is_scalar(),
+                OpPlan::AstMatch { program, .. } => AstInst::is_linear_program(program),
+                _ => false,
+            })
+        })
+    }
 
     struct JitInner {
         module: JITModule,
         step_cache: HashMap<u64, StepJitFn>,
         cone_cache: HashMap<u64, ConeJitFn>,
+        read_ids: Option<rerail_clif::inline::ReadIds>,
         seq: u64,
     }
 
@@ -178,6 +192,7 @@ mod native {
                     module,
                     step_cache: HashMap::new(),
                     cone_cache: HashMap::new(),
+                    read_ids: None,
                     seq: 0,
                 }),
                 step_compiles: AtomicU64::new(0),
@@ -268,6 +283,16 @@ mod native {
                 self.cone_hits.fetch_add(1, Ordering::Relaxed);
                 return Some(f);
             }
+            let needs_clif_reads = cone_uses_inline_tape(plan);
+            if needs_clif_reads && g.read_ids.is_none() {
+                rerail_clif::inline::define_cold(&mut g.module, &mut |m, id, c| {
+                    m.define_function(id, c).map_err(Box::new)
+                })
+                .ok()?;
+                g.read_ids = Some(rerail_clif::inline::ReadIds::declare(&mut g.module).ok()?);
+            }
+            let read_ids = g.read_ids;
+
             let ptr_ty = g.module.target_config().pointer_type();
             let cc = g.module.isa().default_call_conv();
 
@@ -301,7 +326,13 @@ mod native {
                     loop {
                         let p = &plan.pipelines[cur];
                         for (oi, op) in p.ops.iter().enumerate().skip(1) {
-                            if matches!(op, OpPlan::Probe { neg: false, semi: false, .. }) {
+                            let is_expanding = match op {
+                                OpPlan::Probe { neg: false, semi: false, .. } => true,
+                                OpPlan::TapeAxis { axis, .. } => !axis.is_scalar(),
+                                OpPlan::AstMatch { program, .. } => !AstInst::is_linear_program(program),
+                                _ => false,
+                            };
+                            if is_expanding {
                                 add_entry(&mut g, cur, oi + 1)?;
                             }
                         }
@@ -336,12 +367,16 @@ mod native {
                         cc,
                         plan,
                         &entry_ids,
+                        read_ids,
                         vt,
                         chunk_ptr,
                         pi,
                         start_op,
                     );
                     f.finalize();
+                }
+                if needs_clif_reads {
+                    rerail_clif::inline::reads(&mut g.module, &mut ctx).ok()?;
                 }
                 g.module.define_function(func_id, &mut ctx).ok()?;
                 g.module.clear_context(&mut ctx);
@@ -477,6 +512,7 @@ mod native {
         cc: cranelift_codegen::isa::CallConv,
         plan: &ConePlan,
         entry_ids: &HashMap<(usize, usize), FuncId>,
+        read_ids: Option<rerail_clif::inline::ReadIds>,
         vt: Value,
         chunk_ptr: Value,
         start_pi: usize,
@@ -487,6 +523,8 @@ mod native {
         let off_semi = std::mem::offset_of!(JitConeVtable, semi_anti) as i32;
         let off_probe = std::mem::offset_of!(JitConeVtable, probe_expand) as i32;
         let off_emit = std::mem::offset_of!(JitConeVtable, emit_head) as i32;
+        let off_tape_expand = std::mem::offset_of!(JitConeVtable, tape_expand) as i32;
+        let off_ast_match = std::mem::offset_of!(JitConeVtable, ast_match) as i32;
 
         let ctx_ptr = f.ins().load(ptr_ty, flags, vt, off_ctx);
 
@@ -557,6 +595,94 @@ mod native {
                         let pi_v = f.ins().iconst(types::I32, cur_pi as i64);
                         let oi_v = f.ins().iconst(types::I32, idx as i64);
                         let call = f.ins().call_indirect(sig_ref, probe_fn, &[vt, pi_v, oi_v, chunk_ptr, cont_addr]);
+                        let rc = f.inst_results(call)[0];
+                        f.ins().return_(&[rc]);
+                        return;
+                    }
+                    OpPlan::TapeAxis { tape, axis, node, out, bind, kind_filter, field_filter, named_only }
+                        if axis.is_scalar() =>
+                    {
+                        let rids = read_ids.expect("read_ids initialized for tape cone");
+                        let kept = emit_inline_tape_axis(
+                            f,
+                            ptr_ty,
+                            cc,
+                            &rids,
+                            vt,
+                            ctx_ptr,
+                            chunk_ptr,
+                            *tape,
+                            *axis,
+                            *node,
+                            *out,
+                            *bind,
+                            *kind_filter,
+                            *field_filter,
+                            *named_only,
+                        );
+                        let any = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
+                        let next_blk = f.create_block();
+                        let ret_zero = f.create_block();
+                        f.ins().brif(any, next_blk, &[], ret_zero, &[]);
+                        f.switch_to_block(ret_zero);
+                        f.seal_block(ret_zero);
+                        let z = f.ins().iconst(types::I32, 0);
+                        f.ins().return_(&[z]);
+                        f.switch_to_block(next_blk);
+                        f.seal_block(next_blk);
+                        idx += 1;
+                    }
+                    OpPlan::TapeAxis { .. } => {
+                        let exp_fn = f.ins().load(ptr_ty, flags, vt, off_tape_expand);
+                        let mut sig = Signature::new(cc);
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.returns.push(AbiParam::new(types::I32));
+                        let sig_ref = f.import_signature(sig);
+                        let cont_ref = module.declare_func_in_func(entry_ids[&(cur_pi, idx + 1)], f.func);
+                        let cont_addr = f.ins().func_addr(ptr_ty, cont_ref);
+                        let pi_v = f.ins().iconst(types::I32, cur_pi as i64);
+                        let oi_v = f.ins().iconst(types::I32, idx as i64);
+                        let call = f.ins().call_indirect(sig_ref, exp_fn, &[vt, pi_v, oi_v, chunk_ptr, cont_addr]);
+                        let rc = f.inst_results(call)[0];
+                        f.ins().return_(&[rc]);
+                        return;
+                    }
+                    OpPlan::AstMatch { tape, root, program, captures, .. } if AstInst::is_linear_program(program) => {
+                        let rids = read_ids.expect("read_ids initialized for ast cone");
+                        let kept = emit_inline_linear_ast_match(
+                            f, ptr_ty, cc, &rids, vt, ctx_ptr, chunk_ptr, *tape, *root, program, captures,
+                        );
+                        let any = f.ins().icmp_imm(IntCC::NotEqual, kept, 0);
+                        let next_blk = f.create_block();
+                        let ret_zero = f.create_block();
+                        f.ins().brif(any, next_blk, &[], ret_zero, &[]);
+                        f.switch_to_block(ret_zero);
+                        f.seal_block(ret_zero);
+                        let z = f.ins().iconst(types::I32, 0);
+                        f.ins().return_(&[z]);
+                        f.switch_to_block(next_blk);
+                        f.seal_block(next_blk);
+                        idx += 1;
+                    }
+                    OpPlan::AstMatch { .. } => {
+                        let ast_fn = f.ins().load(ptr_ty, flags, vt, off_ast_match);
+                        let mut sig = Signature::new(cc);
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(types::I32));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.params.push(AbiParam::new(ptr_ty));
+                        sig.returns.push(AbiParam::new(types::I32));
+                        let sig_ref = f.import_signature(sig);
+                        let cont_ref = module.declare_func_in_func(entry_ids[&(cur_pi, idx + 1)], f.func);
+                        let cont_addr = f.ins().func_addr(ptr_ty, cont_ref);
+                        let pi_v = f.ins().iconst(types::I32, cur_pi as i64);
+                        let oi_v = f.ins().iconst(types::I32, idx as i64);
+                        let call = f.ins().call_indirect(sig_ref, ast_fn, &[vt, pi_v, oi_v, chunk_ptr, cont_addr]);
                         let rc = f.inst_results(call)[0];
                         f.ins().return_(&[rc]);
                         return;
@@ -1392,6 +1518,615 @@ mod native {
         f.ins().brif(cond, cont, &[], drop_blk, &[]);
         f.switch_to_block(cont);
         f.seal_block(cont);
+    }
+
+    /// Loaded `TapeHandle` pointers and bounds kept in SSA registers across a 256-lane chunk loop.
+    #[derive(Clone, Copy)]
+    struct TapeRegs {
+        bytes: Value,
+        view: Value,
+        cache: Value,
+        codes: Value,
+        codes_len: Value, // I32
+        node_base: Value, // I32
+        nodes: Value,     // I32
+    }
+
+    #[inline]
+    fn call_tape_read(
+        f: &mut FunctionBuilder<'_>,
+        rids: &rerail_clif::inline::ReadIds,
+        t: TapeRegs,
+        name: &str,
+        local: Value,
+        extra: &[Value],
+    ) -> Value {
+        let callee = rids.func_ref(name, f.func);
+        let mut args = [t.bytes, t.view, t.cache, local, local];
+        let argc = 4 + extra.len();
+        for (i, &v) in extra.iter().enumerate() {
+            args[4 + i] = v;
+        }
+        let call = f.ins().call(callee, &args[..argc]);
+        f.inst_results(call)[0]
+    }
+
+    /// Resolves `TapeHandle` once per chunk into SSA registers; jumps to `missing_blk` if unavailable.
+    fn emit_load_tape_handle(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        cc: cranelift_codegen::isa::CallConv,
+        vt: Value,
+        ctx_ptr: Value,
+        tape_id: usize,
+        missing_blk: cranelift_codegen::ir::Block,
+    ) -> TapeRegs {
+        let flags = MemFlags::trusted();
+        let off_th = std::mem::offset_of!(JitConeVtable, tape_handle) as i32;
+        let th_fn = f.ins().load(ptr_ty, flags, vt, off_th);
+        let mut sig = Signature::new(cc);
+        sig.params.push(AbiParam::new(ptr_ty));
+        sig.params.push(AbiParam::new(types::I32));
+        sig.params.push(AbiParam::new(ptr_ty));
+        sig.returns.push(AbiParam::new(types::I32));
+        let sig_ref = f.import_signature(sig);
+
+        let slot = f.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            std::mem::size_of::<TapeHandle>() as u32,
+            3,
+        ));
+        let slot_ptr = f.ins().stack_addr(ptr_ty, slot, 0);
+        let tid_v = f.ins().iconst(types::I32, tape_id as i64);
+        let call = f.ins().call_indirect(sig_ref, th_fn, &[ctx_ptr, tid_v, slot_ptr]);
+        let found = f.inst_results(call)[0];
+        let is_found = f.ins().icmp_imm(IntCC::NotEqual, found, 0);
+        branch_keep(f, is_found, missing_blk);
+
+        let bytes = f.ins().load(ptr_ty, flags, slot_ptr, std::mem::offset_of!(TapeHandle, bytes_ptr) as i32);
+        let view = f.ins().load(ptr_ty, flags, slot_ptr, std::mem::offset_of!(TapeHandle, view) as i32);
+        let cache = f.ins().load(ptr_ty, flags, slot_ptr, std::mem::offset_of!(TapeHandle, cache) as i32);
+        let codes = f.ins().load(ptr_ty, flags, slot_ptr, std::mem::offset_of!(TapeHandle, codes_ptr) as i32);
+        let codes_len = f.ins().load(types::I32, flags, slot_ptr, std::mem::offset_of!(TapeHandle, codes_len) as i32);
+        let node_base = f.ins().load(types::I32, flags, slot_ptr, std::mem::offset_of!(TapeHandle, node_base) as i32);
+
+        let bytes_ok = f.ins().icmp_imm(IntCC::NotEqual, bytes, 0);
+        let view_ok = f.ins().icmp_imm(IntCC::NotEqual, view, 0);
+        let both_ok = f.ins().band(bytes_ok, view_ok);
+        branch_keep(f, both_ok, missing_blk);
+
+        let nodes = f.ins().load(types::I32, flags, view, std::mem::offset_of!(TapeView, nodes) as i32);
+        TapeRegs { bytes, view, cache, codes, codes_len, node_base, nodes }
+    }
+
+    /// Converts global `I64` node id to document-local `I32`, branching to `drop_blk` if out of bounds.
+    fn emit_to_local(
+        f: &mut FunctionBuilder<'_>,
+        t: TapeRegs,
+        global_i64: Value,
+        drop_blk: cranelift_codegen::ir::Block,
+    ) -> Value {
+        let base64 = f.ins().uextend(types::I64, t.node_base);
+        let ge_base = f.ins().icmp(IntCC::SignedGreaterThanOrEqual, global_i64, base64);
+        branch_keep(f, ge_base, drop_blk);
+        let diff64 = f.ins().isub(global_i64, base64);
+        let nodes64 = f.ins().uextend(types::I64, t.nodes);
+        let lt_nodes = f.ins().icmp(IntCC::UnsignedLessThan, diff64, nodes64);
+        branch_keep(f, lt_nodes, drop_blk);
+        f.ins().ireduce(types::I32, diff64)
+    }
+
+    /// Loads `(kind: I32, field: I32, flags: I32)` for `local` from `t.codes[tape_number(local)]` (0 if OOB).
+    fn emit_read_code(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        rids: &rerail_clif::inline::ReadIds,
+        t: TapeRegs,
+        local: Value,
+    ) -> (Value, Value, Value) {
+        let num = call_tape_read(f, rids, t, "tape_number", local, &[]);
+        let has_ptr = f.ins().icmp_imm(IntCC::NotEqual, t.codes, 0);
+        let in_rng = f.ins().icmp(IntCC::UnsignedLessThan, num, t.codes_len);
+        let ok = f.ins().band(has_ptr, in_rng);
+
+        let load_blk = f.create_block();
+        let zero_blk = f.create_block();
+        let join_blk = f.create_block();
+        f.append_block_param(join_blk, types::I32);
+        f.append_block_param(join_blk, types::I32);
+        f.append_block_param(join_blk, types::I32);
+        f.ins().brif(ok, load_blk, &[], zero_blk, &[]);
+
+        f.switch_to_block(load_blk);
+        f.seal_block(load_blk);
+        let num_p = f.ins().uextend(ptr_ty, num);
+        let off = f.ins().ishl_imm(num_p, 3); // size_of::<TapeCode>() == 8
+        let addr = f.ins().iadd(t.codes, off);
+        let ro = MemFlags::trusted().with_readonly();
+        let kind = f.ins().uload16(types::I32, ro, addr, std::mem::offset_of!(TapeCode, kind) as i32);
+        let field = f.ins().uload16(types::I32, ro, addr, std::mem::offset_of!(TapeCode, field) as i32);
+        let cflags = f.ins().uload8(types::I32, ro, addr, std::mem::offset_of!(TapeCode, flags) as i32);
+        f.ins().jump(join_blk, &[kind.into(), field.into(), cflags.into()]);
+
+        f.switch_to_block(zero_blk);
+        f.seal_block(zero_blk);
+        let z = f.ins().iconst(types::I32, 0);
+        f.ins().jump(join_blk, &[z.into(), z.into(), z.into()]);
+
+        f.switch_to_block(join_blk);
+        f.seal_block(join_blk);
+        let ps = f.block_params(join_blk);
+        (ps[0], ps[1], ps[2])
+    }
+
+    fn emit_check_code_filters(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        rids: &rerail_clif::inline::ReadIds,
+        t: TapeRegs,
+        local: Value,
+        kind_filter: Option<u16>,
+        field_filter: Option<u16>,
+        named_only: bool,
+        drop_blk: cranelift_codegen::ir::Block,
+    ) -> Option<(Value, Value, Value)> {
+        if kind_filter.is_none() && field_filter.is_none() && !named_only {
+            return None;
+        }
+        let (k, fld, flg) = emit_read_code(f, ptr_ty, rids, t, local);
+        if named_only {
+            let bit = f.ins().band_imm(flg, 1);
+            let is_n = f.ins().icmp_imm(IntCC::NotEqual, bit, 0);
+            branch_keep(f, is_n, drop_blk);
+        }
+        if let Some(want_k) = kind_filter {
+            let ok = f.ins().icmp_imm(IntCC::Equal, k, i64::from(want_k));
+            branch_keep(f, ok, drop_blk);
+        }
+        if let Some(want_f) = field_filter {
+            let ok = f.ins().icmp_imm(IntCC::Equal, fld, i64::from(want_f));
+            branch_keep(f, ok, drop_blk);
+        }
+        Some((k, fld, flg))
+    }
+
+    /// Emits a native in-place Cranelift loop for scalar `OpPlan::TapeAxis` (`Parent`, `FirstChild`, `NextSibling`,
+    /// `Kind`, `Field`, `Size`, `Start`, `End`) directly calling `rerail_clif::reads` (which `rerail_clif::inline::reads`
+    /// inlines into machine code). Returns `I32` count of surviving lanes.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_inline_tape_axis(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        cc: cranelift_codegen::isa::CallConv,
+        rids: &rerail_clif::inline::ReadIds,
+        vt: Value,
+        ctx_ptr: Value,
+        chunk_ptr: Value,
+        tape_id: usize,
+        axis: TapeAxisKind,
+        node: KeyPlan,
+        out: usize,
+        bind: bool,
+        kind_filter: Option<u16>,
+        field_filter: Option<u16>,
+        named_only: bool,
+    ) -> Value {
+        let flags = MemFlags::trusted();
+        let off_cols = std::mem::offset_of!(FlatChunk, cols) as i32;
+        let off_live = std::mem::offset_of!(FlatChunk, live) as i32;
+        let zero64 = f.ins().iconst(types::I64, 0);
+        let one64 = f.ins().iconst(types::I64, 1);
+
+        let missing_blk = f.create_block();
+        let done_blk = f.create_block();
+        f.append_block_param(done_blk, types::I32);
+
+        let t = emit_load_tape_handle(f, ptr_ty, cc, vt, ctx_ptr, tape_id, missing_blk);
+        let cols_ptr = f.ins().load(ptr_ty, flags, chunk_ptr, off_cols);
+
+        let kept_var = f.declare_var(types::I64);
+        f.def_var(kept_var, zero64);
+        let m_var = f.declare_var(types::I64);
+        let out_mask_var = f.declare_var(types::I64);
+
+        for wi in 0..LIVE_WORDS {
+            let word_off = off_live + (wi * 8) as i32;
+            let word = f.ins().load(types::I64, flags, chunk_ptr, word_off);
+            let is_zero = f.ins().icmp_imm(IntCC::Equal, word, 0);
+            let word_run = f.create_block();
+            let word_store = f.create_block();
+            let word_done = f.create_block();
+            f.ins().brif(is_zero, word_done, &[], word_run, &[]);
+
+            f.switch_to_block(word_run);
+            f.seal_block(word_run);
+            f.def_var(m_var, word);
+            f.def_var(out_mask_var, zero64);
+
+            let lane_hdr = f.create_block();
+            let lane_body = f.create_block();
+            let lane_next = f.create_block();
+            f.ins().jump(lane_hdr, &[]);
+
+            f.switch_to_block(lane_hdr);
+            let m_cur = f.use_var(m_var);
+            let m_empty = f.ins().icmp_imm(IntCC::Equal, m_cur, 0);
+            f.ins().brif(m_empty, word_store, &[], lane_body, &[]);
+
+            f.switch_to_block(lane_body);
+            f.seal_block(lane_body);
+            let bit = f.ins().ctz(m_cur);
+            let m_minus_1 = f.ins().iadd_imm(m_cur, -1);
+            let m_rem = f.ins().band(m_cur, m_minus_1);
+            f.def_var(m_var, m_rem);
+
+            let lane = if wi == 0 { bit } else { f.ins().iadd_imm(bit, (wi * 64) as i64) };
+            let lane_bytes = f.ins().ishl_imm(lane, 3);
+            let lane_base = f.ins().iadd(cols_ptr, lane_bytes);
+            let mut cache: HashMap<usize, Value> = HashMap::new();
+
+            let global_in = load_key(f, lane_base, node, &mut cache);
+            let local = emit_to_local(f, t, global_in, lane_next);
+
+            let res_i64 = match axis {
+                TapeAxisKind::Parent => {
+                    let p = call_tape_read(f, rids, t, "tape_parent", local, &[]);
+                    let not_none = f.ins().icmp_imm(IntCC::NotEqual, p, rerail_clif::reads::NONE);
+                    branch_keep(f, not_none, lane_next);
+                    let _ = emit_check_code_filters(f, ptr_ty, rids, t, p, kind_filter, field_filter, named_only, lane_next);
+                    let g = f.ins().iadd(p, t.node_base);
+                    f.ins().uextend(types::I64, g)
+                }
+                TapeAxisKind::FirstChild => {
+                    let c0 = call_tape_read(f, rids, t, "tape_first_child", local, &[]);
+                    let c = if !named_only {
+                        let ok = f.ins().icmp_imm(IntCC::NotEqual, c0, rerail_clif::reads::NONE);
+                        branch_keep(f, ok, lane_next);
+                        c0
+                    } else {
+                        let end = call_tape_read(f, rids, t, "tape_end_of", local, &[]);
+                        let c_var = f.declare_var(types::I32);
+                        f.def_var(c_var, c0);
+                        let fc_hdr = f.create_block();
+                        let fc_chk = f.create_block();
+                        let fc_step = f.create_block();
+                        let fc_hit = f.create_block();
+                        f.ins().jump(fc_hdr, &[]);
+                        f.switch_to_block(fc_hdr);
+                        let cur = f.use_var(c_var);
+                        let is_none = f.ins().icmp_imm(IntCC::Equal, cur, rerail_clif::reads::NONE);
+                        f.ins().brif(is_none, lane_next, &[], fc_chk, &[]);
+                        f.switch_to_block(fc_chk);
+                        f.seal_block(fc_chk);
+                        let (_, _, flg) = emit_read_code(f, ptr_ty, rids, t, cur);
+                        let nb = f.ins().band_imm(flg, 1);
+                        let is_named = f.ins().icmp_imm(IntCC::NotEqual, nb, 0);
+                        f.ins().brif(is_named, fc_hit, &[], fc_step, &[]);
+                        f.switch_to_block(fc_step);
+                        f.seal_block(fc_step);
+                        let nxt = call_tape_read(f, rids, t, "tape_next_in", cur, &[end]);
+                        f.def_var(c_var, nxt);
+                        f.ins().jump(fc_hdr, &[]);
+                        f.seal_block(fc_hdr);
+                        f.switch_to_block(fc_hit);
+                        f.seal_block(fc_hit);
+                        f.use_var(c_var)
+                    };
+                    let _ = emit_check_code_filters(f, ptr_ty, rids, t, c, kind_filter, field_filter, false, lane_next);
+                    let g = f.ins().iadd(c, t.node_base);
+                    f.ins().uextend(types::I64, g)
+                }
+                TapeAxisKind::NextSibling => {
+                    let s = if !named_only {
+                        let s0 = call_tape_read(f, rids, t, "tape_next", local, &[]);
+                        let ok = f.ins().icmp_imm(IntCC::NotEqual, s0, rerail_clif::reads::NONE);
+                        branch_keep(f, ok, lane_next);
+                        s0
+                    } else {
+                        let p = call_tape_read(f, rids, t, "tape_parent", local, &[]);
+                        let has_p = f.ins().icmp_imm(IntCC::NotEqual, p, rerail_clif::reads::NONE);
+                        branch_keep(f, has_p, lane_next);
+                        let end = call_tape_read(f, rids, t, "tape_end_of", p, &[]);
+                        let s0 = call_tape_read(f, rids, t, "tape_next_in", local, &[end]);
+                        let s_var = f.declare_var(types::I32);
+                        f.def_var(s_var, s0);
+                        let ns_hdr = f.create_block();
+                        let ns_chk = f.create_block();
+                        let ns_step = f.create_block();
+                        let ns_hit = f.create_block();
+                        f.ins().jump(ns_hdr, &[]);
+                        f.switch_to_block(ns_hdr);
+                        let cur = f.use_var(s_var);
+                        let is_none = f.ins().icmp_imm(IntCC::Equal, cur, rerail_clif::reads::NONE);
+                        f.ins().brif(is_none, lane_next, &[], ns_chk, &[]);
+                        f.switch_to_block(ns_chk);
+                        f.seal_block(ns_chk);
+                        let (_, _, flg) = emit_read_code(f, ptr_ty, rids, t, cur);
+                        let nb = f.ins().band_imm(flg, 1);
+                        let is_named = f.ins().icmp_imm(IntCC::NotEqual, nb, 0);
+                        f.ins().brif(is_named, ns_hit, &[], ns_step, &[]);
+                        f.switch_to_block(ns_step);
+                        f.seal_block(ns_step);
+                        let nxt = call_tape_read(f, rids, t, "tape_next_in", cur, &[end]);
+                        f.def_var(s_var, nxt);
+                        f.ins().jump(ns_hdr, &[]);
+                        f.seal_block(ns_hdr);
+                        f.switch_to_block(ns_hit);
+                        f.seal_block(ns_hit);
+                        f.use_var(s_var)
+                    };
+                    let _ = emit_check_code_filters(f, ptr_ty, rids, t, s, kind_filter, field_filter, false, lane_next);
+                    let g = f.ins().iadd(s, t.node_base);
+                    f.ins().uextend(types::I64, g)
+                }
+                TapeAxisKind::Kind => {
+                    let (k, _, _) = emit_check_code_filters(
+                        f, ptr_ty, rids, t, local, kind_filter, field_filter, named_only, lane_next,
+                    )
+                    .unwrap_or_else(|| emit_read_code(f, ptr_ty, rids, t, local));
+                    f.ins().uextend(types::I64, k)
+                }
+                TapeAxisKind::Field => {
+                    let (_, fld, _) = emit_check_code_filters(
+                        f, ptr_ty, rids, t, local, kind_filter, field_filter, named_only, lane_next,
+                    )
+                    .unwrap_or_else(|| emit_read_code(f, ptr_ty, rids, t, local));
+                    f.ins().uextend(types::I64, fld)
+                }
+                TapeAxisKind::Size => {
+                    let _ = emit_check_code_filters(f, ptr_ty, rids, t, local, kind_filter, field_filter, named_only, lane_next);
+                    let sz = call_tape_read(f, rids, t, "tape_size", local, &[]);
+                    f.ins().uextend(types::I64, sz)
+                }
+                TapeAxisKind::Start => {
+                    let _ = emit_check_code_filters(f, ptr_ty, rids, t, local, kind_filter, field_filter, named_only, lane_next);
+                    let st = call_tape_read(f, rids, t, "tape_start", local, &[]);
+                    f.ins().uextend(types::I64, st)
+                }
+                TapeAxisKind::End => {
+                    let _ = emit_check_code_filters(f, ptr_ty, rids, t, local, kind_filter, field_filter, named_only, lane_next);
+                    let en = call_tape_read(f, rids, t, "tape_end", local, &[]);
+                    f.ins().uextend(types::I64, en)
+                }
+                _ => unreachable!("scalar axis only"),
+            };
+
+            if bind {
+                store_slot(f, lane_base, out, res_i64, &mut cache);
+            } else {
+                let cur = load_slot(f, lane_base, out, &mut cache);
+                let eq = f.ins().icmp(IntCC::Equal, cur, res_i64);
+                branch_keep(f, eq, lane_next);
+            }
+
+            let bit_mask = f.ins().ishl(one64, bit);
+            let prev = f.use_var(out_mask_var);
+            let updated = f.ins().bor(prev, bit_mask);
+            f.def_var(out_mask_var, updated);
+            f.ins().jump(lane_next, &[]);
+
+            f.switch_to_block(lane_next);
+            f.seal_block(lane_next);
+            f.ins().jump(lane_hdr, &[]);
+
+            f.seal_block(lane_hdr);
+            f.switch_to_block(word_store);
+            f.seal_block(word_store);
+            let final_mask = f.use_var(out_mask_var);
+            f.ins().store(flags, final_mask, chunk_ptr, word_off);
+            let cnt = f.ins().popcnt(final_mask);
+            let kept_so_far = f.use_var(kept_var);
+            let kept_next = f.ins().iadd(kept_so_far, cnt);
+            f.def_var(kept_var, kept_next);
+            f.ins().jump(word_done, &[]);
+
+            f.switch_to_block(word_done);
+            f.seal_block(word_done);
+        }
+
+        let total64 = f.use_var(kept_var);
+        let total32 = f.ins().ireduce(types::I32, total64);
+        f.ins().jump(done_blk, &[total32.into()]);
+
+        f.switch_to_block(missing_blk);
+        f.seal_block(missing_blk);
+        for wi in 0..LIVE_WORDS {
+            f.ins().store(flags, zero64, chunk_ptr, off_live + (wi * 8) as i32);
+        }
+        let z32 = f.ins().iconst(types::I32, 0);
+        f.ins().jump(done_blk, &[z32.into()]);
+
+        f.switch_to_block(done_blk);
+        f.seal_block(done_blk);
+        f.block_params(done_blk)[0]
+    }
+
+    /// Compiles a deterministic linear `OpPlan::AstMatch` program straight into in-place Cranelift CLIF over
+    /// `FlatChunk`, inlining hot `rerail_clif::reads` directly into registers with zero VM loop and zero child buffer!
+    #[allow(clippy::too_many_arguments)]
+    fn emit_inline_linear_ast_match(
+        f: &mut FunctionBuilder<'_>,
+        ptr_ty: types::Type,
+        cc: cranelift_codegen::isa::CallConv,
+        rids: &rerail_clif::inline::ReadIds,
+        vt: Value,
+        ctx_ptr: Value,
+        chunk_ptr: Value,
+        tape_id: usize,
+        root: KeyPlan,
+        program: &[AstInst],
+        captures: &[(u8, usize)],
+    ) -> Value {
+        let flags = MemFlags::trusted();
+        let off_cols = std::mem::offset_of!(FlatChunk, cols) as i32;
+        let off_live = std::mem::offset_of!(FlatChunk, live) as i32;
+        let zero64 = f.ins().iconst(types::I64, 0);
+        let one64 = f.ins().iconst(types::I64, 1);
+
+        let missing_blk = f.create_block();
+        let done_blk = f.create_block();
+        f.append_block_param(done_blk, types::I32);
+
+        let t = emit_load_tape_handle(f, ptr_ty, cc, vt, ctx_ptr, tape_id, missing_blk);
+        let cols_ptr = f.ins().load(ptr_ty, flags, chunk_ptr, off_cols);
+
+        let kept_var = f.declare_var(types::I64);
+        f.def_var(kept_var, zero64);
+        let m_var = f.declare_var(types::I64);
+        let out_mask_var = f.declare_var(types::I64);
+
+        for wi in 0..LIVE_WORDS {
+            let word_off = off_live + (wi * 8) as i32;
+            let word = f.ins().load(types::I64, flags, chunk_ptr, word_off);
+            let is_zero = f.ins().icmp_imm(IntCC::Equal, word, 0);
+            let word_run = f.create_block();
+            let word_store = f.create_block();
+            let word_done = f.create_block();
+            f.ins().brif(is_zero, word_done, &[], word_run, &[]);
+
+            f.switch_to_block(word_run);
+            f.seal_block(word_run);
+            f.def_var(m_var, word);
+            f.def_var(out_mask_var, zero64);
+
+            let lane_hdr = f.create_block();
+            let lane_body = f.create_block();
+            let lane_next = f.create_block();
+            f.ins().jump(lane_hdr, &[]);
+
+            f.switch_to_block(lane_hdr);
+            let m_cur = f.use_var(m_var);
+            let m_empty = f.ins().icmp_imm(IntCC::Equal, m_cur, 0);
+            f.ins().brif(m_empty, word_store, &[], lane_body, &[]);
+
+            f.switch_to_block(lane_body);
+            f.seal_block(lane_body);
+            let bit = f.ins().ctz(m_cur);
+            let m_minus_1 = f.ins().iadd_imm(m_cur, -1);
+            let m_rem = f.ins().band(m_cur, m_minus_1);
+            f.def_var(m_var, m_rem);
+
+            let lane = if wi == 0 { bit } else { f.ins().iadd_imm(bit, (wi * 64) as i64) };
+            let lane_bytes = f.ins().ishl_imm(lane, 3);
+            let lane_base = f.ins().iadd(cols_ptr, lane_bytes);
+            let mut cache: HashMap<usize, Value> = HashMap::new();
+
+            let global_root = load_key(f, lane_base, root, &mut cache);
+            let mut cur = emit_to_local(f, t, global_root, lane_next);
+            let none32 = f.ins().iconst(types::I32, rerail_clif::reads::NONE);
+            let neg1_64 = f.ins().iconst(types::I64, -1);
+            let mut saved = [none32; 8];
+            let mut caps = [neg1_64; 16];
+            // Cache `(kind, field, flags)` for the current cursor so back-to-back Kind+Field+Flags read tape_number ONCE!
+            let mut cur_code: Option<(Value, Value, Value)> = None;
+
+            for &inst in program {
+                match inst {
+                    AstInst::Kind(want_k) => {
+                        let (k, _, _) = *cur_code.get_or_insert_with(|| emit_read_code(f, ptr_ty, rids, t, cur));
+                        let ok = f.ins().icmp_imm(IntCC::Equal, k, i64::from(want_k));
+                        branch_keep(f, ok, lane_next);
+                    }
+                    AstInst::Field(want_f) => {
+                        let (_, fld, _) = *cur_code.get_or_insert_with(|| emit_read_code(f, ptr_ty, rids, t, cur));
+                        let ok = f.ins().icmp_imm(IntCC::Equal, fld, i64::from(want_f));
+                        branch_keep(f, ok, lane_next);
+                    }
+                    AstInst::Flags { mask, want } => {
+                        let (_, _, flg) = *cur_code.get_or_insert_with(|| emit_read_code(f, ptr_ty, rids, t, cur));
+                        let masked = f.ins().band_imm(flg, i64::from(mask));
+                        let ok = f.ins().icmp_imm(IntCC::Equal, masked, i64::from(want));
+                        branch_keep(f, ok, lane_next);
+                    }
+                    AstInst::MinSize(ms) => {
+                        let sz = call_tape_read(f, rids, t, "tape_size", cur, &[]);
+                        let ok = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, sz, i64::from(ms));
+                        branch_keep(f, ok, lane_next);
+                    }
+                    AstInst::FirstChild { named: false } => {
+                        let nxt = call_tape_read(f, rids, t, "tape_first_child", cur, &[]);
+                        let ok = f.ins().icmp_imm(IntCC::NotEqual, nxt, rerail_clif::reads::NONE);
+                        branch_keep(f, ok, lane_next);
+                        cur = nxt;
+                        cur_code = None;
+                    }
+                    AstInst::NextSibling { named: false } => {
+                        let nxt = call_tape_read(f, rids, t, "tape_next", cur, &[]);
+                        let ok = f.ins().icmp_imm(IntCC::NotEqual, nxt, rerail_clif::reads::NONE);
+                        branch_keep(f, ok, lane_next);
+                        cur = nxt;
+                        cur_code = None;
+                    }
+                    AstInst::Parent => {
+                        let nxt = call_tape_read(f, rids, t, "tape_parent", cur, &[]);
+                        let ok = f.ins().icmp_imm(IntCC::NotEqual, nxt, rerail_clif::reads::NONE);
+                        branch_keep(f, ok, lane_next);
+                        cur = nxt;
+                        cur_code = None;
+                    }
+                    AstInst::SaveCursor(reg) => {
+                        saved[reg as usize] = cur;
+                    }
+                    AstInst::RestoreCursor(reg) => {
+                        let s = saved[reg as usize];
+                        let ok = f.ins().icmp_imm(IntCC::NotEqual, s, rerail_clif::reads::NONE);
+                        branch_keep(f, ok, lane_next);
+                        cur = s;
+                        cur_code = None;
+                    }
+                    AstInst::Capture(cap) => {
+                        let g = f.ins().iadd(cur, t.node_base);
+                        caps[cap as usize] = f.ins().uextend(types::I64, g);
+                    }
+                    AstInst::Emit => {
+                        for &(cap_reg, dst_slot) in captures {
+                            store_slot(f, lane_base, dst_slot, caps[cap_reg as usize], &mut cache);
+                        }
+                    }
+                    _ => unreachable!("checked by is_linear_program"),
+                }
+            }
+
+            let bit_mask = f.ins().ishl(one64, bit);
+            let prev = f.use_var(out_mask_var);
+            let updated = f.ins().bor(prev, bit_mask);
+            f.def_var(out_mask_var, updated);
+            f.ins().jump(lane_next, &[]);
+
+            f.switch_to_block(lane_next);
+            f.seal_block(lane_next);
+            f.ins().jump(lane_hdr, &[]);
+
+            f.seal_block(lane_hdr);
+            f.switch_to_block(word_store);
+            f.seal_block(word_store);
+            let final_mask = f.use_var(out_mask_var);
+            f.ins().store(flags, final_mask, chunk_ptr, word_off);
+            let cnt = f.ins().popcnt(final_mask);
+            let kept_so_far = f.use_var(kept_var);
+            let kept_next = f.ins().iadd(kept_so_far, cnt);
+            f.def_var(kept_var, kept_next);
+            f.ins().jump(word_done, &[]);
+
+            f.switch_to_block(word_done);
+            f.seal_block(word_done);
+        }
+
+        let total64 = f.use_var(kept_var);
+        let total32 = f.ins().ireduce(types::I32, total64);
+        f.ins().jump(done_blk, &[total32.into()]);
+
+        f.switch_to_block(missing_blk);
+        f.seal_block(missing_blk);
+        for wi in 0..LIVE_WORDS {
+            f.ins().store(flags, zero64, chunk_ptr, off_live + (wi * 8) as i32);
+        }
+        let z32 = f.ins().iconst(types::I32, 0);
+        f.ins().jump(done_blk, &[z32.into()]);
+
+        f.switch_to_block(done_blk);
+        f.seal_block(done_blk);
+        f.block_params(done_blk)[0]
     }
 }
 

@@ -38,6 +38,7 @@ struct TestRun {
     width_cap: usize,
     width_cut: bool,
     cuts: Vec<String>,
+    tapes: Vec<rerail_exec::pipeline::TapeHandle>,
 }
 
 impl TestRun {
@@ -51,6 +52,7 @@ impl TestRun {
             width_cap: usize::MAX,
             width_cut: false,
             cuts: Vec::new(),
+            tapes: Vec::new(),
         }
     }
 
@@ -166,6 +168,9 @@ impl RunAt for TestRun {
         let name = rel.name.clone().expect("named exit");
         self.exits.insert(name, rel);
         Ok(())
+    }
+    fn tape_handle(&self, tape_id: usize) -> Option<rerail_exec::pipeline::TapeHandle> {
+        self.tapes.get(tape_id).copied()
     }
     fn width_limits(&self) -> (usize, bool) {
         (self.width_cap, self.width_cut)
@@ -1694,4 +1699,399 @@ fn shared_block_order_morsels_and_width_cap() {
     runner::run_cone(&cone_plan, &mut r_cut, &NoJit).expect("cut must continue");
     assert_eq!(r_cut.exits["out_m"].n, 100);
     assert_eq!(r_cut.cuts, vec!["out_m".to_owned()]);
+}
+
+/// Phase 4 verification: first-class `OpPlan::TapeAxis` (scalar inlined CLIF + expanding continuations) and
+/// `OpPlan::AstMatch` (linear inlined CLIF + branching packed-word VM) over a real format-16 `TapeView` block,
+/// fused directly with Datalog `Probe` joins — 100% parity between generic Rust runner and Tier 2 Cranelift JIT!
+#[test]
+fn tape_axis_and_ast_match_jit_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        AstInst, ConeStage, KeyPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TapeAxisKind, TapeCode,
+        TapeHandle, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+    use rerail_tape_format::f16;
+    use rerail_tape_format::newlines::Terminators;
+    use rerail_tape_format::tape::{CodeTable, Entry};
+
+    // Kind/field constants for a synthetic Python-like module AST:
+    //   0: MODULE (0..10)
+    //     1: CALL (0..10) [kind=10]
+    //       2: IDENT "foo" (0..3) [kind=20, field=1, named]
+    //       3: ARGS "(1,2)" (3..10) [kind=30, field=2, named]
+    //         4: INT "1" (4..5) [kind=40, named]
+    //         5: PUNCT "," (5..6) [kind=50, unnamed]
+    //         6: INT "2" (6..7) [kind=40, named]
+    //     7: CALL (10..20) [kind=10]
+    //       8: IDENT "bar" (10..13) [kind=20, field=1, named]
+    //       9: ARGS "(3)" (13..20) [kind=30, field=2, named]
+    //         10: INT "3" (14..15) [kind=40, named]
+    const K_MOD: u16 = 1;
+    const K_CALL: u16 = 10;
+    const K_IDENT: u16 = 20;
+    const K_ARGS: u16 = 30;
+    const K_INT: u16 = 40;
+    const K_PUNCT: u16 = 50;
+    const F_FUNC: u16 = 1;
+    const F_ARGS: u16 = 2;
+
+    let codes = vec![
+        TapeCode { kind: K_MOD, field: 0, flags: 1, _pad: [0; 3] },   // code 0
+        TapeCode { kind: K_CALL, field: 0, flags: 1, _pad: [0; 3] },  // code 1
+        TapeCode { kind: K_IDENT, field: F_FUNC, flags: 1, _pad: [0; 3] }, // code 2
+        TapeCode { kind: K_ARGS, field: F_ARGS, flags: 1, _pad: [0; 3] },  // code 3
+        TapeCode { kind: K_INT, field: 0, flags: 1, _pad: [0; 3] },   // code 4
+        TapeCode { kind: K_PUNCT, field: 0, flags: 0, _pad: [0; 3] }, // code 5 (unnamed!)
+    ];
+    let entries: Vec<Entry> = codes
+        .iter()
+        .map(|c| Entry { kind: c.kind, field: c.field, flags: c.flags, alias: None, classes: Vec::new() })
+        .collect();
+    let lang = f16::Lang::new(CodeTable::new(entries), [2, 2, 2], 1).expect("lang");
+    let source = b"foo(1,2)  bar(3)    ";
+    let nodes_spec: Vec<f16::Node> = vec![
+        f16::Node { number: 0, start: 0, end: 20, subtree_end: 11 }, // 0: MODULE
+        f16::Node { number: 1, start: 0, end: 8, subtree_end: 7 },   // 1: CALL #1
+        f16::Node { number: 2, start: 0, end: 3, subtree_end: 3 },   // 2: IDENT "foo"
+        f16::Node { number: 3, start: 3, end: 8, subtree_end: 7 },   // 3: ARGS "(1,2)"
+        f16::Node { number: 4, start: 4, end: 5, subtree_end: 5 },   // 4: INT "1"
+        f16::Node { number: 5, start: 5, end: 6, subtree_end: 6 },   // 5: PUNCT ","
+        f16::Node { number: 4, start: 6, end: 7, subtree_end: 7 },   // 6: INT "2"
+        f16::Node { number: 1, start: 10, end: 16, subtree_end: 11 }, // 7: CALL #2
+        f16::Node { number: 2, start: 10, end: 13, subtree_end: 9 },  // 8: IDENT "bar"
+        f16::Node { number: 3, start: 13, end: 16, subtree_end: 11 }, // 9: ARGS "(3)"
+        f16::Node { number: 4, start: 14, end: 15, subtree_end: 11 }, // 10: INT "3"
+    ];
+    let written = f16::write(&lang, nodes_spec.len(), source, Terminators::Lf, 0, false, |i| nodes_spec[i])
+        .expect("f16::write");
+    let f16::Written::F16(tape16) = written else { panic!("expected F16") };
+    let tape_bytes = tape16.as_bytes();
+    let view = f16::view_in_place(tape_bytes, &lang).expect("view_in_place");
+
+    let node_base = 100u32;
+    let handle = TapeHandle {
+        bytes_ptr: tape_bytes.as_ptr(),
+        bytes_len: tape_bytes.len(),
+        view: &view as *const _,
+        cache: std::ptr::null(),
+        codes_ptr: codes.as_ptr(),
+        codes_len: codes.len() as u32,
+        node_base,
+        doc_id: 1,
+    };
+
+    // Input candidate nodes (100..111) and an interesting-callees relation {102 ("foo") -> 999, 108 ("bar") -> 777}.
+    let all_nodes: Vec<[i64; 1]> = (0..11i64).map(|i| [i64::from(node_base) + i]).collect();
+    let all_refs: Vec<&[i64]> = all_nodes.iter().map(|r| r.as_slice()).collect();
+    let callee_tag: Vec<&[i64]> = vec![&[102, 999], &[108, 777]];
+
+    let make_run = || {
+        let mut r = TestRun::new();
+        r.tapes.push(handle);
+        r.add_rel("nodes", 1, &all_refs, vec![(0, all_refs.len() as u32, vec![0])], true);
+        r.add_rel("callee_tag", 2, &callee_tag, vec![(0, 2, vec![0, 1])], true);
+        r
+    };
+
+    let jit = crate::jit::CraneliftJit::new().expect("jit");
+
+    // --- Test 1: Scalar `TapeAxis` (FirstChild + NextSibling + Size + Start + Parent) inlined via `rerail_clif::reads` ---
+    // For every node $n: if $n has Kind==K_CALL, bind $fn = FirstChild($n), $args = NextSibling($fn),
+    // $first_arg = FirstChild($args, named_only=true), $second_arg = NextSibling($first_arg, named_only=true),
+    // $st = Start($second_arg) -> emit ($n, $fn, $second_arg, $st).
+    // Only CALL #1 (101) has a second named arg (106, skipping unnamed PUNCT 105!), with Start = 6!
+    let p_scalar = PipelinePlan {
+        id: 0,
+        head: 0,
+        delta: None,
+        rule: 0,
+        nslots: 6,
+        ops: vec![
+            OpPlan::Scan {
+                src: ScanSrc::Input(0),
+                form: Form::OneRun,
+                binds: vec![(0, 0)],
+                consts: vec![],
+                tests: vec![],
+                range: None,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::FirstChild,
+                node: KeyPlan::Slot(0),
+                out: 1,
+                bind: true,
+                kind_filter: Some(K_IDENT),
+                field_filter: Some(F_FUNC),
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::NextSibling,
+                node: KeyPlan::Slot(1),
+                out: 2,
+                bind: true,
+                kind_filter: Some(K_ARGS),
+                field_filter: Some(F_ARGS),
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::FirstChild,
+                node: KeyPlan::Slot(2),
+                out: 3,
+                bind: true,
+                kind_filter: Some(K_INT),
+                field_filter: None,
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::NextSibling,
+                node: KeyPlan::Slot(3),
+                out: 4,
+                bind: true,
+                kind_filter: Some(K_INT),
+                field_filter: None,
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::Start,
+                node: KeyPlan::Slot(4),
+                out: 5,
+                bind: true,
+                kind_filter: None,
+                field_filter: None,
+                named_only: false,
+            },
+        ],
+        step_digests: vec![],
+        sink: SinkPlan::Head {
+            head: 0,
+            out: vec![TermPlan::Slot(0), TermPlan::Slot(1), TermPlan::Slot(4), TermPlan::Slot(5)],
+            emit: Emit::Planned,
+        },
+        digest: 0,
+    }
+    .finalize();
+    let cone_scalar = ConePlan {
+        name: "tape_scalar".into(),
+        inputs: vec![Source::Native("nodes".into())],
+        heads: vec![HeadInfo {
+            name: "out_scalar".into(),
+            k: 4,
+            types: vec![b'i'; 4],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1, 2, 3]],
+        producer_writes: vec![],
+        gates: vec![],
+        requests: vec![],
+        pipelines: vec![p_scalar],
+        stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+        digest: 0x51a1_0001,
+    };
+    let mut r1_gen = make_run();
+    let mut r1_jit = make_run();
+    runner::run_cone(&cone_scalar, &mut r1_gen, &NoJit).expect("scalar gen");
+    runner::run_cone(&cone_scalar, &mut r1_jit, &jit).expect("scalar jit");
+    let want_scalar: BTreeSet<Vec<i64>> = [vec![101, 102, 106, 6]].into_iter().collect();
+    assert_eq!(r1_gen.exit_rows("out_scalar"), want_scalar);
+    assert_eq!(r1_jit.exit_rows("out_scalar"), want_scalar, "inlined CLIF TapeAxis parity");
+    assert_eq!(jit.compiled_cones(), 1, "scalar TapeAxis cone must compile to Tier 2 JIT");
+
+    // --- Test 2: Linear `AstMatch` (inlined CLIF!) fused directly with Datalog `Probe` on `callee_tag` ---
+    let linear_prog = vec![
+        AstInst::Kind(K_CALL),
+        AstInst::MinSize(3),
+        AstInst::SaveCursor(0),
+        AstInst::FirstChild { named: false },
+        AstInst::Kind(K_IDENT),
+        AstInst::Field(F_FUNC),
+        AstInst::Capture(0), // $callee
+        AstInst::NextSibling { named: false },
+        AstInst::Kind(K_ARGS),
+        AstInst::Field(F_ARGS),
+        AstInst::Capture(1), // $args
+        AstInst::RestoreCursor(0),
+        AstInst::Capture(2), // $call
+        AstInst::Emit,
+    ];
+    assert!(AstInst::is_linear_program(&linear_prog));
+    let p_linear = PipelinePlan {
+        id: 0,
+        head: 0,
+        delta: None,
+        rule: 0,
+        nslots: 5,
+        ops: vec![
+            OpPlan::Scan {
+                src: ScanSrc::Input(0),
+                form: Form::OneRun,
+                binds: vec![(0, 0)],
+                consts: vec![],
+                tests: vec![],
+                range: None,
+            },
+            OpPlan::AstMatch {
+                tape: 0,
+                root: KeyPlan::Slot(0),
+                program: linear_prog,
+                captures: vec![(0, 1), (1, 2), (2, 3)],
+                max_matches: 0,
+            },
+            OpPlan::Probe {
+                src: ProbeSrc::Input(1),
+                form: Form::SearchKeyLed,
+                keys: vec![(0, KeyPlan::Slot(1))],
+                binds: vec![(1, 4)],
+                tests: vec![],
+                range: None,
+                neg: false,
+                semi: false,
+            },
+        ],
+        step_digests: vec![],
+        sink: SinkPlan::Head {
+            head: 0,
+            out: vec![TermPlan::Slot(3), TermPlan::Slot(1), TermPlan::Slot(2), TermPlan::Slot(4)],
+            emit: Emit::Planned,
+        },
+        digest: 0,
+    }
+    .finalize();
+    let cone_linear = ConePlan {
+        name: "ast_linear_join".into(),
+        inputs: vec![Source::Native("nodes".into()), Source::Native("callee_tag".into())],
+        heads: vec![HeadInfo {
+            name: "out_linear".into(),
+            k: 4,
+            types: vec![b'i'; 4],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1, 2, 3]],
+        producer_writes: vec![],
+        gates: vec![],
+        requests: vec![],
+        pipelines: vec![p_linear],
+        stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+        digest: 0x51a1_0002,
+    };
+    let mut r2_gen = make_run();
+    let mut r2_jit = make_run();
+    runner::run_cone(&cone_linear, &mut r2_gen, &NoJit).expect("linear ast gen");
+    runner::run_cone(&cone_linear, &mut r2_jit, &jit).expect("linear ast jit");
+    let want_linear: BTreeSet<Vec<i64>> = [vec![101, 102, 103, 999], vec![107, 108, 109, 777]].into_iter().collect();
+    assert_eq!(r2_gen.exit_rows("out_linear"), want_linear);
+    assert_eq!(r2_jit.exit_rows("out_linear"), want_linear, "inlined CLIF linear AstMatch + Probe parity");
+    assert_eq!(jit.compiled_cones(), 2, "linear AstMatch + Probe cone must compile to Tier 2 JIT");
+
+    // --- Test 3: Expanding `TapeAxis::Descendants` + Branching `AstMatch` decoded from packed `u32` transducer words ---
+    // Packed words (matching `rerail_compiler::program::word`):
+    //   0: KIND(K_CALL)           = 0x01 | (0 << 8) | (10 << 16)
+    //   1: SAVE_CURSOR(0)         = 0x15 | (0 << 8) | (0 << 16)
+    //   2: EACH_CHILD(named=1)    = 0x10 | (1 << 8) | (0 << 16)
+    //   3: KIND(K_ARGS)           = 0x01 | (0 << 8) | (30 << 16)
+    //   4: DESCEND(named=1)       = 0x13 | (1 << 8) | (0 << 16)
+    //   5: KIND(K_INT)            = 0x01 | (0 << 8) | (40 << 16)
+    //   6: CAPTURE(0)             = 0x20 | (0 << 8) | (0 << 16)
+    //   7: RESTORE_CURSOR(0)      = 0x16 | (0 << 8) | (0 << 16)
+    //   8: CAPTURE(1)             = 0x20 | (0 << 8) | (1 << 16)
+    //   9: EMIT                   = 0x40
+    let w = |op: u8, mode: u8, arg: u16| u32::from(op) | (u32::from(mode) << 8) | (u32::from(arg) << 16);
+    let packed_words = vec![
+        w(0x01, 0, K_CALL),
+        w(0x15, 0, 0),
+        w(0x10, 1, 0),
+        w(0x01, 0, K_ARGS),
+        w(0x13, 1, 0),
+        w(0x01, 0, K_INT),
+        w(0x20, 0, 0),
+        w(0x16, 0, 0),
+        w(0x20, 0, 1),
+        w(0x40, 0, 0),
+    ];
+    let branch_prog = AstInst::from_packed_words(&packed_words).expect("decode packed words");
+    assert!(!AstInst::is_linear_program(&branch_prog));
+
+    let p_branch = PipelinePlan {
+        id: 0,
+        head: 0,
+        delta: None,
+        rule: 0,
+        nslots: 4,
+        ops: vec![
+            OpPlan::Scan {
+                src: ScanSrc::Input(0),
+                form: Form::OneRun,
+                binds: vec![(0, 0)],
+                consts: vec![(0, i64::from(node_base))], // start from root MODULE (100) only!
+                tests: vec![],
+                range: None,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::Descendants,
+                node: KeyPlan::Slot(0),
+                out: 1,
+                bind: true,
+                kind_filter: Some(K_CALL),
+                field_filter: None,
+                named_only: true,
+            },
+            OpPlan::AstMatch {
+                tape: 0,
+                root: KeyPlan::Slot(1),
+                program: branch_prog,
+                captures: vec![(1, 2), (0, 3)],
+                max_matches: 0,
+            },
+        ],
+        step_digests: vec![],
+        sink: SinkPlan::Head {
+            head: 0,
+            out: vec![TermPlan::Slot(2), TermPlan::Slot(3)],
+            emit: Emit::Planned,
+        },
+        digest: 0,
+    }
+    .finalize();
+    let cone_branch = ConePlan {
+        name: "ast_branch_packed".into(),
+        inputs: vec![Source::Native("nodes".into())],
+        heads: vec![HeadInfo {
+            name: "out_branch".into(),
+            k: 2,
+            types: vec![b'i'; 2],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1]],
+        producer_writes: vec![],
+        gates: vec![],
+        requests: vec![],
+        pipelines: vec![p_branch],
+        stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+        digest: 0x51a1_0003,
+    };
+    let mut r3_gen = make_run();
+    let mut r3_jit = make_run();
+    runner::run_cone(&cone_branch, &mut r3_gen, &NoJit).expect("branch ast gen");
+    runner::run_cone(&cone_branch, &mut r3_jit, &jit).expect("branch ast jit");
+    // CALL #1 (101) has INT args 104 and 106; CALL #2 (107) has INT arg 110!
+    let want_branch: BTreeSet<Vec<i64>> = [vec![101, 104], vec![101, 106], vec![107, 110]].into_iter().collect();
+    assert_eq!(r3_gen.exit_rows("out_branch"), want_branch);
+    assert_eq!(r3_jit.exit_rows("out_branch"), want_branch, "expanding TapeAxis + packed-word AstMatch JIT parity");
+    assert_eq!(jit.compiled_cones(), 3, "branching AstMatch cone must compile to Tier 2 JIT");
 }

@@ -17,7 +17,7 @@ use rerail_exec::local::{LocalOrder, LocalRel, LocalRels};
 use rerail_exec::pipeline::{
     AggKind, CHUNK, ChunkBuf, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitContFn, JitRegistry,
     KeyPlan, LIVE_WORDS, NoJit, OpPlan, PipelinePlan, ProbeSrc, RangePlan, ScanSrc, ScanWindow, SinkPlan, StepJitFn,
-    TermPlan,
+    TapeHandle, TermPlan,
 };
 use rerail_exec::plan_at::held::{HeldRel, HeldView};
 use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
@@ -344,6 +344,9 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                     probe_expand: jit_probe_expand::<R>,
                     emit_head: jit_emit_head::<R>,
                     advance_all: jit_advance_all::<R>,
+                    tape_handle: jit_tape_handle::<R>,
+                    tape_expand: jit_tape_expand::<R>,
+                    ast_match: jit_ast_match::<R>,
                 };
                 let rc = unsafe { cone_fn((&mut vtable as *mut JitConeVtable).cast::<u8>()) };
                 if rc != 0 {
@@ -1045,6 +1048,58 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             OpPlan::StrJoin { src, keys, tests, x, by, sep, out, bind } => {
                 exec_str_join(ctx, chunk, *src, keys, tests, *x, by, *sep, *out, *bind);
                 idx += 1;
+            }
+            OpPlan::TapeAxis { tape, axis, node, out, bind, kind_filter, field_filter, named_only } => {
+                let Some(handle) = ctx.at.tape_handle(*tape) else {
+                    chunk.clear();
+                    return Ok(());
+                };
+                if axis.is_scalar() {
+                    crate::tape::exec_tape_axis_scalar(
+                        &handle,
+                        *axis,
+                        *node,
+                        *out,
+                        *bind,
+                        *kind_filter,
+                        *field_filter,
+                        *named_only,
+                        chunk,
+                    );
+                    idx += 1;
+                } else {
+                    let nslots = p.nslots;
+                    return crate::tape::exec_tape_axis_expand(
+                        &handle,
+                        *axis,
+                        *node,
+                        *out,
+                        *bind,
+                        *kind_filter,
+                        *field_filter,
+                        *named_only,
+                        chunk,
+                        nslots,
+                        |child| run_steps(ctx, pi, idx + 1, child, jit),
+                    );
+                }
+            }
+            OpPlan::AstMatch { tape, root, program, captures, max_matches } => {
+                let Some(handle) = ctx.at.tape_handle(*tape) else {
+                    chunk.clear();
+                    return Ok(());
+                };
+                let nslots = p.nslots;
+                return crate::tape::exec_ast_match(
+                    &handle,
+                    *root,
+                    program,
+                    captures,
+                    *max_matches,
+                    chunk,
+                    nslots,
+                    |child| run_steps(ctx, pi, idx + 1, child, jit),
+                );
             }
         }
     }
@@ -2208,4 +2263,111 @@ unsafe extern "C" fn jit_advance_all<R: RunAt + ?Sized>(ctx_raw: *mut u8) -> i32
     let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
     let _ = ctx.locals.advance_all();
     0
+}
+
+/// Tier 2 whole-cone JIT trampoline: resolves a shared `TapeHandle` for `tape_id` into `*out`.
+unsafe extern "C" fn jit_tape_handle<R: RunAt + ?Sized>(
+    ctx_raw: *mut u8,
+    tape_id: u32,
+    out: *mut TapeHandle,
+) -> i32 {
+    // SAFETY: called from Cranelift `ConeJitFn` with valid `ctx_raw` and stack-allocated `out`.
+    let ctx = unsafe { &*ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+    if let Some(h) = ctx.at.tape_handle(tape_id as usize) {
+        unsafe { *out = h };
+        1
+    } else {
+        0
+    }
+}
+
+/// Tier 2 whole-cone JIT trampoline: executes an expanding `OpPlan::TapeAxis` (`Children`/`Descendants`/`Ancestors`)
+/// and streams filled child `FlatChunk`s into the Cranelift continuation `cont(vtable, child_chunk)`.
+unsafe extern "C" fn jit_tape_expand<R: RunAt + ?Sized>(
+    vtable_raw: *mut u8,
+    pi: u32,
+    op_idx: u32,
+    chunk_ptr: *const FlatChunk,
+    cont: JitContFn,
+) -> i32 {
+    let ctx_raw = unsafe { (*vtable_raw.cast::<JitConeVtable>()).ctx };
+    let chunk = unsafe { &*chunk_ptr };
+    let (handle, axis, node, out, bind, kind_filter, field_filter, named_only, nslots) = {
+        let ctx = unsafe { &*ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+        let p = &ctx.plan.pipelines[pi as usize];
+        let OpPlan::TapeAxis { tape, axis, node, out, bind, kind_filter, field_filter, named_only } =
+            &p.ops[op_idx as usize]
+        else {
+            return -1;
+        };
+        let Some(h) = ctx.at.tape_handle(*tape) else {
+            return 0;
+        };
+        (h, *axis, *node, *out, *bind, *kind_filter, *field_filter, *named_only, p.nslots)
+    };
+    let mut rc = 0i32;
+    let _ = crate::tape::exec_tape_axis_expand(
+        &handle,
+        axis,
+        node,
+        out,
+        bind,
+        kind_filter,
+        field_filter,
+        named_only,
+        chunk,
+        nslots,
+        |child| {
+            let r = unsafe { cont(vtable_raw, child as *mut FlatChunk) };
+            if r != 0 {
+                rc = r;
+                anyhow::bail!("cont failed");
+            }
+            Ok(())
+        },
+    );
+    rc
+}
+
+/// Tier 2 whole-cone JIT trampoline: executes a branching `OpPlan::AstMatch` over `TapeView` and streams matched
+/// captures into the Cranelift continuation `cont(vtable, child_chunk)`.
+unsafe extern "C" fn jit_ast_match<R: RunAt + ?Sized>(
+    vtable_raw: *mut u8,
+    pi: u32,
+    op_idx: u32,
+    chunk_ptr: *const FlatChunk,
+    cont: JitContFn,
+) -> i32 {
+    let ctx_raw = unsafe { (*vtable_raw.cast::<JitConeVtable>()).ctx };
+    let chunk = unsafe { &*chunk_ptr };
+    let (handle, root, program, captures, max_matches, nslots) = {
+        let ctx = unsafe { &*ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+        let p = &ctx.plan.pipelines[pi as usize];
+        let OpPlan::AstMatch { tape, root, program, captures, max_matches } = &p.ops[op_idx as usize] else {
+            return -1;
+        };
+        let Some(h) = ctx.at.tape_handle(*tape) else {
+            return 0;
+        };
+        (h, *root, program.clone(), captures.clone(), *max_matches, p.nslots)
+    };
+    let mut rc = 0i32;
+    let _ = crate::tape::exec_ast_match(
+        &handle,
+        root,
+        &program,
+        &captures,
+        max_matches,
+        chunk,
+        nslots,
+        |child| {
+            let r = unsafe { cont(vtable_raw, child as *mut FlatChunk) };
+            if r != 0 {
+                rc = r;
+                anyhow::bail!("cont failed");
+            }
+            Ok(())
+        },
+    );
+    rc
 }

@@ -8,7 +8,9 @@ description = "The class and cone executor behind rerail-exec: computes signatur
 [dependencies]
 anyhow = "1"
 rerail-blocks = { path = "../blocks" }
+rerail-clif = { path = "../clif" }
 rerail-exec = { path = "../exec" }
+rerail-reads = { path = "../reads" }
 rerail-join-chunk = { path = "../join_chunk" }
 rerail-join-classes = { path = "../join_classes" }
 rerail-join-forms = { path = "../join_forms" }
@@ -22,3 +24,6 @@ cranelift-module = "=0.125.4"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = "=0.125.4"
+
+[dev-dependencies]
+rerail-tape-format = { path = "../tape_format" }

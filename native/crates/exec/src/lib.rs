@@ -363,6 +363,11 @@ pub trait RunAt {
     fn node_read(&self, _name: &str, _n: i64, _more: &[i64]) -> Option<plan_at::catalogue::EvalVal> {
         None
     }
+    /// Resolves a zero-copy shared-block tape handle (`TapeView` + tape bytes + code metadata) for first-class
+    /// `OpPlan::TapeAxis` and `OpPlan::AstMatch` operators (shared across Rust, Cranelift CLIF JIT, and GPU UKL).
+    fn tape_handle(&self, _tape_id: usize) -> Option<pipeline::TapeHandle> {
+        None
+    }
     /// Run width cap and cut mode (`(cap, cut)`, decision 0462; default uncapped).
     fn width_limits(&self) -> (usize, bool) {
         (usize::MAX, false)
