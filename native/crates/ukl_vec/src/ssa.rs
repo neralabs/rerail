@@ -287,6 +287,9 @@ pub struct Func {
     /// The functions with a uniform-pointer version it calls with pointers in lanes that may be one (none each lane's
     /// own: `Fb::distinct`). One no call of which, in any kernel, is such tests nothing (`build_with`'s `apart`).
     pub same_calls: Vec<u32>,
+    /// The masks of the lanes that have left the function for good (its own `return`'s, a kernel's end: `Fb::exit`),
+    /// as built (`one_vars` reads them, before `simplify`): no lane of one runs in it again.
+    pub gone: Vec<V>,
 }
 
 /// A kernel's SSA: its functions, the kernel's first.
@@ -412,6 +415,7 @@ pub const MAX_VALUES: usize = 20_000;
 /// drops): a function past it would be past `MAX_VALUES`, its build stopped there.
 const MAX_MADE: usize = 8 * MAX_VALUES;
 
+
 /// The most masks and values `Fb::one_lane`'s walk looks at (`Fb::frame_free`'s too): past them, not one lane.
 const ONE_LANE_STEPS: u32 = 256;
 
@@ -434,8 +438,9 @@ pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn
 
 /// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
 /// takes it: the entry's, all, none, a uniform truth's, the masks made of them, and a block's whose every jump
-/// passes one.
+/// passes one; and such a mask less lanes gone for good (`gone_masks`), which no code of the function runs again.
 fn whole_masks(f: &Func) -> Vec<bool> {
+    let gone = gone_masks(f);
     let mut whole: Vec<bool> = f.insts.iter().map(|i| i.shape == Shape::Mask).collect();
     loop {
         let mut more = false;
@@ -452,7 +457,8 @@ fn whole_masks(f: &Func) -> Vec<bool> {
                     let w = match i.op {
                         O::Entry | O::AllLanes | O::NoLanes => true,
                         O::MaskOf => f.insts[i.a as usize].shape == Shape::Uniform,
-                        O::MAnd | O::MOr | O::MAndNot => whole[i.a as usize] && whole[i.b as usize],
+                        O::MAnd | O::MOr => whole[i.a as usize] && whole[i.b as usize],
+                        O::MAndNot => whole[i.a as usize] && (whole[i.b as usize] || gone[i.b as usize]),
                         _ => false,
                     };
                     if !w {
@@ -474,6 +480,58 @@ fn whole_masks(f: &Func) -> Vec<bool> {
         }
         if !more {
             break whole;
+        }
+    }
+}
+
+/// Of function `f`, built: each mask whether its lanes have left the function for good (`Func::gone`, none, an
+/// `MOr` of such, a block's whose every jump passes one): from the greatest set down, as `whole_masks`.
+fn gone_masks(f: &Func) -> Vec<bool> {
+    let roots: HashSet<V> = f.gone.iter().copied().collect();
+    let mut gone: Vec<bool> = f.insts.iter().map(|i| i.shape == Shape::Mask).collect();
+    let mut params = vec![false; f.insts.len()];
+    for blk in &f.blocks {
+        for &p in &blk.params {
+            params[p as usize] = true;
+        }
+    }
+    loop {
+        let mut more = false;
+        for (x, i) in f.insts.iter().enumerate() {
+            if !gone[x] || roots.contains(&(x as V)) || params[x] {
+                continue;
+            }
+            let g = match i.op {
+                O::NoLanes => true,
+                O::MOr => gone[i.a as usize] && gone[i.b as usize],
+                _ => false,
+            };
+            if !g {
+                gone[x] = false;
+                more = true;
+            }
+        }
+        for blk in &f.blocks {
+            for &x in &blk.insts {
+                let i = &f.insts[x as usize];
+                // Only a jump passes a block its parameters (as `whole_masks` reads them).
+                if i.op != O::Jump {
+                    continue;
+                }
+                let to = &f.blocks[i.a as usize].params;
+                for (k, &y) in f.extra[i.b as usize..][..i.c as usize].iter().enumerate() {
+                    if let Some(&p) = to.get(k)
+                        && gone[p as usize]
+                        && !gone[y as usize]
+                    {
+                        gone[p as usize] = false;
+                        more = true;
+                    }
+                }
+            }
+        }
+        if !more {
+            break gone;
         }
     }
 }
@@ -1242,6 +1300,10 @@ struct Fb<'a, 't> {
     asks: std::cell::RefCell<Vec<bool>>,
     /// `Func::same_calls`.
     same_calls: Vec<u32>,
+    /// `Func::gone`.
+    gone: Vec<V>,
+    /// The masks of every lane still in the function: the entry's less lanes gone for good (`rejoin`).
+    live: HashSet<V>,
     /// The functions of `inside` no call passes pointers that may be one (`build_with`'s `apart`): their version in
     /// lanes tests nothing (only one running lane would find them one).
     apart: HashSet<usize>,
@@ -1343,6 +1405,8 @@ impl<'a, 't> Fb<'a, 't> {
             distinct_args: Vec::new(),
             asks: std::cell::RefCell::new(Vec::new()),
             same_calls: Vec::new(),
+            gone: Vec::new(),
+            live: HashSet::new(),
             apart: HashSet::new(),
             one_memo: (NONE, false),
             loops: Vec::new(),
@@ -1670,8 +1734,9 @@ impl<'a, 't> Fb<'a, 't> {
     fn stable_of(&self, i: &Inst) -> bool {
         match i.op {
             O::Const | O::Global | O::Shared | O::GroupInfo | O::Any | O::AnyGroup | O::Bits | O::Reduce | O::First | O::Agree => true,
-            // A variable one for the lanes (`ones`): its first lane's place.
-            O::Arg | O::Atomic | O::FrameAddr => i.shape == Shape::Uniform,
+            // A variable one for the lanes (`ones`): its first lane's place. A call's result: its version's, chosen as
+            // it is made (by its arguments' `is_uniform`).
+            O::Arg | O::Atomic | O::FrameAddr | O::Call => i.shape == Shape::Uniform,
             O::Bin => self.is_uniform(i.a) && self.is_uniform(i.b),
             O::Un | O::Cast | O::LaneOp => i.uses().all(|u| self.is_uniform(u)),
             O::Load => self.is_uniform(i.a),
@@ -2205,16 +2270,27 @@ impl<'a, 't> Fb<'a, 't> {
         let (c, x) = (self.cur(), self.read(var));
         let y = self.mask_op(O::MOr, x, c);
         self.write(var, y);
+        // The lanes that leave the function (not an inlined body's: its lanes go on in its caller), or the kernel.
+        if var == END || (var == RET && self.rv == RET) {
+            self.gone.push(y);
+        }
         let none = self.none();
         self.set_cur(none);
     }
 
-    /// `CUR = m & !(the exits in `vars`)`.
+    /// `CUR = m & !(the exits in `vars`)`. Where `m` is every lane still in the function (`live`) and each exit taken
+    /// out is of lanes gone for good (the function's own `return`'s, a kernel's end), so is `CUR`.
     fn rejoin(&mut self, m: V, vars: &[u64]) {
         let mut x = m;
+        let mut live = m == self.entry || self.live.contains(&m);
         for &var in vars {
             let e = self.read(var);
             x = self.mask_op(O::MAndNot, x, e);
+            // An exit no lane took (a `break` outside a loop) takes none out.
+            live &= var == END || (var == RET && self.rv == RET) || self.insts[self.resolve(e) as usize].op == O::NoLanes;
+        }
+        if live {
+            self.live.insert(x);
         }
         self.set_cur(x);
     }
@@ -2314,7 +2390,10 @@ impl<'a, 't> Fb<'a, 't> {
     /// value).
     fn assign(&mut self, var: u64, x: V) {
         let old = self.read(var);
-        let full = self.full() || self.declaring;
+        // Under every lane still in the function (`live`), the lanes without the new value are gone for good and never
+        // read it; but for a result, which they set before they left.
+        let live = var != RESULT && var != self.res && { let c = self.cur(); self.live.contains(&c) };
+        let full = self.full() || self.declaring || live;
         let undef = self.insts[old as usize].op == O::Undef;
         let y = if full || undef {
             x
@@ -4194,7 +4273,8 @@ impl<'a, 't> Fb<'a, 't> {
         };
         let asks = self.asks.take();
         let same_calls = std::mem::take(&mut self.same_calls);
-        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls };
+        let gone: Vec<V> = self.gone.iter().map(|&x| map(&self, &num, x)).filter(|&y| y != NONE).collect();
+        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);
