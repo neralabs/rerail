@@ -735,6 +735,7 @@ def _spawn_slot(
         "-handle_int=1",
         "-handle_usr1=1",
         f"-timeout={input_timeout}",
+        f"-report_slow_units={0 if input_timeout == 0 else max(10, input_timeout * 2)}",
         f"-rss_limit_mb={rss_limit_mb}",
         f"-artifact_prefix={findings_dir.as_posix()}/",
         f"-seed={seed_val}",
@@ -859,8 +860,10 @@ def _finalize_slot(db, slot, *, preempted, json_events):
     rc = slot.proc.returncode
     elapsed_int = min(int(slot.active_elapsed), slot.budget_seconds)
 
-    has_artifact = any(
-        p.is_file() and campaign.LIBFUZZER_ARTIFACT.fullmatch(p.name)
+    has_fatal_artifact = any(
+        p.is_file()
+        and (m := campaign.LIBFUZZER_ARTIFACT.fullmatch(p.name))
+        and m.group(1) != "slow-unit"
         for p in (slot.findings_dir.iterdir() if slot.findings_dir.is_dir() else ())
     )
     if slot.fail_reason is not None:
@@ -883,7 +886,7 @@ def _finalize_slot(db, slot, *, preempted, json_events):
             130,
             143,
         }
-        if has_artifact or (rc not in clean_preempt_codes):
+        if has_fatal_artifact or (rc not in clean_preempt_codes):
             state = "failed"
             detail = json.dumps(list(slot.tail))
         else:
@@ -896,7 +899,7 @@ def _finalize_slot(db, slot, *, preempted, json_events):
             and slot.active_elapsed >= slot.budget_seconds
             and combined.get("callbacks", 0) > 0
             and "edges" in slot.coverage
-            and not has_artifact
+            and not has_fatal_artifact
         )
         state = "done" if ok else "failed"
         detail = None if ok else json.dumps(list(slot.tail))
