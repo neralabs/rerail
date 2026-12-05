@@ -873,8 +873,10 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
-held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, the reasons `rerail feedback`
-keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
+the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, and Rerail's `daemon.log` lines. Each file of a
+session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
+Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, Slack webhook URLs, PEM and PGP private keys, JWTs, URL passwords, and an `Authorization` header's
@@ -938,7 +940,8 @@ keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the origina
   Rerail; the system's own temporary-file cleanup removes them.
 - While a rule child runs, its folder holds unredacted source text and findings, as the content cache does.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
-  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
+  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file. `rerail scrub`
+  leaves it, and scrubs every other text a hand edit put in that file.
 - A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
   `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
   the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the

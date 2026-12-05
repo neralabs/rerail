@@ -55,7 +55,7 @@ export interface FixedStore extends StoreFile {
 export type RecordStore = LineStore | WholeStore | FixedStore;
 
 /** Whether `value` is a JSON object: a record of keys, not a list. */
-export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -202,8 +202,12 @@ function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<
 
 /** What Cursor's tool-call file keeps of each call as written: the digest of its tool and input, and Cursor's id for it. */
 const TOOL_CALL_KEPT: ReadonlySet<string> = new Set(["key", "toolUseId"]);
-/** What Cursor's transcript mark keeps as written: the transcript's path, which the next hook compares with Cursor's. */
-const TRANSCRIPT_MARK_KEPT: ReadonlySet<string> = new Set(["path"]);
+/**
+ * What Cursor's transcript mark keeps as written: the transcript's path, which the next hook compares with Cursor's,
+ * and the agent's last reply, which the hook that reads the turn's end gives as its text for the rules that check it
+ * there, and which Cursor keeps in its own transcript file (docs/threat-model.md).
+ */
+const TRANSCRIPT_MARK_KEPT: ReadonlySet<string> = new Set(["path", "latestAssistantText"]);
 
 /** The session ledger, `<session>/events.jsonl` (`ledgerLineForDisk`). */
 export const SESSION_LEDGER: LineStore = { kind: "lines", folder: "session", file: "events.jsonl", noun: "session ledger", form: ledgerLineForDisk };
@@ -228,8 +232,8 @@ export const CURSOR_TOOL_CALLS: WholeStore = {
   form: <Value>(calls: Value) => listForDisk(calls, call => keptForDisk(call, TOOL_CALL_KEPT)) as Value,
 };
 /**
- * How far a hook read a Cursor session's transcript: its path as written, every other string scrubbed, the agent's
- * last reply among them, which the next hook gives the turn's end when the turn ends there.
+ * How far a hook read a Cursor session's transcript: what `TRANSCRIPT_MARK_KEPT` names as written, every other string
+ * scrubbed.
  */
 export const CURSOR_TRANSCRIPT_MARK: WholeStore = {
   kind: "whole", folder: "held", file: ".json.transcript", noun: "Cursor transcript mark",

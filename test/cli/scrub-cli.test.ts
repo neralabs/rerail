@@ -1311,9 +1311,9 @@ describe("rerail scrub over each store of a session's records", () => {
     }
   });
 
-  // Each reader reads back as written what says where or which: an assignment's id and target and its mark's names, a
-  // Codex patch call's id, a Cursor call's digest and id, the path of the transcript a Cursor hook read. Each holds a
-  // token of another shape than the one scrubbed, so a form that keeps too little fails, value by value.
+  // Each reader reads back as written what it needs: an assignment's id and target and its mark's names, a Codex patch
+  // call's id, a Cursor call's digest and id, the transcript a Cursor hook read and its last reply. Each holds a token of
+  // another shape than the one scrubbed, so a form that keeps too little fails, value by value.
   it("keeps as written what each store beside the ledger and the held steers reads back, and scrubs every other string", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
@@ -1323,7 +1323,8 @@ describe("rerail scrub over each store of a session's records", () => {
         ["watermarks file", { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
         ["Codex patch call file", [`call_${kept}`, { [added]: `key ${token}` }]],
         ["Cursor tool call file", [{ key: "0".repeat(64), toolUseId: `tool_${kept}`, [added]: `key ${token}` }]],
-        ["Cursor transcript mark", { path: `/work/${kept}.jsonl`, offset: 10, latestAssistantText: `here is ${token}`, nativeTextMode: false }],
+        // The last reply is kept as Cursor keeps it in its own transcript, for the rules that check the turn's end.
+        ["Cursor transcript mark", { path: `/work/${kept}.jsonl`, offset: 10, latestAssistantText: `here is ${kept}`, nativeTextMode: false, [added]: `key ${token}` }],
         ["Cursor cloud start file", { owedNote: `note ${token}` }],
       ]);
       const files = new Map([...values].map(([noun, value]) => [storeFile(sessions, storeNamed(noun)), JSON.stringify(value)]));
