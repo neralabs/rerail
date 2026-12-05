@@ -378,6 +378,9 @@ pub struct Run<'a, 'b> {
     keyless: HashSet<String>,
     /// Relations held only by the native set engine (`program`) until `materialize`.
     native_rels: BTreeSet<String>,
+    /// Root input name for each relation held in place as a zero-copy view (`hold_view_in_place`), so chained
+    /// projections (e.g. `rr_h_cover($n) :- docof($n, _)`) can reuse the root input's source and held statistics.
+    view_base: HashMap<String, String>,
     /// SPIKE: the session's tree where it holds no syntax batch (`spike_strata::Tree::bare`): the relations
     /// `spike_eval` holds for its strata, its strands' too.
     spike_bare: Arc<std::sync::OnceLock<Arc<spike_strata::Tree>>>,
@@ -1261,6 +1264,7 @@ impl<'a> Run<'a, '_> {
             _ => src.len() as i64,
         };
         super::native::component::hold_view_in_place(self.db, rel, Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
+        self.view_base.insert(rel.to_owned(), base.to_owned());
         if let Some(live) = self.view_stats_held(base, &names, cols, n, batch.is_some()) {
             self.model.stats.lazy.0.remove(rel);
             live_stats(&mut self.model, rel, live);
@@ -2722,6 +2726,7 @@ impl<'a> Run<'a, '_> {
             orders: HashMap::new(),
             keyless: HashSet::new(),
             native_rels: reads.iter().filter(|r| self.native_rels.contains(*r)).cloned().collect(),
+            view_base: self.view_base.clone(),
             spike_bare: Arc::clone(&self.spike_bare),
             demands: Default::default(),
             pending: HashMap::new(),
@@ -3335,23 +3340,36 @@ impl<'a> Run<'a, '_> {
         out
     }
 
-    /// Rule `r` as a view of a bound input (Q37): its body one positive atom of an input bound in place (no
-    /// constants, each variable once), its head distinct variables of it, and its rows the input's, one each: the
-    /// head keeps the input's key (`node`'s node, `doc`'s and `tape`'s first column) or every column. The input, its
-    /// source, and the source's column of each head column.
+    /// Rule `r` as a view of a bound input (Q37) or of an already-held unfiltered zero-copy view: its body one
+    /// positive atom (no constants, each variable once), its head distinct variables of it, and its rows the source's,
+    /// one each: the head keeps a key column (`keys_rows`) or every column. Returns `(root_base, src, cols)`.
     fn input_view(&self, r: RuleKey) -> Option<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>)> {
         let (v, rule) = self.versions.rule_at(r);
-        let (base, at) = input_view_shape(v, rule, |rel| self.inputs.contains(rel))?;
-        let base = base.as_str();
-        let args_len = rule.body().next().and_then(|l| l.atom()).map_or(0, |a| a.args().count());
-        let src = crate::code_rule_dsl::facts::vtab::bound_source(self.db, base)?;
-        let src = src.frozen().unwrap_or(src);
-        let names = crate::code_rule_dsl::facts::vtab::named(base, src.as_ref());
-        if names.len() != args_len {
+        if let Some((base, at)) = input_view_shape(v, rule, |rel| self.inputs.contains(rel)) {
+            let base = base.as_str();
+            let args_len = rule.body().next().and_then(|l| l.atom()).map_or(0, |a| a.args().count());
+            let src = crate::code_rule_dsl::facts::vtab::bound_source(self.db, base)?;
+            let src = src.frozen().unwrap_or(src);
+            let names = crate::code_rule_dsl::facts::vtab::named(base, src.as_ref());
+            if names.len() != args_len {
+                return None;
+            }
+            let cols: Vector<usize> = at.iter().map(|&c| names.iter().position(|n| *n == self.model.col(base, c))).collect::<Option<_>>()?;
+            return Some((base.to_owned(), src, cols));
+        }
+        // Chained zero-copy view: single-atom projection of an already-held unfiltered view (e.g. `rr_h_cover($n) :- docof($n, _)`).
+        let (base, at, args_len) = plain_view_shape(v, rule)?;
+        let held = super::native::component::held(self.db, &base)?;
+        let (src, vcols) = held.plain_view()?;
+        if vcols.len() != args_len {
             return None;
         }
-        let cols: Vector<usize> = at.iter().map(|&c| names.iter().position(|n| *n == self.model.col(base, c))).collect::<Option<_>>()?;
-        Some((base.to_owned(), src, cols))
+        let cols: Vector<usize> = at.iter().map(|&c| vcols[c]).collect();
+        if !cols.iter().any(|&c| src.keys_rows(c)) && at.len() != args_len {
+            return None;
+        }
+        let root = self.view_base.get(&base).cloned().unwrap_or(base);
+        Some((root, Arc::clone(src), cols))
     }
 
     /// Stratum `scc` (`rules`) as a view of an input's columns (`input_view`): its relation, and what it views.
@@ -3361,8 +3379,8 @@ impl<'a> Run<'a, '_> {
         Some((rel.to_owned(), format!("{rel} = {base}{cols:?}")))
     }
 
-    /// Stratum `scc` (`rules`) shaped as a view of an input's columns (`input_view_shape`), whether or not the input
-    /// is bound yet (a file-local part's export is bound when its first reader runs): its relation.
+    /// Stratum `scc` (`rules`) shaped as a view of an input's columns (`input_view_shape`) or of an already-held
+    /// zero-copy view: its relation.
     fn view_shaped<'s>(&self, scc: &'s super::front::Comp, rules: &[RuleKey]) -> Option<&'s str> {
         let f = self.fields();
         let (Some(rel), 1, [r]) = (scc.iter().next(), scc.len(), rules) else { return None };
@@ -3370,7 +3388,10 @@ impl<'a> Run<'a, '_> {
             return None;
         }
         let (v, rule) = self.versions.rule_at(*r);
-        input_view_shape(v, rule, |x| self.inputs.contains(x)).map(|_| rel)
+        if input_view_shape(v, rule, |x| self.inputs.contains(x)).is_some() {
+            return Some(rel);
+        }
+        plain_view_shape(v, rule).filter(|(base, _, _)| self.view_base.contains_key(base)).map(|_| rel)
     }
 
     /// T's `native_stratum`: plans with the stratum as the component being solved when a rule reads it. The stratum
@@ -8118,7 +8139,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, view_base: HashMap::new(), spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }

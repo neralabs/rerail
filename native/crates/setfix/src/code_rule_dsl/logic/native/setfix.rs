@@ -9025,6 +9025,12 @@ impl InRel {
     pub fn types(&self) -> &[u8] {
         &self.types
     }
+    /// If this relation is an unfiltered zero-copy view of a source (no dead rows, no equality filters, no row-id
+    /// subset), returns its underlying source and projected column indexes.
+    pub fn plain_view(&self) -> Option<(&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, &[usize])> {
+        let v = self.view.as_ref()?;
+        (self.ndead == 0 && v.eqs.is_empty() && v.ids.is_none()).then_some((&v.src, v.cols.as_slice()))
+    }
     /// A relation of `rows` (each of `types.len()` values), for one a run left in a table rather than in the engine.
     pub fn flat(rows: &[Vector<i64>], types: Vec<u8>) -> Arc<InRel> {
         let flat: Vector<i64> = rows.iter().flat_map(|r| r.iter().copied()).collect();
