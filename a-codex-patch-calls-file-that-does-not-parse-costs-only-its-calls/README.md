@@ -1,6 +1,6 @@
 # Hooks: a damaged file kept between hooks costs only its entries
 
-For the pull request of branch `JeanFrancoisGagne/a-codex-patch-calls-file-that-does-not-parse-costs-only-its-calls`, not opened yet, head 16edf462f1. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-codex-patch-calls-file-that-does-not-parse-costs-only-its-calls`, not opened yet, head ea3df18fea. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/a-codex-patch-calls-file-that-
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 889 lines in 22 files: 517 ship, 372 are tests and text | Code owner. User-facing text in rerail status; no high-risk path. | Nothing. No CI run at this head yet. | 4 |
+| 1,108 lines in 23 files: 565 ship, 543 are tests and text | Code owner. User-facing text in rerail status; no high-risk path. | Nothing. No CI run at this head yet. | 5 |
 
 ## 2. Intent, and the gap
 
@@ -36,19 +36,19 @@ Found on 3 and 5 December 2026 in the code of the readers of `<host>-pending/`, 
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, One reader for held files, low risk, 286 lines; B, A check and the log line, low risk, 231 lines. Read first: held-file.ts, check-owned-builtins.mjs, cursor-cloud-session.ts. To skim: 347 lines of tests and 25 lines of two release notes, troubleshooting and privacy lines.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, One reader for held files, low risk, 328 lines; B, A check and the log line, low risk, 237 lines. Read first: held-file.ts, check-owned-builtins.mjs, cursor-cloud-session.ts. To skim: 513 lines of tests and 30 lines of two release notes, troubleshooting and privacy lines.">
 
 1. **Read first**, 4 min: `held-file.ts`: `readHeldFile`, `heldValue`, `putInPlace`. Is each damaged file named once, never by its text, and put right as its kind says?
 2. **Read first**, 4 min: `check-owned-builtins.mjs`: `FileTexts`, `checkDecode`. Does the row catch a reader written as `main`'s five were?
 3. **Read first**, 2 min: `cursor-cloud-session.ts`: `readCloudStart`, `RECORDED_START`. Is a damaged start rightly written back as owing nothing?
-4. 3 min: `hook-adapter.ts`, `cursor-transcript.ts`, `cursor-tool-calls.ts`, `codex-hook-adapter.ts`, `index.ts`.
+4. 3 min: `hook-adapter.ts`, `cursor-transcript.ts`, `cursor-tool-calls.ts`, `codex-hook-adapter.ts`, `index.ts`, `cursor-hook-adapter.ts`.
 5. 2 min: `hook-failures.ts`, `hook-host.ts`, `event-stream.ts`, `claude-hook.ts`.
 
 **Then skim**, 3 min: The new cases, two release notes, and the lines in `troubleshooting.md` and `privacy.md`.
 
 ## 4. Risk against verification
 
-<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. A, One reader, low risk: independent review does not hold yet. B, Check, log, low risk: independent review does not hold yet. CI at this head holds with a limit for every change.">
+<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. A, One reader, low risk: the first five checks hold. B, Check, log, low risk: independent review does not hold yet. CI at this head holds with a limit for every change.">
 
 Two low-risk changes: start with the reader.
 
@@ -56,8 +56,7 @@ Two low-risk changes: start with the reader.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| A. One reader | independent review | No review by a second reader of this head yet; the automated reviewer reads it once the pull request opens. |
-| B. Check, log | independent review | No review by a second reader of this head yet; the automated reviewer reads it once the pull request opens. |
+| B. Check, log | independent review | The automated reviewer read `16edf462f1`; this head waits for its next review. |
 | A and B | CI at this head | No CI run at this head on GitHub yet: the branch is not pushed. |
 
 </details>
@@ -68,7 +67,7 @@ Two low-risk changes: start with the reader.
 
 - **Problem:** A damaged file of waiting patch calls stops every later Codex hook of the session; Cursor's damaged files of open calls and of a cloud start are read as empty without a word.
 - **Who meets it:** A person using Codex or Cursor once such a file is left damaged by a crash just after Rerail wrote it, or a hand edit. Rare; no count exists.
-- **What it does:** `readHeldFile` reads the file, decodes it by its kind, and for damage writes one hook failure line with its path and fixed words, then removes it or writes back what it reads as. The five readers declare their kind and read through it.
+- **What it does:** `readHeldFile` reads the file and decodes it by its kind. A hook that holds the session's lock removes a damaged file or writes back what it reads as, and writes one hook failure line with its path and fixed words; one that holds none leaves it. The five readers read through it.
 - **Risk:** Low: what a whole file holds is read as at `main`; only damage changes, and each file's put-right has its own case.
 - **Check:** Whether removing a list and writing back the cloud start and the transcript mark is right for each file, and whether each line says what its loss costs.
 - **Picture:** The reader's new cases: on Linux x64 none of the ten passes over main's source and all ten pass at the head; on Windows 11 the seven of the earlier head, none over main's source and all seven at that head.
@@ -122,12 +121,13 @@ This change builds on #1405's reader of held steers, merged, and is a step of #1
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 4 not verified</summary>
+<details><summary><b>8. What is not covered</b>: 5 not verified</summary>
 
 1. **What a damaged file held** is lost, as each file's line says.
-2. **The check** reads the hooks' code only; other folders stay for #1420.
-3. **Windows importers** refused under the test machines' free memory.
-4. **macOS, a real Codex or Cursor** never ran.
+2. **A file Rerail cannot remove or rewrite** is named again by each hook that reads it.
+3. **The check** reads the hooks' code only; other folders stay for #1420.
+4. **Windows importers** refused under the test machines' free memory.
+5. **macOS, a real Codex or Cursor** never ran.
 
 </details>
 
@@ -146,6 +146,6 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 | Linux x64 | The 498 unit and 34 integration importers at the head, then over `main`'s source | 10684 passed and 1 failed, then 10676 and 9: the eight new cases and `main`'s own timed-out case; integration 134 and 8 on each side, all a missing OMP executable. |
 | Both | The changed test files with their CI shard neighbours, 30 rounds at the head | 30 of 30 on each system, each changed file and each neighbour; no round failed. |
 
-**Sources.** The branch at 16edf462f1 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at ea3df18fea and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
