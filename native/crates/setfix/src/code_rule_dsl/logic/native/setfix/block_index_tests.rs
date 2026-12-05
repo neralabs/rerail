@@ -485,9 +485,9 @@ fn a_keyed_read_files_the_order_its_relations_rows_lie_in() {
     let rel = InRel::moved(rel);
     let _ = rel.name.set("p".to_owned());
     assert_eq!(rel.lying_lead(), vec![0, 1, 2], "its rows lie in its first order");
-    assert!(!rerail_exec::orders::has_shape("p"), "no freeze yet");
+    assert!(!rerail_exec::orders::has_shape("p", 3), "no freeze yet");
     super::serving::build_at_freeze(&[std::sync::Arc::new(rel)]);
-    assert!(rerail_exec::orders::has_shape("p"), "freeze filed its shape");
+    assert!(rerail_exec::orders::has_shape("p", 3), "freeze filed its shape");
 }
 
 /// An order's readers over the record's layers (`access::readers_of`): the plans that probed it in any layer, each
