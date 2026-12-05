@@ -163,7 +163,7 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
         }
     };
     let count = p.funcs.iter().filter(|f| f.kernel).count();
-    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "avx2", "avx512", "wasm"].iter().map(|k| (*k, Vec::new())).collect();
+    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "sve2", "avx2", "avx512", "wasm"].iter().map(|k| (*k, Vec::new())).collect();
     let mut ks = Vec::new();
     for (id, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
         let mut o = Obj::default();
@@ -210,13 +210,14 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
                         o.str("wasm_direct", &format!("refused: {}", e.0));
                     }
                 }
-                // NEON at 8 lanes a thread's chunk; a group of one SIMD group (32 lanes) on NEON, AVX2, AVX-512 and wasm's
-                // SIMD (decision 0747: the same text over NEON's names, each target's registers).
+                // NEON at 8 lanes a thread's chunk; a group of one SIMD group (32 lanes) on NEON, SVE2, AVX2, AVX-512
+                // and wasm's SIMD (decision 0747: the same text over NEON's names, each target's registers).
                 let group = |t: rs::Target| rs::kernel_group_joined(&p, &vk, 32, t, &rs::Joins::default(), &mut None).map(|(text, _, _)| rs::for_target(&text, t));
-                for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512)), ("wasm", group(rs::Target::Wasm))] {
+                for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("sve2", group(rs::Target::Sve2)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512)), ("wasm", group(rs::Target::Wasm))] {
                     let w = match key {
                         "rs8" => Some((rs::Target::Neon, 8)),
                         "rsgroup" => Some((rs::Target::Neon, 32)),
+                        "sve2" => Some((rs::Target::Sve2, 32)),
                         "avx2" => Some((rs::Target::Avx2, 32)),
                         "wasm" => Some((rs::Target::Wasm, 32)),
                         _ => Some((rs::Target::Avx512, 32)),

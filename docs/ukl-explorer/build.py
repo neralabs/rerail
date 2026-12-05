@@ -19,6 +19,7 @@ Usage:
 """
 
 import base64
+import gzip
 import json
 import os
 import shutil
@@ -31,7 +32,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 NATIVE = os.path.join(REPO, "native")
 EXPLORER_JSON = os.path.join(HERE, "explorer.json")
+EXPLORER_WHOLE_JSON = os.path.join(HERE, "explorer-whole.json")
 AOT_WASM = os.path.join(HERE, "explorer-aot.wasm")
+INDEX_HTML = os.path.join(HERE, "index.html")
+STANDALONE_HTML = os.path.join(HERE, "standalone.html")
 
 
 def leb_u32(v: int) -> bytes:
@@ -440,6 +444,28 @@ def validate(data: list) -> None:
     print("  open http://localhost:8765/#explorer")
 
 
+def build_standalone_html() -> None:
+    print("[3/4] Building self-contained static page (standalone.html) ...")
+    html = open(INDEX_HTML, "r", encoding="utf-8").read()
+    assets = {}
+    for name, path in [
+        ("explorer.json", EXPLORER_JSON),
+        ("explorer-whole.json", EXPLORER_WHOLE_JSON),
+        ("explorer-aot.wasm", AOT_WASM),
+    ]:
+        if os.path.exists(path):
+            raw = open(path, "rb").read()
+            gz = gzip.compress(raw, compresslevel=9)
+            assets[name] = base64.b64encode(gz).decode("ascii")
+    payload = "<script>window.__UKL_GZ=" + json.dumps(assets, separators=(",", ":")) + ";</script>\n"
+    idx = html.rfind("<script>")
+    assert idx != -1, "expected <script> tag in index.html"
+    standalone = html[:idx] + payload + html[idx:]
+    with open(STANDALONE_HTML, "w", encoding="utf-8") as f:
+        f.write(standalone)
+    print(f"    built {STANDALONE_HTML} ({os.path.getsize(STANDALONE_HTML):,} bytes, single static file)")
+
+
 def main() -> None:
     args = set(sys.argv[1:])
     if "--skip-gen" not in args:
@@ -448,7 +474,9 @@ def main() -> None:
         data = json.load(f)
     if "--skip-aot" not in args:
         build_aot_wasm(data)
+    build_standalone_html()
     validate(data)
+    print(f"\nSingle static page ready: open {STANDALONE_HTML}")
 
 
 if __name__ == "__main__":

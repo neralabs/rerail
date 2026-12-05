@@ -367,7 +367,8 @@ predefines and carried headers, so no external C compiler is needed at run time.
 <tr><td>OpenCL</td><td>OpenCL C 1.2</td><td>device or 32</td><td>Strictest C dialect; emulated subgroups when absent</td></tr>
 <tr><td><strong>WebGPU</strong></td><td><strong>WGSL</strong></td><td><strong>32 (subgroups)</strong></td><td><strong>Source-to-source from C tape (<code>ukl_vec::wgsl</code>); typed bindings, workgroup &amp; storage atomics, <code>enable subgroups;</code>; runnable live in Explorer</strong></td></tr>
 <tr><td>CPU (debug)</td><td>C++ coroutines</td><td>32</td><td>Exact stackful coroutine per thread for debugging</td></tr>
-<tr><td>CPU (vector)</td><td>Rust or Cranelift JIT</td><td>4, 8, 16, 32</td><td>NEON, AVX2, AVX-512; SSA lowered to native vector registers</td></tr>
+<tr><td>CPU (vector)</td><td>Rust or Cranelift JIT</td><td>4, 8, 16, 32</td><td>NEON, <strong>AArch64 SVE2</strong> (<code>umulh</code>/<code>smulh</code>, <code>cnt z.s</code>, <code>eor3</code>, predicated <code>ld1w</code>/<code>st1w</code>, <code>compact</code>), AVX2, AVX-512</td></tr>
+<tr><td><strong>CPU (matrix)</strong></td><td><strong>SME2 &amp; Apple AMX</strong></td><td><strong>16×16 / 64×64 tiles</strong></td><td><strong>Apple M4/M5 SME2 (<code>FMOPA</code>, <code>BFMOPA</code>, <code>SMOPA</code>, <code>BMOPA</code>), Apple M1–M3 AMX (<code>FMA32</code>, <code>MAC16</code>), scalar fallback (<code>rerail_ukl_lanes::matrix</code>)</strong></td></tr>
 <tr><td><strong>WASM SIMD128</strong></td><td><strong>AOT Rust &amp; Direct <code>.wasm</code></strong></td><td><strong>4, 8, 16, 32</strong></td><td><strong><code>v128</code> SIMD128 via <code>rerail-ukl-lanes::wasm</code> (AOT Rust) or zero-dep <code>ukl_vec::wasm</code> binary emitter; both runnable live in Explorer</strong></td></tr>
 </tbody></table></div>
 
@@ -381,8 +382,15 @@ launch's bound blocks.</p>
 → Vector tape → SSA, then targeting:</p>
 <ul>
   <li><strong>Cranelift JIT</strong> for runtime native execution (NEON / AVX2).</li>
-  <li><strong>AOT SIMD Rust</strong> for NEON, AVX2, AVX-512, and <strong>WASM SIMD128</strong>
+  <li><strong>AOT SIMD Rust</strong> for NEON, <strong>AArch64 SVE2</strong>
+    (<code>rerail_ukl_lanes::sve2</code>), AVX2, AVX-512, and <strong>WASM SIMD128</strong>
     (<code>rerail_ukl_lanes::wasm::simd128</code> over <code>core::arch::wasm32</code>).</li>
+  <li><strong>Hardware CPU matrix tiles</strong> (<code>rerail_ukl_lanes::matrix</code>): runtime
+    dispatch across <strong>Apple / ARM SME2</strong> (M4/M5 512-bit ZA outer products:
+    <code>FMOPA</code> <code>f32</code>/<code>f16</code>, <code>BFMOPA</code> <code>bf16</code>,
+    <code>SMOPA</code> <code>i8</code>, <code>BMOPA</code> <code>b1</code>),
+    <strong>Apple AMX</strong> (M1–M3 coprocessor <code>FMA32</code> &amp; <code>MAC16</code>),
+    and a portable scalar reference.</li>
   <li><strong>Direct <code>.wasm</code> binary emitter</strong> (<code>ukl_vec::wasm</code>):
     lowers SSA straight into a standalone, zero-import WebAssembly 2.0 + SIMD128 binary with
     Ramsey CFG structuring, <code>v128</code> lane registers, bulk-memory <code>memory.copy</code>/<code>fill</code>,
@@ -532,6 +540,7 @@ against the interpreter oracle right in your browser.</p></div>
     { key: 'jit', label: 'JIT', kind: 'cpu', lang: 'plain' },
     { key: 'rs8', label: 'Rust ×8', kind: 'cpu', lang: 'rust' },
     { key: 'rsgroup', label: 'Rust NEON', kind: 'cpu', lang: 'rust' },
+    { key: 'sve2', label: 'Rust SVE2', kind: 'cpu', lang: 'rust' },
     { key: 'avx2', label: 'Rust AVX2', kind: 'cpu', lang: 'rust' },
     { key: 'avx512', label: 'Rust AVX-512', kind: 'cpu', lang: 'rust' },
     { key: 'wasm', label: 'Rust wasm', kind: 'web', lang: 'rust' },
@@ -552,6 +561,7 @@ against the interpreter oracle right in your browser.</p></div>
     jit: 'Cranelift JIT machine code at the width chosen by register pressure.',
     rs8: 'AOT Rust for 8 lanes on NEON (two 128-bit registers per value).',
     rsgroup: 'AOT Rust for one 32-lane SIMD group on NEON.',
+    sve2: 'AOT Rust for one 32-lane SIMD group on AArch64 SVE2 (umulh/smulh, cnt z.s, eor3, predicated ld1w/st1w gather/scatter, compact+cntp).',
     avx2: 'AOT Rust for one 32-lane SIMD group on x86-64 AVX2 (4 ymm registers per value).',
     avx512: 'AOT Rust for one 32-lane SIMD group on x86-64 AVX-512 (2 zmm registers per value).',
     wasm: 'AOT Rust compiled to wasm32 +simd128 (explorer-aot.wasm) over rerail_ukl_lanes::wasm::simd128. Runs live here and checks against the interpreter.',
@@ -561,6 +571,27 @@ against the interpreter oracle right in your browser.</p></div>
   let data = null, cur = 0, stage = 'webgpu', started = false;
   let whole = false, wholeData = null, wholeLoading = false;
   const $ = id => document.getElementById(id);
+
+  // Embedded gzip-compressed static assets (`standalone.html`), falling back to `fetch(...)` when served over HTTP.
+  async function loadAssetBytes(name) {
+    if (window.__UKL_GZ && window.__UKL_GZ[name]) {
+      const gz = Uint8Array.from(atob(window.__UKL_GZ[name]), c => c.charCodeAt(0));
+      const ds = new DecompressionStream('gzip');
+      return new Response(new Blob([gz]).stream().pipeThrough(ds)).arrayBuffer();
+    }
+    const r = await fetch(name);
+    if (!r.ok) throw new Error('Could not load ' + name + ' (' + r.status + ')');
+    return r.arrayBuffer();
+  }
+  async function loadAssetJson(name) {
+    if (window.__UKL_GZ && window.__UKL_GZ[name]) {
+      const buf = await loadAssetBytes(name);
+      return JSON.parse(new TextDecoder().decode(buf));
+    }
+    const r = await fetch(name);
+    if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+    return r.json();
+  }
 
   // ---- Output comparison & inspector ----
 
@@ -618,9 +649,7 @@ against the interpreter oracle right in your browser.</p></div>
   async function loadAotWasm() {
     if (!aotWasmPromise) {
       aotWasmPromise = (async () => {
-        const resp = await fetch('explorer-aot.wasm');
-        if (!resp.ok) throw new Error('Could not load explorer-aot.wasm (' + resp.status + ') — run python3 docs/ukl-explorer/build.py');
-        const bytes = await resp.arrayBuffer();
+        const bytes = await loadAssetBytes('explorer-aot.wasm');
         let mem = null;
         const wasi = {
           environ_get: () => 0,
@@ -843,7 +872,7 @@ against the interpreter oracle right in your browser.</p></div>
           ? ('WebGPU: ' + g.info + (g.hasSubgroups ? ' (subgroups ✓)' : ' (no subgroups)'))
           : ('WebGPU: ' + g.reason);
       });
-      fetch('explorer.json').then(r => { if (!r.ok) throw new Error(r.status + ' ' + r.statusText); return r.json(); })
+      loadAssetJson('explorer.json')
         .then(d => { data = d; build(); })
         .catch(e => { $('out').firstChild.innerHTML = '<span class="err">Could not load explorer.json: ' + esc(String(e.message || e)) + '</span>'; });
     }
@@ -878,7 +907,7 @@ against the interpreter oracle right in your browser.</p></div>
   function loadWhole() {
     if (wholeData || wholeLoading) return;
     wholeLoading = true;
-    fetch('explorer-whole.json').then(r => { if (!r.ok) throw new Error(r.status + ' ' + r.statusText); return r.json(); })
+    loadAssetJson('explorer-whole.json')
       .then(d => { wholeData = d; render(); })
       .catch(e => { wholeLoading = false; whole = false; render(); $('meta').insertAdjacentHTML('beforeend', ' <span class="err">Could not load whole text: ' + esc(String(e.message || e)) + '</span>'); });
   }
