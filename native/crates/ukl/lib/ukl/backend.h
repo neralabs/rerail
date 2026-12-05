@@ -840,8 +840,135 @@ UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return *(vola
 UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { atomic_xchg((volatile __local uint32_t*)p, v); }
 #define UKL_CONSTANT_U32(name) __constant uint32_t name = (UKL_CONSTANT_0);
 
+#elif defined(UKL_WEBGPU)
+
+// WebGPU (ukl_webgpu_shim.h): C that rerail-ukl-vec's WGSL printer writes as WGSL construct by construct. Each
+// intrinsic is WGSL's own builtin, by a macro, so the WGSL calls it where the kernel does; the printer knows WGSL's
+// builtins by name. Address spaces are no qualifiers: a pointer's binding is the printer's to find. A function is a
+// WGSL function: WGSL's compilers inline as they choose.
+#define UKL_INLINE static
+#define UKL_FUNC static
+#define UKL_COLD static
+#define UKL_ONCE static
+#define UKL_SHARED static
+#define UKL_LARGE static
+#define UKL_RARE static
+#define UKL_GLOBAL
+#define UKL_COHERENT
+#define UKL_LOCAL
+#define UKL_PRIVATE
+#define UKL_TABLE const
+#define UKL_TABLE_SPACE const
+#define UKL_STATIC_ASSERT(c, m) _Static_assert(c, m)
+
+#define ukl_popcount32(x) countOneBits(x)
+#define ukl_clz32(x) countLeadingZeros(x)
+#define ukl_ctz32(x) countTrailingZeros(x)
+
+// 64-bit values are two words in WGSL (rerail-ukl-vec's printer: a `vec2u`): their counts of the words', and the high
+// half of a product of the four 32-bit products, which the printer writes of 16-bit halves (WGSL has no `mulhi`).
+UKL_INLINE uint32_t ukl_popcount64(uint64_t x) { return countOneBits((uint32_t)x) + countOneBits((uint32_t)(x >> 32)); }
+UKL_INLINE uint32_t ukl_clz64(uint64_t x)
+{
+    uint32_t hi = (uint32_t)(x >> 32);
+    return hi != 0u ? countLeadingZeros(hi) : 32u + countLeadingZeros((uint32_t)x);
+}
+UKL_INLINE uint32_t ukl_ctz64(uint64_t x)
+{
+    uint32_t lo = (uint32_t)x;
+    return lo != 0u ? countTrailingZeros(lo) : 32u + countTrailingZeros((uint32_t)(x >> 32));
+}
+UKL_INLINE uint64_t ukl_umulhi64(uint64_t a, uint64_t b)
+{
+    uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32), b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+    uint64_t lh = (uint64_t)a0 * b1, hl = (uint64_t)a1 * b0;
+    uint64_t mid = (((uint64_t)a0 * b0) >> 32) + (uint32_t)lh + (uint32_t)hl;
+    return (uint64_t)a1 * b1 + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
+UKL_INLINE int64_t ukl_mulhi64(int64_t a, int64_t b)
+{
+    uint64_t h = ukl_umulhi64((uint64_t)a, (uint64_t)b);
+    return (int64_t)(h - (a < 0 ? (uint64_t)b : 0u) - (b < 0 ? (uint64_t)a : 0u));
+}
+
+#define ukl_tg_barrier() workgroupBarrier()
+#define ukl_tg_barrier_device() (storageBarrier(), workgroupBarrier())
+
+// Relaxed atomics on a 32-bit word, in a buffer or in workgroup memory alike (WGSL's are relaxed). A poll is a load:
+// WGSL's atomics read the word where its writes meet.
+#define ukl_atomic_load(p) atomicLoad(p)
+#define ukl_atomic_poll(p) atomicLoad(p)
+#define ukl_atomic_store(p, v) atomicStore((p), (v))
+#define ukl_atomic_add(p, v) atomicAdd((p), (v))
+#define ukl_atomic_sub(p, v) atomicSub((p), (v))
+#define ukl_atomic_or(p, v) atomicOr((p), (v))
+#define ukl_atomic_and(p, v) atomicAnd((p), (v))
+#define ukl_atomic_exchange(p, v) atomicExchange((p), (v))
+#define ukl_atomic_cas(p, e, n) __wgsl_cas((p), (e), (n))
+// The invocation's index in the dispatch (x fastest), for a protocol of its own where plain data is not shared within
+// a dispatch (`<ukl/msg.h>`'s `UKL_SHARE` 0): WebGPU's only.
+#define ukl_invocation() __wgsl_invocation()
+// A row another group writes holds atomic words in WGSL, every access an atomic: a coherent value (`ukl_ldc_*`,
+// `ukl_stc_*`, ukl/memory.h) is read and written by its 32-bit halves, as OpenCL 1.2's. A store sets its bits of
+// each half by an and and an or, so a thread writing another byte of the word meanwhile keeps it.
+UKL_INLINE uint64_t ukl_wgsl_coherent_load64(UKL_GLOBAL const uint64_t* p)
+{
+    UKL_GLOBAL uint32_t* w = (UKL_GLOBAL uint32_t*)p;
+    return (uint64_t)atomicLoad(&w[0]) | ((uint64_t)atomicLoad(&w[1]) << 32);
+}
+#define UKL_COHERENT_LOAD64(p) ukl_wgsl_coherent_load64(p)
+UKL_INLINE void ukl_wgsl_coherent_store_bits64(UKL_GLOBAL uint64_t* p, uint64_t m, uint64_t x)
+{
+    UKL_GLOBAL uint32_t* w = (UKL_GLOBAL uint32_t*)p;
+    uint32_t ml = (uint32_t)m, mh = (uint32_t)(m >> 32), xl = (uint32_t)x & ml, xh = (uint32_t)(x >> 32) & mh;
+    if (ml != 0u) {
+        atomicAnd(&w[0], ~ml);
+        atomicOr(&w[0], xl);
+    }
+    if (mh != 0u) {
+        atomicAnd(&w[1], ~mh);
+        atomicOr(&w[1], xh);
+    }
+}
+#define UKL_COHERENT_STORE_BITS64(p, m, x) ukl_wgsl_coherent_store_bits64(p, m, x)
+#define ukl_atomic_min(p, v) atomicMin((p), (v))
+#define ukl_atomic_max(p, v) atomicMax((p), (v))
+#define ukl_atomic_add_local(p, v) atomicAdd((p), (v))
+#define ukl_atomic_load_local(p) atomicLoad(p)
+#define ukl_atomic_store_local(p, v) atomicStore((p), (v))
+
+// The SIMD group: WGSL's subgroup, at the device's size (`UKL_SIMD_WIDTH`, which the kernel is compiled for), its
+// lanes a 1-D workgroup's invocations in order. Shuffles as Metal's: a lane out of the group reads its own value
+// (WGSL leaves it undefined, so those that can be out say so). The ballot is the first word of WGSL's.
+#define ukl_sg_shuffle(v, l) subgroupShuffle((v), (l))
+#define ukl_sg_shuffle_xor(v, m) subgroupShuffleXor((v), (m))
+UKL_INLINE uint32_t ukl_sg_shuffle_up(uint32_t v, uint32_t d)
+{
+    uint32_t r = subgroupShuffleUp(v, d);
+    return subgroupInvocationId() >= d ? r : v;
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
+{
+    uint32_t r = subgroupShuffleDown(v, d);
+    return subgroupInvocationId() + d < UKL_SIMD_WIDTH ? r : v;
+}
+#if UKL_SIMD_WIDTH <= 32
+#define ukl_sg_ballot(b) subgroupBallot(b).x
+#endif
+#define UKL_NATIVE_SG_REDUCE 1
+#define ukl_sg_sum_native(v) subgroupAdd(v)
+#define ukl_sg_min_native(v) subgroupMin(v)
+#define ukl_sg_max_native(v) subgroupMax(v)
+#define UKL_NATIVE_SG_SCAN 1
+#define ukl_sg_inclusive_sum_native(v) subgroupInclusiveAdd(v)
+#define ukl_sg_exclusive_sum_native(v) subgroupExclusiveAdd(v)
+
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
+#endif
+
+#if !defined(UKL_WEBGPU) && !defined(ukl_msg_fence_device)
+#define ukl_msg_fence_device ukl_fence_device
 #endif
 
 // The same atomics on a coherent word (`UKL_COHERENT`): an atomic is served where the word's writes meet already.
