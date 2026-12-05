@@ -2011,7 +2011,7 @@ UKL_INLINE void rxc_capture_name(UKL_PRIVATE RxC* c) {
         return;
     }
     for (uint32_t k = 0u; k < c->nnames; k++) {
-        uint32_t a = RXC_S(c, c->names + 2u * k), b = RXC_S(c, c->names + 2u * k + 1u);
+        uint32_t a = RXC_S(c, c->names + 3u * k), b = RXC_S(c, c->names + 3u * k + 1u);
         bool same = b - a == end - start;
         for (uint32_t j = 0u; same && j < end - start; j++) same = rxc_pb(c, a + j) == rxc_pb(c, start + j);
         if (same) {
@@ -2019,8 +2019,9 @@ UKL_INLINE void rxc_capture_name(UKL_PRIVATE RxC* c) {
             return;
         }
     }
-    RXC_S(c, c->names + 2u * c->nnames) = start;
-    RXC_S(c, c->names + 2u * c->nnames + 1u) = end;
+    RXC_S(c, c->names + 3u * c->nnames) = start;
+    RXC_S(c, c->names + 3u * c->nnames + 1u) = end;
+    RXC_S(c, c->names + 3u * c->nnames + 2u) = c->groups;
     c->nnames++;
 }
 
@@ -2103,8 +2104,8 @@ UKL_INLINE void rxc_close_group(UKL_PRIVATE RxC* c) {
     rxc_item(c, g);
 }
 
-// The program's words, or RXC_REFUSED or RXC_SHORT.
-UKL_INLINE uint32_t rxc_run(UKL_PRIVATE RxC* c) {
+// The program's words, or RXC_REFUSED or RXC_SHORT; `whole`: its match the whole text (`^(?:p)$`).
+UKL_INLINE uint32_t rxc_run(UKL_PRIVATE RxC* c, bool whole) {
     // Group 0, the whole match.
     uint32_t cap0 = rxc_emit(c, RX_S_CAPTURE, 0u, NONE, 0u);
     for (;;) {
@@ -2138,14 +2139,20 @@ UKL_INLINE uint32_t rxc_run(UKL_PRIVATE RxC* c) {
     RxFrag root = c->fail ? rxc_frag(0u, 0u, NONE, NONE, 0u, 0u, 0u) : rxc_alt_frag(c);
     if (c->fail == 0u && root.h > RX_C_NEST) rxc_fail(c, RXC_FAIL_REFUSED);
     uint32_t e = NONE, m = NONE;
-    if (c->fail == 0u) {
+    if (c->fail == 0u) e = rxc_emit(c, RX_S_CAPTURE, 1u, NONE, 0u);
+    if (c->fail == 0u && whole) {
+        // `^(?:p)$`: the text's start before it, its end after.
+        uint32_t st = rxc_emit(c, RX_S_LOOK, RX_L_START, root.start, 0u);
+        uint32_t t = c->fail ? NONE : rxc_emit(c, RX_S_LOOK, RX_L_END, e, 0u);
+        if (c->fail == 0u) {
+            rxc_patch(c, rxc_fw(cap0, 2u), st);
+            rxc_patch(c, root.head, t);
+        }
+    } else if (c->fail == 0u) {
         rxc_patch(c, rxc_fw(cap0, 2u), root.start);
-        e = rxc_emit(c, RX_S_CAPTURE, 1u, NONE, 0u);
-    }
-    if (c->fail == 0u) {
         rxc_patch(c, root.head, e);
-        m = rxc_emit(c, RX_S_MATCH, 0u, 0u, 0u);
     }
+    if (c->fail == 0u) m = rxc_emit(c, RX_S_MATCH, 0u, 0u, 0u);
     if (c->fail) return c->fail == RXC_FAIL_REFUSED ? RXC_REFUSED : RXC_SHORT;
     RXC_O(c, rxc_fw(e, 2u)) = m;
     // The closure's stack: one entry, and one for each split and capture.
@@ -2163,13 +2170,19 @@ UKL_INLINE uint32_t rxc_run(UKL_PRIVATE RxC* c) {
     RXC_O(c, RX_P_STACK) = stack;
     RXC_O(c, RX_P_STATES_AT) = RX_P_WORDS;
     RXC_O(c, RX_P_EMPTY) = root.min == 0u ? 1u : 0u;
-    return RX_P_WORDS + 4u * c->n;
+    // The named groups: their count, then each one's group.
+    uint32_t at = RX_P_WORDS + 4u * c->n;
+    if (!rxc_room(c, (uint64_t)at + 1u + c->nnames)) return c->fail == RXC_FAIL_REFUSED ? RXC_REFUSED : RXC_SHORT;
+    RXC_O(c, RX_P_NAMES_AT) = at;
+    RXC_O(c, at) = c->nnames;
+    for (uint32_t k = 0u; k < c->nnames; k++) RXC_O(c, at + 1u + k) = RXC_S(c, c->names + 3u * k + 2u);
+    return at + 1u + c->nnames;
 }
 
 // ---- the compile ----------------------------------------------------------------------------------------------------
 
 // The scratch's rooms for a pattern of `plen` bytes (`rx_compile::Rooms`): the levels' frames, the class frames, the
-// Utf8Compiler's nodes and suffix cache, the name, the capture names, then the class lists' stack.
+// Utf8Compiler's nodes and suffix cache, the name, the capture names (3 words each), then the class lists' stack.
 UKL_INLINE uint32_t rxc_lists_at(uint32_t plen) {
     uint32_t classes = (RX_C_NEST + 2u) * RX_C_LEVEL_WORDS, nodes = classes + (RX_C_NEST + 2u) * RX_C_CLASS_WORDS;
     uint32_t cache = nodes + 5u * RX_C_NODE, name = cache + 2u * RX_C_CACHE, names = name + 2u * plen + 8u;
@@ -2199,10 +2212,11 @@ UKL_INLINE bool rxc_utf8_valid(CBlk p, uint64_t pa, uint32_t n) {
     return true;
 }
 
-// Compiles pattern `p` (its `plen` bytes from `pa`) into `out` (from `oa`, room for `ocap` words), a program, with
-// scratch `sc` (from `sa`, `scap` words, `rx_scratch_floor` or more): its words, or RXC_REFUSED or RXC_SHORT
-// (`rx_compile::compile`).
-UKL_INLINE uint32_t rx_compile(CBlk p, uint64_t pa, uint32_t plen, Blk out, uint64_t oa, uint32_t ocap, Blk sc, uint64_t sa, uint32_t scap) {
+// Compiles pattern `p` (its `plen` bytes from `pa`) into `out` (from `oa`, room for `ocap` words), a program, as `how`
+// says (RX_C_WHOLE, RX_C_FOLD), with scratch `sc` (from `sa`, `scap` words, `rx_scratch_floor` or more): its words,
+// or RXC_REFUSED or RXC_SHORT (`rx_compile::compile`). Past its states, its named groups: their count, then each one's
+// group (RX_P_NAMES_AT).
+UKL_INLINE uint32_t rx_compile(CBlk p, uint64_t pa, uint32_t plen, uint32_t how, Blk out, uint64_t oa, uint32_t ocap, Blk sc, uint64_t sa, uint32_t scap) {
     if (!rxc_utf8_valid(p, pa, plen)) return RXC_REFUSED;
     uint32_t lists = rxc_lists_at(plen);
     if (scap < lists + 8u || ocap < RX_P_WORDS) return RXC_SHORT;
@@ -2227,7 +2241,7 @@ UKL_INLINE uint32_t rx_compile(CBlk p, uint64_t pa, uint32_t plen, Blk out, uint
     c.n = 0u;
     c.groups = 0u;
     c.nnames = 0u;
-    c.flags = RXC_F_UNI;
+    c.flags = (how & RX_C_FOLD) != 0u ? RXC_F_UNI | RXC_F_I : RXC_F_UNI;
     c.depth = 0u;
     c.ltop = NONE;
     c.lend = lists;
@@ -2235,5 +2249,5 @@ UKL_INLINE uint32_t rx_compile(CBlk p, uint64_t pa, uint32_t plen, Blk out, uint
     c.fail = 0u;
     c.xws = false;
     c.lv = rxc_level_new();
-    return rxc_run(&c);
+    return rxc_run(&c, (how & RX_C_WHOLE) != 0u);
 }

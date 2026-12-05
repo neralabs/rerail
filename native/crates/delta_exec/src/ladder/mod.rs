@@ -79,7 +79,7 @@ pub const TEXTS: [&str; 40] = [
     "X", "XB", "B", "A", "C", "xx", "XX", "cc", "CC",
 ];
 /// The atom id of `TEXTS[0]` in a ladder bench (`bench`): the language's names, and the vocabulary document's, before it.
-pub const TEXT_FIRST: i64 = 240;
+pub const TEXT_FIRST: i64 = 259;
 
 /// How far C8's disjoint copy of a state moves each value (`check::doubled`): a number `v` becomes `v + COPY`, and so a
 /// text's atom `TEXT_FIRST + k` becomes `TEXT_FIRST + COPY + k`, where every ladder bench holds `copy_text(TEXTS[k])`.

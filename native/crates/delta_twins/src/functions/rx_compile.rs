@@ -26,7 +26,7 @@
 use super::rx::{
     L_END, L_END_CRLF, L_END_LF, L_START, L_START_CRLF, L_START_LF, L_WORD_ASCII, L_WORD_ASCII_NEGATE, L_WORD_END_ASCII, L_WORD_END_HALF_ASCII,
     L_WORD_END_HALF_UNICODE, L_WORD_END_UNICODE, L_WORD_START_ASCII, L_WORD_START_HALF_ASCII, L_WORD_START_HALF_UNICODE, L_WORD_START_UNICODE,
-    L_WORD_UNICODE, L_WORD_UNICODE_NEGATE, P_EMPTY, P_SLOTS, P_STACK, P_START, P_STATES, P_STATES_AT, P_WORDS, S_CAPTURE, S_EMPTY,
+    L_WORD_UNICODE, L_WORD_UNICODE_NEGATE, P_EMPTY, P_NAMES_AT, P_SLOTS, P_STACK, P_START, P_STATES, P_STATES_AT, P_WORDS, S_CAPTURE, S_EMPTY,
     S_FAIL, S_LOOK, S_MATCH, S_RANGE, S_SPARSE, S_SPLIT,
 };
 use super::rx_tables as t;
@@ -228,7 +228,8 @@ enum Prim {
 }
 
 /// The scratch's rooms: the levels' frames, the class frames, the Utf8Compiler's nodes and suffix cache, the
-/// normalized name, the capture names (their spans), then the class lists' stack.
+/// normalized name, the capture names (each its span and its group: a name takes 5 bytes of the pattern at least, so
+/// 3 words each fit in `plen + 4`), then the class lists' stack.
 #[derive(Clone, Copy)]
 struct Rooms {
     levels: usize,
@@ -281,9 +282,15 @@ struct C<'a> {
     version: u32,
 }
 
-/// Compiles pattern `p` (UTF-8) into `out`, a program (`rx`'s words), with scratch `sc` (`scratch_floor` words or
-/// more): its words, or why none.
-pub fn compile(p: &[u8], out: &mut [u32], sc: &mut [u32]) -> R<usize> {
+/// How a pattern is compiled (`compile`'s `how`, bits): its match the whole text (`match`'s meaning: regex's
+/// `^(?:p)$`), and its case folded (`irx`: regex-syntax's `case_insensitive`, as `(?i)` before it).
+pub const C_WHOLE: u32 = 1;
+pub const C_FOLD: u32 = 2;
+
+/// Compiles pattern `p` (UTF-8) into `out`, a program (`rx`'s words), as `how` says (`C_*`), with scratch `sc`
+/// (`scratch_floor` words or more): its words, or why none. Past its states, its named groups: their count, then each
+/// one's group, in the pattern's order (`P_NAMES_AT`).
+pub fn compile(p: &[u8], how: u32, out: &mut [u32], sc: &mut [u32]) -> R<usize> {
     if core::str::from_utf8(p).is_err() {
         return Err(Fail::Refused);
     }
@@ -291,8 +298,9 @@ pub fn compile(p: &[u8], out: &mut [u32], sc: &mut [u32]) -> R<usize> {
     if sc.len() < r.lists + 8 || out.len() < P_WORDS {
         return Err(Fail::Short);
     }
-    let mut c = C { p, i: 0, out, sc, r, n: 0, groups: 0, names: 0, flags: F_UNI, xws: false, depth: 0, lv: Level::new(), ltop: NONE as usize, lend: r.lists, version: 0 };
-    c.run()
+    let flags = if how & C_FOLD != 0 { F_UNI | F_I } else { F_UNI };
+    let mut c = C { p, i: 0, out, sc, r, n: 0, groups: 0, names: 0, flags, xws: false, depth: 0, lv: Level::new(), ltop: NONE as usize, lend: r.lists, version: 0 };
+    c.run(how & C_WHOLE != 0)
 }
 
 impl C<'_> {
@@ -685,7 +693,7 @@ impl C<'_> {
 
     // ---- the parse (`ParserI::parse_with_comments`) ----
 
-    fn run(&mut self) -> R<usize> {
+    fn run(&mut self, whole: bool) -> R<usize> {
         // Group 0, the whole match.
         let cap0 = self.emit([S_CAPTURE, 0, NONE, 0])?;
         loop {
@@ -722,9 +730,17 @@ impl C<'_> {
         if root.h > NEST {
             return Err(Fail::Refused);
         }
-        self.patch(Self::fw(cap0, 2), root.start);
         let e = self.emit([S_CAPTURE, 1, NONE, 0])?;
-        self.patch(root.head, e);
+        if whole {
+            // `^(?:p)$`: the text's start before it, its end after.
+            let s = self.emit([S_LOOK, L_START, root.start, 0])?;
+            let t = self.emit([S_LOOK, L_END, e, 0])?;
+            self.patch(Self::fw(cap0, 2), s);
+            self.patch(root.head, t);
+        } else {
+            self.patch(Self::fw(cap0, 2), root.start);
+            self.patch(root.head, e);
+        }
         let m = self.emit([S_MATCH, 0, 0, 0])?;
         self.out[Self::fw(e, 2) as usize] = m;
         // The closure's stack: one entry, and one for each split and capture.
@@ -746,7 +762,15 @@ impl C<'_> {
         head[P_STACK] = stack;
         head[P_STATES_AT] = P_WORDS as u32;
         head[P_EMPTY] = u32::from(root.min == 0);
-        Ok(P_WORDS + 4 * self.n as usize)
+        // The named groups: their count, then each one's group.
+        let at = P_WORDS + 4 * self.n as usize;
+        self.room(at + 1 + self.names as usize)?;
+        self.out[P_NAMES_AT] = at as u32;
+        self.out[at] = self.names;
+        for k in 0..self.names as usize {
+            self.out[at + 1 + k] = self.sc[self.r.names + 3 * k + 2];
+        }
+        Ok(at + 1 + self.names as usize)
     }
 
     fn uncounted(&mut self) -> R<()> {
@@ -977,14 +1001,15 @@ impl C<'_> {
         }
         let name = &self.p[start..end];
         for k in 0..self.names as usize {
-            let (a, b) = (self.sc[self.r.names + 2 * k] as usize, self.sc[self.r.names + 2 * k + 1] as usize);
+            let (a, b) = (self.sc[self.r.names + 3 * k] as usize, self.sc[self.r.names + 3 * k + 1] as usize);
             if &self.p[a..b] == name {
                 return Err(Fail::Refused);
             }
         }
-        let at = self.r.names + 2 * self.names as usize;
+        let at = self.r.names + 3 * self.names as usize;
         self.sc[at] = start as u32;
         self.sc[at + 1] = end as u32;
+        self.sc[at + 2] = self.groups;
         self.names += 1;
         Ok(())
     }
@@ -2235,7 +2260,7 @@ fn union_max(a: u32, b: u32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
     use alloc::format;
     use alloc::string::String;
@@ -2407,13 +2432,13 @@ mod tests {
         out
     }
 
-    /// A pattern's program by `compile`, room given until it is enough (`None`: refused).
-    pub(crate) fn compiled(pat: &str) -> Option<Vec<u8>> {
+    /// A pattern's program by `compile` as `how` says (`C_*`), room given until it is enough (`None`: refused).
+    pub(crate) fn compiled_as(pat: &str, how: u32) -> Option<Vec<u8>> {
         let (mut words, mut scratch) = (1024, super::scratch_floor(pat.len()));
         loop {
             let mut out = vec![0x5A5A_5A5Au32; words];
             let mut sc = vec![0x5A5A_5A5Au32; scratch];
-            match super::compile(pat.as_bytes(), &mut out, &mut sc) {
+            match super::compile(pat.as_bytes(), how, &mut out, &mut sc) {
                 Ok(n) => return Some(out[..n].iter().flat_map(|w| w.to_le_bytes()).collect()),
                 Err(super::Fail::Refused) => return None,
                 Err(super::Fail::Short) => {
@@ -2425,14 +2450,23 @@ mod tests {
     }
 
     /// Whether `compile` refuses what regex refuses, and its program's searches find what regex-automata's PikeVM
-    /// finds (the match and every group's span) over each text, from each start, anchored and not.
+    /// finds (the match and every group's span) over each text, from each start, anchored and not; and its named
+    /// groups are regex's, in order.
     fn check(pat: &str, texts: &[&[u8]], every_start: bool) -> Result<bool, String> {
-        use super::super::rx::{header, out_at, scratch_words, search, NO_POS, P_SLOTS};
+        check_as(pat, 0, texts, every_start)
+    }
+
+    /// `check` of the program `compile` makes as `how` says, against regex's of the pattern it means: `^(?:p)$` for
+    /// `C_WHOLE` (when regex reads that: wrapped, a pattern can pass the nesting limit, or a malformed one parse),
+    /// `case_insensitive` for `C_FOLD`.
+    fn check_as(pat: &str, how: u32, texts: &[&[u8]], every_start: bool) -> Result<bool, String> {
+        use super::super::rx::{header, out_at, scratch_words, search, NO_POS, P_NAMES_AT, P_SLOTS};
         use regex_automata::nfa::thompson::pikevm::PikeVM;
-        use regex_automata::{Anchored, Input};
-        let regex = regex::Regex::new(pat);
+        use regex_automata::{Anchored, Input, PatternID};
+        let fold = how & super::C_FOLD != 0;
+        let regex = regex::RegexBuilder::new(pat).case_insensitive(fold).build();
         let accepts = regex.is_ok();
-        let p = compiled(pat);
+        let p = compiled_as(pat, how);
         // The one difference the page allows (§4, A): a pattern regex refuses for its size limit alone (its NFA's
         // bytes, forward and reverse; the compile counts its program's words).
         if matches!(regex, Err(regex::Error::CompiledTooBig(_))) {
@@ -2442,7 +2476,20 @@ mod tests {
             return Err(format!("{pat:?}: regex {}, the compile {}", if accepts { "accepts" } else { "refuses" }, if p.is_some() { "accepts" } else { "refuses" }));
         }
         let Some(p) = p else { return Ok(false) };
-        let vm = PikeVM::new(pat).map_err(|e| format!("{pat:?}: {e}"))?;
+        let meant = if how & super::C_WHOLE != 0 { format!("^(?:{pat})$") } else { String::from(pat) };
+        let built = PikeVM::builder().syntax(regex_automata::util::syntax::Config::new().case_insensitive(fold)).build(&meant);
+        let vm = match built {
+            Ok(vm) => vm,
+            Err(_) if how & super::C_WHOLE != 0 => return Ok(false),
+            Err(e) => return Err(format!("{pat:?}: {e}")),
+        };
+        let names: Vec<u32> = vm.get_nfa().group_info().pattern_names(PatternID::ZERO).enumerate().filter(|(_, n)| n.is_some()).map(|(g, _)| g as u32).collect();
+        let w = |i: usize| u32::from_le_bytes(p[4 * i..4 * i + 4].try_into().unwrap());
+        let at = header(&p, P_NAMES_AT) as usize;
+        let got: Vec<u32> = (0..w(at) as usize).map(|k| w(at + 1 + k)).collect();
+        if got != names || p.len() != 4 * (at + 1 + names.len()) {
+            return Err(format!("{pat:?}: named groups {got:?}, regex's {names:?}"));
+        }
         let mut cache = vm.create_cache();
         let s = header(&p, P_SLOTS) as usize;
         let mut want = vec![None; vm.get_nfa().group_info().slot_len()];
@@ -2468,7 +2515,7 @@ mod tests {
         Ok(true)
     }
 
-    const TEXTS: [&str; 6] = [
+    pub(crate) const TEXTS: [&str; 6] = [
         "def foo(x): return x  # noqa: E501, SEC12\n",
         "{\"jobs\": 4, \"name\": \"\u{e9}t\u{e9}\"}",
         "Stra\u{df}e \u{3a3}\u{3c3}\u{3c2} K\u{212a}k \u{17f}s \u{1f600}\r\nline2\n\n_x9 \u{663}\u{664} a-b",
@@ -2525,6 +2572,14 @@ mod tests {
             }
         }
         assert_eq!((ran, pats.len()), (183, 244), "the constructs regex accepts, of all");
+        // `match`'s whole text and `irx`'s folded case, over the same.
+        for how in [super::C_WHOLE, super::C_FOLD, super::C_WHOLE | super::C_FOLD] {
+            for pat in &pats {
+                if let Err(e) = check_as(pat, how, &texts, false) {
+                    bad.push(format!("how {how}: {e}"));
+                }
+            }
+        }
         // The nesting limit and the size limit, at their edges.
         for pat in ["(".repeat(250) + &")".repeat(250), "(".repeat(251) + &")".repeat(251), "[".repeat(250) + "a" + &"]".repeat(250), "[".repeat(251) + "a" + &"]".repeat(251)] {
             if let Err(e) = check(&pat, &texts[..1], false) {

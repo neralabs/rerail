@@ -314,7 +314,7 @@
 #define CH_PTABLE_AT 484u
 #define CH_DIR_AT 488u
 #define CH_END_AT 492u
-#define CH_ITEMS_AT 2656u
+#define CH_ITEMS_AT 2784u
 #define CH_ITEM_BYTES 16u
 #define CH_CHAIN_WORDS 12u
 #define CH_STEP_WORDS 8u
@@ -396,7 +396,7 @@
 #define CH_LSYMS_AT 576u
 #define CH_FNS_AT 1200u
 #define CH_FN_BYTES 16u
-#define CH_FN_NAMES 91u
+#define CH_FN_NAMES 99u
 #define CH_FN_WORDS 3u
 #define CH_KINDS 111u
 #define CH_FIELDS 45u
@@ -652,6 +652,8 @@
 #define RX_C_CACHE 1024u
 #define RX_C_LEVEL_WORDS 31u
 #define RX_C_CLASS_WORDS 6u
+#define RX_C_WHOLE 1u
+#define RX_C_FOLD 2u
 #define NO_DOC ((int64_t)0x8000000000000000ull)
 #define VL_NEW 0xffffffffffffffffull
 #define FN_ADD 0u
@@ -713,5 +715,12 @@
 #define FN_ED25519_OK 56u
 #define FN_SEMVER_VALID 57u
 #define FN_SEMVER_SUBSET 58u
-#define FN_COUNT 59u
-#define FN_SIGS {2u, 2u, 2u, 2u, 2u, 2u, 2u, 19u, 2u, 1u, 1u, 17u, 50u, 17u, 50u, 17u, 257u, 50u, 257u, 258u, 306u, 274u, 273u, 273u, 306u, 371u, 273u, 275u, 273u, 273u, 273u, 273u, 306u, 371u, 275u, 274u, 275u, 273u, 306u, 273u, 306u, 306u, 371u, 275u, 17u, 2u, 2u, 2u, 2u, 257u, 273u, 273u, 371u, 273u, 273u, 274u, 115u, 17u, 50u}
+#define FN_RX 59u
+#define FN_IRX 60u
+#define FN_RX_GROUP 61u
+#define FN_RX_EXTRACT 62u
+#define FN_RX_REPLACE 63u
+#define FN_REPLACE_ALL 64u
+#define FN_COUNT_MATCHES 65u
+#define FN_COUNT 66u
+#define FN_SIGS {2u, 2u, 2u, 2u, 2u, 2u, 2u, 19u, 2u, 1u, 1u, 17u, 50u, 17u, 50u, 17u, 257u, 50u, 257u, 258u, 306u, 274u, 273u, 273u, 306u, 371u, 273u, 275u, 273u, 273u, 273u, 273u, 306u, 371u, 275u, 274u, 275u, 273u, 306u, 273u, 306u, 306u, 371u, 275u, 17u, 2u, 2u, 2u, 2u, 257u, 273u, 273u, 371u, 273u, 273u, 274u, 115u, 17u, 50u, 50u, 50u, 371u, 307u, 371u, 371u, 50u}

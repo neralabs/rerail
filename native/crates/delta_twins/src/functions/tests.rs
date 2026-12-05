@@ -686,3 +686,142 @@ fn ed_constants() {
     wide[..32].copy_from_slice(&l);
     assert_eq!(sc_reduce(&wide), [0u8; 32], "ℓ mod ℓ");
 }
+
+/// The regex functions (R13 T10), each the main engine's (`strings::functions`, regex 1.13.1) over the construct
+/// patterns and the corpus's, on the compile's texts: `rx`, `irx`, `count_matches`, `rx_extract` of each group and one
+/// past, `rx_group` of each name and one none has, and `rx_replace`/`replace_all` with replacements reading every kind
+/// of `$` reference. A pattern regex refuses: no value, but `rx`'s 0. Each text is counted, then written.
+#[test]
+fn the_regex_functions_are_regexs() {
+    use super::rx_compile::tests::{compiled_as, construct_patterns, TEXTS};
+    let mut pats = construct_patterns();
+    pats.extend(super::rx::tests::corpus_patterns());
+    let texts: alloc::vec::Vec<&str> = TEXTS.iter().copied().chain(["a1b22c333", "aaaa", "x"]).collect();
+    let work = core::cell::Cell::new(0);
+    let (mut ran, mut bad) = (0usize, alloc::vec::Vec::new());
+    for pat in &pats {
+        let re = regex::Regex::new(pat);
+        let rei = regex::RegexBuilder::new(pat).case_insensitive(true).build();
+        // regex's size limit alone: the one difference allowed (§4).
+        if matches!(re, Err(regex::Error::CompiledTooBig(_))) || matches!(rei, Err(regex::Error::CompiledTooBig(_))) {
+            continue;
+        }
+        let (p, pi) = (compiled_as(pat, 0), compiled_as(pat, super::rx_compile::C_FOLD));
+        let words = |p: &Option<alloc::vec::Vec<u8>>| p.as_ref().map_or(0, |p| super::rx::scratch_words(p));
+        let mut sc = vec![0x5A5A_5A5Au32; words(&p).max(words(&pi))];
+        let mut run = |f: F, args: &[Arg<'_>], prog: Option<&[u8]>| -> Option<V> {
+            let mut c = Out::count();
+            let mut rx = Rx { prog, sc: &mut sc, work: &work };
+            match call_rx(f, args, &mut rx, &mut c)? {
+                Value::Number(v) => Some(N(v)),
+                Value::Text => {
+                    let mut buf = vec![0u8; c.len()];
+                    let mut rx = Rx { prog, sc: &mut sc, work: &work };
+                    assert_eq!(call_rx(f, args, &mut rx, &mut Out::into(&mut buf)), Some(Value::Text));
+                    Some(V::T(String::from_utf8(buf).expect("UTF-8")))
+                }
+            }
+        };
+        let names: alloc::vec::Vec<String> = re.as_ref().map_or(alloc::vec::Vec::new(), |r| r.capture_names().flatten().map(String::from).collect());
+        let groups = re.as_ref().map_or(1, |r| r.captures_len());
+        let mut reps: alloc::vec::Vec<String> = ["", "X", "$0", "<$1>", "${1}x", "$$", "$", "$9", "${", "$+1", "${+1}", "$1a", "${}", "a$", "$ $"].iter().map(|s| String::from(*s)).collect();
+        for n in &names {
+            reps.push(alloc::format!("[${n}|${{{n}}}]"));
+        }
+        for &x in &texts {
+            let mut check = |what: String, got: Option<V>, want: Option<V>| {
+                if got != want {
+                    bad.push(alloc::format!("{pat:?} over {x:?}, {what}: {got:?}, regex {want:?}"));
+                }
+            };
+            check("rx".into(), run(F::Rx, &[t2(x), t2(pat)], p.as_deref()), Some(N(re.as_ref().map_or(0, |r| i64::from(r.is_match(x))))));
+            check("irx".into(), run(F::Irx, &[t2(x), t2(pat)], pi.as_deref()), Some(N(rei.as_ref().map_or(0, |r| i64::from(r.is_match(x))))));
+            check("count_matches".into(), run(F::CountMatches, &[t2(pat), t2(x)], p.as_deref()), re.as_ref().ok().map(|r| N(r.find_iter(x).count() as i64)));
+            for g in 0..=groups as i64 {
+                let want = re.as_ref().ok().and_then(|r| r.captures(x)?.get(g as usize).map(|m| T(m.as_str())));
+                check(alloc::format!("rx_extract {g}"), run(F::RxExtract, &[t2(x), t2(pat), n(g)], p.as_deref()), want);
+            }
+            for name in names.iter().map(String::as_str).chain(["nope"]) {
+                let want = re.as_ref().ok().and_then(|r| r.captures(x)?.name(name).map(|m| T(m.as_str())));
+                check(alloc::format!("rx_group {name}"), run(F::RxGroup, &[t2(x), t2(pat), t2(name)], p.as_deref()), want);
+            }
+            for rep in &reps {
+                let want = re.as_ref().ok().map(|r| T(&r.replace_all(x, rep.as_str())));
+                check(alloc::format!("replace_all {rep:?}"), run(F::ReplaceAll, &[t2(x), t2(pat), t2(rep)], p.as_deref()), want.clone());
+                check(alloc::format!("rx_replace {rep:?}"), run(F::RxReplace, &[t2(x), t2(pat), t2(rep)], p.as_deref()), want);
+            }
+        }
+        ran += usize::from(re.is_ok());
+    }
+    assert!(ran > 2000, "{ran} patterns regex accepts");
+    assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<alloc::vec::Vec<_>>().join("\n"));
+}
+
+/// `match`'s meaning (a whole-text match, `^(?:re)$`, its named groups) and `match_all`'s walk (each match, its
+/// ordinal, its start and end in Unicode scalars, its named groups): `rr::lower`'s `@rx_group(s, "^(?:re)$", g)` and
+/// `native::match_all::occurrences`, regex 1.13.1's, over the same patterns and texts.
+#[test]
+fn match_and_match_all_are_the_main_engines() {
+    use super::rx::{group_span, named, named_count, next_match, scalars, search, Walk};
+    use super::rx_compile::tests::{compiled_as, construct_patterns, TEXTS};
+    let mut pats = construct_patterns();
+    pats.extend(super::rx::tests::corpus_patterns());
+    let texts: alloc::vec::Vec<&str> = TEXTS.iter().copied().chain(["a1b22c333", "aaaa", "x", "é"]).collect();
+    let work = core::cell::Cell::new(0);
+    let mut bad = alloc::vec::Vec::new();
+    for pat in &pats {
+        let Ok(re) = regex::Regex::new(pat) else { continue };
+        let names: alloc::vec::Vec<&str> = re.capture_names().flatten().collect();
+        if let (Some(p), Ok(whole)) = (compiled_as(pat, super::rx_compile::C_WHOLE), regex::Regex::new(&alloc::format!("^(?:{pat})$"))) {
+            let mut sc = vec![0x5A5A_5A5Au32; super::rx::scratch_words(&p)];
+            assert_eq!(named_count(&p) as usize, names.len());
+            for &x in &texts {
+                let hit = search(&p, x.as_bytes(), 0, true, &mut sc, &work);
+                // A search that finds nothing leaves its slots as they were: read only on a match.
+                let got: alloc::vec::Vec<Option<&str>> = if hit { (0..names.len() as u32).map(|k| group_span(&p, &sc, named(&p, k).unwrap()).map(|(a, b)| &x[a..b])).collect() } else { alloc::vec::Vec::new() };
+                let caps = whole.captures(x);
+                let want: alloc::vec::Vec<Option<&str>> = names.iter().map(|g| caps.as_ref().and_then(|c| c.name(g)).map(|m| m.as_str())).collect();
+                if hit != caps.is_some() || (hit && got != want) {
+                    bad.push(alloc::format!("match {pat:?} over {x:?}: {hit} {got:?}, regex {} {want:?}", caps.is_some()));
+                }
+            }
+        }
+        let Some(p) = compiled_as(pat, 0) else { continue };
+        let mut sc = vec![0x5A5A_5A5Au32; super::rx::scratch_words(&p)];
+        for &x in &texts {
+            let (mut w, mut got) = (Walk::NEW, alloc::vec::Vec::new());
+            let (mut ordinal, mut byte, mut chars) = (0i64, 0usize, 0i64);
+            while next_match(&p, x.as_bytes(), &mut w, &mut sc, &work) {
+                let (a, b) = group_span(&p, &sc, 0).unwrap();
+                let start = chars + i64::from(scalars(x.as_bytes(), byte, a));
+                let end = start + i64::from(scalars(x.as_bytes(), a, b));
+                (byte, chars) = (b, end);
+                let row: Option<alloc::vec::Vec<&str>> = (0..names.len() as u32).map(|k| group_span(&p, &sc, named(&p, k).unwrap()).map(|(a, b)| &x[a..b])).collect();
+                if let Some(row) = row {
+                    got.push((row, [ordinal, start, end]));
+                }
+                ordinal += 1;
+            }
+            let mut want = alloc::vec::Vec::new();
+            let (mut byte, mut chars) = (0, 0);
+            for (ordinal, caps) in re.captures_iter(x).enumerate() {
+                let m = caps.get(0).unwrap();
+                let start = chars + x[byte..m.start()].chars().count();
+                let end = start + m.as_str().chars().count();
+                (byte, chars) = (m.end(), end);
+                let row: Option<alloc::vec::Vec<&str>> = names.iter().map(|g| caps.name(g).map(|m| m.as_str())).collect();
+                if let Some(row) = row {
+                    want.push((row, [ordinal as i64, start as i64, end as i64]));
+                }
+            }
+            if got != want {
+                bad.push(alloc::format!("match_all {pat:?} over {x:?}: {got:?}, regex {want:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<alloc::vec::Vec<_>>().join("\n"));
+}
+
+fn t2(s: &str) -> Arg<'_> {
+    Arg::Text(s.as_bytes())
+}

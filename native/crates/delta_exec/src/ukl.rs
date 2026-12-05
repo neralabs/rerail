@@ -3233,6 +3233,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("RX_C_CACHE", rxc_twin::CACHE),
         ("RX_C_LEVEL_WORDS", rxc_twin::LEVEL_WORDS),
         ("RX_C_CLASS_WORDS", rxc_twin::CLASS_WORDS),
+        ("RX_C_WHOLE", rxc_twin::C_WHOLE as usize),
+        ("RX_C_FOLD", rxc_twin::C_FOLD as usize),
     ]
 }
 

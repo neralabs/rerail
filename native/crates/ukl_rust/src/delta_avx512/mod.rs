@@ -59,6 +59,7 @@ mod shared_50;
 mod shared_51;
 mod shared_52;
 mod shared_53;
+mod shared_54;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
