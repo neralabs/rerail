@@ -1260,6 +1260,17 @@ struct Fb<'a, 't> {
     /// A loop's header's mask of the lanes running (a block parameter) and the mask before the loop, which holds its
     /// lanes: lanes only leave a loop (`one_lane`).
     within_mask: HashMap<V, V>,
+    /// The headers of the uniform loops taken as running every lane together (`loop_`): `CUR` there is the mask
+    /// before the loop, and the variables the loop writes are uniform while its body is built (`stable`), each such
+    /// block parameter and its header kept (`opt_params`). A loop whose body made a mask of lanes (`splits`,
+    /// `loop_refuted`), or whose back edge brings a value in lanes or not every lane (`opt_loops`, in `finish`), is
+    /// refuted as `NOT_AGREED`'s conditions are, and built again in lanes.
+    opt_headers: HashSet<u32>,
+    opt_params: Vec<(V, u32)>,
+    splits: u32,
+    loop_refuted: Vec<usize>,
+    /// Each such loop (node, header, `CUR` at its back edge), checked once the shapes are known (`finish`).
+    opt_loops: Vec<(usize, u32, V)>,
     phis: HashMap<V, Phi>,
     /// A value replaced by another (a trivial phi's).
     repl: HashMap<V, V>,
@@ -1415,6 +1426,11 @@ impl<'a, 't> Fb<'a, 't> {
             incomplete: HashMap::new(),
             loop_writes: HashMap::new(),
             within_mask: HashMap::new(),
+            opt_headers: HashSet::new(),
+            opt_params: Vec::new(),
+            splits: 0,
+            loop_refuted: Vec::new(),
+            opt_loops: Vec::new(),
             phis: HashMap::new(),
             repl: HashMap::new(),
             var_m: HashMap::new(),
@@ -2121,15 +2137,19 @@ impl<'a, 't> Fb<'a, 't> {
                 break self.resolve(d);
             }
             if !self.sealed[x as usize] {
-                if (LOCAL..TEMP).contains(&var)
-                    && self.preds[x as usize].len() == 1
-                    && self.loop_writes.get(&x).is_some_and(|w| !w.contains(&var))
+                if self.preds[x as usize].len() == 1
+                    && (((LOCAL..TEMP).contains(&var) && self.loop_writes.get(&x).is_some_and(|w| !w.contains(&var)))
+                        || (var == CUR && self.opt_headers.contains(&x)))
                 {
                     chain.push(x);
                     x = self.preds[x as usize][0];
                     continue;
                 }
                 let p = self.param(x, var);
+                if (LOCAL..TEMP).contains(&var) && self.opt_headers.contains(&x) {
+                    self.stable[p as usize] = true;
+                    self.opt_params.push((p, x));
+                }
                 self.incomplete.entry(x).or_default().push((var, p));
                 self.defs.insert((x, var), p);
                 break p;
@@ -2204,7 +2224,18 @@ impl<'a, 't> Fb<'a, 't> {
             self.phi_users.entry(o).or_default().push(p);
         }
         self.phis.get_mut(&p).expect("a phi").ops = ops;
-        self.try_trivial(p)
+        let r = self.try_trivial(p);
+        // Its operands known, each uniform for good (or it): so is it.
+        if r == p
+            && self.insts[p as usize].shape != Shape::Mask
+            && self.phis[&p].ops.iter().all(|&o| {
+                let o = self.resolve(o);
+                o == p || self.is_uniform(o)
+            })
+        {
+            self.stable[p as usize] = true;
+        }
+        r
     }
 
     /// Phi `p` replaced by its one operand, if it has one other than itself.
@@ -2708,6 +2739,9 @@ impl<'a, 't> Fb<'a, 't> {
     }
 
     fn mask_of(&mut self, c: V) -> V {
+        if !self.is_uniform(c) {
+            self.splits += 1;
+        }
         let x = self.ins(O::MaskOf, M::B, c, 0, 0, 0);
         self.shaped(x, Shape::Mask);
         x
@@ -2946,6 +2980,12 @@ impl<'a, 't> Fb<'a, 't> {
             let first = self.block();
             let exit = self.block();
             self.note_loop_writes(n, first);
+            // Every lane running, and not refuted: the loop's lanes taken as staying together (`opt_headers`).
+            let opt = self.full() && !self.refuted.contains(&n);
+            let splits = self.splits;
+            if opt {
+                self.opt_headers.insert(first);
+            }
             if k == Kind::Do {
                 self.jump(first);
             } else {
@@ -2976,8 +3016,16 @@ impl<'a, 't> Fb<'a, 't> {
                     }
                 }
             }
+            let back = self.cur();
             self.loop_test(cond, first, exit)?;
             self.seal(first);
+            if opt {
+                if self.splits != splits {
+                    self.loop_refuted.push(n);
+                } else {
+                    self.opt_loops.push((n, first, back));
+                }
+            }
             self.seal(exit);
             self.switch_to(exit);
             { let rv = self.rv; self.rejoin(sl, &[rv, END]); }
@@ -4225,6 +4273,16 @@ impl<'a, 't> Fb<'a, 't> {
         // Each condition taken as agreed (`assumed`): its first lane's value made the value (`First` of a uniform
         // value is it), else it differs among the lanes, and the function is built again with it in lanes.
         let mut refuted: Vec<usize> = self.assumed.iter().filter(|&&(_, y)| self.insts[self.resolve(y) as usize].op == O::First).map(|&(n, _)| n).collect();
+        refuted.extend(self.loop_refuted.iter().copied());
+        // A loop taken as running its lanes together that did not: its lanes not whole at its back edge, or a
+        // variable it writes in lanes there.
+        for &(n, first, back) in &self.opt_loops {
+            let lanes = !whole[self.resolve(back) as usize]
+                || self.opt_params.iter().any(|&(p, b)| b == first && self.insts[self.resolve(p) as usize].shape == Shape::Lanes);
+            if lanes {
+                refuted.push(n);
+            }
+        }
         if !refuted.is_empty() {
             refuted.sort_unstable();
             refuted.dedup();
