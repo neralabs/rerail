@@ -27,6 +27,6 @@ pub unsafe fn order_rank_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(0).read_unaligned(), fp.add(0 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(6912 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7abe2fce921c0ac0(cx);
+		i1472b1a052ed9c71(cx);
 	}
 }

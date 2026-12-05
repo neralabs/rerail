@@ -62,6 +62,8 @@ mod shared_53;
 mod shared_54;
 mod shared_55;
 mod shared_56;
+mod shared_57;
+mod shared_58;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -346,7 +348,7 @@ pub const PROGRAMS: [u64; 12] = [
     0x8202a7920d58ddd2, // trace
     0x2b23912ce02f42de, // house
     0x901160011c8608cc, // chains
-    0xe8d2ea2b50fa9d30, // wave
+    0x56d3fc1094f3beb0, // wave
     0x1dc5465fa616a41b, // refs
     0xf37a9e03ca0641c5, // square
     0xc42603ee87679309, // cube
@@ -572,7 +574,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w16 as Kernel),
             ("chains_finish", chains_chains_finish::chains_finish_w16 as Kernel),
         ],
-        0xe8d2ea2b50fa9d30 => vec![
+        0x56d3fc1094f3beb0 => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("wave_seed_open_items", wave_wave_seed_open_items::wave_seed_open_items_w16 as Kernel),

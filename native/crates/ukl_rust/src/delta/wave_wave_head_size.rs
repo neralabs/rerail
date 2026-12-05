@@ -27,6 +27,6 @@ pub unsafe fn wave_head_size_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ib492b3b5d1054f94(cx);
+		i9d94af4cb7d14b38(cx);
 	}
 }

@@ -796,11 +796,13 @@ UKL_INLINE uint32_t wv_xoutputs(Xt x, uint32_t xi, CBlk cands, uint32_t s, Blk o
 // Tuple `i`'s outputs under kernel `k` at step `s`: their count, or (`out` not 0) each written from tuple place `at`
 // of `out`. A chain's end carried on is its one output, unchanged.
 UKL_INLINE uint32_t wv_outputs(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, CBlk cands, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t k, Blk out, uint32_t at) {
+    // Built before any lane's branch, under every lane the call has: one for them all.
+    Xt x = xt_of(t, ch, rels, fin, f);
     if (wv_is_end(st_op(ch, s))) {
         if (out != 0) wv_put(fin, i, out, at, 1, NONE, 0u);
         return 1u;
     }
-    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xoutputs(xt_of(t, ch, rels, fin, f), i, cands, s, out, at);
+    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xoutputs(x, i, cands, s, out, at);
     uint32_t d = FT(fin, i, T_DOC);
     Rr r = wv_doc(t, docs, d, lang);
     int64_t module = docs_module(docs, d);
@@ -949,25 +951,26 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
     DELTA_COUNT(name##_count_items) { return fr_len(SLOT(F_IN)); }                                                    \
     DELTA_LANES(name##_count)                                                                                         \
     {                                                                                                                 \
-        DELTA_ITEM(i);                                                                                                \
+        DELTA_INSTANCE(i);                                                                                            \
+        Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode);             \
+        DELTA_ITEM_OF(i);                                                                                             \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         Blk fin = SLOT(F_IN);                                                                                         \
         uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, K);                                           \
         if (s == NONE) return;                                                                                        \
-        Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode);            \
         uint32_t n = wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K, 0, 0u); \
         FT(fin, i, T_TAG) = (K) << TAG_SHIFT | n;                                                                     \
     }                                                                                                                 \
     DELTA_ONE(name##_scan)                                                                                            \
     {                                                                                                                 \
-        DELTA_ONE_ITEM(one);                                                                                              \
+        DELTA_ONE_ITEM(one);                                                                                          \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         Blk fin = SLOT(F_IN);                                                                                         \
-        uint32_t n = fr_len(fin), total = 0u, ends = 0u, owned = 0u, stride = wv_stride(ch), at = PARAMS(WaveP).p;   \
+        uint32_t n = fr_len(fin), total = 0u, ends = 0u, owned = 0u, stride = wv_stride(ch), at = PARAMS(WaveP).p;    \
         for (uint32_t i = 0u; i < n; i++) {                                                                           \
             uint32_t g = FT(fin, i, T_TAG);                                                                           \
             if (g >> TAG_SHIFT != (K)) continue;                                                                      \
-            if (wv_ends_here(ch, fin, i, at)) ends += g & TAG_MASK;                                                    \
+            if (wv_ends_here(ch, fin, i, at)) ends += g & TAG_MASK;                                                   \
             else { total += g & TAG_MASK; owned++; }                                                                  \
         }                                                                                                             \
         uint32_t base = PARAMS(WaveP).open != 0u ? 0u : fr_len(SLOT(F_OUT)), ebase = fr_len(SLOT(F_ENDS));            \
@@ -978,7 +981,7 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
         for (uint32_t i = 0u; i < n; i++) {                                                                           \
             uint32_t g = FT(fin, i, T_TAG);                                                                           \
             if (g >> TAG_SHIFT != (K)) continue;                                                                      \
-            if (wv_ends_here(ch, fin, i, at)) {                                                                        \
+            if (wv_ends_here(ch, fin, i, at)) {                                                                       \
                 FT(fin, i, T_TAG) = (K) << TAG_SHIFT | eplace;                                                        \
                 eplace += g & TAG_MASK;                                                                               \
             } else {                                                                                                  \
@@ -998,16 +1001,20 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
     DELTA_COUNT(name##_write_items) { return fr_len(SLOT(F_IN)); }                                                    \
     DELTA_LANES(name##_write)                                                                                         \
     {                                                                                                                 \
-        DELTA_ITEM(i);                                                                                                \
+        DELTA_INSTANCE(i);                                                                                            \
+        Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode);             \
+        DELTA_ITEM_OF(i);                                                                                             \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         CBlk fin = SLOT(F_IN);                                                                                        \
         uint32_t g = FT(fin, i, T_TAG), at = PARAMS(WaveP).p;                                                         \
         if (g >> TAG_SHIFT != (K)) return;                                                                            \
-        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K);                                                         \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K);                                                        \
         if (s == NONE) return;                                                                                        \
-        Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode);            \
-        Blk dest = wv_ends_here(ch, fin, i, at) ? SLOT(F_ENDS) : SLOT(F_OUT);                                          \
-        wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K, dest, g & TAG_MASK); \
+        /* a call for each destination, its block the same in every lane */                                           \
+        if (wv_ends_here(ch, fin, i, at))                                                                             \
+            wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K, SLOT(F_ENDS), g & TAG_MASK); \
+        else                                                                                                          \
+            wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K, SLOT(F_OUT), g & TAG_MASK); \
     }
 
 WV_FRAME_OP(wave_source, CH_OP_SOURCE)

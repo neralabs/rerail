@@ -291,6 +291,9 @@ pub struct Func {
     /// The masks of the lanes that have left the function for good (its own `return`'s, a kernel's end: `Fb::exit`),
     /// as built (`one_vars` reads them, before `simplify`): no lane of one runs in it again.
     pub gone: Vec<V>,
+    /// The frame's variables (offset and size) that hold a call's structure result: written by the call, read by the
+    /// expression it is in alone, under its lanes (`one_vars` takes a uniform write of one under any mask).
+    pub temps: Vec<(u32, u32)>,
 }
 
 /// A kernel's SSA: its functions, the kernel's first.
@@ -775,6 +778,8 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
         }
         _ => {}
     };
+    // A call's structure result's variable (`Func::temps`): read under the lanes that wrote it alone.
+    let temp = |o: Of| matches!(o, Of::Var(off, size) if f.temps.contains(&(off, size)));
     for blk in &f.blocks {
         for &x in &blk.insts {
             let i = &f.insts[x as usize];
@@ -782,7 +787,7 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
             match i.op {
                 O::Load => writes(get(i.b), false, &mut bad),
                 O::Store => {
-                    writes(get(i.a), uniform(i.b) && entry.contains(&i.c), &mut bad);
+                    writes(get(i.a), uniform(i.b) && (entry.contains(&i.c) || temp(get(i.a))), &mut bad);
                     writes(get(i.b), false, &mut bad);
                     writes(get(i.c), false, &mut bad);
                 }
@@ -790,11 +795,11 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                     // From another variable, at a place uniform but for its address: one if that one is (`from_var`).
                     let src = var_place(i.b);
                     if let (Of::Var(d, ds), Some(s)) = (get(i.a), src)
-                        && entry.contains(&i.c)
+                        && (entry.contains(&i.c) || temp(get(i.a)))
                     {
                         from_var.push(((d, ds), s));
                     } else {
-                        writes(get(i.a), uniform(i.b) && entry.contains(&i.c), &mut bad);
+                        writes(get(i.a), uniform(i.b) && (entry.contains(&i.c) || temp(get(i.a))), &mut bad);
                     }
                     writes(get(i.c), false, &mut bad);
                 }
@@ -1541,6 +1546,8 @@ struct Fb<'a, 't> {
     /// (`NOT_AGREED`), the wants of its calls by them (`lost_wants`), which the build kept would not make (a loop taken
     /// as running its lanes together makes uniform what the build in lanes does not).
     built_uni: Vec<Vec<bool>>,
+    /// `Func::temps`.
+    result_temps: Vec<(u32, u32)>,
     lost_wants: Option<&'a std::cell::RefCell<Wants>>,
     /// Whether this version is the one for calls that at most one lane makes (`one_lane` of its entry).
     one_entry: bool,
@@ -1671,6 +1678,7 @@ impl<'a, 't> Fb<'a, 't> {
             calls: Vec::new(),
             built_uni: Vec::new(),
             lost_wants: None,
+            result_temps: Vec::new(),
             one_entry: false,
             distinct_args: Vec::new(),
             asks: std::cell::RefCell::new(Vec::new()),
@@ -4357,6 +4365,9 @@ impl<'a, 't> Fb<'a, 't> {
         // A structure result: copied from the callee's slot (each lane's, or its first's where it is one: `ret_one`)
         // into the variable the call's value is, by each callee called.
         let to = m.is_agg().then(|| self.frame_var(self.base + temp, 0, m.bytes()));
+        if m.is_agg() && !self.result_temps.contains(&(self.base + temp, m.bytes())) {
+            self.result_temps.push((self.base + temp, m.bytes()));
+        }
         let result = |b: &mut Self, _: usize| {
             if let Some(to) = to {
                 let one = b.built[b.called].as_ref().is_some_and(|c| c.ret_one);
@@ -5015,7 +5026,7 @@ impl<'a, 't> Fb<'a, 't> {
         let asks = self.asks.take();
         let same_calls = std::mem::take(&mut self.same_calls);
         let gone: Vec<V> = self.gone.iter().map(|&x| map(&self, &num, x)).filter(|&y| y != NONE).collect();
-        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone };
+        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone, temps: std::mem::take(&mut self.result_temps) };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);
