@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pull request 1450 report</title>
+<style>
+/* Base: the team page's tokens, type, layout, figures and tables. */
+/* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
+:root { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: none; color-scheme: light; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 40px; max-width: 1200px; margin: 0 auto;
+  padding-block: 32px 80px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; max-height: calc(100vh - 48px); overflow-y: auto; }
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a::before { content: counter(s) ". "; opacity: .7; }
+nav.toc a:hover { background: var(--surface2); color: var(--text); }
+nav.toc .theme { margin-top: 16px; }
+nav.toc button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+main { min-width: 0; }
+header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px 32px; box-shadow: var(--shadow); }
+.eyebrow { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
+h3 { font-size: 19px; margin: 34px 0 8px; text-wrap: balance; }
+h4 { font-size: 17px; margin: 0 0 6px; line-height: 1.35; text-wrap: balance; }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 64ch; }
+section { margin-top: 52px; scroll-margin-top: 20px; }
+.sub { color: var(--muted); margin: 0 0 18px; max-width: 72ch; }
+p { max-width: 72ch; margin: 10px 0; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.state { font-size: 14px; color: var(--muted); margin: 10px 0 0; max-width: none; }
+.callout { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 16px 0; max-width: 78ch; }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--surface2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); margin: 14px 0; }
+.table-wrap table tr:last-child td { border-bottom: 0; }
+.numc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.k { font-weight: 700; min-width: 8.5em; }
+td.n { white-space: nowrap; }
+.tag { margin-left: 6px; font-weight: 600; font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
+.tag.new { background: var(--accentsoft); border-color: var(--accent); color: var(--accent); }
+
+/* The words a section needs, defined once */
+.words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.word { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.word b { display: block; } .word span { font-size: 14.5px; color: var(--muted); }
+
+/* Figures */
+figure.fg { margin: 16px 0 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+figure.fg figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; max-width: 86ch; }
+.pns { display: grid; gap: 12px; } .pns.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pn { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); min-width: 0; }
+.pt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.pn.before .pt { color: var(--bad); } .pn.after .pt { color: var(--good); } .pn.mid .pt { color: var(--accent); }
+svg.dg { display: block; width: 100%; height: auto; max-width: 440px; margin: 0 auto; }
+svg.dg.wide { max-width: 840px; }
+svg.dg.narrow { display: none; max-width: 380px; }
+svg.dg.mock { max-width: 420px; margin: 0; }
+svg.defs { position: absolute; }
+.t { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; fill: var(--text); }
+.t.b { font-weight: 700; } .t.s { font-size: 11px; fill: var(--muted); }
+.t.inv { fill: var(--surface); } .t.acc { fill: var(--accent); }
+.bx { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.bx.good { fill: var(--goodsoft); stroke: var(--good); } .bx.warn { fill: var(--warnsoft); stroke: var(--warn); }
+.bx.acc { fill: var(--accentsoft); stroke: var(--accent); } .bx.info { fill: var(--infosoft); stroke: var(--info); }
+.bx.ghost { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; } .bx.mono { fill: var(--surface2); }
+.bx.accf { fill: var(--accent); stroke: none; }
+.bx.zone { fill: var(--surface2); stroke: none; } .bx.zoneacc { fill: var(--accentsoft); stroke: none; }
+.sq { fill: var(--surface2); stroke: var(--line); stroke-width: .8; }
+.sq.acc { fill: var(--accent); stroke: var(--accent); } .sq.good { fill: var(--good); stroke: var(--good); }
+.sq.draft { fill: none; stroke: var(--muted); stroke-dasharray: 3 2; } .sq.hollow { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.ar.good { stroke: var(--good); } .ar.acc { stroke: var(--accent); }
+.ar.thin { stroke-width: .7; } .ar.dash { stroke-dasharray: 5 4; }
+line.ar.thin:not(.acc) { stroke: var(--border); stroke-width: 1; }
+.mk { fill: var(--muted); } .mk.bad { fill: var(--bad); } .mk.good { fill: var(--good); } .mk.acc { fill: var(--accent); }
+.nc { fill: var(--accent); }
+.cm { stroke: var(--muted); stroke-width: 1.5; fill: var(--surface); }
+.cm.on { fill: var(--accent); stroke: var(--accent); } .cm.off { stroke-dasharray: 3 2; }
+.bar { fill: var(--accent); } .barrm { fill: var(--before); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); margin: 10px 0 0; align-items: center; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 16px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); background: var(--surface); }
+.legend .sw.f { background: var(--good); border-color: var(--good); } .legend .sw.a { background: var(--accent); border-color: var(--accent); }
+.legend .sw.r { background: var(--before); border-color: var(--before); } .legend .sw.d { border: 1px dashed var(--muted); background: none; }
+.legend .sw.l { width: 0; height: 12px; border: 0; border-left: 1.5px dashed var(--accent); border-radius: 0; background: none; }
+
+/* Numbers, lists, rules, questions */
+.big { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.big div { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.big b { display: block; font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; } .big span { font-size: 14px; color: var(--muted); }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.lesson { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.lesson b { display: block; margin-bottom: 4px; } .lesson span { font-size: 14.5px; color: var(--muted); }
+.facts { margin: 12px 0; padding-left: 20px; } .facts li { margin: 5px 0; max-width: 76ch; }
+.rules { counter-reset: r; list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.rules li { counter-increment: r; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; max-width: 80ch; }
+.rules li::before { content: counter(r); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.rl { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
+.rl li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+.rl .rn { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); padding-top: 4px; white-space: nowrap; }
+.rl .x { display: block; color: var(--muted); font-size: 15px; max-width: 78ch; }
+.asks { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px; counter-reset: q; }
+.asks li { counter-increment: q; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.asks li::before { content: counter(q); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.asks h4 { margin: 2px 0 4px; } .asks p { margin: 4px 0; }
+.asks .now { font-size: 14.5px; color: var(--muted); }
+.anat { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.anat .rules { margin: 0; font-size: 15px; }
+.dec { display: grid; gap: 18px; }
+.dp { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; }
+.dp > .dn { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.dp h4 { margin: 2px 0 4px; } .dp p { margin: 4px 0; }
+.dp ul { margin: 4px 0; padding-left: 20px; } .dp li { margin: 5px 0; max-width: 76ch; }
+.dp .table-wrap { margin: 8px 0 2px; box-shadow: none; }
+.t.n { font-size: 11px; font-weight: 600; }
+.opn { fill: none; stroke: var(--accent); stroke-width: 2; }
+.legend .sw.gs { background: var(--goodsoft); border-color: var(--good); } .legend .sw.ws { background: var(--warnsoft); border-color: var(--warn); }
+.legend .sw.o { border: 2px solid var(--accent); }
+.legend .sw.as { background: var(--accentsoft); border-color: var(--accent); }
+/* The mock-up is drawn narrow, so its small lines are one unit larger than elsewhere. */
+svg.dg.anat .t.s { font-size: 12px; }
+.big a { color: inherit; }
+.ord { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+.sm { display: block; font-size: 13px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+table.tight { font-size: 14px; } table.tight th, table.tight td { padding: 8px 10px; } table.tight td.k { min-width: 0; }
+dl.gloss { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+dl.gloss dt { font-weight: 600; } dl.gloss dd { margin: 0; color: var(--muted); }
+footer { margin-top: 56px; font-size: 14px; color: var(--muted); }
+footer p { max-width: 86ch; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  nav.toc { position: static; max-height: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  nav.toc ol { columns: 2; }
+  .layout { display: flex; flex-direction: column; } main { display: contents; }
+  main > header.hero { order: 0; } nav.toc { order: 1; } main > section, main > footer { order: 2; }
+  .pns.c3 { grid-template-columns: 1fr; }
+  .anat { grid-template-columns: 1fr; } svg.dg.mock { margin: 0 auto; }
+}
+@media (max-width: 760px) {
+  svg.dg.wide { display: none; }
+  svg.dg.narrow { display: block; }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 27px; } h2 { font-size: 22px; }
+  header.hero { padding: 20px; }
+  nav.toc ol { columns: 1; }
+  .pns.c2, .three, .words { grid-template-columns: 1fr; }
+  dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 8px; }
+  .rl li { grid-template-columns: 1fr; gap: 2px; }
+  .dp { grid-template-columns: 1fr; gap: 4px; }
+  figure.fg { padding: 10px; }
+  /* Tables become one card per row, each cell named by its column */
+  table.tc, table.tc tbody, table.tc tr, table.tc td { display: block; }
+  table.tc thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.tc tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  table.tc tr:last-child { border-bottom: 0; }
+  table.tc td { padding: 2px 0; border-bottom: 0; white-space: normal; }
+  table.tc td[data-l]::before { content: attr(data-l) ": "; font-size: 13px; font-weight: 600; color: var(--muted); }
+  table.tc td:first-child { font-weight: 700; font-size: 16px; }
+  table.tc td:first-child::before { content: none; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  nav.toc { display: none; } .layout { grid-template-columns: 1fr; max-width: none; padding: 0; }
+  @page { size: Letter; margin: 12mm; }
+  /* A drawing, a card or a table row never splits across two pages; a long table may, between rows. */
+  figure.fg, .lesson, .callout, .rl li, .asks li, svg, .pn, .dp, .word, .big > div, tr, .rules li, .facts li { break-inside: avoid; }
+  .table-wrap { overflow: visible; } thead { display: table-header-group; }
+  /* Print keeps the wide drawings, and the mock-up at a width whose height fits one page. */
+  svg.dg.wide { display: block; } svg.dg.narrow { display: none; }
+  .anat { grid-template-columns: 1fr; } svg.dg.anat { max-width: 400px; margin: 0 auto; }
+  /* Print is denser than the screen: the whole page at 82%, full-width text, no page tint. */
+  body { zoom: 0.82; background: #fff; }
+  p, .sub, .lede, figure.fg figcaption, .facts li, .rules li, .callout, footer p, .rl .x { max-width: none; }
+  .big { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  h2, h3, h4, .sub { break-after: avoid; } .sub { break-inside: avoid; }
+  section { margin-top: 26px; }
+  header.hero, .asks li { box-shadow: none; }
+  a { color: inherit; text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* The report's own parts. Risk is an ordered scale, so it is one hue from light to dark, and every use carries its word. */
+:root { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; } }
+:root[data-theme="dark"] { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; } }
+.rk { stroke: none; } .rk.high { fill: var(--r-high); } .rk.med { fill: var(--r-med); }
+.rk.low { fill: var(--r-low); stroke: var(--r-med); stroke-width: 1; } .rk.skim, .rk.was { fill: var(--before); } .rk.now { fill: var(--accent); } .rk.tick { fill: var(--text); }
+.bx.hib { fill: var(--surface2); stroke: var(--r-high); stroke-width: 1.5; }
+.lt { fill: var(--surface); stroke: var(--text); stroke-width: 1.3; }
+.mh { fill: var(--good); } .mt { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ml { fill: var(--surface); stroke: var(--warn); stroke-width: 1.6; } .mlf { fill: var(--warn); }
+/* A check that does not hold yet: an empty dashed ring. */
+.mo { fill: var(--surface); stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 3 2; }
+.rule { stroke: var(--line); stroke-width: 1; }
+svg.dg.grid { max-width: 470px; } svg.dg.pic { max-width: 380px; margin: 0; }
+/* The flag of an answer changed on purpose: filled for the change of intent, hollow for the others. */
+svg.fl { width: 13px; height: 15px; flex: none; vertical-align: -2px; margin-right: 5px; fill: var(--surface); stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; }
+svg.fl.full { fill: var(--warn); }
+.q { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 12px 18px; border-radius: 0 10px 10px 0; margin: 12px 0 10px; }
+.q .ql { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.q p { font-size: 18px; line-height: 1.4; margin: 3px 0 6px; max-width: 80ch; }
+.q ol { margin: 0; padding-left: 22px; font-size: 15px; } .q li { margin: 1px 0; }
+.rec { margin: 10px 0 0; max-width: 100ch; font-size: 16px; }
+.hero .big { margin-top: 12px; } .hero .big div { padding: 10px 14px; }
+.big b.w { font-size: 21px; } .hero .big span { font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+.chip i { width: 13px; height: 9px; border-radius: 2px; display: inline-block; }
+.chip svg.fl { margin-right: 0; }
+.chip.high i { background: var(--r-high); } .chip.medium i { background: var(--r-med); } .chip.low i { background: var(--r-low); outline: 1px solid var(--r-med); }
+.chip.intent { border-color: var(--warn); background: var(--warnsoft); } .chip.answer { border-color: var(--warn); }
+.lb { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid var(--text); font-weight: 700; font-size: 13.5px; background: var(--surface); flex: none; }
+/* Part 2: a row per change, three cells joined by arrows. A table, so a screen reader reads it by row and a phone stacks it. */
+table.it { border-collapse: separate; border-spacing: 14px 9px; font-size: 14.5px; line-height: 1.45; }
+table.it th { background: none; padding: 0 2px; border: 0; }
+table.it td { border: 1.2px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative; }
+table.it td.k { border: 0; padding: 9px 0 0; min-width: 0; font-weight: 400; }
+table.it td.k b { display: block; margin: 5px 0 4px; }
+table.it td.in { background: var(--surface2); }
+table.it td.now { background: var(--goodsoft); border-color: var(--good); }
+table.it tr.intent td.now { background: var(--warnsoft); border-color: var(--warn); }
+table.it tr.intent td:not(.k) { border-width: 2.4px; border-color: var(--warn); }
+table.it td.fo::after, table.it td.now::after { content: ""; position: absolute; left: -12px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.tagx { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; background: var(--surface); white-space: nowrap; }
+figure.fg.flat { padding: 4px; } figure.fg.flat figcaption { margin: 6px 12px 10px; }
+/* A drawing beside its text: side by side on a desktop and on paper, stacked on a phone. */
+.duo { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 22px; align-items: start; margin-top: 14px; }
+.duo figure.fg { margin: 0; } .duo > div > :first-child { margin-top: 0; }
+.steps { counter-reset: st; list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 7px; }
+.steps li, .skim { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.steps li { counter-increment: st; }
+.steps li::before { content: counter(st); width: 24px; height: 24px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--line); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+.steps li.first::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.steps .min, .skim .min { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.steps .x, .skim .x { display: block; color: var(--muted); } .steps b code { white-space: nowrap; }
+#grid figure.fg { max-width: 560px; }
+.steps .rf, .skim .rf { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin-right: 6px; }
+/* What can be skimmed is set apart from the steps: a dashed frame, a grey bar where a step has its number. */
+.skim { border-style: dashed; background: var(--surface2); } .skim .rf { color: var(--muted); }
+.skim i { width: 22px; height: 10px; border-radius: 3px; background: var(--before); margin-top: 7px; }
+.dblock { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow); margin: 12px 0; }
+.dblock h3 { margin: 0 0 4px; font-size: 17.5px; } .dblock p { margin: 4px 0; max-width: none; }
+.dblock .table-wrap { box-shadow: none; } .dblock .pns { margin: 12px 0; }
+.lines { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.lines > li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+ol.lines { counter-reset: q; } ol.lines > li { counter-increment: q; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+ol.lines > li::before { content: counter(q); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+/* Folded parts. A card's summary is its one line in view. */
+details.ev, details.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+details.ev { padding: 2px 14px; } details.ev > summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 7px 0; color: var(--muted); }
+details.ev[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+details.ev .table-wrap { box-shadow: none; }
+details.card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; padding: 9px 14px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary .sx { flex: 1 1 320px; font-size: 15px; }
+details.card > summary::after { content: "+"; font-weight: 700; font-size: 18px; line-height: 1; color: var(--accent); }
+details.card[open] > summary { border-bottom: 1px solid var(--border); } details.card[open] > summary::after { content: "\2212"; }
+.card .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 20px; align-items: start; padding: 12px 14px 14px; }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.kv dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding-top: 3px; }
+.kv dd { margin: 0; font-size: 14.5px; }
+.card figure { margin: 0; } .card figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 840px) { .duo { grid-template-columns: 1fr; } .card .two { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .kv { grid-template-columns: 1fr; gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .dblock { padding: 12px 14px; } .q p { font-size: 17px; }
+  figure.fg.flat { padding: 0; }
+  table.it { border-spacing: 0; } table.it tr { padding: 12px; }
+  table.it td:not(.k) { padding: 8px 10px; margin-top: 6px; }
+  table.it td.k { padding: 0; } table.it td.k b { display: inline; margin: 0 6px; }
+  table.it td.fo::after, table.it td.now::after { content: none; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk "/></marker><marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk bad"/></marker><marker id="ah-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk good"/></marker><marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk acc"/></marker></defs></svg>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">Decision report</div>
+  <ol><li><a href="#decision">The decision</a></li>
+<li><a href="#intent">Intent and the gap</a></li>
+<li><a href="#look">Where to look</a></li>
+<li><a href="#grid">Risk and verification</a></li>
+<li><a href="#changes">The changes</a></li>
+<li><a href="#decisions">The decisions</a></li>
+<li><a href="#fits">How it fits</a></li>
+<li><a href="#gaps">Not covered</a></li>
+<li><a href="#asks">Our asks</a></li>
+<li><a href="#evidence">Evidence</a></li>
+</ol>
+  <div class="theme"><button type="button" id="theme-toggle">Light or dark</button></div>
+</nav>
+<main>
+<header class="hero" id="decision">
+  <div class="eyebrow">Decision report &middot; Rerail pull request #1450</div>
+  <h1>Files renamed or linked into place are synced first</h1>
+  <div class="q"><div class="ql">1. The one question</div>
+  <p>May files Rerail renames or links into place be synced first through <code>file-replace.ts</code>, with <code>npm run check</code> holding writers there, session records aside?</p>
+  </div>
+  <p class="rec"><b>We recommend:</b> approve it: the clone&#x27;s id file and <code>rerail update</code>&#x27;s lock are synced first; its database copy, synced by SQLite, joins the owner; session records stay unsynced: a sync cost a hook 5.5 ms on Linux.</p>
+  <div class="big">
+    <div><b class="w">871 lines</b><span>in 18 files. 312 ship, 559 are tests and text.</span></div><div><b class="w">Careful review</b><span>It edits <code>src/engine/storage/</code> and <code>src/cli/</code>, high-risk paths.</span></div><div><b class="w">Waits on Nothing</b><span>On <code>main</code> 328864acf9; draft #1449 conflicts in the check.</span></div><div><b class="w">5 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+  </div>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1450">GitHub</a> on 5 December 2026, at head daef0c09ea.</p>
+</header>
+<section id="intent"><h2>2. Intent, and the gap</h2>
+<figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><span class="lb">A</span><b>The next writer</b></td><td class="in" data-l="Intended">Every rename in <code>src/</code> goes through <code>file-replace.ts</code>, and <code>npm run check:owned-builtins</code> fails on any other. <span class="tagx">code comment</span></td><td class="fo" data-l="Found">A writer handing its own unsynced file to <code>renameWithRetry</code>, or linking it in, passed the check; such copies had missed #1382&#x27;s sync. <span class="tagx">reviews of the fixes</span></td><td class="now" data-l="Now"><b>Closes the gap</b> with <code>file-link</code>, <code>file-place</code> and <code>unsynced-replace</code> rows that fail a writer outside the owner, six named files and <code>ledger-paths.ts</code>.</td></tr><tr><td class="k"><span class="lb">B</span><b>Session records</b></td><td class="in" data-l="Intended">Hooks no longer wait for the disk at each write. <span class="tagx">release note</span></td><td class="fo" data-l="Found">Session records synced before their rename, as first built for #1407, added 5.5 ms to a hook&#x27;s median on one Linux test machine and 4.4 ms on another. <span class="tagx">timing</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by keeping session records&#x27; unsynced write, as at <code>main</code>, through <code>replaceFile</code>&#x27;s <code>sync: false</code>; #1407 stays open.</td></tr><tr><td class="k"><span class="lb">C</span><b>The clone&#x27;s id file</b></td><td class="in" data-l="Intended">A power cut or system crash just after Rerail rewrites one of its files no longer leaves that file empty or cut short. <span class="tagx">release note</span></td><td class="fo" data-l="Found">The id file linked in with no sync before it, 5 of 5 runs; every reader refuses an empty one (#1410). <span class="tagx">watched calls, #1410</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by linking through <code>linkNewFileSync</code>, and leaves no file behind when the write or sync fails.</td></tr><tr><td class="k"><span class="lb">D</span><b>The update&#x27;s copy</b></td><td class="in" data-l="Intended">Every rename in <code>src/</code> goes through <code>file-replace.ts</code>, and <code>npm run check:owned-builtins</code> fails on any other. <span class="tagx">code comment</span></td><td class="fo" data-l="Found">The copy renamed in by <code>renameWithRetrySync</code>, outside the owner&#x27;s forms; SQLite had synced it, once in 5 of 5 runs, so a crash left it whole. <span class="tagx">the new check row</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by placing the copy through <code>placeFileSync</code>: one more sync, nothing a person meets changes.</td></tr><tr><td class="k"><span class="lb">E</span><b>The update&#x27;s lock</b></td><td class="in" data-l="Intended"><code>rerail update</code> is how a person replaces a Rerail whose engine does not load, through a lock that works without it. <span class="tagx">code comment</span></td><td class="fo" data-l="Found">The lock&#x27;s owner file written unsynced, then its folder renamed in; an empty owner reads as an unknown holder&#x27;s. <span class="tagx">a review</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by writing the owner file through <code>replaceFile</code>.</td></tr></tbody></table>
+<figcaption>Found on 3 to 5 December 2026 on Linux x64, beside #1382, in reviews of the first fixes, and by timing a hook&#x27;s writes.</figcaption></figure>
+<details class="ev"><summary>Sources at main, and causes</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup><thead><tr><th>Change</th><th>Where main states the intent</th><th>The cause, and what was measured</th></tr></thead><tbody><tr><td class="k">A. The next writer</td><td data-l="Where main states the intent"><code>src/engine/file-replace.ts</code> at <code>main</code>, its opening comment: &quot;Every rename in <code>src/</code> goes through them: <code>npm run check:owned-builtins</code> fails on any other.&quot; #1420 proposes a guard for &quot;no new file renamed or linked into place outside <code>file-replace.ts</code>&quot;.</td><td data-l="The cause, and what was measured">The check&#x27;s <code>file-replace</code> row owns <code>rename</code> and <code>renameSync</code> of <code>node:fs</code> alone; <code>renameWithRetry</code> is open to any file, and <code>link</code> to none of the rows.</td></tr><tr><td class="k">B. Session records</td><td data-l="Where main states the intent">0.2.2&#x27;s release note in <code>CHANGELOG.md</code>: &quot;Hooks no longer wait for the disk at each write, up to a second when busy.&quot;</td><td data-l="The cause, and what was measured">A hook rewrites these records while its coding agent waits, and its answer is its process&#x27;s exit, so it cannot answer before a sync.</td></tr><tr><td class="k">C. The clone&#x27;s id file</td><td data-l="Where main states the intent">#1382&#x27;s release note, as above; <code>docs/rule-scoping.md</code> says the clone id lives in <code>rerail-repository-id</code>.</td><td data-l="The cause, and what was measured"><code>readOrCreateIdentity</code> (<code>src/engine/catalog/repository-identity.ts</code>) links rather than renames, so it kept its own copy of the write.</td></tr><tr><td class="k">D. The update&#x27;s copy</td><td data-l="Where main states the intent"><code>src/engine/file-replace.ts</code> at <code>main</code>, its opening comment: &quot;Every rename in <code>src/</code> goes through them: <code>npm run check:owned-builtins</code> fails on any other.&quot; <code>docs/how-setup-works.md</code> names the copy: <code>rerail.sqlite.pre-update</code>, the database before the now-active version.</td><td data-l="The cause, and what was measured"><code>keepSnapshot</code> (<code>src/cli/project-cli.ts</code>) called <code>renameWithRetrySync</code> on the staged copy. SQLite 3.53.4 gives a <code>VACUUM INTO</code> copy the source&#x27;s sync level and syncs it at commit; Rerail&#x27;s read-only source keeps SQLite&#x27;s default, which syncs.</td></tr><tr><td class="k">E. The update&#x27;s lock</td><td data-l="Where main states the intent"><code>src/engine/native/file-lock.ts</code> at <code>main</code>, its opening comment: &quot;<code>rerail update</code> is how a person replaces a Rerail whose engine does not load, so the update lock alone asks for a lock that works without it.&quot;</td><td data-l="The cause, and what was measured"><code>takeFolderLock</code> wrote the owner with <code>writeFile</code>, which the check did not watch, and the table excused the folder&#x27;s rename.</td></tr></tbody></table></div></details>
+</section><section id="look"><h2>3. Where to look</h2>
+<p class="sub">Minutes are our estimate.</p>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 443" role="img" aria-label="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, One owner, and a check, medium risk, 236 lines; B, Session records stay unsynced, low risk, 33 lines; C, Clone id linked after its sync, low risk, 22 lines; D, The update&#x27;s copy through the owner, low risk, 13 lines; E, The update&#x27;s lock synced, low risk, 8 lines. Read first: file-replace.ts, check-owned-builtins.mjs, ledger-paths.ts. To skim: 536 lines of tests and 23 lines of `docs/windows.md`, `scripts/readme.md`, `contributing.md` and one release note." class="dg map"><text x="4" y="14" class="t b">Code to read</text><text x="336" y="14" text-anchor="end" class="t s">bar: changed lines</text><rect x="4.5" y="24.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="38" text-anchor="middle" class="t b">A</text><rect x="30" y="29" width="14" height="10" rx="2" class="rk med"/><text x="49" y="38" class="t s">Medium risk, 236 lines</text><text x="128" y="59" text-anchor="end" class="t s">file-replace.ts</text><g><title>file-replace.ts: 121 changed lines, medium risk</title><path d="M134 50h32.3a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-32.3z" class="rk med"/></g><text x="175.3" y="59" class="t n">121</text><text x="336" y="59" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="55" r="8.5" class="nc"/><text x="254" y="59" text-anchor="middle" class="t b inv">1</text><text x="128" y="76" text-anchor="end" class="t s">owned-builtins check</text><g><title>owned-builtins check: 115 changed lines, medium risk</title><path d="M134 67h30.5a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-30.5z" class="rk med"/></g><text x="173.5" y="76" class="t n">115</text><text x="336" y="76" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="72" r="8.5" class="nc"/><text x="254" y="76" text-anchor="middle" class="t b inv">2</text><rect x="4.5" y="90.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="104" text-anchor="middle" class="t b">B</text><rect x="30" y="95" width="14" height="10" rx="2" class="rk low"/><text x="49" y="104" class="t s">Low risk, 33 lines</text><text x="128" y="125" text-anchor="end" class="t s">ledger-paths.ts</text><g><title>ledger-paths.ts: 33 changed lines, low risk</title><path d="M134 116h5.9a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-5.9z" class="rk low"/></g><text x="148.9" y="125" class="t n">33</text><text x="336" y="125" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="121" r="8.5" class="nc"/><text x="254" y="125" text-anchor="middle" class="t b inv">3</text><rect x="4.5" y="139.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="153" text-anchor="middle" class="t b">C</text><rect x="30" y="144" width="14" height="10" rx="2" class="rk low"/><text x="49" y="153" class="t s">Low risk, 22 lines</text><text x="128" y="174" text-anchor="end" class="t s">repository-identity.ts</text><g><title>repository-identity.ts: 22 changed lines, low risk</title><path d="M134 165h2.6a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-2.6z" class="rk low"/></g><text x="145.6" y="174" class="t n">22</text><rect x="4.5" y="188.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="202" text-anchor="middle" class="t b">D</text><rect x="30" y="193" width="14" height="10" rx="2" class="rk low"/><text x="49" y="202" class="t s">Low risk, 13 lines</text><text x="128" y="223" text-anchor="end" class="t s">project-cli.ts</text><g><title>project-cli.ts: 13 changed lines, low risk</title><path d="M134 214h0a3.9 3.9 0 0 1 3.9 3.9v3.2a3.9 3.9 0 0 1 -3.9 3.9h-0z" class="rk low"/></g><text x="142.9" y="223" class="t n">13</text><rect x="4.5" y="237.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="251" text-anchor="middle" class="t b">E</text><rect x="30" y="242" width="14" height="10" rx="2" class="rk low"/><text x="49" y="251" class="t s">Low risk, 8 lines</text><text x="128" y="272" text-anchor="end" class="t s">file-lock.ts</text><g><title>file-lock.ts: 8 changed lines, low risk</title><path d="M134 263h0a2.4 2.4 0 0 1 2.4 2.4v6.2a2.4 2.4 0 0 1 -2.4 2.4h-0z" class="rk low"/></g><text x="141.4" y="272" class="t n">8</text><line x1="4" y1="286" x2="336" y2="286" class="ar thin"/><text x="4" y="306" class="t b">Skim: tests and text</text><text x="128" y="326" text-anchor="end" class="t s">tests of A</text><g><title>Tests of change A: 311 changed lines, skim</title><path d="M134 317h89.3a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-89.3z" class="rk skim"/></g><text x="232.3" y="326" class="t n">311</text><text x="128" y="343" text-anchor="end" class="t s">tests of B</text><g><title>Tests of change B: 84 changed lines, skim</title><path d="M134 334h21.2a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-21.2z" class="rk skim"/></g><text x="164.2" y="343" class="t n">84</text><text x="128" y="360" text-anchor="end" class="t s">tests of C</text><g><title>Tests of change C: 99 changed lines, skim</title><path d="M134 351h25.7a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-25.7z" class="rk skim"/></g><text x="168.7" y="360" class="t n">99</text><text x="128" y="377" text-anchor="end" class="t s">tests of D</text><g><title>Tests of change D: 24 changed lines, skim</title><path d="M134 368h3.2a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-3.2z" class="rk skim"/></g><text x="146.2" y="377" class="t n">24</text><text x="128" y="394" text-anchor="end" class="t s">tests of E</text><g><title>Tests of change E: 18 changed lines, skim</title><path d="M134 385h1.4a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-1.4z" class="rk skim"/></g><text x="144.4" y="394" class="t n">18</text><text x="128" y="411" text-anchor="end" class="t s">Docs and release note</text><g><title>`docs/windows.md`, `scripts/README.md`, `CONTRIBUTING.md` and one release note: 23 lines</title><path d="M134 402h2.9a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-2.9z" class="rk skim"/></g><text x="145.9" y="411" class="t n">23</text><rect x="4" y="427" width="14" height="10" rx="2" class="rk high"/><text x="22" y="436" class="t s">High</text><rect x="62.8" y="427" width="14" height="10" rx="2" class="rk med"/><text x="80.8" y="436" class="t s">Medium</text><rect x="133" y="427" width="14" height="10" rx="2" class="rk low"/><text x="151" y="436" class="t s">Low risk</text><rect x="214.6" y="427" width="14" height="10" rx="2" class="rk skim"/><text x="232.6" y="436" class="t s">Skim</text></svg>
+<figcaption>Most lines are the owner&#x27;s two new forms and the check&#x27;s rows.</figcaption></figure>
+<div><ol class="steps"><li class="first"><div><span class="rf">Read first</span><b><code>file-replace.ts</code>: <code>linkNewFileSync</code>, <code>placeFileSync</code>, <code>replaceFile</code>&#x27;s <code>sync</code></b><span class="min">6 min</span><span class="x">Is the new file removed whatever fails, and the file already there left as it was?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>check-owned-builtins.mjs</code>: <code>LEFT_OUT</code>, <code>moduleNamed</code>, rows <code>file-link</code>, <code>file-place</code> and <code>unsynced-replace</code></b><span class="min">6 min</span><span class="x">Is each file the table leaves out a move of what it did not write unsynced, or internal testing?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>ledger-paths.ts</code>: <code>writeLedgerFile</code></b><span class="min">2 min</span><span class="x">Does the folder check still run before the write?</span></div></li><li><div><b><code>repository-identity.ts</code>, <code>project-cli.ts</code>, <code>file-lock.ts</code></b><span class="min">4 min</span></div></li></ol>
+<div class="skim"><i></i><div><span class="rf">Then skim</span><b>Tests and text</b><span class="min">10 min</span><span class="x">Each case watches a sync and a datasync alike (<code>durable-writes.ts</code>); the check&#x27;s cases plant a writer of each kind. Three documents, one release note.</span></div></div>
+</div></div>
+</section><section id="grid"><h2>4. Risk against verification</h2>
+<figure class="fg"><svg viewBox="0 0 340 310" role="img" aria-label="The changes by risk, high on top, against six checks. A, owner, check, medium risk: independent review does not hold yet, Windows 11: no new failure holds with a limit. B, records, low risk: independent review does not hold yet, Windows 11: no new failure holds with a limit. C, clone id, low risk: independent review does not hold yet. D, update copy, low risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure holds with a limit. E, update lock, low risk: independent review does not hold yet, Windows 11: no new failure holds with a limit. CI at this head does not hold yet for every change." class="dg grid"><text x="150" y="13" text-anchor="middle" class="t b">1</text><text x="184" y="13" text-anchor="middle" class="t b">2</text><text x="218" y="13" text-anchor="middle" class="t b">3</text><text x="252" y="13" text-anchor="middle" class="t b">4</text><text x="286" y="13" text-anchor="middle" class="t b">5</text><text x="320" y="13" text-anchor="middle" class="t b">6</text><rect x="1" y="20" width="338" height="50" rx="8" class="bx zone"/><rect x="9" y="25" width="14" height="10" rx="2" class="rk med"/><text x="28" y="34" class="t s b">Medium risk</text><rect x="8.5" y="42.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="56" text-anchor="middle" class="t b">A</text><text x="34" y="56" class="t b">owner, check</text><g><title>owner, check, fails without the fix: Over `main`&#x27;s source the forms&#x27; cases fail on Linux x64 and Windows 11; here they pass. Mutants of the owner&#x27;s option and of the check&#x27;s new row each fail a case.</title><circle cx="150" cy="52" r="8" class="mh"/><path d="M146 52l3 3l5 -6" class="mt"/></g><g><title>owner, check, independent review: No review by another reader yet: our own reading against the repository&#x27;s review points only.</title><circle cx="184" cy="52" r="7.4" class="mo"/></g><g><title>owner, check, users lose nothing: A planted writer that tells `replaceFile` not to sync fails `npm run check`; the same writer letting it sync passes.</title><circle cx="218" cy="52" r="8" class="mh"/><path d="M214 52l3 3l5 -6" class="mt"/></g><g><title>owner, check, rules scan: nothing new: The commit hook&#x27;s check (`npm run check` with `tsc --noEmit`) passes at each commit.</title><circle cx="252" cy="52" r="8" class="mh"/><path d="M248 52l3 3l5 -6" class="mt"/></g><g><title>owner, check, Windows 11: no new failure: A file in the `LEFT_OUT` table can gain a writer the check will not see: the table names files, not functions.</title><circle cx="286" cy="52" r="7.4" class="ml"/><path d="M286 44.6A7.4 7.4 0 0 0 286 59.4Z" class="mlf"/></g><g><title>owner, check, CI at this head: No CI run at this head yet: not pushed.</title><circle cx="320" cy="52" r="7.4" class="mo"/></g><rect x="1" y="75" width="338" height="146" rx="8" class="bx zone"/><rect x="9" y="80" width="14" height="10" rx="2" class="rk low"/><text x="28" y="89" class="t s b">Low risk</text><rect x="8.5" y="97.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="111" text-anchor="middle" class="t b">B</text><text x="34" y="111" class="t b">records</text><g><title>records, fails without the fix: A sync in a hook&#x27;s path, timed: +5.5 ms at a hook&#x27;s median on one Linux x64 test machine, +4.4 ms on the other, +0.7 ms on Windows 11; at this head +0.01 ms.</title><circle cx="150" cy="107" r="8" class="mh"/><path d="M146 107l3 3l5 -6" class="mt"/></g><g><title>records, independent review: No review by another reader yet: our own reading against the repository&#x27;s review points only.</title><circle cx="184" cy="107" r="7.4" class="mo"/></g><g><title>records, users lose nothing: The record case: a new file takes the old record&#x27;s place whole, with no sync; a mutant that syncs fails it.</title><circle cx="218" cy="107" r="8" class="mh"/><path d="M214 107l3 3l5 -6" class="mt"/></g><g><title>records, rules scan: nothing new: No new finding with Rerail built from `main`.</title><circle cx="252" cy="107" r="8" class="mh"/><path d="M248 107l3 3l5 -6" class="mt"/></g><g><title>records, Windows 11: no new failure: A crash just after a record&#x27;s rename can still leave it empty, as at `main` (#1407 stays open).</title><circle cx="286" cy="107" r="7.4" class="ml"/><path d="M286 99.6A7.4 7.4 0 0 0 286 114.4Z" class="mlf"/></g><g><title>records, CI at this head: No CI run at this head yet: not pushed.</title><circle cx="320" cy="107" r="7.4" class="mo"/></g><line x1="8" y1="123" x2="332" y2="123" class="ar thin"/><rect x="8.5" y="129.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="143" text-anchor="middle" class="t b">C</text><text x="34" y="143" class="t b">clone id</text><g><title>clone id, fails without the fix: Over `main`&#x27;s source the id file cases fail on Linux x64 and Windows 11, in a Git clone and outside Git; here they pass.</title><circle cx="150" cy="139" r="8" class="mh"/><path d="M146 139l3 3l5 -6" class="mt"/></g><g><title>clone id, independent review: No review by another reader yet: our own reading against the repository&#x27;s review points only.</title><circle cx="184" cy="139" r="7.4" class="mo"/></g><g><title>clone id, users lose nothing: The built `resolveCloneId`, its syncs and links watched in its own process: a sync before the link here, none over `main`&#x27;s source.</title><circle cx="218" cy="139" r="8" class="mh"/><path d="M214 139l3 3l5 -6" class="mt"/></g><g><title>clone id, rules scan: nothing new: No new finding with Rerail built from `main`.</title><circle cx="252" cy="139" r="8" class="mh"/><path d="M248 139l3 3l5 -6" class="mt"/></g><g><title>clone id, Windows 11: no new failure: A failed write or sync leaves no file of it in `.git/`; over `main`&#x27;s source one is left.</title><circle cx="286" cy="139" r="8" class="mh"/><path d="M282 139l3 3l5 -6" class="mt"/></g><g><title>clone id, CI at this head: No CI run at this head yet: not pushed.</title><circle cx="320" cy="139" r="7.4" class="mo"/></g><line x1="8" y1="155" x2="332" y2="155" class="ar thin"/><rect x="8.5" y="161.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="175" text-anchor="middle" class="t b">D</text><text x="34" y="175" class="t b">update copy</text><g><title>update copy, fails without the fix: Over `main`&#x27;s source the copy case fails on Linux x64 and Windows 11: Rerail made no sync of its own before the rename (SQLite&#x27;s sync, at its commit, the case does not watch); here it passes.</title><circle cx="150" cy="171" r="8" class="mh"/><path d="M146 171l3 3l5 -6" class="mt"/></g><g><title>update copy, independent review: No review by another reader yet: our own reading against the repository&#x27;s review points only.</title><circle cx="184" cy="171" r="7.4" class="mo"/></g><g><title>update copy, users lose nothing: No person&#x27;s run of `rerail update`: the case runs `updateWithSnapshot`.</title><circle cx="218" cy="171" r="7.4" class="ml"/><path d="M218 163.6A7.4 7.4 0 0 0 218 178.4Z" class="mlf"/></g><g><title>update copy, rules scan: nothing new: No new finding with Rerail built from `main`.</title><circle cx="252" cy="171" r="8" class="mh"/><path d="M248 171l3 3l5 -6" class="mt"/></g><g><title>update copy, Windows 11: no new failure: One more sync of the whole copy per version change, of a file SQLite has just synced; not timed.</title><circle cx="286" cy="171" r="7.4" class="ml"/><path d="M286 163.6A7.4 7.4 0 0 0 286 178.4Z" class="mlf"/></g><g><title>update copy, CI at this head: No CI run at this head yet: not pushed.</title><circle cx="320" cy="171" r="7.4" class="mo"/></g><line x1="8" y1="187" x2="332" y2="187" class="ar thin"/><rect x="8.5" y="193.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="207" text-anchor="middle" class="t b">E</text><text x="34" y="207" class="t b">update lock</text><g><title>update lock, fails without the fix: Over the earlier `file-lock.ts` the owner file case fails on Linux x64 and Windows 11, and it alone; here it passes.</title><circle cx="150" cy="203" r="8" class="mh"/><path d="M146 203l3 3l5 -6" class="mt"/></g><g><title>update lock, independent review: No review by another reader yet: our own reading against the repository&#x27;s review points only.</title><circle cx="184" cy="203" r="7.4" class="mo"/></g><g><title>update lock, users lose nothing: A mutant that writes the owner file unsynced fails the case, and the check fails it too.</title><circle cx="218" cy="203" r="8" class="mh"/><path d="M214 203l3 3l5 -6" class="mt"/></g><g><title>update lock, rules scan: nothing new: No new finding with Rerail built from `main`; `takeFolderLock` counts 6, as at `main`.</title><circle cx="252" cy="203" r="8" class="mh"/><path d="M248 203l3 3l5 -6" class="mt"/></g><g><title>update lock, Windows 11: no new failure: No person&#x27;s run of `rerail update` without its engine: the case takes the lock as it does.</title><circle cx="286" cy="203" r="7.4" class="ml"/><path d="M286 195.6A7.4 7.4 0 0 0 286 210.4Z" class="mlf"/></g><g><title>update lock, CI at this head: No CI run at this head yet: not pushed.</title><circle cx="320" cy="203" r="7.4" class="mo"/></g><text x="8" y="240" class="t s">1  fails without the fix</text><text x="168" y="240" class="t s">2  independent review</text><text x="8" y="256" class="t s">3  users lose nothing</text><text x="168" y="256" class="t s">4  rules scan: nothing new</text><text x="8" y="272" class="t s">5  Windows 11: no new failure</text><text x="168" y="272" class="t s">6  CI at this head</text><g><title>holds</title><circle cx="14" cy="296" r="8" class="mh"/><path d="M10 296l3 3l5 -6" class="mt"/></g><text x="28" y="300" class="t s">holds</text><g><title>holds with a limit</title><circle cx="92" cy="296" r="7.4" class="ml"/><path d="M92 288.6A7.4 7.4 0 0 0 92 303.4Z" class="mlf"/></g><text x="106" y="300" class="t s">holds with a limit</text><g><title>does not hold yet</title><circle cx="244.1" cy="296" r="7.4" class="mo"/></g><text x="258.1" y="300" class="t s">not yet</text></svg>
+<figcaption>Start with the owner&#x27;s forms and the check&#x27;s table: a writer left out, or a form that leaves its new file, is where a mistake would cost.</figcaption></figure>
+<details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">A. owner, check</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No review by another reader yet: our own reading against the repository&#x27;s review points only.</td></tr><tr><td class="k">A. owner, check</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">A file in the <code>LEFT_OUT</code> table can gain a writer the check will not see: the table names files, not functions.</td></tr><tr><td class="k">B. records</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No review by another reader yet: our own reading against the repository&#x27;s review points only.</td></tr><tr><td class="k">B. records</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">A crash just after a record&#x27;s rename can still leave it empty, as at <code>main</code> (#1407 stays open).</td></tr><tr><td class="k">C. clone id</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No review by another reader yet: our own reading against the repository&#x27;s review points only.</td></tr><tr><td class="k">D. update copy</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No review by another reader yet: our own reading against the repository&#x27;s review points only.</td></tr><tr><td class="k">D. update copy</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">No person&#x27;s run of <code>rerail update</code>: the case runs <code>updateWithSnapshot</code>.</td></tr><tr><td class="k">D. update copy</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">One more sync of the whole copy per version change, of a file SQLite has just synced; not timed.</td></tr><tr><td class="k">E. update lock</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No review by another reader yet: our own reading against the repository&#x27;s review points only.</td></tr><tr><td class="k">E. update lock</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">No person&#x27;s run of <code>rerail update</code> without its engine: the case takes the lock as it does.</td></tr><tr><td class="k">A to E</td><td data-l="Check">CI at this head</td><td data-l="Its limit, or why it does not hold yet">No CI run at this head yet: not pushed.</td></tr></tbody></table></div></details>
+</section><section id="changes"><h2>5. The changes</h2>
+<p class="sub">Each line opens its card.</p>
+<details class="card"><summary><span class="lb">A</span><b>One owner, and a check</b><span class="chip medium"><i></i>Medium risk</span><span class="sx">Three forms put a file in place, each synced first; the check fails a writer outside them.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd><code>replaceFile</code> synced before its rename since #1382, but writers kept their own copies of the write: the check owned <code>rename</code> alone, so a writer could hand its own file to <code>renameWithRetry</code>, or link it in.</dd>
+<dt>Who meets it</dt><dd>The reviewer and the next author of a writer, and through them every person whose files Rerail writes.</dd>
+<dt>What it does</dt><dd><code>linkNewFileSync</code> (write, sync, link where no file is) and <code>placeFileSync</code> (sync a file another writer made, then rename) join <code>replaceFile</code>; each removes its new file when a step fails. The check fails <code>link</code> and the owner&#x27;s <code>renameWithRetry</code> outside six named files, and <code>replaceFile</code> told not to sync outside <code>ledger-paths.ts</code>.</dd>
+<dt>Risk</dt><dd>Medium: a move a later change needs fails the check until its file joins the table with a reason.</dd>
+<dt>Check</dt><dd>Read <code>linkNewFileSync</code>, <code>placeFileSync</code> and the <code>file-place</code> and <code>unsynced-replace</code> rows: is any way left to rename or link an unsynced file outside the table?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Over main&#x27;s src/ four shipping files rename or link a file into place outside the owner and pass npm run check: session records, the clone id, the update&#x27;s copy (SQLite syncs it) and the update&#x27;s lock. Here the last three go through the owner, which syncs them; session records pass sync: false, allowed there alone." class="dg pic"><text x="4" y="17" class="t b">Writers outside the owner, check silent</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Writers outside the owner, check silent, main: 4 files</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">4 files</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Writers outside the owner, check silent, this change: none</title><path d="M80 41h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="51" class="t n">none</text></svg><figcaption>Method: The check run over <code>main</code>&#x27;s <code>src/</code>, and planted writers through <code>npm run check</code>&#x27;s own script, on Linux x64.</figcaption></figure></div></details><details class="card"><summary><span class="lb">B</span><b>Session records stay unsynced</b><span class="chip low"><i></i>Low risk</span><span class="sx">A held-steers record keeps <code>main</code>&#x27;s unsynced write, since a hook waits on it.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd><code>writeLedgerFile</code> renames a record into place with no sync, so a crash just after can leave it empty (#1407); a sync there is paid by the hook that writes it.</dd>
+<dt>Who meets it</dt><dd>A person whose coding agent runs Rerail&#x27;s hooks: Cursor&#x27;s at every tool call, Codex&#x27;s at every patch call, any agent&#x27;s while a steer waits.</dd>
+<dt>What it does</dt><dd><code>writeLedgerFile</code> keeps its folder check and calls <code>replaceFile</code> with <code>sync: false</code>; its own copy of the write goes.</dd>
+<dt>Risk</dt><dd>Low: what a crash loses stays as at <code>main</code>.</dd>
+<dt>Check</dt><dd>Read <code>writeLedgerFile</code> and the <code>unsynced-replace</code> row: can any other writer skip the sync?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Timed on a Linux x64 test machine, both builds in one process: a sync before each session record&#x27;s rename added 5.5 ms to a hook&#x27;s median; at this head, unsynced as at main, it adds 0.01 ms." class="dg pic"><text x="4" y="17" class="t b">Added to a hook&#x27;s median, ms</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Added to a hook&#x27;s median, ms, main: +5.5 synced</title><path d="M80 24h176.7a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-176.7z" class="rk was"/></g><text x="266.7" y="34" class="t n">+5.5 synced</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Added to a hook&#x27;s median, ms, this change: +0.01 here</title><path d="M80 41h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="51" class="t n">+0.01 here</text></svg><figcaption>Method: Both builds loaded in one process, their writes taking turns, 300 to 1,200 writes a kind, on two Linux x64 test machines and Windows 11.</figcaption></figure></div></details><details class="card"><summary><span class="lb">C</span><b>Clone id linked after its sync</b><span class="chip low"><i></i>Low risk</span><span class="sx">The clone&#x27;s id file is synced before its link, and no file is left behind when it fails.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd><code>readOrCreateIdentity</code> linked its new file in with no sync, so a crash just after could leave an empty id file, which every reader refuses (#1410).</dd>
+<dt>Who meets it</dt><dd>A person whose machine loses power just after Rerail first records a clone; <code>rerail start</code> then stops in that checkout.</dd>
+<dt>What it does</dt><dd><code>readOrCreateIdentity</code> calls <code>linkNewFileSync</code>; its own link, <code>EEXIST</code> handling and removal go. The reader&#x27;s refusal of an empty file stays.</dd>
+<dt>Risk</dt><dd>Low: once per clone.</dd>
+<dt>Check</dt><dd>Read <code>readOrCreateIdentity</code>: does a file another process made first still win?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="The built resolveCloneId records a new Git clone: over main&#x27;s source the id file was linked with no sync before it in 5 of 5 runs; here a sync came before the link in every run." class="dg pic"><text x="4" y="17" class="t b">Linked with no sync first</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Linked with no sync first, main: 5 of 5 runs</title><path d="M80 24h176.7a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-176.7z" class="rk was"/></g><text x="266.7" y="34" class="t n">5 of 5 runs</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Linked with no sync first, this change: none</title><path d="M80 41h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="51" class="t n">none</text></svg><figcaption>Method: The issue&#x27;s probe of the built <code>resolveCloneId</code>, on Linux x64, 5 runs here and over <code>main</code>&#x27;s source.</figcaption></figure></div></details><details class="card"><summary><span class="lb">D</span><b>The update&#x27;s copy through the owner</b><span class="chip low"><i></i>Low risk</span><span class="sx">The database copy <code>rerail update</code> keeps goes in through the owner, which syncs it again.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd><code>keepSnapshot</code> renamed the copy with <code>renameWithRetrySync</code>, outside the owner&#x27;s forms, which the new <code>file-place</code> row fails. SQLite had synced the copy at its commit, so a crash left it whole.</dd>
+<dt>Who meets it</dt><dd>The next author of a writer: nothing changes for a person running <code>rerail update</code>.</dd>
+<dt>What it does</dt><dd><code>keepSnapshot</code> calls <code>placeFileSync</code>, which syncs the copy, then renames it; its comment says SQLite synced it first.</dd>
+<dt>Risk</dt><dd>Low: a failed sync drops the copy and the update goes on, as a failed rename did.</dd>
+<dt>Check</dt><dd>Read <code>keepSnapshot</code>: is the copy still discarded, and the update still done, when the placing fails?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="One version change through the built updateWithSnapshot, every fsync and rename logged at libc: over main&#x27;s source SQLite synced the whole copy once before the rename, in 5 of 5 runs; here SQLite&#x27;s sync and then Rerail&#x27;s came before it." class="dg pic"><text x="4" y="17" class="t b">Syncs before the copy&#x27;s rename</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Syncs before the copy&#x27;s rename, main: 1, SQLite&#x27;s</title><path d="M80 24h45.4a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-45.4z" class="rk was"/></g><text x="135.4" y="34" class="t n">1, SQLite&#x27;s</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Syncs before the copy&#x27;s rename, this change: 2, SQLite&#x27;s and Rerail&#x27;s</title><path d="M80 41h94.8a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-94.8z" class="rk now"/></g><text x="184.8" y="51" class="t n">2, SQLite&#x27;s and Rerail&#x27;s</text></svg><figcaption>Method: The built <code>updateWithSnapshot</code> under a shim that logs each sync and rename at libc, 5 runs a side, Linux x64.</figcaption></figure></div></details><details class="card"><summary><span class="lb">E</span><b>The update&#x27;s lock synced</b><span class="chip low"><i></i>Low risk</span><span class="sx">The update&#x27;s lock without the engine is synced before its folder is renamed in.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd><code>takeFolderLock</code> wrote its owner file unsynced, then renamed its folder in as the lock; an empty owner file reads as an unknown holder&#x27;s, so every later taker answers busy.</dd>
+<dt>Who meets it</dt><dd>A person repairing an install whose engine does not load with <code>rerail update</code>, after a crash just after it took its lock.</dd>
+<dt>What it does</dt><dd>The owner file goes through <code>replaceFile</code>, synced before the folder&#x27;s rename.</dd>
+<dt>Risk</dt><dd>Low: one sync and one rename more per lock taken without the engine.</dd>
+<dt>Check</dt><dd>Read <code>takeFolderLock</code>: does a failed write still remove the staged folder?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="The folder lock without the engine: over the earlier source no sync of the owner file came before its folder was renamed in; here one did, holding its whole text, while no lock folder stood there." class="dg pic"><text x="4" y="17" class="t b">Owner synced before its folder&#x27;s rename</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Owner synced before its folder&#x27;s rename, main: no</title><path d="M80 24h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk was"/></g><text x="88" y="34" class="t n">no</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Owner synced before its folder&#x27;s rename, this change: yes</title><path d="M80 41h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk now"/></g><text x="276" y="51" class="t n">yes</text></svg><figcaption>Method: The case through <code>withHomeLock</code> with no engine, on Linux x64 and Windows 11, here and over the earlier source.</figcaption></figure></div></details>
+</section><section id="decisions"><h2>6. The decisions</h2>
+<div class="dblock"><h3>How do the writers get #1382&#x27;s sync, and keep it?</h3>
+<p><b>We chose</b> One owner placing each renamed or linked file, in three forms that sync first and clean up on failure.</p>
+<p><b>Would change our mind:</b> A writer that needs a fourth way of placing, which would become a fourth form here.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">One owner with a form per way of placing <span class='tag new'>chosen</span></td><td data-l="What a user gets">The sync, the placing and the removal in one module; a later change there, such as a folder sync, reaches every writer.</td><td data-l="Cost">Two new exports in <code>file-replace.ts</code>.</td><td data-l="What it breaks">Nothing: each file&#x27;s name, place and text stay.</td></tr><tr><td class="k">A sync line copied into each writer</td><td data-l="What a user gets">The sync.</td><td data-l="Cost">A copy of the write per writer, which is how these writers missed #1382.</td><td data-l="What it breaks">Nothing.</td></tr><tr><td class="k">A shared write-and-sync helper, each writer placing the file itself</td><td data-l="What a user gets">The sync in one place.</td><td data-l="Cost">Each writer keeps its own placing and removal, and the check cannot tell a writer that calls the helper from one that does not.</td><td data-l="What it breaks">A failed write or sync left a file in <code>.git/</code> on the first fix for the id file.</td></tr></tbody></table></div><p><b>Evidence.</b> Over <code>main</code>&#x27;s source, each moved writer&#x27;s case finds no sync before the placing; here a sync of the placed file, whole, while the old file still stood. Mutants that drop each form&#x27;s sync or removal each fail a case.</p></details></div>
+<div class="dblock"><h3>How does <code>npm run check</code> stop the next writer?</h3>
+<p><b>We chose</b> Rows on <code>link</code> and <code>renameWithRetry</code> outside six named files, and on <code>replaceFile</code>&#x27;s <code>sync</code> outside <code>ledger-paths.ts</code>.</p>
+<p><b>Would change our mind:</b> A writer added to one of the six, which would ask the check to follow each name to the function that uses it.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Rows on <code>link</code> and on <code>renameWithRetry</code>, with a table of files <span class='tag new'>chosen</span></td><td data-l="What a user gets">Both ways around fail the check; over <code>main</code>&#x27;s <code>src/</code> the rows flag the files moved here and no other.</td><td data-l="Cost">A file in the table can gain a writer unseen.</td><td data-l="What it breaks">Nothing at <code>main</code>&#x27;s <code>src/</code>.</td></tr><tr><td class="k">Rows on <code>rename</code> and <code>link</code> alone</td><td data-l="What a user gets">A smaller check.</td><td data-l="Cost">A writer can still hand its own file to <code>renameWithRetry</code>, the way the copies took.</td><td data-l="What it breaks">Nothing.</td></tr><tr><td class="k">A steer rule in <code>packs/rerail</code>, as #1420 proposed</td><td data-l="What a user gets">A coding agent is steered as it writes.</td><td data-l="Cost">It fails no build: a person or an agent that ignores it lands the writer.</td><td data-l="What it breaks">Nothing.</td></tr><tr><td class="k">The table names functions, not files</td><td data-l="What a user gets">A file in the table cannot gain a writer unseen.</td><td data-l="Cost">The check would follow every use of an imported name, which it does not today.</td><td data-l="What it breaks">Nothing.</td></tr></tbody></table></div><p><b>Evidence.</b> A planted writer of each kind fails the check; with its row taken out it passes. A planted writer that tells <code>replaceFile</code> not to sync fails it, and passes once it lets it sync.</p></details></div>
+<div class="dblock"><h3>Do session records get the sync too?</h3>
+<p><b>We chose</b> No: they keep <code>main</code>&#x27;s unsynced write, through <code>replaceFile</code>&#x27;s <code>sync: false</code>, which a check row holds to <code>ledger-paths.ts</code>.</p>
+<p><b>Would change our mind:</b> A reader that takes a damaged record as none (#1409, #1420), or a sync a hook does not wait for.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Keep them unsynced through an option the check holds to one file <span class='tag new'>chosen</span></td><td data-l="What a user gets">No wait added to a hook; one write of a placed file in the owner.</td><td data-l="Cost">A crash just after a record&#x27;s rename can still leave it empty, as at <code>main</code>.</td><td data-l="What it breaks">Nothing a person gets from <code>main</code>.</td></tr><tr><td class="k">Sync them, as every other placed file</td><td data-l="What a user gets">A record survives a crash wherever a sync keeps its promise.</td><td data-l="Cost">+5.5 ms and +4.4 ms at a hook&#x27;s median on two Linux test machines, over the 5 ms we allow a change to add to a hook&#x27;s median; its answer is its process&#x27;s exit.</td><td data-l="What it breaks">Each Cursor tool call&#x27;s two hooks, Codex patch calls and steers held for a later turn wait longer.</td></tr><tr><td class="k">Keep <code>writeLedgerFile</code>&#x27;s own copy of the write, its file in <code>LEFT_OUT</code></td><td data-l="What a user gets">No wait added to a hook.</td><td data-l="Cost">The copy of the write that missed #1382&#x27;s sync comes back.</td><td data-l="What it breaks">Nothing.</td></tr><tr><td class="k">Sync while the hook waits for the daemon</td><td data-l="What a user gets">The sync overlaps a wait the hook pays anyway.</td><td data-l="Cost">Every hook&#x27;s steps change order, and a held-steers write comes only after the daemon&#x27;s answer.</td><td data-l="What it breaks">Nothing known; untried.</td></tr></tbody></table></div><p><b>Evidence.</b> Both builds in one process, their writes taking turns: a synced record added +5.36 to +5.55 ms at the median on one Linux test machine, +4.36 pooled over 3,600 writes on the other, +0.72 on Windows 11; at this head +0.01 on Linux and +0.00 on Windows.</p></details></div>
+</section><section id="fits"><h2>7. How it fits</h2>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 292" role="img" aria-label="The change is built on main at 328864acf9, which holds #1382&#x27;s synced rename. Its trial merge with main is clean; draft #1449 changes the same check script and conflicts with it in one function. One reader for session records, #1409 and the reader half of #1420, comes next." class="dg fit"><rect x="4" y="4" width="332" height="50" rx="8" class="bx good"/><text x="14" y="23" class="t b">main at 328864acf9</text><text x="14" y="38" class="t s">with #1382&#x27;s synced rename</text><line x1="170" y1="55" x2="170" y2="79" class="ar " marker-end="url(#ah)"/><text x="176" y="71" class="t s">built on</text><rect x="4" y="80" width="332" height="46" rx="8" class="bx acc"/><text x="170" y="100" text-anchor="middle" class="t b">Renamed or linked files synced</text><text x="170" y="116" text-anchor="middle" class="t s">five changes</text><line x1="170" y1="127" x2="170" y2="151" class="ar dash" marker-end="url(#ah)"/><text x="176" y="143" class="t s">comes next</text><rect x="4" y="152" width="332" height="50" rx="8" class="bx good"/><text x="14" y="171" class="t b">One reader for records</text><text x="14" y="186" class="t s">#1409 and #1420</text><text x="4" y="222" class="t b">Trial merges with open work</text><rect x="4" y="230" width="108" height="58" rx="8" class="bx good"/><text x="12" y="247" class="t b">main</text><text x="12" y="263" class="t s">merges cleanly</text><rect x="116" y="230" width="108" height="58" rx="8" class="bx warn"/><text x="124" y="247" class="t b">#1449, draft</text><text x="124" y="263" class="t s">one conflict</text></svg></figure>
+<div><p>It stands alone on <code>main</code> 328864acf9. Draft #1449 reads a relative import its own way in the same check; whichever lands second keeps one.</p>
+<p>It joins two branches of ours for #1407 and #1410 that never opened, and is the first part of #1420&#x27;s design.</p>
+<details class="ev"><summary>What stays for #1420&#x27;s design</summary><p>Session records that survive a crash with no sync in a hook&#x27;s path, which one reader that takes a damaged record as none gives (#1409&#x27;s change and the reader half of #1420); files written at their final name; and whether a synced write also syncs the folder it puts the file in.</p></details>
+</div></div>
+</section><section id="gaps"><h2>8. What is not covered</h2>
+<ul class="lines">
+<li><b>Session records</b> keep their unsynced write, as at <code>main</code> (#1407): a crash just after a rename can leave one empty.</li>
+<li><b>Files written at their final name</b> such as the backups of a coding agent&#x27;s settings and of a shell startup file, are not synced; the description names each.</li>
+<li><b>Two writers in internal testing</b> keep their unsynced writes: the remote sink&#x27;s machine id and the rewind strategy&#x27;s rollback; the table names them.</li>
+<li><b>A sync of the folder</b> is left to #1420&#x27;s design: without it a crash can undo the placing, leaving the old file or none.</li>
+<li><b>A real power cut, and macOS</b> were not run: the cases show the order of the calls, not what a disk keeps.</li>
+</ul>
+<details class="ev"><summary>Two limits that stay</summary>
+<p><b>Limits that stay.</b></p>
+<ul class="facts">
+<li>A file in the table can gain a writer the check will not see.</li>
+<li>An installed version&#x27;s folder is renamed into place with no sync of the files <code>npm</code> wrote in it: a folder, which no form here places.</li>
+</ul></details>
+</section><section id="asks"><h2>9. What we ask of you</h2>
+<p>We ask no ruling.</p>
+</section><section id="evidence"><h2>10. Evidence</h2>
+<p>The description is the record: &quot;How you tested it&quot; holds the reds, the mutants, the person&#x27;s runs, the importers, the repeats and the timing; &quot;Decisions&quot; holds the options.</p>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64</td><td data-l="What ran">The seven case files here, and over <code>main</code>&#x27;s source</td><td data-l="Result">Here 243 pass; over <code>main</code>&#x27;s source 16 fail, each a new or changed case, and no other.</td></tr><tr><td class="k">Windows 11</td><td data-l="What ran">The seven case files here, and over <code>main</code>&#x27;s source</td><td data-l="Result">Here 233 pass, 13 skip; over <code>main</code>&#x27;s source 14 fail, each a new or changed case.</td></tr><tr><td class="k">Both</td><td data-l="What ran">The seven case files with <code>file-lock.ts</code> as before its fix</td><td data-l="Result">The lock&#x27;s owner file case alone fails.</td></tr><tr><td class="k">Windows 11</td><td data-l="What ran">The seven case files with their CI shard neighbours, 30 rounds</td><td data-l="Result">30 of 30 for every file.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">The issues&#x27; probes of the built writers, 5 runs a side</td><td data-l="Result">Here a sync before the clone id&#x27;s link in every run, none over <code>main</code>&#x27;s source; session records renamed with no sync, as at <code>main</code>.</td></tr><tr><td class="k">Both</td><td data-l="What ran">The 453 test files reaching a changed module, with the check&#x27;s own, here and over <code>main</code>&#x27;s source</td><td data-l="Result">On each system no case fails here that does not also fail over <code>main</code>&#x27;s source, or at <code>main</code> itself in runs of its own: <code>main</code> failed one Windows case 3 of 20.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Five mutants of this round&#x27;s lines, and planted writers through the check</td><td data-l="Result">Each mutant fails a case; a writer telling <code>replaceFile</code> not to sync fails the check, and passes letting it sync.</td></tr><tr><td class="k">Both</td><td data-l="What ran">A sync&#x27;s cost in a hook&#x27;s path, both builds in one process</td><td data-l="Result">+5.5 and +4.4 ms at a hook&#x27;s median on two Linux test machines, +0.7 on Windows 11; at this head +0.01 and +0.00.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>Sources</summary><p>The branch and its diff against <code>main</code> 328864acf9, read on 5 December 2026. The description for the runs.</p></details>
+</section>
+<footer><p>A figure we could not source is left out.</p></footer>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, key = "pr-report-theme";
+  try { var saved = localStorage.getItem(key); if (saved) root.setAttribute("data-theme", saved); } catch (e) {}
+  document.getElementById("theme-toggle").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark"; root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
