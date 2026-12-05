@@ -7,7 +7,7 @@ import { codeRuleSchema } from "../engine/code-rule/code-rule-schema.js";
  * most of each output schema that holds a code rule, and an MCP client compiles a check of every listed output schema,
  * each by itself, at each listing.
  */
-export const CODE_RULE_DOCUMENT: [z.ZodType, string] = [codeRuleSchema, "CodeRule"];
+export const CODE_RULE_DOCUMENT: readonly [z.ZodType, string] = [codeRuleSchema, "CodeRule"];
 
 const OPEN_NAME = CODE_RULE_DOCUMENT[1];
 const OPEN_ID = new Map<z.core.$ZodType, string>([CODE_RULE_DOCUMENT]);

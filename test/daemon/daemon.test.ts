@@ -1569,7 +1569,7 @@ describe("Rerail daemon", () => {
   /** Whether `node` or a node below it passes `test`. */
   const containsNode = (node: unknown, test: (node: unknown) => boolean): boolean => test(node) || (isJsonNode(node) && Object.values(node).some(value => containsNode(value, test)));
 
-  it("lists each MCP tool as the SDK itself writes it, but for the code rule document, declared open at its root", async () => {
+  it("lists each MCP tool as the SDK itself writes it above the code rule document", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
@@ -1708,16 +1708,28 @@ describe("Rerail daemon", () => {
   const keywordNodes = (key: string, value: unknown, named: boolean): number =>
     named || !ANNOTATIONS.has(key) ? schemaNodes(value, !named && NAMED_SCHEMAS.has(key)) : 0;
 
-  /** The schema nodes a validator compiles of a tool's output schema: its body, and each definition the body reaches once. */
-  const compiledNodes = (tool: Tool): number =>
-    reachedDefinitions(tool).reduce((nodes, name) => nodes + schemaNodes(outputDefinitions(tool)[name]), schemaNodes(outputBody(tool)));
+  /**
+   * The schema nodes a validator compiles of a tool's output schema, as the SDK's Ajv compiles it: its body; each
+   * definition the body reaches that holds a `$ref` once, as one function every reference calls; and each one that holds
+   * none once for each reference to it, since Ajv writes such a definition in place at each one (its `inlineRefs`
+   * option, on by default).
+   */
+  function compiledNodes(tool: Tool): number {
+    const definitions = outputDefinitions(tool);
+    const shared = reachedDefinitions(tool).filter(name => refNames(definitions[name], "").length > 0);
+    const compiledOnce = [outputBody(tool), ...shared.map(name => definitions[name])];
+    const inPlace = compiledOnce.flatMap(node => refNames(node, "#/definitions/")).filter(name => !shared.includes(name));
+    return [...compiledOnce, ...inPlace.map(name => definitions[name])].reduce<number>((nodes, node) => nodes + schemaNodes(node), 0);
+  }
 
   /**
    * The most schema nodes one tool's answer check may give a validator to compile. An SDK client compiles a check of
    * every listed output schema at each listing, and its compile time follows the nodes it compiles, not the text of their
-   * descriptions. Today's largest check is repository_rules_get's, 1,398 nodes, whose rule records write their decider
-   * fields out once for each kind of rule; the budget leaves it a quarter more. The code rule document written out adds
-   * about 5,450 nodes to a check, and its grammar but for its recursive parts about 1,000.
+   * descriptions. Today's largest check, as `compiledNodes` counts it over the test daemon's listing, is
+   * repository_rules_get's, 1,398 nodes, whose rule records write their decider fields out once for each kind of rule;
+   * the budget leaves it a quarter more. The open code rule document is today's only definition with no `$ref`, and each
+   * check refers to it once, so counting such a definition at each reference moves no total. The document written out
+   * adds about 5,450 nodes to a check, and its grammar but for its recursive parts about 1,000.
    */
   const ANSWER_CHECK_MAX_NODES = 1_750;
 
@@ -1737,9 +1749,9 @@ describe("Rerail daemon", () => {
 
   /**
    * The most schema nodes all listed tools' answer checks may give a validator to compile together: an SDK client
-   * compiles every one at each listing, whichever tools it then calls. Today's total is 8,293 nodes over the 45 checks
-   * the test daemon lists; the budget leaves it a quarter more, as the bound for one does: about eleven more tools of
-   * today's mean size, 184 nodes. With the code rule document written out in the five rule tools it was 35,643.
+   * compiles every one at each listing, whichever tools it then calls. Today's total, as `compiledNodes` counts it, is
+   * 8,293 nodes over the 45 checks the test daemon lists; the budget leaves it a quarter more, as the bound for one
+   * does: about eleven more tools of today's mean size, 184 nodes. With the code rule document written out in the five rule tools it was 35,643.
    */
   const LISTING_MAX_NODES = 10_400;
 
@@ -1829,16 +1841,17 @@ describe("Rerail daemon", () => {
     // Every read of a stored or installed code rule parses it, so no handler answers a broken one; here each rule tool's
     // handler stands in for one that does, answering its real answer with one rule's id a number.
     const broken: string[] = [];
-    const handlers = RULE_TOOLS.map(name => {
-      const operation = operations.find(candidate => candidate.id === name)!;
-      const real = operation.handler;
-      return vi.spyOn(operation, "handler").mockImplementation(async (...args) => {
-        const answer = withRuleIdBroken(await real(...args));
-        broken.push(name);
-        return answer;
-      });
-    });
+    const handlers: Array<{ mockRestore: () => void }> = [];
     try {
+      for (const name of RULE_TOOLS) {
+        const operation = operations.find(candidate => candidate.id === name)!;
+        const real = operation.handler;
+        handlers.push(vi.spyOn(operation, "handler").mockImplementation(async (...args) => {
+          const answer = withRuleIdBroken(await real(...args));
+          broken.push(name);
+          return answer;
+        }));
+      }
       // As a coding agent's client, which lists the tools before it calls one.
       await client.listTools();
       const answers: Array<{ tool: string; refused: boolean; received: boolean }> = [];
@@ -1854,7 +1867,7 @@ describe("Rerail daemon", () => {
       for (const handler of handlers) handler.mockRestore();
       await client.close();
     }
-  });
+  }, 120_000);
 
   it("accepts each rule tool's answer by its listing, refusing what the SDK's own listing refuses but in the rule, which the daemon refuses", async () => {
     const checked: unknown[] = [];

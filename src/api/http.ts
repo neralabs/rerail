@@ -39,7 +39,7 @@ import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts
 // Registered directly rather than via `.openapi()`: zod 4 copies prototype methods onto instances
 // at construction, so schemas built before the OpenAPI extension loaded lack that method.
 // The code rule document's name is also the definition an MCP tool's output schema declares open.
-const COMPONENTS: ReadonlyArray<[z.ZodType, string]> = [
+const COMPONENTS: ReadonlyArray<readonly [z.ZodType, string]> = [
   [codeRuleValueSchema, "PolicyValue"],
   [codeRuleAstRuleSchema, "PolicyAstRule"],
   [codeRuleUtilitySchema, "PolicyUtility"],
