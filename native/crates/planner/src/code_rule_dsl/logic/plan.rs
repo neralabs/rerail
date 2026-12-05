@@ -9145,7 +9145,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         && !cone_exec_on
         && native.contains("program")
         && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_none()))
-        .then(|| std::cell::RefCell::new(DeadConsumers::new(&f0, &run_vs, &sccs, &deps, &by_stratum, &stays, &run.views, &deferred_rels)));
+        .then(|| std::cell::RefCell::new(DeadConsumers::new(&f0, &run_vs, &sccs, &deps, &by_stratum, &stays, &run.views, &deferred_rels, run.db, &run.native_rels)));
     super::lanes::executor().stream("strata", |stream| -> Result<()> {
     for (at, scc) in sccs.iter().enumerate() {
         if let Some(b) = board.as_mut() {
@@ -9811,15 +9811,27 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         if let Some(d) = dead.as_ref() {
             let mut d = d.borrow_mut();
             d.poll_empty(run.db, &sccs, at, &waiting, &asked);
-            if !d.is_needed(at) && !board.as_ref().is_some_and(|b| b.is_issued(at)) {
-                d.mark_skipped(at);
+            let provably_empty = d.is_provably_empty(at);
+            let dead_consumer = !d.is_needed(at);
+            if (provably_empty || dead_consumer) && !board.as_ref().is_some_and(|b| b.is_issued(at)) {
+                if provably_empty {
+                    d.mark_checked(at);
+                } else {
+                    d.mark_skipped(at);
+                }
                 drop(d);
                 for r in scc {
-                    let types: Vec<u8> = f0.types(r).iter().map(|t| sym_char(&run.model.inputs, t)).collect::<String>().into_bytes();
+                    let types: Vec<u8> = f0.types(r).iter().map(|t| sym_char(&run.model.inputs, t) as u8).collect();
                     super::native::component::hold_empty(db, r, types);
                 }
                 run.native_rels.extend(scc.iter().map(str::to_owned));
-                super::profile::stratum(&stratum_key(scc), "native set engine", || "dead consumer: every rule reading it joins an empty relation; held empty, not run".to_owned());
+                super::profile::stratum(&stratum_key(scc), "native set engine", || {
+                    if provably_empty {
+                        "provably empty: every base rule joins an empty relation; held empty, no strand or component opened".to_owned()
+                    } else {
+                        "dead consumer: every rule reading it joins an empty relation; held empty, not run".to_owned()
+                    }
+                });
                 outcome.native.insert(key);
                 continue;
             }
@@ -10158,7 +10170,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             let mut plans_ahead = |j: usize, run: &Run<'_, '_>| -> bool {
                 if dead.as_ref().is_some_and(|d| {
                     let b = d.borrow();
-                    !b.is_needed(j) || (b.is_deferred(j) && j > at)
+                    !b.is_needed(j) || b.is_provably_empty(j) || (b.is_deferred(j) && j > at)
                 }) {
                     return false;
                 }
@@ -10270,7 +10282,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     let mut load_early = |j: usize, run: &Run<'_, '_>| -> Result<bool> {
                         if dead.as_ref().is_some_and(|d| {
                             let b = d.borrow();
-                            !b.is_needed(j) || b.is_deferred(j)
+                            !b.is_needed(j) || b.is_provably_empty(j) || b.is_deferred(j)
                         }) {
                             return Ok(false);
                         }
@@ -11085,6 +11097,8 @@ impl DeadConsumers {
         stays: &BTreeSet<String>,
         views: &HashSet<String>,
         deferred_rels: &HashSet<String>,
+        db: crate::code_rule_dsl::facts::vtab::Db<'_>,
+        adopted_native: &BTreeSet<String>,
     ) -> DeadConsumers {
         let n = sccs.len();
         let mut rel_id: HashMap<&str, usize> = HashMap::new();
@@ -11096,6 +11110,18 @@ impl DeadConsumers {
                 rel_id.insert(r, id);
                 stratum_of.insert(r, j);
                 rel_of[j].push(id);
+            }
+        }
+        // Also register already-adopted native relations that are currently held with 0 rows (e.g. cross-stage
+        // inputs from an earlier stage), so downstream empty strata are pruned before stratum 0 runs.
+        let mut initial_empty: Vec<usize> = Vec::new();
+        for r in adopted_native {
+            if !rel_id.contains_key(r.as_str())
+                && super::native::component::derived(db, r).is_some_and(|h| h.len() == 0)
+            {
+                let id = rel_id.len();
+                rel_id.insert(r.as_str(), id);
+                initial_empty.push(id);
             }
         }
         let nrels = rel_id.len();
@@ -11174,7 +11200,11 @@ impl DeadConsumers {
             }
         }
         let deferred: Vec<bool> = sccs.iter().map(|scc| scc.iter().any(|r| deferred_rels.contains(r))).collect();
-        DeadConsumers {
+        let mut empty = vec![false; nrels];
+        for &rid in &initial_empty {
+            empty[rid] = true;
+        }
+        let mut out = DeadConsumers {
             rel_of,
             can_be_empty,
             always_needed,
@@ -11184,21 +11214,33 @@ impl DeadConsumers {
             rel_pos_consumers,
             live_base_rules,
             live_readers,
-            empty: vec![false; nrels],
+            empty,
             checked: vec![false; n],
             skipped: vec![false; n],
             needed,
             deferred,
             scan_up_to: 0,
+        };
+        if !initial_empty.is_empty() {
+            out.propagate(initial_empty);
         }
+        out
     }
 
     fn is_needed(&self, j: usize) -> bool {
         self.needed[j]
     }
 
+    fn is_provably_empty(&self, j: usize) -> bool {
+        self.can_be_empty[j] && self.live_base_rules[j] == 0
+    }
+
     fn is_deferred(&self, j: usize) -> bool {
         self.deferred[j]
+    }
+
+    fn mark_checked(&mut self, j: usize) {
+        self.checked[j] = true;
     }
 
     fn mark_skipped(&mut self, j: usize) {
