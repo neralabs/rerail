@@ -9084,16 +9084,37 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
 /// Holds `table` in `conn`'s run as `rel`, a relation it already holds under another name: a quiet stratum's
 /// relation is its kept one, unchanged (decision 0101 §1), shared with its indexes.
 /// Registers a finished `HeldRel` produced by a class or cone executor (`RunAt::publish_exit`) into setfix's derived
-/// map zero-copy so any downstream setfix fallback stratum sees its rows in place.
-pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::held::HeldRel>) {
+/// map zero-copy so any downstream setfix fallback stratum sees its rows in place, populates column sketches on both
+/// the `HeldRel` and `InRel`, and returns the live statistics (`Live`) for the planner's cost model (`live_stats`).
+pub fn hold_held(
+    conn: impl Scoped,
+    table: &str,
+    mut rel: rerail_exec::plan_at::held::HeldRel,
+) -> (Arc<rerail_exec::plan_at::held::HeldRel>, Live) {
     let conn = conn.db();
-    let k = rec.k;
-    let n = rec.n;
+    let _ = symbols(conn);
+    let k = rel.k;
+    let n = rel.n;
+    let (types, syms) = split_types(&rel.types);
+    let sketches = if rel.view.is_none() {
+        sketches_of(&syms, &rel.rows, k, n, &rel.dead)
+    } else {
+        Vec::new()
+    };
+    if rel.sketches.is_empty() && !sketches.is_empty() {
+        rel.sketches = sketches
+            .iter()
+            .map(|sk| rerail_exec::plan_at::ColumnSketch { ndv: sk.ndv(), sq: sk.sq() })
+            .collect();
+    }
+    let live_n = n.saturating_sub(rel.ndead);
+    let live = live_from(live_n, live_n, &sketches);
+    let rec = Arc::new(rel);
     let mut sorted = runs::Sorted::no_rows();
     for (lo, hi, cols) in &rec.lying {
         sorted.note(&rec.rows, k, cols, *lo, *hi);
     }
-    let rel = Arc::new(InRel {
+    let in_rel = Arc::new(InRel {
         vers: Default::default(),
         viewed: false,
         keyed: rec.view.as_ref().and_then(|v| Keyed::of(&v.src, &v.cols)),
@@ -9102,13 +9123,13 @@ pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::
         rows: rec.rows.clone(),
         view: rec.view.as_ref().map(|v| View::of_held(Arc::clone(v))),
         base: rec.base,
-        types: rec.types.clone(),
-        syms: Vec::new(),
+        types,
+        syms,
         stored: 0,
         idx: Mutex::new(HashMap::default()),
         chains: Vec::new(),
         sorted,
-        sketches: Vec::new(),
+        sketches,
         serves: Vec::new(),
         dead: rec.dead.clone(),
         ndead: rec.ndead,
@@ -9124,10 +9145,11 @@ pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::
         uid: Default::default(),
         level: crate::code_rule_dsl::facts::rows::vector_in(None, 0),
         stats: None,
-        record: Some(rec),
+        record: Some(Arc::clone(&rec)),
     });
-    let _ = rel.name.set(table.to_owned());
-    hold_as(conn, table, rel);
+    let _ = in_rel.name.set(table.to_owned());
+    hold_as(conn, table, in_rel);
+    (rec, live)
 }
 
 pub fn hold_as(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
@@ -13379,7 +13401,7 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     }
     /// A relation of one row or none; else the record of a key measured where its rows lie (`Rows::key_one_of`, every
     /// part's), or, its rows in one part, a key its maker checked, or a one-column key's node-keyed index of as many
-    /// values as rows.
+    /// values as rows, or a single lying run ordered on the key's columns (`measure_one_in_lying`).
     fn one_row(&self, s: &spec::Source, cols: &[usize]) -> bool {
         let Some(rel) = self.held(s) else { return false };
         if cols.is_empty() {
@@ -13393,14 +13415,20 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
             return one;
         }
         let mut parts = rel.rows.parts();
-        let (Some(p), None) = (parts.next(), parts.next()) else { return false };
-        if p.key_held(&c16, rel.n as u32) {
-            return true;
+        if let (Some(p), None) = (parts.next(), parts.next()) {
+            if p.key_held(&c16, rel.n as u32) {
+                return true;
+            }
+            if cols.len() == 1
+                && rel.node_rows(cols[0]).is_some_and(|(ib, i)| {
+                    let h = ib.relation().node_index(i).head;
+                    h.values == h.rows && h.rows as usize == rel.n
+                })
+            {
+                return true;
+            }
         }
-        cols.len() == 1 && rel.node_rows(cols[0]).is_some_and(|(ib, i)| {
-            let h = ib.relation().node_index(i).head;
-            h.values == h.rows && h.rows as usize == rel.n
-        })
+        rerail_exec::plan_at::held::measure_one_in_lying(&rel.rows, rel.n, rel.ndead, &rel.dead, &rel.runs(), cols).unwrap_or(false)
     }
     /// Its name once the run holds it by one, its width, and whether it is a base input; a view's too.
     fn input(&self, s: &spec::Source) -> Option<rerail_exec::plan_at::InputAt> {

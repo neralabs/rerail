@@ -1218,3 +1218,48 @@ fn bench_aot_vs_generic_and_fused_cones() {
         m3_per / m3_fused
     );
 }
+
+#[test]
+fn bounded_min_max_strict_and_non_strict() {
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    // Group 1 has values {10, 20, 30}. Bound is 20.
+    // mingt(20) [strict=true]  => 30; minge(20) [strict=false] => 20
+    // maxlt(20) [strict=true]  => 10; maxle(20) [strict=false] => 20
+    let run_case = |op: Extreme, strict: bool| -> BTreeSet<Vec<i64>> {
+        let mut r = TestRun::new();
+        r.add_rel("keys", 2, &[&[1, 20]], vec![(0, 1, vec![0, 1])], false);
+        r.add_rel("vals", 2, &[&[1, 10], &[1, 20], &[1, 30]], vec![(0, 3, vec![0, 1])], false);
+        let spec = ComponentSpec {
+            name: "bounded_agg".into(),
+            lines: vec![
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("keys".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Extreme {
+                            op,
+                            src: Source::Native("vals".into()),
+                            args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)],
+                            col: 1,
+                            out: Tok::Slot(2),
+                            bound: Some((Tok::Slot(1), strict)),
+                        },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                    ])
+                    .encode(),
+                    est: Est(rerail_blocks::vector![1.0]),
+                },
+            ],
+        };
+        let enc = spec.encode();
+        let p = plan_component(&enc, &mut r, CLASS_LIMITS).expect("plan bounded_agg");
+        let mut prep = exec.prepare(&p.as_comp_plan()).expect("prep bounded_agg");
+        assert!(matches!(prep.run(&mut r).expect("run bounded_agg"), Ran::Done));
+        r.exit_rows("out")
+    };
+    assert_eq!(run_case(Extreme::Min, true), BTreeSet::from([vec![1, 30]]), "mingt(20) must be 30");
+    assert_eq!(run_case(Extreme::Min, false), BTreeSet::from([vec![1, 20]]), "minge(20) must be 20");
+    assert_eq!(run_case(Extreme::Max, true), BTreeSet::from([vec![1, 10]]), "maxlt(20) must be 10");
+    assert_eq!(run_case(Extreme::Max, false), BTreeSet::from([vec![1, 20]]), "maxle(20) must be 20");
+}

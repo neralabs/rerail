@@ -149,14 +149,17 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         if !self.execute {
             return Ok(Box::new(PreparedDecline));
         }
+        if let Some(why) = c.unsupported {
+            return Err(Unfit::Unbuilt { rule: 0, names: why.to_owned() });
+        }
         let name = c.heads.first().map_or("cone", |h| h.name.as_str());
         let plan = ConePlan::from_comp_plan(name, c)?;
         for pipe in &plan.pipelines {
             for op in &pipe.ops {
                 if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op
-                    && rerail_exec::plan_at::catalogue::node_read(name)
+                    && !rerail_exec::plan_at::catalogue::has_func(name)
                 {
-                    return Err(Unfit::Unbuilt { rule: pipe.rule, names: format!("node_read:{name}") });
+                    return Err(Unfit::Unbuilt { rule: pipe.rule, names: format!("func:{name}") });
                 }
             }
         }

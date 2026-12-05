@@ -241,10 +241,11 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                 if loc.k == 0 {
                     return Ok(false);
                 }
-                if loc.n == 0 {
+                let limit = if ctx.in_recursive { loc.round_start } else { loc.n };
+                if limit == 0 {
                     return Ok(true);
                 }
-                (ScanSrc::HeadFull(h), 0u32, loc.n)
+                (ScanSrc::HeadFull(h), 0u32, limit)
             }
             ScanSrc::HeadDelta(h) => {
                 let Some(loc) = ctx.locals.get(h) else { return Ok(true) };
@@ -366,6 +367,7 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                         }
                     }
                     ProbeSrc::HeadFull(h) => {
+                        let in_rec = ctx.in_recursive;
                         let Some(loc) = ctx.locals.get_mut(h) else {
                             if kind_str != "Anti" {
                                 return Ok(true);
@@ -375,34 +377,43 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                         if loc.k == 0 {
                             return Ok(false);
                         }
-                        if loc.n == 0 {
+                        let limit = if in_rec { loc.round_start } else { loc.n };
+                        if limit == 0 {
                             if kind_str != "Anti" {
                                 return Ok(true);
                             }
                             return Ok(false);
                         }
-                        let ord_idx = loc.ensure_order(&key_cols, false);
+                        let ord_idx = loc.ensure_order_upto(&key_cols, false, limit);
+                        if loc.orders[ord_idx].upto > limit {
+                            return Ok(false);
+                        }
                         (ProbePlanKind::LocalOrder { head: h, ord_idx }, "Search<KeyLed>")
                     }
                     ProbeSrc::HeadDelta(h) => {
-                        // Only use full LocalOrder when delta covers 0..n; later semi-naive rounds with HeadDelta
+                        // Only use full LocalOrder when delta covers 0..limit; later semi-naive rounds with HeadDelta
                         // probes fall back to the generic runner (which filters by id_range).
+                        let in_rec = ctx.in_recursive;
                         let Some(loc) = ctx.locals.get_mut(h) else {
                             if kind_str != "Anti" {
                                 return Ok(true);
                             }
                             return Ok(false);
                         };
-                        if loc.k == 0 || loc.delta != (0, loc.n) {
+                        let limit = if in_rec { loc.round_start } else { loc.n };
+                        if loc.k == 0 || loc.delta != (0, limit) {
                             return Ok(false);
                         }
-                        if loc.n == 0 {
+                        if limit == 0 {
                             if kind_str != "Anti" {
                                 return Ok(true);
                             }
                             return Ok(false);
                         }
-                        let ord_idx = loc.ensure_order(&key_cols, false);
+                        let ord_idx = loc.ensure_order_upto(&key_cols, false, limit);
+                        if loc.orders[ord_idx].upto > limit {
+                            return Ok(false);
+                        }
                         (ProbePlanKind::LocalOrder { head: h, ord_idx }, "Search<KeyLed>")
                     }
                 };

@@ -24,6 +24,7 @@ pub struct PlannedComp {
     pub lattice: Vec<Option<Lattice>>,
     pub gates: Vec<Gate>,
     pub requests: Vec<Request>,
+    pub unsupported: Option<&'static str>,
 }
 
 impl PlannedComp {
@@ -38,6 +39,7 @@ impl PlannedComp {
             lattice: &self.lattice,
             gates: &self.gates,
             requests: &self.requests,
+            unsupported: self.unsupported,
         }
     }
 }
@@ -85,6 +87,7 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
     let mut cyclic_decl: Vec<usize> = Vec::new();
     let mut edges_from: Vec<(usize, usize)> = Vec::new();
     let mut kept_old = false;
+    let mut unsupported: Option<&'static str> = None;
 
     for line in spec.lines.iter() {
         match line {
@@ -99,6 +102,7 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
                 let (n, orders, lying, sketches, starts_empty) = match start {
                     Start::Empty => (0u32, vec![HeadOrder { cols: (0..k).collect(), hashed: 0, runs: 0, delta_runs: 0 }], Lying::default(), Vec::new(), true),
                     Start::Base { old, .. } => {
+                        unsupported.get_or_insert("non_empty_start");
                         let s = Source::Native(old.as_str().to_owned());
                         let _ = at.bind(&s);
                         let lying = at.lying(&s).unwrap_or_default();
@@ -112,7 +116,10 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
                         };
                         (n, orders, lying, sk, n == 0)
                     }
-                    Start::From(_) | Start::Rows => (0u32, vec![HeadOrder { cols: (0..k).collect(), hashed: 0, runs: 0, delta_runs: 0 }], Lying::default(), Vec::new(), false),
+                    Start::From(_) | Start::Rows => {
+                        unsupported.get_or_insert("non_empty_start");
+                        (0u32, vec![HeadOrder { cols: (0..k).collect(), hashed: 0, runs: 0, delta_runs: 0 }], Lying::default(), Vec::new(), false)
+                    }
                 };
                 heads.push(HeadInfo {
                     name: table.as_str().to_owned(),
@@ -157,7 +164,25 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
             }
             Line::Request(r) => requests.push(Request { rel: *r as usize }),
             Line::Leveled(rels) => cyclic_decl.extend(rels.iter().map(|&r| r as usize)),
-            Line::KeptOld => kept_old = true,
+            Line::KeptOld => {
+                kept_old = true;
+                unsupported.get_or_insert("kept_old");
+            }
+            Line::Measured { .. } => {
+                unsupported.get_or_insert("measured");
+            }
+            Line::Produced(_) => {
+                unsupported.get_or_insert("produced");
+            }
+            Line::Unplanned { .. } => {
+                unsupported.get_or_insert("unplanned_probe");
+            }
+            Line::Probe { .. } => {
+                unsupported.get_or_insert("sql_probe");
+            }
+            Line::Remove { .. } | Line::AddChecked { .. } | Line::Recheck { .. } => {
+                unsupported.get_or_insert("maintain_mode");
+            }
             Line::Edge(e) => edges_from.push((e.src as usize, e.head as usize)),
             _ => {}
         }
@@ -335,7 +360,7 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
         chain: w.chain,
     }).collect();
 
-    Ok(PlannedComp { name, heads, head_ats, rules, planned, orders, priced, recursive, lattice, gates, requests })
+    Ok(PlannedComp { name, heads, head_ats, rules, planned, orders, priced, recursive, lattice, gates, requests, unsupported })
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 
 use std::cmp::Ordering;
 
-use rerail_blocks::order::{Laid, Order};
+use rerail_blocks::order::Laid;
 use rerail_blocks::vector::Vector;
 use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Rows};
 
@@ -223,34 +223,37 @@ impl LocalOrder {
             && keys.iter().all(|c| self.cols[..keys.len()].contains(c))
     }
 
-    /// Updates this order to cover rows `0..n` of `rows` (width `k`).
+    /// Updates this order to cover rows `0..n` of `rows` (width `k`), incrementally sorting only new rows `upto..n`
+    /// and merging with the already-sorted `0..upto` prefix in linear time.
     pub fn sync(&mut self, rows: &Rows, k: usize, n: u32) {
         if self.upto >= n || k == 0 || self.cols.is_empty() {
             return;
         }
         let cols = &self.cols;
         let hashed = self.hashed;
+        let prev = self.upto;
+        let new_n = (n - prev) as usize;
         let total = n as usize;
         if hashed > 0 {
             let mut key_cols: Vec<Vec<i64>> = cols[..hashed]
                 .iter()
                 .map(|&c| {
-                    let mut v = vec![0i64; total];
-                    rows.read_range(c, 0, &mut v);
+                    let mut v = vec![0i64; new_n];
+                    rows.read_range(c, prev, &mut v);
                     v
                 })
                 .collect();
-            let mut pairs: Vec<(u32, u32)> = (0..total)
+            let mut delta: Vec<(u32, u32)> = (0..new_n)
                 .map(|i| {
                     let mut h = rerail_blocks::SEED;
                     for kc in &key_cols {
                         h = rerail_blocks::mix(h, kc[i]);
                     }
-                    (((h ^ (h >> 32)) as u32), i as u32)
+                    (((h ^ (h >> 32)) as u32), prev + i as u32)
                 })
                 .collect();
             key_cols.clear();
-            pairs.sort_unstable_by(|&(ha, a), &(hb, b)| {
+            let cmp_hash = |&(ha, a): &(u32, u32), &(hb, b): &(u32, u32)| {
                 ha.cmp(&hb).then_with(|| {
                     for &c in cols {
                         let ord = rows.get(a, c).cmp(&rows.get(b, c));
@@ -260,36 +263,102 @@ impl LocalOrder {
                     }
                     a.cmp(&b)
                 })
-            });
-            self.ids.clear();
-            self.hashes.clear();
-            self.ids.reserve(pairs.len());
-            self.hashes.reserve(pairs.len());
-            for (h32, id) in pairs {
-                self.hashes.push(h32);
-                self.ids.push(id);
+            };
+            delta.sort_unstable_by(cmp_hash);
+            if prev == 0 {
+                self.ids.clear();
+                self.hashes.clear();
+                self.ids.reserve(total);
+                self.hashes.reserve(total);
+                for (h32, id) in delta {
+                    self.hashes.push(h32);
+                    self.ids.push(id);
+                }
+            } else {
+                let mut merged_h = Vec::with_capacity(total);
+                let mut merged_id = Vec::with_capacity(total);
+                let (mut i, mut j) = (0usize, 0usize);
+                let old_len = self.ids.len();
+                while i < old_len && j < delta.len() {
+                    let a = (self.hashes[i], self.ids[i]);
+                    let b = delta[j];
+                    if cmp_hash(&a, &b) != Ordering::Greater {
+                        merged_h.push(a.0);
+                        merged_id.push(a.1);
+                        i += 1;
+                    } else {
+                        merged_h.push(b.0);
+                        merged_id.push(b.1);
+                        j += 1;
+                    }
+                }
+                while i < old_len {
+                    merged_h.push(self.hashes[i]);
+                    merged_id.push(self.ids[i]);
+                    i += 1;
+                }
+                while j < delta.len() {
+                    merged_h.push(delta[j].0);
+                    merged_id.push(delta[j].1);
+                    j += 1;
+                }
+                self.hashes = merged_h;
+                self.ids = merged_id;
             }
         } else {
-            // Bulk-read leading column once so comparisons stay in registers/L1 cache and fences cost zero extra reads.
-            let mut col0 = vec![0i64; total];
-            rows.read_range(cols[0], 0, &mut col0);
-            let mut pairs: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, i as u32)).collect();
+            // Bulk-read leading column of new rows once so comparisons stay in registers/L1 cache.
+            let mut col0 = vec![0i64; new_n];
+            rows.read_range(cols[0], prev, &mut col0);
+            let mut delta: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, prev + i as u32)).collect();
             let rest = &cols[1..];
-            if rest.is_empty() {
-                pairs.sort_unstable();
-            } else {
-                pairs.sort_unstable_by(|&(va, a), &(vb, b)| {
-                    va.cmp(&vb).then_with(|| {
-                        for &c in rest {
-                            let ord = rows.get(a, c).cmp(&rows.get(b, c));
-                            if ord != Ordering::Equal {
-                                return ord;
-                            }
+            let cmp_key_pair = |&(va, a): &(i64, u32), &(vb, b): &(i64, u32)| {
+                va.cmp(&vb).then_with(|| {
+                    for &c in rest {
+                        let ord = rows.get(a, c).cmp(&rows.get(b, c));
+                        if ord != Ordering::Equal {
+                            return ord;
                         }
-                        a.cmp(&b)
-                    })
-                });
+                    }
+                    a.cmp(&b)
+                })
+            };
+            if rest.is_empty() {
+                delta.sort_unstable();
+            } else {
+                delta.sort_unstable_by(cmp_key_pair);
             }
+            let pairs: Vec<(i64, u32)> = if prev == 0 {
+                delta
+            } else {
+                let mut merged = Vec::with_capacity(total);
+                let (mut i, mut j) = (0usize, 0usize);
+                let old_len = self.ids.len();
+                let c0 = cols[0];
+                let mut cur_old = if old_len > 0 { (rows.get(self.ids[0], c0), self.ids[0]) } else { (0, 0) };
+                while i < old_len && j < delta.len() {
+                    if cmp_key_pair(&cur_old, &delta[j]) != Ordering::Greater {
+                        merged.push(cur_old);
+                        i += 1;
+                        if i < old_len {
+                            let id = self.ids[i];
+                            cur_old = (rows.get(id, c0), id);
+                        }
+                    } else {
+                        merged.push(delta[j]);
+                        j += 1;
+                    }
+                }
+                while i < old_len {
+                    merged.push(cur_old);
+                    i += 1;
+                    if i < old_len {
+                        let id = self.ids[i];
+                        cur_old = (rows.get(id, c0), id);
+                    }
+                }
+                merged.extend_from_slice(&delta[j..]);
+                merged
+            };
             self.ids.clear();
             self.fences.clear();
             self.prints.clear();
@@ -421,7 +490,8 @@ pub struct LocalRel {
     /// Semi-naive round delta range `lo..hi` (rows added in the last completed round).
     pub delta: (u32, u32),
     /// Row count at the start of the current round (before new writes).
-    round_start: u32,
+    pub round_start: u32,
+    kept: bool,
     /// Planned first order columns (empty for 0-arity relations).
     pub first_order: Vec<usize>,
     /// Recorded order runs (`Laid`) of `0..n`.
@@ -465,6 +535,7 @@ impl LocalRel {
             ndead: 0,
             delta: (0, 0),
             round_start: 0,
+            kept: info.kept && info.role == HeadRole::Exit,
             first_order: first,
             laid: Laid::no_rows(),
             orders,
@@ -628,8 +699,14 @@ impl LocalRel {
     /// Ensures an order answering `keys` exists (creating one on demand for internal cone probes) and syncs it to `0..n`.
     /// Returns its index in `self.orders`.
     pub fn ensure_order(&mut self, keys: &[usize], hashed: bool) -> usize {
+        self.ensure_order_upto(keys, hashed, self.n)
+    }
+
+    /// Ensures an order answering `keys` exists and syncs it to `0..upto` (used during semi-naive recursive rounds with
+    /// `upto = self.round_start` so emitting new rows mid-round never triggers repeated full re-sorts).
+    pub fn ensure_order_upto(&mut self, keys: &[usize], hashed: bool, upto: u32) -> usize {
         if let Some(i) = self.orders.iter().position(|o| o.answers(keys) && (o.hashed > 0) == hashed) {
-            self.orders[i].sync(&self.rows, self.k, self.n);
+            self.orders[i].sync(&self.rows, self.k, upto);
             return i;
         }
         let mut cols: Vec<usize> = keys.to_vec();
@@ -643,7 +720,7 @@ impl LocalRel {
         } else {
             LocalOrder::key_led_with_keys(cols, keys.len())
         };
-        ord.sync(&self.rows, self.k, self.n);
+        ord.sync(&self.rows, self.k, upto);
         self.orders.push(ord);
         self.orders.len() - 1
     }
@@ -655,20 +732,14 @@ impl LocalRel {
         }
     }
 
-    /// Closes the current round: sets `delta = (round_start, n)`, advances `round_start = n`, records the new run in
-    /// `laid` if non-empty, and syncs all orders. Returns `true` if any new rows were produced in this round.
+    /// Closes the current round: sets `delta = (round_start, n)`, advances `round_start = n`, and syncs all orders.
+    /// Returns `true` if any new rows were produced in this round.
     pub fn advance_round(&mut self) -> bool {
         let lo = self.round_start;
         let hi = self.n;
         self.delta = (lo, hi);
         self.round_start = hi;
         if hi > lo {
-            if let Some(ord) = Order::of_cols(&self.first_order) {
-                let rows = &self.rows;
-                let run_len = hi - lo;
-                let run = Laid::stated(run_len, ord, &|i, c| rows.get(lo + i, c));
-                self.laid.extend(&run);
-            }
             self.sync_orders();
             true
         } else {
@@ -676,28 +747,77 @@ impl LocalRel {
         }
     }
 
-    /// Freezes this relation zero-copy into a `HeldRel` for publishing a `HeadRole::Exit` head to `RunAt::publish_exit`.
+    /// Freezes this relation into a `HeldRel` for publishing a `HeadRole::Exit` head to `RunAt::publish_exit`,
+    /// compacting out any dead (superseded lattice) rows and laying live rows in one sorted `first_order` run so
+    /// downstream readers (both `setfix` and `class_exec`) get a single `OneRun` without fragmented `lying` runs.
     pub fn into_held(mut self) -> HeldRel {
         if self.n > self.round_start {
             let _ = self.advance_round();
         }
-        let n = self.n as usize;
-        let rows = self.rows.freeze(n);
-        let lying: Vec<(u32, u32, Vec<usize>)> = self
-            .laid
-            .runs()
-            .filter(|(_, _, o)| o.by_values())
-            .map(|(lo, hi, o)| (lo, hi, o.value_cols().collect()))
-            .collect();
+        let k = self.k;
+        let (rows, n, lying) = if self.n == 0 || k == 0 {
+            let n = self.n as usize;
+            (self.rows.freeze(n), n, Vec::new())
+        } else if !self.first_order.is_empty() {
+            let order_cols = self.first_order.clone();
+            let oi = if let Some(i) = self.orders.iter().position(|o| o.hashed == 0 && o.cols.starts_with(&order_cols)) {
+                self.orders[i].sync(&self.rows, k, self.n);
+                i
+            } else {
+                let mut cols = order_cols.clone();
+                for c in 0..k {
+                    if !cols.contains(&c) {
+                        cols.push(c);
+                    }
+                }
+                let mut ord = LocalOrder::key_led_with_keys(cols, order_cols.len());
+                ord.sync(&self.rows, k, self.n);
+                self.orders.push(ord);
+                self.orders.len() - 1
+            };
+            let sorted_ids = &self.orders[oi].ids;
+            let lying_cols = self.orders[oi].cols.clone();
+            let live_n = (self.n - self.ndead) as usize;
+            let mut out = Rows::living(k, if self.kept { Life::Kept } else { Life::Run });
+            let mut row = vec![0i64; k];
+            for &id in sorted_ids {
+                if self.is_dead(id) {
+                    continue;
+                }
+                for (c, slot) in row.iter_mut().enumerate() {
+                    *slot = self.rows.get(id, c);
+                }
+                out.extend_from_slice(&row);
+            }
+            let lying = if live_n > 0 { vec![(0u32, live_n as u32, lying_cols)] } else { Vec::new() };
+            (out.freeze(live_n), live_n, lying)
+        } else if self.ndead == 0 {
+            let n = self.n as usize;
+            (self.rows.freeze(n), n, Vec::new())
+        } else {
+            let live_n = (self.n - self.ndead) as usize;
+            let mut out = Rows::living(k, if self.kept { Life::Kept } else { Life::Run });
+            let mut row = vec![0i64; k];
+            for id in 0..self.n {
+                if self.is_dead(id) {
+                    continue;
+                }
+                for (c, slot) in row.iter_mut().enumerate() {
+                    *slot = self.rows.get(id, c);
+                }
+                out.extend_from_slice(&row);
+            }
+            (out.freeze(live_n), live_n, Vec::new())
+        };
         HeldRel {
             name: Some(self.name),
-            k: self.k,
+            k,
             base: false,
             types: self.types,
             rows,
             n,
-            ndead: self.ndead as usize,
-            dead: self.dead,
+            ndead: 0,
+            dead: Vector::new(),
             lying,
             kept: Vec::new(),
             sketches: Vec::new(),
