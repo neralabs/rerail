@@ -109,6 +109,46 @@ function esbuildOutputs(script: string): string[] {
   });
 }
 
+function installCommand(markdown: string, shell: "sh" | "powershell"): string | undefined {
+  const fence = new RegExp(`^ *\`\`\`${shell}\\r?\\n *([^\\r\\n]+)\\r?\\n *\`\`\`$`, "mu");
+  return fence.exec(markdown)?.[1];
+}
+
+const CODEX_INSTALL_SKILL = "plugins/codex/skills/install/SKILL.md";
+
+async function codexPackagePin(): Promise<string> {
+  const { version } = z.object({ version: z.string() }).parse(await json("plugins/codex/plugin.json"));
+  return `@neralabs/rerail@${version}`;
+}
+
+describe("Codex installer plugin", () => {
+  it.each([CODEX_INSTALL_SKILL, "plugins/codex/README.md"])("gives runnable relay commands in %s", async path => {
+    const markdown = await readFile(path, "utf8");
+    const pin = await codexPackagePin();
+    expect(installCommand(markdown, "sh")).toBe(`npx --yes ${pin} setup --relay`);
+    expect(installCommand(markdown, "powershell")).toBe(`npx.cmd --yes ${pin} setup --relay --powershell`);
+  });
+
+  it.skipIf(process.platform !== "win32")("runs the install skill command under restricted Windows PowerShell", async () => {
+    const markdown = await readFile(CODEX_INSTALL_SKILL, "utf8");
+    const command = installCommand(markdown, "powershell") ?? installCommand(markdown, "sh");
+    const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
+    try {
+      // Let PowerShell choose between npm's two entry points without installing a package in the test.
+      await writeFile(join(root, "npx.ps1"), "throw 'The PowerShell npm shim was selected'\r\n");
+      await writeFile(join(root, "npx.cmd"), "@echo %*\r\n");
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted", "-Command",
+        `$env:Path = \"$env:RERAIL_TEST_NPX;$env:Path\"; ${command}`], {
+        env: { ...process.env, RERAIL_TEST_NPX: root }, encoding: "utf8", timeout: 10_000, windowsHide: true,
+      });
+      expect(result.status, result.stderr || String(result.error)).toBe(0);
+      expect(result.stdout.trim()).toBe(`--yes ${await codexPackagePin()} setup --relay --powershell`);
+    } finally {
+      await removeFolder(root);
+    }
+  }, 15_000);
+});
+
 describe("supported host plugin manifests", () => {
   it("publishes native OMP and Pi extension manifests", async () => {
     const manifest = PackageSchema.parse(await json("package.json"));
