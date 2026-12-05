@@ -127,6 +127,9 @@ functions! {
     /// unless it holds `'` and no `"`; the quote and `\\` escaped, `\t \n \r`, other controls and DEL as `\xhh`, a
     /// character `str.isprintable` rejects (`printable`) as `\xhh`, `\uhhhh` or `\Uhhhhhhhh`.
     PyRepr = "py_repr"(Text) -> Text;
+    /// ECMAScript's `Number.prototype.toPrecision(p)` of the text's float (`lang_ecma`'s `to_precision`, the main
+    /// engine's): `Infinity` or `-Infinity` for an infinite one; none for NaN, a text no float, or `p` past 1..=100.
+    ToPrecision = "to_precision"(Text, Number) -> Text;
 }
 
 impl F {
@@ -598,6 +601,15 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
         }
         F::PyRepr => {
             py_repr(t[0], out);
+            text
+        }
+        F::ToPrecision => {
+            let f = t[0].trim().parse::<f64>().ok().filter(|f| !f.is_nan() && (1..=100).contains(&n[1]))?;
+            if f.is_infinite() {
+                out.push_str(if f > 0.0 { "Infinity" } else { "-Infinity" });
+            } else {
+                to_precision(f, n[1] as usize, out);
+            }
             text
         }
         F::Sha256 => {
@@ -1260,6 +1272,167 @@ fn py_repr(s: &str, out: &mut Out<'_>) {
         }
     }
     out.push_char(quote);
+}
+
+// ---- ECMAScript's `toPrecision` ---------------------------------------------------------------------------------------
+
+/// A natural number of up to 2,048 bits on the stack: `d[..n]`, the lowest word first, the highest not 0. A float's
+/// value scaled by a power of ten (`to_precision`) takes 1,210 bits at the most.
+#[derive(Clone, Copy)]
+struct Nat {
+    d: [u32; 64],
+    n: usize,
+}
+
+impl Nat {
+    fn of(v: u64) -> Nat {
+        let mut a = Nat { d: [0; 64], n: 2 };
+        (a.d[0], a.d[1]) = (v as u32, (v >> 32) as u32);
+        a.trim();
+        a
+    }
+    fn trim(&mut self) {
+        while self.n > 0 && self.d[self.n - 1] == 0 {
+            self.n -= 1;
+        }
+    }
+    /// `self × m`.
+    fn mul(&mut self, m: u32) {
+        let mut carry = 0u64;
+        for w in &mut self.d[..self.n] {
+            carry += u64::from(*w) * u64::from(m);
+            *w = carry as u32;
+            carry >>= 32;
+        }
+        if carry != 0 {
+            self.d[self.n] = carry as u32;
+            self.n += 1;
+        }
+    }
+    /// `self × 10^k`: by 10^9 at a time.
+    fn mul_pow10(&mut self, k: u32) {
+        for _ in 0..k / 9 {
+            self.mul(1_000_000_000);
+        }
+        self.mul(10u32.pow(k % 9));
+    }
+    /// `self × 2^bits`.
+    fn shl(&mut self, bits: u32) {
+        let (w, b) = ((bits / 32) as usize, bits % 32);
+        if self.n == 0 {
+            return;
+        }
+        let n = self.n;
+        self.d[n + w] = 0;
+        for i in (0..n).rev() {
+            let x = self.d[i];
+            if b != 0 {
+                self.d[i + w + 1] |= x >> (32 - b);
+            }
+            self.d[i + w] = x << b;
+        }
+        self.d[..w].fill(0);
+        self.n = n + w + 1;
+        self.trim();
+    }
+    /// `self - o` (`o` not more).
+    fn sub(&mut self, o: &Nat) {
+        let mut borrow = 0i64;
+        for i in 0..self.n {
+            let v = i64::from(self.d[i]) - i64::from(if i < o.n { o.d[i] } else { 0 }) - borrow;
+            borrow = i64::from(v < 0);
+            self.d[i] = (v + (borrow << 32)) as u32;
+        }
+        self.trim();
+    }
+    fn less(&self, o: &Nat) -> bool {
+        if self.n != o.n {
+            return self.n < o.n;
+        }
+        (0..self.n).rev().find(|&i| self.d[i] != o.d[i]).is_some_and(|i| self.d[i] < o.d[i])
+    }
+}
+
+/// `Number.prototype.toPrecision(p)` of the finite `x`, exactly (ECMA-262 §21.1.3.5; `lang_ecma`'s `to_precision`):
+/// the `p` digits `n` and exponent `e` for which `n × 10^(e - p + 1)` is nearest `x`, the larger on a tie, in fixed
+/// notation where `-6 <= e < p`, else exponential. `x = m × 2^q` as `num / den`, scaled by `10^-e` into [1, 10) (`e`
+/// estimated from its bits, at most one low), then each digit by subtraction; the rest at least half rounds up.
+fn to_precision(x: f64, p: usize, out: &mut Out<'_>) {
+    let mut digits = [b'0'; 100];
+    let mut e = 0i64;
+    if x != 0.0 {
+        let bits = x.abs().to_bits();
+        let (ex, fr) = ((bits >> 52) as i64, bits & ((1 << 52) - 1));
+        let (m, q) = if ex == 0 { (fr, -1074) } else { (fr | 1 << 52, ex - 1075) };
+        let (mut num, mut den) = (Nat::of(m), Nat::of(1));
+        if q >= 0 {
+            num.shl(q as u32);
+        } else {
+            den.shl((-q) as u32);
+        }
+        // `x` in [2^(b - 1), 2^b): `⌊(b - 1) × log₁₀ 2⌋` (2^32 × log₁₀ 2 = 1292913986.…, rounded down) is `e` or one less.
+        let b = 64 - i64::from(m.leading_zeros()) + q;
+        e = ((b - 1) * 1_292_913_986) >> 32;
+        if e >= 0 {
+            den.mul_pow10(e as u32);
+        } else {
+            num.mul_pow10((-e) as u32);
+        }
+        let mut ten = den;
+        ten.mul(10);
+        if !num.less(&ten) {
+            e += 1;
+            den = ten;
+        }
+        for (i, d) in digits[..p].iter_mut().enumerate() {
+            while !num.less(&den) {
+                num.sub(&den);
+                *d += 1;
+            }
+            if i + 1 < p {
+                num.mul(10);
+            }
+        }
+        num.shl(1);
+        if !num.less(&den) {
+            let mut i = p;
+            while i > 0 && digits[i - 1] == b'9' {
+                digits[i - 1] = b'0';
+                i -= 1;
+            }
+            if i > 0 {
+                digits[i - 1] += 1;
+            } else {
+                digits[0] = b'1';
+                e += 1;
+            }
+        }
+    }
+    let ds = core::str::from_utf8(&digits[..p]).unwrap_or("");
+    if x < 0.0 {
+        out.push_str("-");
+    }
+    let pe = p as i64;
+    if e < -6 || e >= pe {
+        out.push_str(&ds[..1]);
+        if p > 1 {
+            out.push_str(".");
+            out.push_str(&ds[1..]);
+        }
+        let _ = write!(out, "e{}{}", if e >= 0 { '+' } else { '-' }, e.abs());
+    } else if e == pe - 1 {
+        out.push_str(ds);
+    } else if e >= 0 {
+        out.push_str(&ds[..e as usize + 1]);
+        out.push_str(".");
+        out.push_str(&ds[e as usize + 1..]);
+    } else {
+        out.push_str("0.");
+        for _ in 0..-(e + 1) {
+            out.push_str("0");
+        }
+        out.push_str(ds);
+    }
 }
 
 #[cfg(test)]

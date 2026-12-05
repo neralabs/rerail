@@ -1479,7 +1479,7 @@ fn calls_rules(dir: &mut Directory) -> Cross {
 
 /// The texts every function of the table is called on (`table_rules`): its first text argument any of `TABLE_TEXTS`,
 /// a later one any of the first `TABLE_LATER` of them; likewise its numbers, `TABLE_NUMBERS`.
-const TABLE_TEXTS: [&str; 22] = [
+const TABLE_TEXTS: [&str; 26] = [
     "dash", "max-age", "", "a", "maxAge_v2.x/y z", "Straße", "ΣΑΣ ΟΔΟΣ", "İz", "1.5", "-0x1F", "  a b  ", "a.b.c", "ǅungla", "%a_", "😀é'", "abcabc",
     // NFKC's: compatibility forms and long decompositions, marks out of order and blocked, Hangul made of its jamo
     // and a mark before any starter.
@@ -1487,6 +1487,8 @@ const TABLE_TEXTS: [&str; 22] = [
     // Python's `repr`'s: both quotes with a backslash and controls, and characters `str.isprintable` rejects at each
     // escape's width beside ones it keeps.
     "say \"hi\" it's\\ \t\n\r\u{7}\u{7f}", "\u{a0}\u{ad}\u{378}\u{200b}\u{2028}\u{e000}\u{10ffff}\u{1f600}\u{e9}",
+    // `to_precision`'s: a small float, a tie in white space, the least subnormal, an infinity.
+    "123.456e-12", " -9.995 ", "5e-324", "-inf",
 ];
 const TABLE_LATER: usize = 6;
 const TABLE_NUMBERS: [i64; 7] = [2, 0, -1, 1, 5, 100, -40];

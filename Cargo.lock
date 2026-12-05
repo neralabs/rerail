@@ -5754,6 +5754,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-delta-twins",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-ecma",

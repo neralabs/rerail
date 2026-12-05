@@ -836,6 +836,11 @@ UKL_INLINE void big_mul_pow10(UKL_PRIVATE Big* a, uint32_t k) {
     big_mul_add(a, p, 0u);
     big_shl(a, k);
 }
+// `a = b`, word by word.
+UKL_INLINE void big_copy(UKL_PRIVATE Big* a, UKL_PRIVATE const Big* b) {
+    for (uint32_t i = 0u; i < b->n; i++) a->d[i] = b->d[i];
+    a->n = b->n;
+}
 // -1, 0 or 1 as `a` is less than, equal to or more than `b`.
 UKL_INLINE int32_t big_cmp(UKL_PRIVATE const Big* a, UKL_PRIVATE const Big* b) {
     if (a->n != b->n) return a->n < b->n ? -1 : 1;
@@ -1116,6 +1121,82 @@ UKL_RARE bool fl_parse(Ft x, UKL_PRIVATE uint64_t* out) {
     }
     *out = fl_round(neg, q << 1 | st, -s - 1);
     return true;
+}
+
+// ---- ECMAScript's `toPrecision` (`to_precision`) ---------------------------------------------------------------------
+
+// `Number.prototype.toPrecision(p)` of the finite float of bits `b`, exactly (ECMA-262 §21.1.3.5; the twin's
+// `to_precision`): the `p` digits `n` and exponent `e` for which `n × 10^(e - p + 1)` is nearest it, the larger on a
+// tie, in fixed notation where `-6 <= e < p`, else exponential. `m × 2^q` as `num / den`, scaled by `10^-e` into
+// [1, 10) (`e` estimated from its bits, at most one low), then each digit by subtraction; the rest at least half
+// rounds up.
+UKL_RARE void fn_to_precision(uint64_t b, uint32_t p, UKL_PRIVATE Fo* o) {
+    uint32_t buf[100];
+    for (uint32_t i = 0u; i < p; i++) buf[i] = '0';
+    int64_t e = 0;
+    uint64_t a = b & ~FL_SIGN;
+    if (a != 0u) {
+        uint32_t ex = (uint32_t)(a >> 52);
+        uint64_t fr = a & FL_FRAC, m = ex == 0u ? fr : fr | (FL_FRAC + 1u);
+        int64_t q = ex == 0u ? -1074 : (int64_t)ex - 1075;
+        Big num, den, ten;
+        big_set(&num, m);
+        big_set(&den, 1u);
+        if (q >= 0) big_shl(&num, (uint32_t)q);
+        else big_shl(&den, (uint32_t)-q);
+        // The float in [2^(bl - 1), 2^bl): `⌊(bl - 1) × log₁₀ 2⌋` (2^32 × log₁₀ 2 = 1292913986.…) is `e` or one less.
+        int64_t bl = 64 - (int64_t)ukl_clz64(m) + q, v = (bl - 1) * 1292913986;
+        e = v >= 0 ? v >> 32 : -((-v + 0xFFFFFFFFll) >> 32);
+        if (e >= 0) big_mul_pow10(&den, (uint32_t)e);
+        else big_mul_pow10(&num, (uint32_t)-e);
+        big_copy(&ten, &den);
+        big_mul_add(&ten, 10u, 0u);
+        if (big_cmp(&num, &ten) >= 0) {
+            e++;
+            big_copy(&den, &ten);
+        }
+        for (uint32_t i = 0u; i < p; i++) {
+            while (big_cmp(&num, &den) >= 0) {
+                big_sub(&num, &den);
+                buf[i]++;
+            }
+            if (i + 1u < p) big_mul_add(&num, 10u, 0u);
+        }
+        big_shl(&num, 1u);
+        if (big_cmp(&num, &den) >= 0) {
+            uint32_t i = p;
+            while (i > 0u && buf[i - 1u] == '9') {
+                buf[i - 1u] = '0';
+                i--;
+            }
+            if (i > 0u) {
+                buf[i - 1u]++;
+            } else {
+                buf[0] = '1';
+                e++;
+            }
+        }
+    }
+    if ((b & FL_SIGN) != 0u && a != 0u) fo_byte(o, '-');
+    int64_t pe = (int64_t)p;
+    if (e < -6 || e >= pe) {
+        fo_byte(o, buf[0]);
+        if (p > 1u) fo_byte(o, '.');
+        for (uint32_t i = 1u; i < p; i++) fo_byte(o, buf[i]);
+        fo_byte(o, 'e');
+        fo_byte(o, e >= 0 ? '+' : '-');
+        fo_dec(o, e >= 0 ? e : -e, 1u);
+    } else if (e >= 0) {
+        for (uint32_t i = 0u; i < p; i++) {
+            if (i == (uint32_t)e + 1u) fo_byte(o, '.');
+            fo_byte(o, buf[i]);
+        }
+    } else {
+        fo_byte(o, '0');
+        fo_byte(o, '.');
+        for (int64_t z = 0; z < -(e + 1); z++) fo_byte(o, '0');
+        for (uint32_t i = 0u; i < p; i++) fo_byte(o, buf[i]);
+    }
 }
 
 // ---- Unicode case (`lower`, `convert`) --------------------------------------------------------------------------------
@@ -1640,6 +1721,22 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
     case FN_CONVERT: fn_convert(t0, t1, t2, o); return FN_TEXT;
     case FN_NFKC: fn_nfkc(t0, o); return FN_TEXT;
     case FN_PY_REPR: fn_py_repr(t0, o); return FN_TEXT;
+    case FN_TO_PRECISION:
+        if (n1 < 1 || n1 > 100 || !fl_parse(ft_trim(t0, false), &fb)) return FN_NONE;
+        if ((fb & ~FL_SIGN) == FL_INF) {
+            if ((fb & FL_SIGN) != 0u) fo_byte(o, '-');
+            fo_byte(o, 'I');
+            fo_byte(o, 'n');
+            fo_byte(o, 'f');
+            fo_byte(o, 'i');
+            fo_byte(o, 'n');
+            fo_byte(o, 'i');
+            fo_byte(o, 't');
+            fo_byte(o, 'y');
+        } else {
+            fn_to_precision(fb, (uint32_t)n1, o);
+        }
+        return FN_TEXT;
     default: return FN_NONE;
     }
 }
