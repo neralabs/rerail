@@ -2137,7 +2137,7 @@ def idle_run(name):
     # A new version of this file (`idle-sync` writes each): the job stopped and this supervisor gone,
     # for the daemon (Linux) or the next placement (macOS) to start one of the new version.
     me = os.path.join(IDLE, "farm-agent")
-    mine = os.stat(me).st_mtime
+    version = os.stat(me).st_mtime
     proc, frozen_at, short_since, target_held = None, None, None, None
     restart_at, fails, last_busy = 0.0, 0, 0.0
     samples = collections.deque()  # (time, machine busy s, job s)
@@ -2184,7 +2184,7 @@ def idle_run(name):
             put("held", why_not, pid=None)
             return
         try:
-            changed = os.stat(me).st_mtime != mine
+            changed = os.stat(me).st_mtime != version
         except OSError:
             changed = False
         if changed:
