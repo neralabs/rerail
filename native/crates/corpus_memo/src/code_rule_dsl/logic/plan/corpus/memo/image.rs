@@ -297,8 +297,8 @@ pub(super) fn decode_from_image(
 ) -> StoreResult<Entry> {
     let ids = atoms_of(image, keep_r, atoms)?;
     let mut entry = Entry::default();
-    let mut columns: HashMap<&str, Vector<usize>> = HashMap::new();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut columns: Vec<(&str, Vector<usize>)> = Vec::new();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
     for (name, rel) in image.relations() {
         if name == SYMS || name == IDS {
             continue;
@@ -326,31 +326,57 @@ pub(super) fn decode_from_image(
             if !keep_out(out) {
                 continue;
             }
-            columns.insert(out, rel.col(0).iter().map(|&c| c as usize).collect());
+            let cols: Vector<usize> = rel.col(0).iter().map(|&c| c as usize).collect();
+            if let Some(slot) = columns.iter_mut().find(|(k, _)| *k == out) {
+                slot.1 = cols;
+            } else {
+                columns.push((out, cols));
+            }
         } else if let Some(out) = name.strip_prefix("n:") {
             if !keep_out(out) {
                 continue;
             }
-            counts.insert(out, rel.col(0).first().copied().unwrap_or(0) as usize);
+            let n = rel.col(0).first().copied().unwrap_or(0) as usize;
+            if let Some(slot) = counts.iter_mut().find(|(k, _)| *k == out) {
+                slot.1 = n;
+            } else {
+                counts.push((out, n));
+            }
         } else if let Some(out) = name.strip_prefix("o:") {
             if !keep_out(out) {
                 continue;
             }
             // The output's texts, each once, in the order its rows name them.
             let types = rel.types().to_vec();
-            let (mut texts, mut at): (Vec<String>, HashMap<u32, i64>) = (Vec::new(), HashMap::new());
+            let mut texts: Vec<Box<str>> = Vec::new();
+            let mut small_at: Vec<(u32, i64)> = Vec::new();
+            let mut large_at: Option<rustc_hash::FxHashMap<u32, i64>> = None;
             let mut vals = rerail_blocks::vector::Vector::with_capacity(rel.rows * rel.width);
             for i in 0..rel.rows {
                 for (c, &t) in types.iter().enumerate() {
                     let v = rel.col(c)[i];
                     vals.push(if t == col::TEXT {
-                        if let Some(&id) = at.get(&(v as u32)) {
+                        let key = v as u32;
+                        let found = if let Some(map) = large_at.as_ref() {
+                            map.get(&key).copied()
+                        } else {
+                            small_at.iter().find_map(|&(k, id)| (k == key).then_some(id))
+                        };
+                        if let Some(id) = found {
                             id
                         } else {
-                            let s = image.checked_string(v as u32).map_err(bad)?;
+                            let s = image.checked_string(key).map_err(bad)?;
                             let id = texts.len() as i64;
-                            texts.push(s.to_owned());
-                            at.insert(v as u32, id);
+                            texts.push(s.into());
+                            if let Some(map) = large_at.as_mut() {
+                                map.insert(key, id);
+                            } else if small_at.len() < 16 {
+                                small_at.push((key, id));
+                            } else {
+                                let mut map: rustc_hash::FxHashMap<u32, i64> = small_at.drain(..).collect();
+                                map.insert(key, id);
+                                large_at = Some(map);
+                            }
                             id
                         }
                     } else {
@@ -358,9 +384,10 @@ pub(super) fn decode_from_image(
                     });
                 }
             }
-            let count = counts.remove(out).unwrap_or(rel.rows);
-            let rows = Rows::of_parts(types, vals, texts, count).map_err(|e| bad(format!("has rows of {out} that do not hold: {e}")))?;
-            entry.outputs.insert(out.to_owned(), (columns.remove(out).ok_or_else(|| bad(format!("has rows of {out} before its columns")))?, rows));
+            let count = counts.iter().position(|(k, _)| *k == out).map(|idx| counts.swap_remove(idx).1).unwrap_or(rel.rows);
+            let rows = Rows::of_boxed_parts(types, vals, texts, count).map_err(|e| bad(format!("has rows of {out} that do not hold: {e}")))?;
+            let cols = columns.iter().position(|(k, _)| *k == out).map(|idx| columns.swap_remove(idx).1).ok_or_else(|| bad(format!("has rows of {out} before its columns")))?;
+            entry.outputs.insert(out.to_owned(), (cols, rows));
         } else {
             return Err(bad(format!("has a relation of no kind ({name})")));
         }

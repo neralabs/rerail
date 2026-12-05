@@ -3677,6 +3677,42 @@ fn a_probe_by_values_drawn_once_reads_the_mean_rows_a_value() {
 /// by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents (1.5 for 22 to 95 a scope), and
 /// the order from the bindings out at a 58th of what it ran. Bound by its document alone, a probe reads the
 /// document's rows as before; a relation with no document column is priced as before.
+/// AD-018 P5 (superseding AD-019's `Orders::Derived`): a probe of a derived input whose shape is filed is priced by
+/// the form its open would make (`serving::read_price`). `p(x, y)` (50,000 rows, lying on `x`) and `q(y, z)` (900
+/// rows, lying on `y`) are joined with `u(x)` (1,000 rows). Unpriced, the join starts from the smaller `q` (900) and
+/// probes `p` on `y` (not its lying lead, forcing a block index over 50,000 rows); priced with both derived shapes
+/// filed, the join starts from `u` (1,000) and probes both `p` and `q` in place.
+#[test]
+fn a_derived_inputs_probe_is_priced_by_the_form_that_serves_its_key() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let p = parse_version(
+        ".decl u(x: number)\n.decl p(x: number, y: number)\n.decl q(y: number, z: number)\n.decl h(x: number, z: number)\nh(x, z) :- u(x), p(x, y), q(y, z).\n.output h\n",
+    )
+    .unwrap();
+    let lead = |priced: bool| {
+        let mut model = bare_model(&p);
+        model.derived = model.derived.with(["p", "q"]);
+        for (r, rows, cols) in [("u", 1_000.0, 1usize), ("p", 50_000.0, 2), ("q", 900.0, 2)] {
+            model.stats.card.insert(r, rows);
+            for c in 0..cols {
+                model.ndv.insert((r, c), rows);
+                model.stats.fan.insert((r, c), 1.0);
+            }
+        }
+        if priced {
+            crate::code_rule_dsl::logic::native::setfix::serving::shape_for_tests("p", 2, 50_000, &[0], true);
+            crate::code_rule_dsl::logic::native::setfix::serving::shape_for_tests("q", 2, 900, &[0], true);
+        }
+        let (order, work, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).expect("planned");
+        let b = body::nth(&p, 0);
+        (b.rel(b.atom(order[0].at).expect("an atom")).to_owned(), work)
+    };
+    let (unpriced, work) = lead(false);
+    assert_eq!(unpriced, "q", "unpriced, the fewer rows lead ({work:.0})");
+    let (priced, work) = lead(true);
+    assert_eq!(priced, "u", "priced, the order that probes p and q in place leads ({work:.0})");
+}
+
 #[test]
 fn a_document_column_bound_beside_its_node_does_not_divide_a_probe() {
     let priced_as = |rel: &str, by: &str, scopes_measured: bool| {

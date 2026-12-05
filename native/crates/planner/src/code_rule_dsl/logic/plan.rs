@@ -4420,11 +4420,14 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
-                let planned = self.plan_before_ask(&s.spec);
-                s.planned = planned;
+                let ce_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok();
+                let ask_class = matches!(ce_mode.as_deref(), Some("on" | "1" | "true" | "count" | "declining"));
+                if ask_class {
+                    s.planned = self.plan_before_ask(&s.spec);
+                }
                 let has_plan = s.planned.is_some();
                 self.specd = Some(s);
-                let out = self.ask_executors(scc, rules, &joins, has_plan);
+                let out = self.ask_executors(scc, rules, &joins, has_plan, ce_mode.as_deref());
                 self.specd = None;
                 out
             }
@@ -4564,20 +4567,24 @@ impl<'a> Run<'a, '_> {
     }
 
     /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2–S8):
-    /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
-    /// signatures & unfit/unbuilt counts), then setfix.
-    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
-        let class_exec = class_run::class_executor(true);
+    /// when `RERAIL_CLASS_EXEC=on`, class executor runs strata directly before setfix; when `count`/`declining`,
+    /// class executor computes S4d6c signatures & unfit/unbuilt counts and declines; by default setfix runs directly
+    /// without paying for pre-ask `plan_component` + signature work that would be discarded.
+    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool, ce_mode: Option<&str>) -> Result<Native<Self>> {
         let setfix = Setfix { scc, rules };
-        let executors: [&dyn rerail_exec::Executor<Self>; 2] = [&class_exec, &setfix];
+        let class_exec = match ce_mode {
+            Some("on" | "1" | "true") => Some(class_run::class_executor(true)),
+            Some("count" | "declining") => Some(rerail_class_exec::ClassExecutor::declining()),
+            _ => None,
+        };
         let empty_orders = rerail_exec::OrderPlan::default();
         let mut out = Ok(Native::Declined);
-        for x in executors {
+        let try_exec = |this: &mut Self, x: &dyn rerail_exec::Executor<Self>| -> Result<Option<Native<Self>>> {
             // An executor that does not prepare it: counted with the rule and what it met (`class unfit`, `class
             // unbuilt`, the run's executor counts), and the next asked. Setfix prepares every stratum.
             let prepared = {
                 let plan = if has_plan {
-                    self.specd.as_ref().and_then(|s| s.planned.as_ref()).map(|p| p.as_comp_plan())
+                    this.specd.as_ref().and_then(|s| s.planned.as_ref()).map(|p| p.as_comp_plan())
                 } else {
                     None
                 };
@@ -4593,27 +4600,33 @@ impl<'a> Run<'a, '_> {
                 Ok(p) => p,
                 Err(why) => {
                     crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>().unfit(&why);
-                    continue;
+                    return Ok(None);
                 }
             };
-            out = self.run_prepared(p);
+            let res = this.run_prepared(p)?;
             if x.name() == "class" {
                 // Any synchronous request answers not consumed by this SCC belong to downstream strata (`self.answered`).
-                for (rel, rows) in std::mem::take(&mut self.class_answers) {
-                    let dst = self.answered.entry(rel).or_default();
+                for (rel, rows) in std::mem::take(&mut this.class_answers) {
+                    let dst = this.answered.entry(rel).or_default();
                     for r in rows {
                         let mut v = rerail_blocks::vector::Vector::with_capacity(r.len());
                         v.extend_from_slice(&r);
                         dst.push(v);
                     }
                 }
-                if matches!(out, Ok(Native::Asking(..))) {
-                    self.class_asked.insert(component_name(scc));
+                if matches!(res, Native::Asking(..)) {
+                    this.class_asked.insert(component_name(scc));
                 }
             }
-            if !matches!(out, Ok(Native::Declined)) {
-                break;
+            Ok((!matches!(res, Native::Declined)).then_some(res))
+        };
+        if let Some(ref ce) = class_exec {
+            if let Some(res) = try_exec(self, ce)? {
+                return Ok(res);
             }
+        }
+        if let Some(res) = try_exec(self, &setfix)? {
+            out = Ok(res);
         }
         out
     }

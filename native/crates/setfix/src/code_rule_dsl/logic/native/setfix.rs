@@ -8177,7 +8177,7 @@ impl View {
                 let all: &[usize] = &self.cols;
                 let mut got = vec![0i64; all.len()];
                 for row in rows {
-                    self.src.row_at(row, all, &mut got);
+                    self.src.row_at_memo(row, all, &mut got, &mut cursor.hint[0]);
                     let mut vals = [0i64; READ];
                     for c in 0..all.len() {
                         if need >> c & 1 != 0 {
@@ -8239,8 +8239,9 @@ impl View {
             return;
         }
         let eqs = &self.eqs;
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
         self.src.lookup_each(self.cols[c], &[v], &mut |r| {
-            if eqs.iter().all(|&(c, v)| self.src.value(r, c) == v) {
+            if eqs.iter().all(|&(c, v)| self.src.value_memo(r, c, &mut memo) == v) {
                 each(r as u32);
             }
         });
@@ -11565,7 +11566,7 @@ impl InRel {
     /// them in place by. `None` where some row is not known so.
     /// The longest column list its rows lie in order on whole (`lies_on` answers a key whose columns are a prefix of
     /// it): what the join search prices a key's read in place by (`serving::Shapes`).
-    fn lying_lead(&self) -> Vec<usize> {
+    pub(super) fn lying_lead(&self) -> Vec<usize> {
         let n = self.n as u32;
         let Some(lying) = (n > 0).then(|| self.sorted.lying(0, n)).flatten() else { return Vec::new() };
         let whole = |len: usize| self.sorted.within(&lying[..len], 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() == u64::from(n);

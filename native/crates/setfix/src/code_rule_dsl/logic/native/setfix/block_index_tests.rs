@@ -471,6 +471,46 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     assert_eq!(written.chains.len(), 2, "its first order and the producer's");
 }
 
+/// AD-018 P5 (`serving::Shapes` via `InRel::lying_lead`): freezing a derived relation files the order its rows lie in
+/// (its first, 0, 1, 2), which the search reads as in place for a key it leads. A relation not yet frozen has no shape.
+#[test]
+fn a_keyed_read_files_the_order_its_relations_rows_lie_in() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000i64;
+    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
+    let mut rel = rels.pop().expect("p");
+    for id in 0..n {
+        rel.push(&[id % 7, id, id % 5]);
+    }
+    let rel = InRel::moved(rel);
+    let _ = rel.name.set("p".to_owned());
+    assert_eq!(rel.lying_lead(), vec![0, 1, 2], "its rows lie in its first order");
+    assert!(!rerail_exec::orders::has_shape("p", 3), "no freeze yet");
+    super::serving::build_at_freeze(&[std::sync::Arc::new(rel)]);
+    assert!(rerail_exec::orders::has_shape("p", 3), "freeze filed its shape");
+}
+
+/// An order's readers over the record's layers (`access::readers_of`): the plans that probed it in any layer, each
+/// once, its rows the last layer's.
+#[test]
+fn an_orders_readers_are_counted_once_across_the_records_layers() {
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    super::access::seed_readers("p", &[1, 2], &[10, 20, 30], 100);
+    let chunk = filed::ChunkFiled::new(filed::snapshot());
+    {
+        let _bound = filed::bind(&chunk);
+        super::access::seed_readers("p", &[1, 2], &[20, 40], 200);
+        super::access::seed_readers("p", &[0], &[50], 200);
+    }
+    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
+    let _bound = filed::bind(&layered);
+    let mut got = super::access::readers_of("p");
+    got.sort_unstable();
+    assert_eq!(got, vec![(0b001, 1, 200), (0b110, 4, 200)], "(1, 2)'s readers 10, 20, 30, 40; (0)'s 50");
+    assert!(super::access::readers_of("q").is_empty(), "another relation's none");
+}
+
 /// The design "The Order Planner", P4: a read's form is built ahead of its readers, never at a reader's open. The
 /// first chunk has no record: its reader's open builds today's shape, counted and named as built at its open. Its reads
 /// recorded, the next chunk's freeze builds each read's planned form (`serving::build_at_freeze`, a job a read): an

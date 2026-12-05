@@ -5656,6 +5656,8 @@ impl Model {
         // available of that relation, by their columns as a mask, with their prices (found once a search).
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
+        // Derived inputs' probes are priced separately by AD-018 P5 (`probe_cost` / `read_work`, below), never here,
+        // so derived probes are not double-priced.
         let priced_orders = super::super::native::setfix::access::order_prices();
         let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
             .iter()
@@ -5666,8 +5668,7 @@ impl Model {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let of = super::super::native::setfix::access::orders_of(rel);
-                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), of))
+                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), super::super::native::setfix::access::orders_of(rel)))
             })
             .collect();
         let order_cost = |i: usize, bound: u128| -> f64 {

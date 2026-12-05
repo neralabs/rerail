@@ -25,8 +25,14 @@
         let second = run();
         assert_eq!(defs(), [["g"], ["h"]], "the findings follow the edit");
         let sources = second.phase_runs.iter().find(|r| r.name == "sources").expect("phase 1 ran");
-        assert_eq!(sources.report.memo.0, 1, "phase 1 builds only the edited file");
-        assert_eq!(second.memo.0, 1, "so does the run");
+        assert_eq!(sources.report.memo.0, 0, "phase 1 patches a non-import Python edit incrementally without rebuilding");
+        assert_eq!(second.memo.0, 1, "the run builds only the edited file");
+        std::fs::write(src.join("a.py"), "import os\ndef k():\n    return 1\n").unwrap();
+        let third = run();
+        assert_eq!(defs(), [["g"], ["k"]], "the findings follow an import edit");
+        let sources = third.phase_runs.iter().find(|r| r.name == "sources").expect("phase 1 ran");
+        assert_eq!(sources.report.memo.0, 1, "phase 1 falls back and builds only the edited file when imports change");
+        assert_eq!(third.memo.0, 1, "so does the run");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
