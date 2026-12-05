@@ -65,6 +65,8 @@ instead, and only that run's output is shown.
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
 | `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
 | `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
+| `idle`, `idle.py` | idle work: a registered command run on every host it fits, at the lowest priority, frozen or stopped by the host's own rules ("Idle work") |
+| `provision.py` | provisions a Linux host the same as every other: packages, docker, rustup, the toolchain with the Mac target's std, cargo-nextest, the farm's sccache; `setup` runs it on the running hosts and the farm on each guest it starts ("Provisioning a Linux host") |
 | `host-privacy` | keeps the farm's files on the hosts out of Time Machine, and (`--spotlight`, with sudo) Spotlight |
 | `setup` | installs all of it here, the machine's cargo configuration, a configuration to fill in, and the toolchain on each host |
 | `cargo-config` | writes the farm's part of `~/.cargo/config.toml` (`--check` reports) |
@@ -301,13 +303,28 @@ is never taken for a macOS one.
 There the farm's directory is `~/.cache/rerail-farm` (XDG's), the mirror's attribute is
 `user.org.rerail.farm.sent`, free disk is statvfs's, and the probe reads the arrival interface
 with `ip`, the load from `/proc`, NFS mounts with `findmnt`. A server has no keyboard: it is never
-attended. `setup` installs the pinned toolchain with the host's rustup; rustup itself and
-`cargo-nextest` (the version here) are installed once by hand, in the host user's home:
+attended.
 
-    curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
-    curl -LsSf https://get.nexte.st/<version>/linux-arm | tar zxf - -C ~/.cargo/bin
+#### Provisioning a Linux host
 
-(`linux` in place of `linux-arm` on an x86_64 host.)
+Every Linux host is provisioned the same, by `provision.py` (farm 75), and nothing is set up on one
+by hand but ssh without a password:
+
+- the build packages (`build-essential cmake clang libclang-dev libssl-dev pkg-config git zstd
+  python3`) and docker, with the host's user in the `docker` group (the Mac compiles' container);
+- no unattended upgrades (a background apt run is noise in a benchmark);
+- rustup, the toolchain of `rust-toolchain.toml` with `aarch64-apple-darwin`'s std, and
+  `cargo-nextest` at this Mac's version (`setup` records both in the installed farm's `provision.json`);
+- the farm's sccache ("A host's compile cache").
+
+The first two need root: sudo, or where the user has none but is in the `docker` group (the
+Sparks), the packages are installed through docker, by apt run in the host's own root from a
+container (`chroot /host`). With neither, it says what is missing. Each step is checked first, so a provisioned host costs one ssh
+round trip. `setup` runs it on every running Linux host, and the farm on each guest it starts,
+before the guest takes a command. Until farm 75 `setup` skipped a stopped guest ("checked when it
+runs") and nothing else did, so a cloud host made after the last `setup`, or stopped at it, ran
+commands without the compile cache or the Mac target's std; a new host was set up by a script of
+its own, which left out what `setup` would have added.
 
 An x86_64 Linux host takes test commands, but not this Mac's compiles (`"mac_compiles": false`):
 its rustc, compiling for `aarch64-apple-darwin`, gave 12 of `test-mac-compiles`' 42 outputs other
@@ -634,8 +651,8 @@ does (`same_in_every_checkout`, the basedirs' remaps), so a crate one checkout c
 every other. A crate being edited compiles as here: a miss compiles incrementally, the crate is
 then hot for 2 hours, and a hot crate compiles incrementally outside the cache, with the remaps
 sccache would pass, so its incremental state stays valid. A host without the installed sccache
-builds as before, without a cache; a guest stopped at `setup` gets it at the next `setup` that finds
-it running.
+builds as before, without a cache; a Linux guest gets it as the farm starts it ("Provisioning a
+Linux host").
 
 A Mac host takes this Mac's sccache. A Linux host takes one built from the same commit and patches
 without sccache's default features (a local disk cache needs no cloud backend), once per
@@ -977,6 +994,80 @@ What follows from it:
   exclusions with literal paths: a PowerShell command that adds them through `$env:` variables is
   stopped as `Trojan:Win32/PowExcEnv`.
 - So a command that does not need Windows or macOS goes fastest to a Linux side.
+
+## Idle work
+
+A worktree registers a command once, and the farm runs it on every host it fits, in what the host's
+other work leaves (farm 76). It is for the fuzzer, and for any job that improves with machine time
+and can stop at any moment.
+
+    scripts/build/farm/idle register fuzz --follow --os any --memory 8 -- sh -c 'exec scripts/dev/fuzz-parsers --continuous --out "$RERAIL_FARM_IDLE_DIR/out/campaign"'
+    scripts/build/farm/idle                 # each job, and on each host: running, frozen, stopped, held, and why
+    scripts/build/farm/idle pull fuzz       # its results now (every 5 minutes on their own)
+
+**Where.** Every host the job fits (`--os`, `--arch`, `--memory`, at most `--hosts`, or `--only`), one job
+a host, jobs spread over the hosts and rotated hourly where there are more. Never this Mac, a
+Windows side, a leased host, or a host whose entry says `"idle_work": false`. A guest, cloud ones
+included, runs it while it is up, but idle work never starts one, never counts as busy for the
+guests' watcher, and never delays its stop. The Mac hosts run it whenever they are not on battery:
+nobody works at them.
+
+**From what.** The job's own copy of its checkout's commit on GitHub, fetched on the host (git-lfs
+fetches the large files): never this checkout's live copy there, which another command may be
+sending to, and nothing over a slow link but the request. `--follow` runs the newest commit of the
+checkout's HEAD that GitHub has, and restarts the job when it moves; `register` says when HEAD is
+not pushed. It builds in a target directory of its own (`idle-NAME`) through the host's compile
+cache, its copy a basedir like the worktrees'.
+
+**How it gives way.** Three ways, each measured on a DGX Spark's 20 cores with a fixed load (2026-12-05):
+
+- *Its cgroup.* On Linux every ssh session is a cgroup of its own (`session-N.scope`), and the kernel
+  shares CPU between cgroups by their weights before any priority within one counts: a job started
+  from a session took 8 of the 20 cores from a load at nice 10, `SCHED_IDLE` and all. So on Linux a
+  job runs only in idle work's slice, `rerailidle.slice`, top level and at `CPUWeight=idle` (no dash:
+  a dash in a slice's name nests it in another, of full weight), started there by its daemon,
+  `rerail-farm-idle.service`; `provision.py` installs both (root: sudo, or docker on a host without
+  it). There the job took 0.3 cores from the same load. A Linux host without the slice runs no idle
+  work, and says so.
+- *Its priority.* In the slice, `SCHED_IDLE` (`chrt --idle 0`), `ionice -c3` and nice 19; on macOS,
+  which has neither, nice 19 under `taskpolicy -c utility`, on every core.
+- *Frozen while other work runs.* Even taking almost no CPU, a job burning every core cost the load
+  15% of its time (5.91-6.17 s against 6.75-6.98 s; the chip's shared power and clocks, as far as can
+  be told). So the job's supervisor freezes it (SIGSTOP) once other work takes 2 cores or a fifth of
+  them, within 2 s, and lets it go after 30 s without: the load then took 5.88-6.05 s without the job
+  and 6.00-6.12 s with it. On an M1 Max the same.
+
+What else the supervisor decides on the host, every 2 s (farm-agent's `idle_run`; nothing waits on
+the link here):
+
+| When | Then |
+|---|---|
+| leased (`hold_now` at the lease's taking), unregistered, or the host about to stop | stopped |
+| on battery, or the disk under the farm's floor | stopped |
+| other work on 2 cores or a fifth of them | frozen, until 30 s without; stopped after 10 min frozen (its memory freed), started again 5 min later at the earliest |
+| memory available under the job's `--memory` + 4 GB | frozen, stopped after 2 min; started again 5 min after, when there is enough |
+| under 5% of the cores for 10 min while running | stopped (started again 5 min later at the earliest) |
+| exited on its own | started again after 1 min, doubling on failures up to 30 |
+
+A stop is SIGTERM to the job's process group, SIGKILL 30 s later. Before a guest stops, its jobs are
+told: a `shutdown` file (with the time) in the work directory, and SIGTERM. The notice waits at most
+5 s here, and the stop goes ahead whatever the job does. A supervisor that dies leaves no job behind:
+the next one ends it first, and the daemon (or the next `idle-sync`) ends one whose job is not to run.
+
+**Its files on a host**, under the farm's `idle.noindex/NAME`: `src/` (the copy), `work/`
+(`RERAIL_FARM_IDLE_DIR`, kept between runs: `out/` comes back here to
+`~/.local/state/rerail-farm/idle/NAME/HOST/`, new files only; `idle push NAME DIR` writes `in/`),
+`log` (the supervisor's), `job.log` (the command's), `state.json`. A job unregistered goes from a
+host a week later. The command is also told `RERAIL_FARM_IDLE=1`, `RERAIL_FARM_IDLE_NAME` and
+`RERAIL_FARM_IDLE_HOST_CORES`.
+
+**Placement** is the guests' watcher's (the LaunchAgent `setup` installs), every minute, in a thread
+of its own: one `idle-sync` per host, which writes each job's wish there (and the agent's text, which
+the daemon runs); the daemon (on a Mac, `idle-sync` itself) starts the supervisor of a job to run. `idle place` does it at once.
+
+**A job's own care.** Its wall clock is not its own: a frozen or starved job sees seconds pass with
+no CPU. A timeout measured on the wall clock (libFuzzer's `-timeout`) is then no proof of a slow
+input: replay it at normal priority before counting it.
 
 ## Benchmark hosts: leases
 

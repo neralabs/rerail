@@ -27,6 +27,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 import farm
@@ -701,6 +702,15 @@ def start(name, why="a command needs it"):
                 ledger("stop", base["name"], g.get("cost_per_hour", 0))
                 notify(f"{base['name']} did not come up, and was stopped")
             return "did not come up"
+        # Provisioned as every Linux host is, before it takes a command (farm 75): a guest stopped at
+        # `setup`, or made after it, had no toolchain target or compile cache until a `setup` found it running.
+        if farm.host_os(base) == "linux":
+            import provision
+            p0 = time.time()
+            ok, lines = provision.provision(base["name"])
+            log(f"{base['name']}: provisioned in {round(time.time() - p0)} s: " + ("; ".join(lines) or "nothing to do"))
+            if not ok:
+                notify(f"{base['name']} is not fully provisioned: " + "; ".join(l for l in lines if l.startswith(("FAILED", "MISSING"))))
         now = time.time()
         update(base["name"], state="running", since=now, last_busy=now, boot_s=round(now - started), why=None, checked=now)
         if cloud:
@@ -753,6 +763,10 @@ def stop(name, why):
         return "in use"
     try:
         update(base["name"], state="stopping", why=why)
+        # Its idle work told (farm 76): at most a few seconds, never waited on beyond that.
+        import idle
+        for h in [base] + [h for h in farm.hosts() if h.get("shares") == base["name"] and farm.host_os(h) != "windows"]:
+            idle.shutdown_notice(h["name"])
         kind(g).stop()
         # Its ssh connections end with it: one kept open to a VM that is gone held a later start's
         # first connections back.
@@ -834,7 +848,13 @@ def watch_once():
 
 
 def watch():
+    placing = None
     while True:
+        # Idle work placed (farm 76) in a thread of its own: its ssh calls never hold a guest's stop back.
+        if placing is None or not placing.is_alive():
+            import idle
+            placing = threading.Thread(target=idle.place_logged, daemon=True)
+            placing.start()
         try:
             watch_once()
         except Exception as e:  # noqa: BLE001 (the watcher keeps going)
