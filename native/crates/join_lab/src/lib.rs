@@ -11,6 +11,7 @@
 pub mod catalogue;
 pub mod chain;
 pub mod cones;
+pub mod souffle_cones;
 pub mod counters;
 pub mod generate;
 pub mod layout;
