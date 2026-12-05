@@ -233,7 +233,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
             // `c_uesc`
             match k {
                 2 => {
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t98(src, n, p, esc) });
+                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t99(src, n, p, esc) });
                 }
                 _ => {}
             }
@@ -242,8 +242,8 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
             // `rd2_part1`
             match k {
                 2 => {
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t147(src, n, p, esc) });
-                    win_put(&mut fwin, p, c, last, |p: isize, esc: &mut u64| unsafe { w_t147(src, n, p, esc) });
+                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t148(src, n, p, esc) });
+                    win_put(&mut fwin, p, c, last, |p: isize, esc: &mut u64| unsafe { w_t148(src, n, p, esc) });
                 }
                 _ => {}
             }
@@ -252,7 +252,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
             // `rd2_part2`
             match k {
                 2 => {
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t148(src, n, p, esc) });
+                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t149(src, n, p, esc) });
                 }
                 _ => {}
             }
@@ -417,24 +417,20 @@ static LO_1: [u8; 16] = [0xc8, 0xe8, 0xa8, 0xa8, 0xa8, 0xa9, 0xaa, 0x88, 0x88, 0
 static HI_1: [u8; 16] = [0x00, 0x00, 0x04, 0x48, 0x23, 0x10, 0x23, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80];
 
 /// The classes' nibble tables, pair 2 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
-static LO_2: [u8; 16] = [0x7d, 0x7d, 0x79, 0x7d, 0x7b, 0xbb, 0xfb, 0xeb, 0xbb, 0xb9, 0x79, 0xf9, 0xf9, 0x79, 0x39, 0x79];
-static HI_2: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29, 0x11, 0x09, 0x51, 0x02, 0x04, 0x80, 0x00];
+static LO_2: [u8; 16] = [0x7d, 0x7d, 0x79, 0x7d, 0x7b, 0x3b, 0x7b, 0x6b, 0x3b, 0x39, 0xf9, 0x79, 0x79, 0xf9, 0x39, 0x79];
+static HI_2: [u8; 16] = [0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29, 0x11, 0x09, 0x51, 0x02, 0x04, 0x00, 0x00];
 
 /// The classes' nibble tables, pair 3 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
-static LO_3: [u8; 16] = [0x7e, 0x7e, 0x5a, 0x5e, 0x5e, 0x5e, 0x4f, 0x5e, 0xdf, 0xdf, 0xff, 0xfe, 0xff, 0xfe, 0xff, 0xff];
-static HI_3: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29, 0x4a, 0x4c, 0xd2, 0x00, 0x00, 0x00, 0x00];
+static LO_3: [u8; 16] = [0x7e, 0xfe, 0xda, 0xde, 0xde, 0xde, 0xcf, 0xde, 0xdf, 0xdf, 0xff, 0xfe, 0xff, 0xfe, 0xff, 0xff];
+static HI_3: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa9, 0x4a, 0x4c, 0x52, 0x00, 0x00, 0x00, 0x00];
 
 /// The classes' nibble tables, pair 4 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
-static LO_4: [u8; 16] = [0x77, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xff, 0xfb, 0xfb];
-static HI_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a, 0x54, 0x90, 0x31, 0x00, 0x00, 0x00, 0x00];
+static LO_4: [u8; 16] = [0x1b, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1d, 0x1d, 0x1d, 0x1d, 0x0d, 0x1d, 0x1f, 0x1f, 0x1f];
+static HI_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x0a, 0x0c, 0x11, 0x00, 0x00, 0x00, 0x00];
 
 /// The classes' nibble tables, pair 5 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
-static LO_5: [u8; 16] = [0x4f, 0x1f, 0x0f, 0x1f, 0x17, 0x17, 0x17, 0x07, 0x17, 0x17, 0x37, 0xb5, 0xb7, 0xb7, 0xb7, 0x37];
-static HI_5: [u8; 16] = [0x00, 0x00, 0x10, 0x20, 0x40, 0x80, 0x00, 0x80, 0x05, 0x05, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00];
-
-/// The classes' nibble tables, pair 6 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
-static LO_6: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00];
-static HI_6: [u8; 16] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+static LO_5: [u8; 16] = [0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x01, 0x00, 0x01, 0x01, 0x03, 0x0b, 0x0b, 0x0b, 0x0b, 0x03];
+static HI_5: [u8; 16] = [0x00, 0x00, 0x01, 0x02, 0x04, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 
 /// Stage 1's masks a later stage reads, a bit a byte, and whether an escape holds.
 struct Stage1 {
@@ -602,7 +598,7 @@ struct Stage1 {
     #[cfg(feature = "test-hooks")]
     t88: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t90: Vec<u64>,
+    t89: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t91: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -612,37 +608,37 @@ struct Stage1 {
     #[cfg(feature = "test-hooks")]
     t94: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t96: Vec<u64>,
-    #[cfg(feature = "test-hooks")]
-    t98: Vec<u64>,
+    t95: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t97: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t99: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t102: Vec<u64>,
+    t98: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t105: Vec<u64>,
+    t100: Vec<u64>,
+    #[cfg(feature = "test-hooks")]
+    t103: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t106: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t108: Vec<u64>,
+    t107: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t109: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t112: Vec<u64>,
-    #[cfg(feature = "test-hooks")]
-    t114: Vec<u64>,
-    #[cfg(feature = "test-hooks")]
     t110: Vec<u64>,
+    #[cfg(feature = "test-hooks")]
+    t113: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t115: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t119: Vec<u64>,
+    t111: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t117: Vec<u64>,
+    t116: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t122: Vec<u64>,
+    t120: Vec<u64>,
+    #[cfg(feature = "test-hooks")]
+    t118: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t123: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -656,19 +652,19 @@ struct Stage1 {
     #[cfg(feature = "test-hooks")]
     t128: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t130: Vec<u64>,
-    #[cfg(feature = "test-hooks")]
     t129: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t131: Vec<u64>,
+    #[cfg(feature = "test-hooks")]
+    t130: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t132: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t133: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t135: Vec<u64>,
+    t134: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t137: Vec<u64>,
+    t136: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t138: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -676,11 +672,11 @@ struct Stage1 {
     #[cfg(feature = "test-hooks")]
     t140: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t142: Vec<u64>,
-    #[cfg(feature = "test-hooks")]
     t141: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t143: Vec<u64>,
+    #[cfg(feature = "test-hooks")]
+    t142: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t144: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -696,9 +692,9 @@ struct Stage1 {
     #[cfg(feature = "test-hooks")]
     t150: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t165: Vec<u64>,
+    t151: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t167: Vec<u64>,
+    t166: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t168: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -706,17 +702,17 @@ struct Stage1 {
     #[cfg(feature = "test-hooks")]
     t170: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t177: Vec<u64>,
+    t171: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t179: Vec<u64>,
+    t178: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t180: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t181: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t186: Vec<u64>,
+    t182: Vec<u64>,
     #[cfg(feature = "test-hooks")]
-    t188: Vec<u64>,
+    t187: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t189: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -737,6 +733,8 @@ struct Stage1 {
     t197: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     t198: Vec<u64>,
+    #[cfg(feature = "test-hooks")]
+    t199: Vec<u64>,
     refused: bool,
 }
 
@@ -745,11 +743,11 @@ const RING_1: usize = 4;
 
 /// Each mask's column in stage 1's blocks (`Stage1::m`).
 #[cfg(feature = "test-hooks")]
-const S1_T101: usize = 0;
+const S1_T102: usize = 0;
 #[cfg(feature = "test-hooks")]
-const S1_T103: usize = 1;
+const S1_T104: usize = 1;
 #[cfg(feature = "test-hooks")]
-const S1_T164: usize = 2;
+const S1_T165: usize = 2;
 
 /// A mask's words in stage 1's blocks: its column.
 #[cfg(feature = "test-hooks")]
@@ -1008,22 +1006,6 @@ struct Stage1Run {
     #[cfg(feature = "test-hooks")]
     p_m_u_e3: u64,
     #[cfg(feature = "test-hooks")]
-    v_m_u_e4: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u_e4: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u_e5: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u_e5: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u_ea: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u_ea: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u_ed: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u_ed: u64,
-    #[cfg(feature = "test-hooks")]
     v_m_u2_81: u64,
     #[cfg(feature = "test-hooks")]
     p_m_u2_81: u64,
@@ -1036,22 +1018,6 @@ struct Stage1Run {
     #[cfg(feature = "test-hooks")]
     p_m_u2_83: u64,
     #[cfg(feature = "test-hooks")]
-    v_m_u2_b8: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u2_b8: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u2_b0: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u2_b0: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u2_ed: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u2_ed: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u2_9e: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u2_9e: u64,
-    #[cfg(feature = "test-hooks")]
     v_m_u3_81: u64,
     #[cfg(feature = "test-hooks")]
     p_m_u3_81: u64,
@@ -1063,10 +1029,6 @@ struct Stage1Run {
     v_m_u3_83: u64,
     #[cfg(feature = "test-hooks")]
     p_m_u3_83: u64,
-    #[cfg(feature = "test-hooks")]
-    v_m_u3_9e: u64,
-    #[cfg(feature = "test-hooks")]
-    p_m_u3_9e: u64,
     #[cfg(feature = "test-hooks")]
     v_m_punct: u64,
     #[cfg(feature = "test-hooks")]
@@ -1312,117 +1274,117 @@ struct Stage1Run {
     #[cfg(feature = "test-hooks")]
     c_t77: u64,
     #[cfg(feature = "test-hooks")]
-    v_t89: u64,
+    v_t90: u64,
     #[cfg(feature = "test-hooks")]
-    p_t89: u64,
-    #[cfg(feature = "test-hooks")]
-    v_t91: u64,
+    p_t90: u64,
     #[cfg(feature = "test-hooks")]
     v_t92: u64,
     #[cfg(feature = "test-hooks")]
-    p_t92: u64,
+    v_t93: u64,
     #[cfg(feature = "test-hooks")]
-    c_t95: u64,
+    p_t93: u64,
     #[cfg(feature = "test-hooks")]
-    v_t98: u64,
+    c_t96: u64,
     #[cfg(feature = "test-hooks")]
-    v_t100: u64,
+    v_t99: u64,
     #[cfg(feature = "test-hooks")]
-    v_t114: u64,
+    v_t101: u64,
+    #[cfg(feature = "test-hooks")]
+    v_t115: u64,
+    #[cfg(feature = "test-hooks")]
+    v_t112: u64,
+    #[cfg(feature = "test-hooks")]
+    p_t112: u64,
+    #[cfg(feature = "test-hooks")]
+    c_t112: u64,
     #[cfg(feature = "test-hooks")]
     v_t111: u64,
     #[cfg(feature = "test-hooks")]
     p_t111: u64,
     #[cfg(feature = "test-hooks")]
-    c_t111: u64,
+    v_t117: u64,
     #[cfg(feature = "test-hooks")]
-    v_t110: u64,
+    v_t122: u64,
     #[cfg(feature = "test-hooks")]
-    p_t110: u64,
+    p_t122: u64,
     #[cfg(feature = "test-hooks")]
-    v_t116: u64,
+    r_t122: [u64; RING_1],
     #[cfg(feature = "test-hooks")]
     v_t121: u64,
     #[cfg(feature = "test-hooks")]
-    p_t121: u64,
+    v_t119: u64,
     #[cfg(feature = "test-hooks")]
-    r_t121: [u64; RING_1],
+    p_t119: u64,
     #[cfg(feature = "test-hooks")]
-    v_t120: u64,
+    c_t119: u64,
     #[cfg(feature = "test-hooks")]
     v_t118: u64,
     #[cfg(feature = "test-hooks")]
     p_t118: u64,
     #[cfg(feature = "test-hooks")]
-    c_t118: u64,
+    v_t131: u64,
     #[cfg(feature = "test-hooks")]
-    v_t117: u64,
+    p_t131: u64,
     #[cfg(feature = "test-hooks")]
-    p_t117: u64,
+    v_t135: u64,
     #[cfg(feature = "test-hooks")]
-    v_t130: u64,
+    p_t135: u64,
     #[cfg(feature = "test-hooks")]
-    p_t130: u64,
+    r_t135: [u64; RING_1],
     #[cfg(feature = "test-hooks")]
-    v_t134: u64,
+    v_t137: u64,
     #[cfg(feature = "test-hooks")]
-    p_t134: u64,
+    p_t137: u64,
     #[cfg(feature = "test-hooks")]
-    r_t134: [u64; RING_1],
+    r_t137: [u64; RING_1],
     #[cfg(feature = "test-hooks")]
-    v_t136: u64,
+    v_t143: u64,
     #[cfg(feature = "test-hooks")]
-    p_t136: u64,
+    p_t143: u64,
     #[cfg(feature = "test-hooks")]
-    r_t136: [u64; RING_1],
-    #[cfg(feature = "test-hooks")]
-    v_t142: u64,
-    #[cfg(feature = "test-hooks")]
-    p_t142: u64,
+    v_t155: u64,
     #[cfg(feature = "test-hooks")]
     v_t154: u64,
     #[cfg(feature = "test-hooks")]
-    v_t153: u64,
+    p_t154: u64,
     #[cfg(feature = "test-hooks")]
-    p_t153: u64,
+    r_t154: [u64; RING_1],
     #[cfg(feature = "test-hooks")]
-    r_t153: [u64; RING_1],
+    v_t152: u64,
     #[cfg(feature = "test-hooks")]
-    v_t151: u64,
-    #[cfg(feature = "test-hooks")]
-    c_t151: u64,
-    #[cfg(feature = "test-hooks")]
-    v_t157: u64,
-    #[cfg(feature = "test-hooks")]
-    c_t155: u64,
+    c_t152: u64,
     #[cfg(feature = "test-hooks")]
     v_t158: u64,
     #[cfg(feature = "test-hooks")]
+    c_t156: u64,
+    #[cfg(feature = "test-hooks")]
     v_t159: u64,
     #[cfg(feature = "test-hooks")]
-    v_t162: u64,
-    #[cfg(feature = "test-hooks")]
-    c_t160: u64,
+    v_t160: u64,
     #[cfg(feature = "test-hooks")]
     v_t163: u64,
     #[cfg(feature = "test-hooks")]
-    v_t166: u64,
+    c_t161: u64,
+    #[cfg(feature = "test-hooks")]
+    v_t164: u64,
+    #[cfg(feature = "test-hooks")]
+    v_t167: u64,
+    #[cfg(feature = "test-hooks")]
+    v_t174: u64,
     #[cfg(feature = "test-hooks")]
     v_t173: u64,
     #[cfg(feature = "test-hooks")]
     v_t172: u64,
     #[cfg(feature = "test-hooks")]
-    v_t171: u64,
+    c_t175: u64,
     #[cfg(feature = "test-hooks")]
-    c_t174: u64,
+    v_t179: u64,
     #[cfg(feature = "test-hooks")]
-    v_t178: u64,
+    v_t183: u64,
     #[cfg(feature = "test-hooks")]
-    v_t182: u64,
+    c_t184: u64,
     #[cfg(feature = "test-hooks")]
-    c_t183: u64,
-    #[cfg(feature = "test-hooks")]
-    v_t187: u64,
+    v_t188: u64,
     #[cfg(feature = "test-hooks")]
     lv_1: u64,
     refused: bool,
@@ -1430,14 +1392,14 @@ struct Stage1Run {
 
 impl Stage1Run {
     fn new() -> Self {
-        Stage1Run { t: 0, done: false, #[cfg(feature = "test-hooks")] v_m_slash: 0u64, #[cfg(feature = "test-hooks")] p_m_slash: 0u64, #[cfg(feature = "test-hooks")] v_m_star: 0u64, #[cfg(feature = "test-hooks")] p_m_star: 0u64, #[cfg(feature = "test-hooks")] r_m_star: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_word: 0u64, #[cfg(feature = "test-hooks")] p_m_word: 0u64, #[cfg(feature = "test-hooks")] r_m_word: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_alpha: 0u64, #[cfg(feature = "test-hooks")] p_m_alpha: 0u64, #[cfg(feature = "test-hooks")] v_m_digit: 0u64, #[cfg(feature = "test-hooks")] p_m_digit: 0u64, #[cfg(feature = "test-hooks")] r_m_digit: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_dot: 0u64, #[cfg(feature = "test-hooks")] p_m_dot: 0u64, #[cfg(feature = "test-hooks")] r_m_dot: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_dq: 0u64, #[cfg(feature = "test-hooks")] p_m_dq: 0u64, #[cfg(feature = "test-hooks")] r_m_dq: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_sq: 0u64, #[cfg(feature = "test-hooks")] p_m_sq: 0u64, #[cfg(feature = "test-hooks")] v_m_u_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_u_letter: 0u64, #[cfg(feature = "test-hooks")] v_m_zero: 0u64, #[cfg(feature = "test-hooks")] p_m_zero: 0u64, #[cfg(feature = "test-hooks")] v_m_x_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_x_letter: 0u64, #[cfg(feature = "test-hooks")] v_m_b_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_b_letter: 0u64, #[cfg(feature = "test-hooks")] v_m_e_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_e_letter: 0u64, #[cfg(feature = "test-hooks")] r_m_e_letter: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_f_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_f_letter: 0u64, #[cfg(feature = "test-hooks")] r_m_f_letter: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_sign: 0u64, #[cfg(feature = "test-hooks")] p_m_sign: 0u64, #[cfg(feature = "test-hooks")] r_m_sign: [0u64; RING_1], #[cfg(feature = "test-hooks")] r_m_underscore: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_hexd: 0u64, #[cfg(feature = "test-hooks")] p_m_hexd: 0u64, #[cfg(feature = "test-hooks")] v_m_hex_digit: 0u64, #[cfg(feature = "test-hooks")] p_m_hex_digit: 0u64, #[cfg(feature = "test-hooks")] v_m_bind: 0u64, #[cfg(feature = "test-hooks")] p_m_bind: 0u64, #[cfg(feature = "test-hooks")] v_m_bin_digit: 0u64, #[cfg(feature = "test-hooks")] p_m_bin_digit: 0u64, #[cfg(feature = "test-hooks")] v_m_backslash: 0u64, #[cfg(feature = "test-hooks")] p_m_backslash: 0u64, #[cfg(feature = "test-hooks")] v_m_dollar: 0u64, #[cfg(feature = "test-hooks")] p_m_dollar: 0u64, #[cfg(feature = "test-hooks")] r_m_dollar: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_lbrace: 0u64, #[cfg(feature = "test-hooks")] p_m_lbrace: 0u64, #[cfg(feature = "test-hooks")] r_m_lbrace: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_high: 0u64, #[cfg(feature = "test-hooks")] p_m_high: 0u64, #[cfg(feature = "test-hooks")] v_m_cont: 0u64, #[cfg(feature = "test-hooks")] p_m_cont: 0u64, #[cfg(feature = "test-hooks")] v_m_u_c3: 0u64, #[cfg(feature = "test-hooks")] p_m_u_c3: 0u64, #[cfg(feature = "test-hooks")] v_m_u_c4: 0u64, #[cfg(feature = "test-hooks")] p_m_u_c4: 0u64, #[cfg(feature = "test-hooks")] v_m_u_c9: 0u64, #[cfg(feature = "test-hooks")] p_m_u_c9: 0u64, #[cfg(feature = "test-hooks")] v_m_u_cd: 0u64, #[cfg(feature = "test-hooks")] p_m_u_cd: 0u64, #[cfg(feature = "test-hooks")] v_m_u_ce: 0u64, #[cfg(feature = "test-hooks")] p_m_u_ce: 0u64, #[cfg(feature = "test-hooks")] v_m_u_cf: 0u64, #[cfg(feature = "test-hooks")] p_m_u_cf: 0u64, #[cfg(feature = "test-hooks")] v_m_u_d2: 0u64, #[cfg(feature = "test-hooks")] p_m_u_d2: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_c3: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_c3: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_c9: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_c9: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_cd: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_cd: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_ce: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_ce: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_cf: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_cf: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_d2: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_d2: 0u64, #[cfg(feature = "test-hooks")] v_m_u_e3: 0u64, #[cfg(feature = "test-hooks")] p_m_u_e3: 0u64, #[cfg(feature = "test-hooks")] v_m_u_e4: 0u64, #[cfg(feature = "test-hooks")] p_m_u_e4: 0u64, #[cfg(feature = "test-hooks")] v_m_u_e5: 0u64, #[cfg(feature = "test-hooks")] p_m_u_e5: 0u64, #[cfg(feature = "test-hooks")] v_m_u_ea: 0u64, #[cfg(feature = "test-hooks")] p_m_u_ea: 0u64, #[cfg(feature = "test-hooks")] v_m_u_ed: 0u64, #[cfg(feature = "test-hooks")] p_m_u_ed: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_81: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_81: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_82: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_82: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_83: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_83: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_b8: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_b8: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_b0: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_b0: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_ed: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_ed: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_9e: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_9e: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_81: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_81: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_82: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_82: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_83: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_83: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_9e: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_9e: 0u64, #[cfg(feature = "test-hooks")] v_m_punct: 0u64, #[cfg(feature = "test-hooks")] p_m_punct: 0u64, #[cfg(feature = "test-hooks")] r_m_punct: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_pair_byte_2d: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2d: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3e: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3e: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3d: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3d: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_21: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_21: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3c: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3c: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_26: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_26: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_7c: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_7c: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2b: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2b: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2a: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2a: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2f: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2f: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_25: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_25: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3a: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3a: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3f: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3f: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2e: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2e: 0u64, #[cfg(feature = "test-hooks")] v_m_u_lead2: 0u64, #[cfg(feature = "test-hooks")] v_m_u_lead3: 0u64, #[cfg(feature = "test-hooks")] v_m_block_open: 0u64, #[cfg(feature = "test-hooks")] v_t1: 0u64, #[cfg(feature = "test-hooks")] p_t1: 0u64, #[cfg(feature = "test-hooks")] c_t1: 0u64, #[cfg(feature = "test-hooks")] v_m_name_first: 0u64, #[cfg(feature = "test-hooks")] p_m_name_first: 0u64, #[cfg(feature = "test-hooks")] r_m_name_first: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_name_byte: 0u64, #[cfg(feature = "test-hooks")] p_m_name_byte: 0u64, #[cfg(feature = "test-hooks")] r_m_name_byte: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_esc0: 0u64, #[cfg(feature = "test-hooks")] p_m_esc0: 0u64, #[cfg(feature = "test-hooks")] v_t2: 0u64, #[cfg(feature = "test-hooks")] p_t2: 0u64, #[cfg(feature = "test-hooks")] r_t2: [0u64; RING_1], #[cfg(feature = "test-hooks")] c_t2: 0u64, #[cfg(feature = "test-hooks")] v_m_esc_dollar: 0u64, #[cfg(feature = "test-hooks")] p_m_esc_dollar: 0u64, #[cfg(feature = "test-hooks")] r_m_esc_dollar: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_dq_c: 0u64, #[cfg(feature = "test-hooks")] p_m_dq_c: 0u64, #[cfg(feature = "test-hooks")] v_m_i_open2: 0u64, #[cfg(feature = "test-hooks")] p_m_i_open2: 0u64, #[cfg(feature = "test-hooks")] r_m_i_open2: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_q2: 0u64, #[cfg(feature = "test-hooks")] p_m_q2: 0u64, #[cfg(feature = "test-hooks")] v_m_dq3: 0u64, #[cfg(feature = "test-hooks")] p_m_dq3: 0u64, #[cfg(feature = "test-hooks")] v_m_d_start: 0u64, #[cfg(feature = "test-hooks")] p_m_d_start: 0u64, #[cfg(feature = "test-hooks")] r_m_d_start: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t14: 0u64, #[cfg(feature = "test-hooks")] p_t14: 0u64, #[cfg(feature = "test-hooks")] v_t18: 0u64, #[cfg(feature = "test-hooks")] p_t18: 0u64, #[cfg(feature = "test-hooks")] c_m_word_span: 0u64, #[cfg(feature = "test-hooks")] v_t19: 0u64, #[cfg(feature = "test-hooks")] p_t19: 0u64, #[cfg(feature = "test-hooks")] r_t19: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t23: 0u64, #[cfg(feature = "test-hooks")] p_t23: 0u64, #[cfg(feature = "test-hooks")] v_t25: 0u64, #[cfg(feature = "test-hooks")] p_t25: 0u64, #[cfg(feature = "test-hooks")] v_t27: 0u64, #[cfg(feature = "test-hooks")] p_t27: 0u64, #[cfg(feature = "test-hooks")] v_t42: 0u64, #[cfg(feature = "test-hooks")] p_t42: 0u64, #[cfg(feature = "test-hooks")] c_t41: 0u64, #[cfg(feature = "test-hooks")] v_m_two_start_three: 0u64, #[cfg(feature = "test-hooks")] p_m_two_start_three: 0u64, #[cfg(feature = "test-hooks")] r_m_two_start_three: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t43: 0u64, #[cfg(feature = "test-hooks")] p_t43: 0u64, #[cfg(feature = "test-hooks")] r_t43: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t53: 0u64, #[cfg(feature = "test-hooks")] v_t52: 0u64, #[cfg(feature = "test-hooks")] v_t50: 0u64, #[cfg(feature = "test-hooks")] p_t50: 0u64, #[cfg(feature = "test-hooks")] r_t50: [0u64; RING_1], #[cfg(feature = "test-hooks")] c_t50: 0u64, #[cfg(feature = "test-hooks")] v_t56: 0u64, #[cfg(feature = "test-hooks")] v_t54: 0u64, #[cfg(feature = "test-hooks")] p_t54: 0u64, #[cfg(feature = "test-hooks")] c_t54: 0u64, #[cfg(feature = "test-hooks")] v_t49: 0u64, #[cfg(feature = "test-hooks")] p_t49: 0u64, #[cfg(feature = "test-hooks")] r_t49: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t48: 0u64, #[cfg(feature = "test-hooks")] p_t48: 0u64, #[cfg(feature = "test-hooks")] r_t48: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t60: 0u64, #[cfg(feature = "test-hooks")] v_t64: 0u64, #[cfg(feature = "test-hooks")] p_t64: 0u64, #[cfg(feature = "test-hooks")] c_t64: 0u64, #[cfg(feature = "test-hooks")] v_t67: 0u64, #[cfg(feature = "test-hooks")] p_t67: 0u64, #[cfg(feature = "test-hooks")] r_t67: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t66: 0u64, #[cfg(feature = "test-hooks")] p_t66: 0u64, #[cfg(feature = "test-hooks")] v_t70: 0u64, #[cfg(feature = "test-hooks")] v_t68: 0u64, #[cfg(feature = "test-hooks")] p_t68: 0u64, #[cfg(feature = "test-hooks")] c_t68: 0u64, #[cfg(feature = "test-hooks")] v_t73: 0u64, #[cfg(feature = "test-hooks")] v_t71: 0u64, #[cfg(feature = "test-hooks")] p_t71: 0u64, #[cfg(feature = "test-hooks")] c_t71: 0u64, #[cfg(feature = "test-hooks")] v_t63: 0u64, #[cfg(feature = "test-hooks")] c_t77: 0u64, #[cfg(feature = "test-hooks")] v_t89: 0u64, #[cfg(feature = "test-hooks")] p_t89: 0u64, #[cfg(feature = "test-hooks")] v_t91: 0u64, #[cfg(feature = "test-hooks")] v_t92: 0u64, #[cfg(feature = "test-hooks")] p_t92: 0u64, #[cfg(feature = "test-hooks")] c_t95: 0u64, #[cfg(feature = "test-hooks")] v_t98: 0u64, #[cfg(feature = "test-hooks")] v_t100: 0u64, #[cfg(feature = "test-hooks")] v_t114: 0u64, #[cfg(feature = "test-hooks")] v_t111: 0u64, #[cfg(feature = "test-hooks")] p_t111: 0u64, #[cfg(feature = "test-hooks")] c_t111: 0u64, #[cfg(feature = "test-hooks")] v_t110: 0u64, #[cfg(feature = "test-hooks")] p_t110: 0u64, #[cfg(feature = "test-hooks")] v_t116: 0u64, #[cfg(feature = "test-hooks")] v_t121: 0u64, #[cfg(feature = "test-hooks")] p_t121: 0u64, #[cfg(feature = "test-hooks")] r_t121: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t120: 0u64, #[cfg(feature = "test-hooks")] v_t118: 0u64, #[cfg(feature = "test-hooks")] p_t118: 0u64, #[cfg(feature = "test-hooks")] c_t118: 0u64, #[cfg(feature = "test-hooks")] v_t117: 0u64, #[cfg(feature = "test-hooks")] p_t117: 0u64, #[cfg(feature = "test-hooks")] v_t130: 0u64, #[cfg(feature = "test-hooks")] p_t130: 0u64, #[cfg(feature = "test-hooks")] v_t134: 0u64, #[cfg(feature = "test-hooks")] p_t134: 0u64, #[cfg(feature = "test-hooks")] r_t134: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t136: 0u64, #[cfg(feature = "test-hooks")] p_t136: 0u64, #[cfg(feature = "test-hooks")] r_t136: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t142: 0u64, #[cfg(feature = "test-hooks")] p_t142: 0u64, #[cfg(feature = "test-hooks")] v_t154: 0u64, #[cfg(feature = "test-hooks")] v_t153: 0u64, #[cfg(feature = "test-hooks")] p_t153: 0u64, #[cfg(feature = "test-hooks")] r_t153: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t151: 0u64, #[cfg(feature = "test-hooks")] c_t151: 0u64, #[cfg(feature = "test-hooks")] v_t157: 0u64, #[cfg(feature = "test-hooks")] c_t155: 0u64, #[cfg(feature = "test-hooks")] v_t158: 0u64, #[cfg(feature = "test-hooks")] v_t159: 0u64, #[cfg(feature = "test-hooks")] v_t162: 0u64, #[cfg(feature = "test-hooks")] c_t160: 0u64, #[cfg(feature = "test-hooks")] v_t163: 0u64, #[cfg(feature = "test-hooks")] v_t166: 0u64, #[cfg(feature = "test-hooks")] v_t173: 0u64, #[cfg(feature = "test-hooks")] v_t172: 0u64, #[cfg(feature = "test-hooks")] v_t171: 0u64, #[cfg(feature = "test-hooks")] c_t174: 0u64, #[cfg(feature = "test-hooks")] v_t178: 0u64, #[cfg(feature = "test-hooks")] v_t182: 0u64, #[cfg(feature = "test-hooks")] c_t183: 0u64, #[cfg(feature = "test-hooks")] v_t187: 0u64, #[cfg(feature = "test-hooks")] lv_1: 0u64, refused: false }
+        Stage1Run { t: 0, done: false, #[cfg(feature = "test-hooks")] v_m_slash: 0u64, #[cfg(feature = "test-hooks")] p_m_slash: 0u64, #[cfg(feature = "test-hooks")] v_m_star: 0u64, #[cfg(feature = "test-hooks")] p_m_star: 0u64, #[cfg(feature = "test-hooks")] r_m_star: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_word: 0u64, #[cfg(feature = "test-hooks")] p_m_word: 0u64, #[cfg(feature = "test-hooks")] r_m_word: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_alpha: 0u64, #[cfg(feature = "test-hooks")] p_m_alpha: 0u64, #[cfg(feature = "test-hooks")] v_m_digit: 0u64, #[cfg(feature = "test-hooks")] p_m_digit: 0u64, #[cfg(feature = "test-hooks")] r_m_digit: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_dot: 0u64, #[cfg(feature = "test-hooks")] p_m_dot: 0u64, #[cfg(feature = "test-hooks")] r_m_dot: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_dq: 0u64, #[cfg(feature = "test-hooks")] p_m_dq: 0u64, #[cfg(feature = "test-hooks")] r_m_dq: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_sq: 0u64, #[cfg(feature = "test-hooks")] p_m_sq: 0u64, #[cfg(feature = "test-hooks")] v_m_u_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_u_letter: 0u64, #[cfg(feature = "test-hooks")] v_m_zero: 0u64, #[cfg(feature = "test-hooks")] p_m_zero: 0u64, #[cfg(feature = "test-hooks")] v_m_x_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_x_letter: 0u64, #[cfg(feature = "test-hooks")] v_m_b_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_b_letter: 0u64, #[cfg(feature = "test-hooks")] v_m_e_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_e_letter: 0u64, #[cfg(feature = "test-hooks")] r_m_e_letter: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_f_letter: 0u64, #[cfg(feature = "test-hooks")] p_m_f_letter: 0u64, #[cfg(feature = "test-hooks")] r_m_f_letter: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_sign: 0u64, #[cfg(feature = "test-hooks")] p_m_sign: 0u64, #[cfg(feature = "test-hooks")] r_m_sign: [0u64; RING_1], #[cfg(feature = "test-hooks")] r_m_underscore: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_hexd: 0u64, #[cfg(feature = "test-hooks")] p_m_hexd: 0u64, #[cfg(feature = "test-hooks")] v_m_hex_digit: 0u64, #[cfg(feature = "test-hooks")] p_m_hex_digit: 0u64, #[cfg(feature = "test-hooks")] v_m_bind: 0u64, #[cfg(feature = "test-hooks")] p_m_bind: 0u64, #[cfg(feature = "test-hooks")] v_m_bin_digit: 0u64, #[cfg(feature = "test-hooks")] p_m_bin_digit: 0u64, #[cfg(feature = "test-hooks")] v_m_backslash: 0u64, #[cfg(feature = "test-hooks")] p_m_backslash: 0u64, #[cfg(feature = "test-hooks")] v_m_dollar: 0u64, #[cfg(feature = "test-hooks")] p_m_dollar: 0u64, #[cfg(feature = "test-hooks")] r_m_dollar: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_lbrace: 0u64, #[cfg(feature = "test-hooks")] p_m_lbrace: 0u64, #[cfg(feature = "test-hooks")] r_m_lbrace: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_high: 0u64, #[cfg(feature = "test-hooks")] p_m_high: 0u64, #[cfg(feature = "test-hooks")] v_m_cont: 0u64, #[cfg(feature = "test-hooks")] p_m_cont: 0u64, #[cfg(feature = "test-hooks")] v_m_u_c3: 0u64, #[cfg(feature = "test-hooks")] p_m_u_c3: 0u64, #[cfg(feature = "test-hooks")] v_m_u_c4: 0u64, #[cfg(feature = "test-hooks")] p_m_u_c4: 0u64, #[cfg(feature = "test-hooks")] v_m_u_c9: 0u64, #[cfg(feature = "test-hooks")] p_m_u_c9: 0u64, #[cfg(feature = "test-hooks")] v_m_u_cd: 0u64, #[cfg(feature = "test-hooks")] p_m_u_cd: 0u64, #[cfg(feature = "test-hooks")] v_m_u_ce: 0u64, #[cfg(feature = "test-hooks")] p_m_u_ce: 0u64, #[cfg(feature = "test-hooks")] v_m_u_cf: 0u64, #[cfg(feature = "test-hooks")] p_m_u_cf: 0u64, #[cfg(feature = "test-hooks")] v_m_u_d2: 0u64, #[cfg(feature = "test-hooks")] p_m_u_d2: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_c3: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_c3: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_c9: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_c9: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_cd: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_cd: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_ce: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_ce: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_cf: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_cf: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_d2: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_d2: 0u64, #[cfg(feature = "test-hooks")] v_m_u_e3: 0u64, #[cfg(feature = "test-hooks")] p_m_u_e3: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_81: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_81: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_82: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_82: 0u64, #[cfg(feature = "test-hooks")] v_m_u2_83: 0u64, #[cfg(feature = "test-hooks")] p_m_u2_83: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_81: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_81: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_82: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_82: 0u64, #[cfg(feature = "test-hooks")] v_m_u3_83: 0u64, #[cfg(feature = "test-hooks")] p_m_u3_83: 0u64, #[cfg(feature = "test-hooks")] v_m_punct: 0u64, #[cfg(feature = "test-hooks")] p_m_punct: 0u64, #[cfg(feature = "test-hooks")] r_m_punct: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_pair_byte_2d: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2d: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3e: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3e: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3d: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3d: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_21: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_21: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3c: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3c: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_26: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_26: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_7c: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_7c: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2b: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2b: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2a: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2a: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2f: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2f: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_25: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_25: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3a: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3a: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_3f: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_3f: 0u64, #[cfg(feature = "test-hooks")] v_m_pair_byte_2e: 0u64, #[cfg(feature = "test-hooks")] p_m_pair_byte_2e: 0u64, #[cfg(feature = "test-hooks")] v_m_u_lead2: 0u64, #[cfg(feature = "test-hooks")] v_m_u_lead3: 0u64, #[cfg(feature = "test-hooks")] v_m_block_open: 0u64, #[cfg(feature = "test-hooks")] v_t1: 0u64, #[cfg(feature = "test-hooks")] p_t1: 0u64, #[cfg(feature = "test-hooks")] c_t1: 0u64, #[cfg(feature = "test-hooks")] v_m_name_first: 0u64, #[cfg(feature = "test-hooks")] p_m_name_first: 0u64, #[cfg(feature = "test-hooks")] r_m_name_first: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_name_byte: 0u64, #[cfg(feature = "test-hooks")] p_m_name_byte: 0u64, #[cfg(feature = "test-hooks")] r_m_name_byte: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_esc0: 0u64, #[cfg(feature = "test-hooks")] p_m_esc0: 0u64, #[cfg(feature = "test-hooks")] v_t2: 0u64, #[cfg(feature = "test-hooks")] p_t2: 0u64, #[cfg(feature = "test-hooks")] r_t2: [0u64; RING_1], #[cfg(feature = "test-hooks")] c_t2: 0u64, #[cfg(feature = "test-hooks")] v_m_esc_dollar: 0u64, #[cfg(feature = "test-hooks")] p_m_esc_dollar: 0u64, #[cfg(feature = "test-hooks")] r_m_esc_dollar: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_dq_c: 0u64, #[cfg(feature = "test-hooks")] p_m_dq_c: 0u64, #[cfg(feature = "test-hooks")] v_m_i_open2: 0u64, #[cfg(feature = "test-hooks")] p_m_i_open2: 0u64, #[cfg(feature = "test-hooks")] r_m_i_open2: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_m_q2: 0u64, #[cfg(feature = "test-hooks")] p_m_q2: 0u64, #[cfg(feature = "test-hooks")] v_m_dq3: 0u64, #[cfg(feature = "test-hooks")] p_m_dq3: 0u64, #[cfg(feature = "test-hooks")] v_m_d_start: 0u64, #[cfg(feature = "test-hooks")] p_m_d_start: 0u64, #[cfg(feature = "test-hooks")] r_m_d_start: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t14: 0u64, #[cfg(feature = "test-hooks")] p_t14: 0u64, #[cfg(feature = "test-hooks")] v_t18: 0u64, #[cfg(feature = "test-hooks")] p_t18: 0u64, #[cfg(feature = "test-hooks")] c_m_word_span: 0u64, #[cfg(feature = "test-hooks")] v_t19: 0u64, #[cfg(feature = "test-hooks")] p_t19: 0u64, #[cfg(feature = "test-hooks")] r_t19: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t23: 0u64, #[cfg(feature = "test-hooks")] p_t23: 0u64, #[cfg(feature = "test-hooks")] v_t25: 0u64, #[cfg(feature = "test-hooks")] p_t25: 0u64, #[cfg(feature = "test-hooks")] v_t27: 0u64, #[cfg(feature = "test-hooks")] p_t27: 0u64, #[cfg(feature = "test-hooks")] v_t42: 0u64, #[cfg(feature = "test-hooks")] p_t42: 0u64, #[cfg(feature = "test-hooks")] c_t41: 0u64, #[cfg(feature = "test-hooks")] v_m_two_start_three: 0u64, #[cfg(feature = "test-hooks")] p_m_two_start_three: 0u64, #[cfg(feature = "test-hooks")] r_m_two_start_three: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t43: 0u64, #[cfg(feature = "test-hooks")] p_t43: 0u64, #[cfg(feature = "test-hooks")] r_t43: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t53: 0u64, #[cfg(feature = "test-hooks")] v_t52: 0u64, #[cfg(feature = "test-hooks")] v_t50: 0u64, #[cfg(feature = "test-hooks")] p_t50: 0u64, #[cfg(feature = "test-hooks")] r_t50: [0u64; RING_1], #[cfg(feature = "test-hooks")] c_t50: 0u64, #[cfg(feature = "test-hooks")] v_t56: 0u64, #[cfg(feature = "test-hooks")] v_t54: 0u64, #[cfg(feature = "test-hooks")] p_t54: 0u64, #[cfg(feature = "test-hooks")] c_t54: 0u64, #[cfg(feature = "test-hooks")] v_t49: 0u64, #[cfg(feature = "test-hooks")] p_t49: 0u64, #[cfg(feature = "test-hooks")] r_t49: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t48: 0u64, #[cfg(feature = "test-hooks")] p_t48: 0u64, #[cfg(feature = "test-hooks")] r_t48: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t60: 0u64, #[cfg(feature = "test-hooks")] v_t64: 0u64, #[cfg(feature = "test-hooks")] p_t64: 0u64, #[cfg(feature = "test-hooks")] c_t64: 0u64, #[cfg(feature = "test-hooks")] v_t67: 0u64, #[cfg(feature = "test-hooks")] p_t67: 0u64, #[cfg(feature = "test-hooks")] r_t67: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t66: 0u64, #[cfg(feature = "test-hooks")] p_t66: 0u64, #[cfg(feature = "test-hooks")] v_t70: 0u64, #[cfg(feature = "test-hooks")] v_t68: 0u64, #[cfg(feature = "test-hooks")] p_t68: 0u64, #[cfg(feature = "test-hooks")] c_t68: 0u64, #[cfg(feature = "test-hooks")] v_t73: 0u64, #[cfg(feature = "test-hooks")] v_t71: 0u64, #[cfg(feature = "test-hooks")] p_t71: 0u64, #[cfg(feature = "test-hooks")] c_t71: 0u64, #[cfg(feature = "test-hooks")] v_t63: 0u64, #[cfg(feature = "test-hooks")] c_t77: 0u64, #[cfg(feature = "test-hooks")] v_t90: 0u64, #[cfg(feature = "test-hooks")] p_t90: 0u64, #[cfg(feature = "test-hooks")] v_t92: 0u64, #[cfg(feature = "test-hooks")] v_t93: 0u64, #[cfg(feature = "test-hooks")] p_t93: 0u64, #[cfg(feature = "test-hooks")] c_t96: 0u64, #[cfg(feature = "test-hooks")] v_t99: 0u64, #[cfg(feature = "test-hooks")] v_t101: 0u64, #[cfg(feature = "test-hooks")] v_t115: 0u64, #[cfg(feature = "test-hooks")] v_t112: 0u64, #[cfg(feature = "test-hooks")] p_t112: 0u64, #[cfg(feature = "test-hooks")] c_t112: 0u64, #[cfg(feature = "test-hooks")] v_t111: 0u64, #[cfg(feature = "test-hooks")] p_t111: 0u64, #[cfg(feature = "test-hooks")] v_t117: 0u64, #[cfg(feature = "test-hooks")] v_t122: 0u64, #[cfg(feature = "test-hooks")] p_t122: 0u64, #[cfg(feature = "test-hooks")] r_t122: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t121: 0u64, #[cfg(feature = "test-hooks")] v_t119: 0u64, #[cfg(feature = "test-hooks")] p_t119: 0u64, #[cfg(feature = "test-hooks")] c_t119: 0u64, #[cfg(feature = "test-hooks")] v_t118: 0u64, #[cfg(feature = "test-hooks")] p_t118: 0u64, #[cfg(feature = "test-hooks")] v_t131: 0u64, #[cfg(feature = "test-hooks")] p_t131: 0u64, #[cfg(feature = "test-hooks")] v_t135: 0u64, #[cfg(feature = "test-hooks")] p_t135: 0u64, #[cfg(feature = "test-hooks")] r_t135: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t137: 0u64, #[cfg(feature = "test-hooks")] p_t137: 0u64, #[cfg(feature = "test-hooks")] r_t137: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t143: 0u64, #[cfg(feature = "test-hooks")] p_t143: 0u64, #[cfg(feature = "test-hooks")] v_t155: 0u64, #[cfg(feature = "test-hooks")] v_t154: 0u64, #[cfg(feature = "test-hooks")] p_t154: 0u64, #[cfg(feature = "test-hooks")] r_t154: [0u64; RING_1], #[cfg(feature = "test-hooks")] v_t152: 0u64, #[cfg(feature = "test-hooks")] c_t152: 0u64, #[cfg(feature = "test-hooks")] v_t158: 0u64, #[cfg(feature = "test-hooks")] c_t156: 0u64, #[cfg(feature = "test-hooks")] v_t159: 0u64, #[cfg(feature = "test-hooks")] v_t160: 0u64, #[cfg(feature = "test-hooks")] v_t163: 0u64, #[cfg(feature = "test-hooks")] c_t161: 0u64, #[cfg(feature = "test-hooks")] v_t164: 0u64, #[cfg(feature = "test-hooks")] v_t167: 0u64, #[cfg(feature = "test-hooks")] v_t174: 0u64, #[cfg(feature = "test-hooks")] v_t173: 0u64, #[cfg(feature = "test-hooks")] v_t172: 0u64, #[cfg(feature = "test-hooks")] c_t175: 0u64, #[cfg(feature = "test-hooks")] v_t179: 0u64, #[cfg(feature = "test-hooks")] v_t183: 0u64, #[cfg(feature = "test-hooks")] c_t184: 0u64, #[cfg(feature = "test-hooks")] v_t188: 0u64, #[cfg(feature = "test-hooks")] lv_1: 0u64, refused: false }
     }
 }
 
 impl Stage1 {
     /// The masks, no block made yet.
     fn new(nw: usize) -> Self {
-        Stage1 { #[cfg(feature = "test-hooks")] m: vec![[0u64; 3]; nw], #[cfg(feature = "test-hooks")] m_ws: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lf: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_slash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_alpha: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dot: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_at_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_semicolon: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_rbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bt: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_u_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_zero: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_x_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_b_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_e_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_f_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hexd: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hex_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bind: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bin_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_backslash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_high: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_punct: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_nul: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_eol: vec![0u64; nw], #[cfg(feature = "test-hooks")] t0: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_line_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_end: vec![0u64; nw], #[cfg(feature = "test-hooks")] t1: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq_close: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_name_first: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_name_byte: vec![0u64; nw], #[cfg(feature = "test-hooks")] t2: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_esc_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq_c: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_i_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_i_open2: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq3: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq3_c: vec![0u64; nw], #[cfg(feature = "test-hooks")] t3: vec![0u64; nw], #[cfg(feature = "test-hooks")] t4: vec![0u64; nw], #[cfg(feature = "test-hooks")] t5: vec![0u64; nw], #[cfg(feature = "test-hooks")] t6: vec![0u64; nw], #[cfg(feature = "test-hooks")] t7: vec![0u64; nw], #[cfg(feature = "test-hooks")] t8: vec![0u64; nw], #[cfg(feature = "test-hooks")] t9: vec![0u64; nw], #[cfg(feature = "test-hooks")] t10: vec![0u64; nw], #[cfg(feature = "test-hooks")] t11: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_d_start: vec![0u64; nw], #[cfg(feature = "test-hooks")] t14: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_pre_at: vec![0u64; nw], #[cfg(feature = "test-hooks")] t18: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word_span: vec![0u64; nw], #[cfg(feature = "test-hooks")] t19: vec![0u64; nw], #[cfg(feature = "test-hooks")] t23: vec![0u64; nw], #[cfg(feature = "test-hooks")] t25: vec![0u64; nw], #[cfg(feature = "test-hooks")] t27: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_two_start_three: vec![0u64; nw], #[cfg(feature = "test-hooks")] t43: vec![0u64; nw], #[cfg(feature = "test-hooks")] t48: vec![0u64; nw], #[cfg(feature = "test-hooks")] t59: vec![0u64; nw], #[cfg(feature = "test-hooks")] t60: vec![0u64; nw], #[cfg(feature = "test-hooks")] t63: vec![0u64; nw], #[cfg(feature = "test-hooks")] t78: vec![0u64; nw], #[cfg(feature = "test-hooks")] t79: vec![0u64; nw], #[cfg(feature = "test-hooks")] t76: vec![0u64; nw], #[cfg(feature = "test-hooks")] t82: vec![0u64; nw], #[cfg(feature = "test-hooks")] t83: vec![0u64; nw], #[cfg(feature = "test-hooks")] t84: vec![0u64; nw], #[cfg(feature = "test-hooks")] t85: vec![0u64; nw], #[cfg(feature = "test-hooks")] t86: vec![0u64; nw], #[cfg(feature = "test-hooks")] t87: vec![0u64; nw], #[cfg(feature = "test-hooks")] t88: vec![0u64; nw], #[cfg(feature = "test-hooks")] t90: vec![0u64; nw], #[cfg(feature = "test-hooks")] t91: vec![0u64; nw], #[cfg(feature = "test-hooks")] t92: vec![0u64; nw], #[cfg(feature = "test-hooks")] t93: vec![0u64; nw], #[cfg(feature = "test-hooks")] t94: vec![0u64; nw], #[cfg(feature = "test-hooks")] t96: vec![0u64; nw], #[cfg(feature = "test-hooks")] t98: vec![0u64; nw], #[cfg(feature = "test-hooks")] t97: vec![0u64; nw], #[cfg(feature = "test-hooks")] t99: vec![0u64; nw], #[cfg(feature = "test-hooks")] t102: vec![0u64; nw], #[cfg(feature = "test-hooks")] t105: vec![0u64; nw], #[cfg(feature = "test-hooks")] t106: vec![0u64; nw], #[cfg(feature = "test-hooks")] t108: vec![0u64; nw], #[cfg(feature = "test-hooks")] t109: vec![0u64; nw], #[cfg(feature = "test-hooks")] t112: vec![0u64; nw], #[cfg(feature = "test-hooks")] t114: vec![0u64; nw], #[cfg(feature = "test-hooks")] t110: vec![0u64; nw], #[cfg(feature = "test-hooks")] t115: vec![0u64; nw], #[cfg(feature = "test-hooks")] t119: vec![0u64; nw], #[cfg(feature = "test-hooks")] t117: vec![0u64; nw], #[cfg(feature = "test-hooks")] t122: vec![0u64; nw], #[cfg(feature = "test-hooks")] t123: vec![0u64; nw], #[cfg(feature = "test-hooks")] t124: vec![0u64; nw], #[cfg(feature = "test-hooks")] t125: vec![0u64; nw], #[cfg(feature = "test-hooks")] t126: vec![0u64; nw], #[cfg(feature = "test-hooks")] t127: vec![0u64; nw], #[cfg(feature = "test-hooks")] t128: vec![0u64; nw], #[cfg(feature = "test-hooks")] t130: vec![0u64; nw], #[cfg(feature = "test-hooks")] t129: vec![0u64; nw], #[cfg(feature = "test-hooks")] t131: vec![0u64; nw], #[cfg(feature = "test-hooks")] t132: vec![0u64; nw], #[cfg(feature = "test-hooks")] t133: vec![0u64; nw], #[cfg(feature = "test-hooks")] t135: vec![0u64; nw], #[cfg(feature = "test-hooks")] t137: vec![0u64; nw], #[cfg(feature = "test-hooks")] t138: vec![0u64; nw], #[cfg(feature = "test-hooks")] t139: vec![0u64; nw], #[cfg(feature = "test-hooks")] t140: vec![0u64; nw], #[cfg(feature = "test-hooks")] t142: vec![0u64; nw], #[cfg(feature = "test-hooks")] t141: vec![0u64; nw], #[cfg(feature = "test-hooks")] t143: vec![0u64; nw], #[cfg(feature = "test-hooks")] t144: vec![0u64; nw], #[cfg(feature = "test-hooks")] t145: vec![0u64; nw], #[cfg(feature = "test-hooks")] t146: vec![0u64; nw], #[cfg(feature = "test-hooks")] t147: vec![0u64; nw], #[cfg(feature = "test-hooks")] t148: vec![0u64; nw], #[cfg(feature = "test-hooks")] t149: vec![0u64; nw], #[cfg(feature = "test-hooks")] t150: vec![0u64; nw], #[cfg(feature = "test-hooks")] t165: vec![0u64; nw], #[cfg(feature = "test-hooks")] t167: vec![0u64; nw], #[cfg(feature = "test-hooks")] t168: vec![0u64; nw], #[cfg(feature = "test-hooks")] t169: vec![0u64; nw], #[cfg(feature = "test-hooks")] t170: vec![0u64; nw], #[cfg(feature = "test-hooks")] t177: vec![0u64; nw], #[cfg(feature = "test-hooks")] t179: vec![0u64; nw], #[cfg(feature = "test-hooks")] t180: vec![0u64; nw], #[cfg(feature = "test-hooks")] t181: vec![0u64; nw], #[cfg(feature = "test-hooks")] t186: vec![0u64; nw], #[cfg(feature = "test-hooks")] t188: vec![0u64; nw], #[cfg(feature = "test-hooks")] t189: vec![0u64; nw], #[cfg(feature = "test-hooks")] t190: vec![0u64; nw], #[cfg(feature = "test-hooks")] t191: vec![0u64; nw], #[cfg(feature = "test-hooks")] t192: vec![0u64; nw], #[cfg(feature = "test-hooks")] t193: vec![0u64; nw], #[cfg(feature = "test-hooks")] t194: vec![0u64; nw], #[cfg(feature = "test-hooks")] t195: vec![0u64; nw], #[cfg(feature = "test-hooks")] t196: vec![0u64; nw], #[cfg(feature = "test-hooks")] t197: vec![0u64; nw], #[cfg(feature = "test-hooks")] t198: vec![0u64; nw], refused: Default::default() }
+        Stage1 { #[cfg(feature = "test-hooks")] m: vec![[0u64; 3]; nw], #[cfg(feature = "test-hooks")] m_ws: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lf: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_slash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_alpha: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dot: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_at_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_semicolon: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_rbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bt: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_u_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_zero: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_x_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_b_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_e_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_f_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hexd: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hex_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bind: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bin_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_backslash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_high: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_punct: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_nul: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_eol: vec![0u64; nw], #[cfg(feature = "test-hooks")] t0: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_line_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_end: vec![0u64; nw], #[cfg(feature = "test-hooks")] t1: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq_close: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_name_first: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_name_byte: vec![0u64; nw], #[cfg(feature = "test-hooks")] t2: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_esc_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq_c: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_i_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_i_open2: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq3: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq3_c: vec![0u64; nw], #[cfg(feature = "test-hooks")] t3: vec![0u64; nw], #[cfg(feature = "test-hooks")] t4: vec![0u64; nw], #[cfg(feature = "test-hooks")] t5: vec![0u64; nw], #[cfg(feature = "test-hooks")] t6: vec![0u64; nw], #[cfg(feature = "test-hooks")] t7: vec![0u64; nw], #[cfg(feature = "test-hooks")] t8: vec![0u64; nw], #[cfg(feature = "test-hooks")] t9: vec![0u64; nw], #[cfg(feature = "test-hooks")] t10: vec![0u64; nw], #[cfg(feature = "test-hooks")] t11: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_d_start: vec![0u64; nw], #[cfg(feature = "test-hooks")] t14: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_pre_at: vec![0u64; nw], #[cfg(feature = "test-hooks")] t18: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word_span: vec![0u64; nw], #[cfg(feature = "test-hooks")] t19: vec![0u64; nw], #[cfg(feature = "test-hooks")] t23: vec![0u64; nw], #[cfg(feature = "test-hooks")] t25: vec![0u64; nw], #[cfg(feature = "test-hooks")] t27: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_two_start_three: vec![0u64; nw], #[cfg(feature = "test-hooks")] t43: vec![0u64; nw], #[cfg(feature = "test-hooks")] t48: vec![0u64; nw], #[cfg(feature = "test-hooks")] t59: vec![0u64; nw], #[cfg(feature = "test-hooks")] t60: vec![0u64; nw], #[cfg(feature = "test-hooks")] t63: vec![0u64; nw], #[cfg(feature = "test-hooks")] t78: vec![0u64; nw], #[cfg(feature = "test-hooks")] t79: vec![0u64; nw], #[cfg(feature = "test-hooks")] t76: vec![0u64; nw], #[cfg(feature = "test-hooks")] t82: vec![0u64; nw], #[cfg(feature = "test-hooks")] t83: vec![0u64; nw], #[cfg(feature = "test-hooks")] t84: vec![0u64; nw], #[cfg(feature = "test-hooks")] t85: vec![0u64; nw], #[cfg(feature = "test-hooks")] t86: vec![0u64; nw], #[cfg(feature = "test-hooks")] t87: vec![0u64; nw], #[cfg(feature = "test-hooks")] t88: vec![0u64; nw], #[cfg(feature = "test-hooks")] t89: vec![0u64; nw], #[cfg(feature = "test-hooks")] t91: vec![0u64; nw], #[cfg(feature = "test-hooks")] t92: vec![0u64; nw], #[cfg(feature = "test-hooks")] t93: vec![0u64; nw], #[cfg(feature = "test-hooks")] t94: vec![0u64; nw], #[cfg(feature = "test-hooks")] t95: vec![0u64; nw], #[cfg(feature = "test-hooks")] t97: vec![0u64; nw], #[cfg(feature = "test-hooks")] t99: vec![0u64; nw], #[cfg(feature = "test-hooks")] t98: vec![0u64; nw], #[cfg(feature = "test-hooks")] t100: vec![0u64; nw], #[cfg(feature = "test-hooks")] t103: vec![0u64; nw], #[cfg(feature = "test-hooks")] t106: vec![0u64; nw], #[cfg(feature = "test-hooks")] t107: vec![0u64; nw], #[cfg(feature = "test-hooks")] t109: vec![0u64; nw], #[cfg(feature = "test-hooks")] t110: vec![0u64; nw], #[cfg(feature = "test-hooks")] t113: vec![0u64; nw], #[cfg(feature = "test-hooks")] t115: vec![0u64; nw], #[cfg(feature = "test-hooks")] t111: vec![0u64; nw], #[cfg(feature = "test-hooks")] t116: vec![0u64; nw], #[cfg(feature = "test-hooks")] t120: vec![0u64; nw], #[cfg(feature = "test-hooks")] t118: vec![0u64; nw], #[cfg(feature = "test-hooks")] t123: vec![0u64; nw], #[cfg(feature = "test-hooks")] t124: vec![0u64; nw], #[cfg(feature = "test-hooks")] t125: vec![0u64; nw], #[cfg(feature = "test-hooks")] t126: vec![0u64; nw], #[cfg(feature = "test-hooks")] t127: vec![0u64; nw], #[cfg(feature = "test-hooks")] t128: vec![0u64; nw], #[cfg(feature = "test-hooks")] t129: vec![0u64; nw], #[cfg(feature = "test-hooks")] t131: vec![0u64; nw], #[cfg(feature = "test-hooks")] t130: vec![0u64; nw], #[cfg(feature = "test-hooks")] t132: vec![0u64; nw], #[cfg(feature = "test-hooks")] t133: vec![0u64; nw], #[cfg(feature = "test-hooks")] t134: vec![0u64; nw], #[cfg(feature = "test-hooks")] t136: vec![0u64; nw], #[cfg(feature = "test-hooks")] t138: vec![0u64; nw], #[cfg(feature = "test-hooks")] t139: vec![0u64; nw], #[cfg(feature = "test-hooks")] t140: vec![0u64; nw], #[cfg(feature = "test-hooks")] t141: vec![0u64; nw], #[cfg(feature = "test-hooks")] t143: vec![0u64; nw], #[cfg(feature = "test-hooks")] t142: vec![0u64; nw], #[cfg(feature = "test-hooks")] t144: vec![0u64; nw], #[cfg(feature = "test-hooks")] t145: vec![0u64; nw], #[cfg(feature = "test-hooks")] t146: vec![0u64; nw], #[cfg(feature = "test-hooks")] t147: vec![0u64; nw], #[cfg(feature = "test-hooks")] t148: vec![0u64; nw], #[cfg(feature = "test-hooks")] t149: vec![0u64; nw], #[cfg(feature = "test-hooks")] t150: vec![0u64; nw], #[cfg(feature = "test-hooks")] t151: vec![0u64; nw], #[cfg(feature = "test-hooks")] t166: vec![0u64; nw], #[cfg(feature = "test-hooks")] t168: vec![0u64; nw], #[cfg(feature = "test-hooks")] t169: vec![0u64; nw], #[cfg(feature = "test-hooks")] t170: vec![0u64; nw], #[cfg(feature = "test-hooks")] t171: vec![0u64; nw], #[cfg(feature = "test-hooks")] t178: vec![0u64; nw], #[cfg(feature = "test-hooks")] t180: vec![0u64; nw], #[cfg(feature = "test-hooks")] t181: vec![0u64; nw], #[cfg(feature = "test-hooks")] t182: vec![0u64; nw], #[cfg(feature = "test-hooks")] t187: vec![0u64; nw], #[cfg(feature = "test-hooks")] t189: vec![0u64; nw], #[cfg(feature = "test-hooks")] t190: vec![0u64; nw], #[cfg(feature = "test-hooks")] t191: vec![0u64; nw], #[cfg(feature = "test-hooks")] t192: vec![0u64; nw], #[cfg(feature = "test-hooks")] t193: vec![0u64; nw], #[cfg(feature = "test-hooks")] t194: vec![0u64; nw], #[cfg(feature = "test-hooks")] t195: vec![0u64; nw], #[cfg(feature = "test-hooks")] t196: vec![0u64; nw], #[cfg(feature = "test-hooks")] t197: vec![0u64; nw], #[cfg(feature = "test-hooks")] t198: vec![0u64; nw], #[cfg(feature = "test-hooks")] t199: vec![0u64; nw], refused: Default::default() }
     }
 }
 
@@ -1476,8 +1438,6 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             let c4 = s::classify(v, &LO_4, &HI_4);
             #[cfg(feature = "test-hooks")]
             let c5 = s::classify(v, &LO_5, &HI_5);
-            #[cfg(feature = "test-hooks")]
-            let c6 = s::classify(v, &LO_6, &HI_6);
             // class ws
             #[cfg(feature = "test-hooks")]
             let v_m_ws = s::to_bitmask(s::test(c0, s::splat(0x03))) & lv;
@@ -1827,26 +1787,6 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             #[cfg(feature = "test-hooks")]
             { st.v_m_u_e3 = s::eq_mask(v, 0xe3) & lv; }
             #[cfg(feature = "test-hooks")]
-            { st.p_m_u_e4 = st.v_m_u_e4; }
-            // class u_e4
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u_e4 = s::eq_mask(v, 0xe4) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u_e5 = st.v_m_u_e5; }
-            // class u_e5
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u_e5 = s::to_bitmask(s::test(c2, s::splat(0x80))) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u_ea = st.v_m_u_ea; }
-            // class u_ea
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u_ea = s::eq_mask(v, 0xea) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u_ed = st.v_m_u_ed; }
-            // class u_ed
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u_ed = s::eq_mask(v, 0xed) & lv; }
-            #[cfg(feature = "test-hooks")]
             { st.p_m_u2_81 = st.v_m_u2_81; }
             // class u2_81
             #[cfg(feature = "test-hooks")]
@@ -1862,50 +1802,25 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             #[cfg(feature = "test-hooks")]
             { st.v_m_u2_83 = s::eq_mask(v, 0x83) & lv; }
             #[cfg(feature = "test-hooks")]
-            { st.p_m_u2_b8 = st.v_m_u2_b8; }
-            // class u2_b8
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u2_b8 = s::to_bitmask(s::test(c3, s::splat(0x80))) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u2_b0 = st.v_m_u2_b0; }
-            // class u2_b0
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u2_b0 = s::to_bitmask(s::test(c4, s::splat(0x01))) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u2_ed = st.v_m_u2_ed; }
-            // class u2_ed
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u2_ed = s::to_bitmask(s::test(c4, s::splat(0x06))) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u2_9e = st.v_m_u2_9e; }
-            // class u2_9e
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u2_9e = s::eq_mask(v, 0x9e) & lv; }
-            #[cfg(feature = "test-hooks")]
             { st.p_m_u3_81 = st.v_m_u3_81; }
             // class u3_81
             #[cfg(feature = "test-hooks")]
-            { st.v_m_u3_81 = s::to_bitmask(s::test(c4, s::splat(0x18))) & lv; }
+            { st.v_m_u3_81 = s::to_bitmask(s::test(c3, s::splat(0xc0))) & lv; }
             #[cfg(feature = "test-hooks")]
             { st.p_m_u3_82 = st.v_m_u3_82; }
             // class u3_82
             #[cfg(feature = "test-hooks")]
-            { st.v_m_u3_82 = s::to_bitmask(s::test(c4, s::splat(0xe0))) & lv; }
+            { st.v_m_u3_82 = s::to_bitmask(s::test(c4, s::splat(0x07))) & lv; }
             #[cfg(feature = "test-hooks")]
             { st.p_m_u3_83 = st.v_m_u3_83; }
             // class u3_83
             #[cfg(feature = "test-hooks")]
-            { st.v_m_u3_83 = s::to_bitmask(s::test(c5, s::splat(0x03))) & lv; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_m_u3_9e = st.v_m_u3_9e; }
-            // class u3_9e
-            #[cfg(feature = "test-hooks")]
-            { st.v_m_u3_9e = s::to_bitmask(s::test(c5, s::splat(0x0c))) & lv; }
+            { st.v_m_u3_83 = s::to_bitmask(s::test(c4, s::splat(0x18))) & lv; }
             #[cfg(feature = "test-hooks")]
             { st.p_m_punct = st.v_m_punct; }
             // class punct
             #[cfg(feature = "test-hooks")]
-            { st.v_m_punct = s::to_bitmask(s::test(c5, s::splat(0xf0))) & lv; }
+            { st.v_m_punct = s::to_bitmask(s::test(c5, s::splat(0x0f))) & lv; }
             #[cfg(feature = "test-hooks")]
             { st.r_m_punct[q % RING] = st.v_m_punct; }
             #[cfg(feature = "test-hooks")]
@@ -1921,7 +1836,7 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             }
             // class eol
             #[cfg(feature = "test-hooks")]
-            let v_m_eol = s::to_bitmask(s::test(c6, s::splat(0x01))) & lv;
+            let v_m_eol = s::to_bitmask(s::test(c2, s::splat(0x80))) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.m_eol[q] = v_m_eol;
@@ -2194,70 +2109,70 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
                 o.t84[q] = v_t84;
             }
             #[cfg(feature = "test-hooks")]
-            { st.p_t89 = st.v_t89; }
+            { st.p_t90 = st.v_t90; }
             // dq | dollar
             #[cfg(feature = "test-hooks")]
-            { st.v_t89 = (st.v_m_dq | st.v_m_dollar); }
+            { st.v_t90 = (st.v_m_dq | st.v_m_dollar); }
             #[cfg(feature = "test-hooks")]
-            { st.p_t92 = st.v_t92; }
+            { st.p_t93 = st.v_t93; }
             // ~name_byte
             #[cfg(feature = "test-hooks")]
-            { st.v_t92 = !st.v_m_name_byte & lv; }
+            { st.v_t93 = !st.v_m_name_byte & lv; }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t92[q] = st.v_t92;
+                o.t93[q] = st.v_t93;
             }
             #[cfg(feature = "test-hooks")]
-            let p_t100 = st.v_t100;
+            let p_t101 = st.v_t101;
             // slash & prev(star)
             #[cfg(feature = "test-hooks")]
-            { st.v_t100 = st.v_m_slash & (st.v_m_star << 1 | st.p_m_star >> 63) & lv; }
+            { st.v_t101 = st.v_m_slash & (st.v_m_star << 1 | st.p_m_star >> 63) & lv; }
             // (slash & prev(star)) & prev(slash & prev(star), 2)
             #[cfg(feature = "test-hooks")]
-            let v_t99 = st.v_m_slash & (st.v_m_star << 1 | st.p_m_star >> 63) & lv & (st.v_t100 << 2 | p_t100 >> 62) & lv;
+            let v_t100 = st.v_m_slash & (st.v_m_star << 1 | st.p_m_star >> 63) & lv & (st.v_t101 << 2 | p_t101 >> 62) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t99[q] = v_t99;
+                o.t100[q] = v_t100;
             }
             // at_sign & prev(high)
             #[cfg(feature = "test-hooks")]
-            let v_t105 = v_m_at_sign & (st.v_m_high << 1 | st.p_m_high >> 63) & lv;
+            let v_t106 = v_m_at_sign & (st.v_m_high << 1 | st.p_m_high >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t105[q] = v_t105;
+                o.t106[q] = v_t106;
             }
             #[cfg(feature = "test-hooks")]
-            { st.p_t121 = st.v_t121; }
+            { st.p_t122 = st.v_t122; }
             // (dollar & ~escaped(bs)) & ~prev(esc_dollar)
             #[cfg(feature = "test-hooks")]
-            { st.v_t121 = st.v_m_dollar & (!st.v_t2 & lv) & (!(st.v_m_esc_dollar << 1 | st.p_m_esc_dollar >> 63) & lv); }
+            { st.v_t122 = st.v_m_dollar & (!st.v_t2 & lv) & (!(st.v_m_esc_dollar << 1 | st.p_m_esc_dollar >> 63) & lv); }
             #[cfg(feature = "test-hooks")]
-            { st.r_t121[q % RING] = st.v_t121; }
+            { st.r_t122[q % RING] = st.v_t122; }
             #[cfg(feature = "test-hooks")]
-            let p_t154 = st.v_t154;
+            let p_t155 = st.v_t155;
             // (word | high) & e_letter
             #[cfg(feature = "test-hooks")]
-            { st.v_t154 = (st.v_m_word | st.v_m_high) & st.v_m_e_letter; }
+            { st.v_t155 = (st.v_m_word | st.v_m_high) & st.v_m_e_letter; }
             #[cfg(feature = "test-hooks")]
-            { st.p_t153 = st.v_t153; }
+            { st.p_t154 = st.v_t154; }
             // sign & prev((word | high) & e_letter)
             #[cfg(feature = "test-hooks")]
-            { st.v_t153 = st.v_m_sign & (st.v_t154 << 1 | p_t154 >> 63) & lv; }
+            { st.v_t154 = st.v_m_sign & (st.v_t155 << 1 | p_t155 >> 63) & lv; }
             #[cfg(feature = "test-hooks")]
-            { st.r_t153[q % RING] = st.v_t153; }
+            { st.r_t154[q % RING] = st.v_t154; }
             // ~prev(dollar)
             #[cfg(feature = "test-hooks")]
-            let v_t189 = !(st.v_m_dollar << 1 | st.p_m_dollar >> 63) & lv;
+            let v_t190 = !(st.v_m_dollar << 1 | st.p_m_dollar >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t189[q] = v_t189;
+                o.t190[q] = v_t190;
             }
             // ~prev(dot & ~prev(dot))
             #[cfg(feature = "test-hooks")]
-            let v_t198 = !(st.v_t19 << 1 | st.p_t19 >> 63) & lv;
+            let v_t199 = !(st.v_t19 << 1 | st.p_t19 >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t198[q] = v_t198;
+                o.t199[q] = v_t199;
             }
         }
         // The masks 1 block behind the classes.
@@ -2272,9 +2187,9 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             { st.v_m_u_lead2 = ((((((st.p_m_u_c3 & (st.p_m_u2_c3 >> 1 | st.v_m_u2_c3 << 63) | st.p_m_u_c4 & (st.p_m_cont >> 1 | st.v_m_cont << 63)) | st.p_m_u_c9 & (st.p_m_u2_c9 >> 1 | st.v_m_u2_c9 << 63)) | st.p_m_u_cd & (st.p_m_u2_cd >> 1 | st.v_m_u2_cd << 63)) | st.p_m_u_ce & (st.p_m_u2_ce >> 1 | st.v_m_u2_ce << 63)) | st.p_m_u_cf & (st.p_m_u2_cf >> 1 | st.v_m_u2_cf << 63)) | st.p_m_u_d2 & (st.p_m_u2_d2 >> 1 | st.v_m_u2_d2 << 63)); }
             #[cfg(feature = "test-hooks")]
             let p_m_u_lead3 = st.v_m_u_lead3;
-            // mask u_lead3 = ((((u_e3 & (((next(u2_81) & next(u3_81, 2)) | (next(u2_82) & next(u3_82, 2))) | (next(u2_83) & next(u3_83, 2)))) | ((u_e4 & next(u2_b8)) & next(cont, 2))) | ((u_e5 & next(cont)) & next(cont, 2))) | ((u_ea & next(u2_b0)) & next(cont, 2))) | (u_ed & ((next(u2_ed) & next(cont, 2)) | (next(u2_9e) & next(u3_9e, 2))))
+            // mask u_lead3 = u_e3 & (((next(u2_81) & next(u3_81, 2)) | (next(u2_82) & next(u3_82, 2))) | (next(u2_83) & next(u3_83, 2)))
             #[cfg(feature = "test-hooks")]
-            { st.v_m_u_lead3 = ((((st.p_m_u_e3 & (((st.p_m_u2_81 >> 1 | st.v_m_u2_81 << 63) & (st.p_m_u3_81 >> 2 | st.v_m_u3_81 << 62) | (st.p_m_u2_82 >> 1 | st.v_m_u2_82 << 63) & (st.p_m_u3_82 >> 2 | st.v_m_u3_82 << 62)) | (st.p_m_u2_83 >> 1 | st.v_m_u2_83 << 63) & (st.p_m_u3_83 >> 2 | st.v_m_u3_83 << 62)) | st.p_m_u_e4 & (st.p_m_u2_b8 >> 1 | st.v_m_u2_b8 << 63) & (st.p_m_cont >> 2 | st.v_m_cont << 62)) | st.p_m_u_e5 & (st.p_m_cont >> 1 | st.v_m_cont << 63) & (st.p_m_cont >> 2 | st.v_m_cont << 62)) | st.p_m_u_ea & (st.p_m_u2_b0 >> 1 | st.v_m_u2_b0 << 63) & (st.p_m_cont >> 2 | st.v_m_cont << 62)) | st.p_m_u_ed & ((st.p_m_u2_ed >> 1 | st.v_m_u2_ed << 63) & (st.p_m_cont >> 2 | st.v_m_cont << 62) | (st.p_m_u2_9e >> 1 | st.v_m_u2_9e << 63) & (st.p_m_u3_9e >> 2 | st.v_m_u3_9e << 62))); }
+            { st.v_m_u_lead3 = st.p_m_u_e3 & (((st.p_m_u2_81 >> 1 | st.v_m_u2_81 << 63) & (st.p_m_u3_81 >> 2 | st.v_m_u3_81 << 62) | (st.p_m_u2_82 >> 1 | st.v_m_u2_82 << 63) & (st.p_m_u3_82 >> 2 | st.v_m_u3_82 << 62)) | (st.p_m_u2_83 >> 1 | st.v_m_u2_83 << 63) & (st.p_m_u3_83 >> 2 | st.v_m_u3_83 << 62)); }
             // mask uni = (((u_lead2 | prev(u_lead2)) | u_lead3) | prev(u_lead3)) | prev(u_lead3, 2)
             #[cfg(feature = "test-hooks")]
             let v_m_uni = ((((st.v_m_u_lead2 | (st.v_m_u_lead2 << 1 | p_m_u_lead2 >> 63) & lv) | st.v_m_u_lead3) | (st.v_m_u_lead3 << 1 | p_m_u_lead3 >> 63) & lv) | (st.v_m_u_lead3 << 2 | p_m_u_lead3 >> 62) & lv);
@@ -2676,520 +2591,527 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             if q < nw {
                 o.t87[q] = v_t87;
             }
-            // (dollar & escaped(backslash)) & next(dq | dollar)
+            // (((~next(backslash) & ~next(high)) & ~next(sq, 2)) | ((next(backslash) & ~next(u_letter, 2)) & ~next(sq, 3))) | ((next(backslash) & next(u_letter, 2)) & ~next(sq, 7))
             #[cfg(feature = "test-hooks")]
-            let v_t88 = st.p_m_dollar & st.p_t1 & (st.p_t89 >> 1 | st.v_t89 << 63);
+            let v_t88 = (((!(st.p_m_backslash >> 1 | st.v_m_backslash << 63) & lv) & (!(st.p_m_high >> 1 | st.v_m_high << 63) & lv) & (!(st.p_m_sq >> 2 | st.v_m_sq << 62) & lv) | (st.p_m_backslash >> 1 | st.v_m_backslash << 63) & (!(st.p_m_u_letter >> 2 | st.v_m_u_letter << 62) & lv) & (!(st.p_m_sq >> 3 | st.v_m_sq << 61) & lv)) | (st.p_m_backslash >> 1 | st.v_m_backslash << 63) & (st.p_m_u_letter >> 2 | st.v_m_u_letter << 62) & (!(st.p_m_sq >> 7 | st.v_m_sq << 57) & lv));
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t88[q] = v_t88;
             }
+            // (dollar & escaped(backslash)) & next(dq | dollar)
+            #[cfg(feature = "test-hooks")]
+            let v_t89 = st.p_m_dollar & st.p_t1 & (st.p_t90 >> 1 | st.v_t90 << 63);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t89[q] = v_t89;
+            }
             // ((esc0 & ~esc_dollar) | (esc_dollar & ~esc0)) & next(backslash)
             #[cfg(feature = "test-hooks")]
-            let v_t90 = (st.p_m_esc0 & (!st.p_m_esc_dollar & lv) | st.p_m_esc_dollar & (!st.p_m_esc0 & lv)) & (st.p_m_backslash >> 1 | st.v_m_backslash << 63);
+            let v_t91 = (st.p_m_esc0 & (!st.p_m_esc_dollar & lv) | st.p_m_esc_dollar & (!st.p_m_esc0 & lv)) & (st.p_m_backslash >> 1 | st.v_m_backslash << 63);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t90[q] = v_t90;
+                o.t91[q] = v_t91;
             }
             #[cfg(feature = "test-hooks")]
-            let p_t91 = st.v_t91;
+            let p_t92 = st.v_t92;
             // ((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(name_first)
             #[cfg(feature = "test-hooks")]
-            { st.v_t91 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63); }
+            { st.v_t92 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t91[q] = st.v_t91;
+                o.t92[q] = st.v_t92;
             }
             // high & ~uni
             #[cfg(feature = "test-hooks")]
-            let v_t93 = st.p_m_high & (!v_m_uni & lv);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t93[q] = v_t93;
-            }
-            // fill(((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(name_first), ~name_byte)
-            #[cfg(feature = "test-hooks")]
-            let v_t95 = {
-                    let (s, e) = (st.v_t91, st.p_t92);
-                    let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t95) ^ s ^ b;
-                    let f = s | (!e & into);
-                    st.c_t95 = f >> 63;
-                    f & lv
-                };
-            // (fill(((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(name_first), ~name_byte) & high) & ~uni
-            #[cfg(feature = "test-hooks")]
-            let v_t94 = v_t95 & st.p_m_high & (!v_m_uni & lv);
+            let v_t94 = st.p_m_high & (!v_m_uni & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t94[q] = v_t94;
             }
+            // fill(((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(name_first), ~name_byte)
+            #[cfg(feature = "test-hooks")]
+            let v_t96 = {
+                    let (s, e) = (st.v_t92, st.p_t93);
+                    let b = !e | s;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t96) ^ s ^ b;
+                    let f = s | (!e & into);
+                    st.c_t96 = f >> 63;
+                    f & lv
+                };
+            // (fill(((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(name_first), ~name_byte) & high) & ~uni
+            #[cfg(feature = "test-hooks")]
+            let v_t95 = v_t96 & st.p_m_high & (!v_m_uni & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t95[q] = v_t95;
+            }
             // (((((dollar & ~o.t2) & ~prev(esc_dollar)) & next(dollar)) & next(dollar, 2)) & next(dollar, 3)) & next(dollar, 4)
             #[cfg(feature = "test-hooks")]
-            let v_t96 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_dollar >> 4 | st.v_m_dollar << 60);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t96[q] = v_t96;
-            }
-            #[cfg(feature = "test-hooks")]
-            let p_t98 = st.v_t98;
-            // (backslash & ~escaped(backslash)) & next(u_letter)
-            #[cfg(feature = "test-hooks")]
-            { st.v_t98 = st.p_m_backslash & (!st.p_t1 & lv) & (st.p_m_u_letter >> 1 | st.v_m_u_letter << 63); }
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t98[q] = st.v_t98;
-            }
-            // prev(o.t98, 2) & ~(((hex_digit & next(hex_digit)) & next(hex_digit, 2)) & next(hex_digit, 3))
-            #[cfg(feature = "test-hooks")]
-            let v_t97 = (st.v_t98 << 2 | p_t98 >> 62) & lv & (!(st.p_m_hex_digit & (st.p_m_hex_digit >> 1 | st.v_m_hex_digit << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) & (st.p_m_hex_digit >> 3 | st.v_m_hex_digit << 61)) & lv);
+            let v_t97 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_dollar >> 4 | st.v_m_dollar << 60);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t97[q] = v_t97;
             }
-            // ((dq_c | i_open) | (dq_c | i_open2)) | (dq3_c | i_open2)
             #[cfg(feature = "test-hooks")]
-            let v_t108 = (((st.p_m_dq_c | v_m_i_open) | (st.p_m_dq_c | st.v_m_i_open2)) | (v_m_dq3_c | st.v_m_i_open2));
+            let p_t99 = st.v_t99;
+            // (backslash & ~escaped(backslash)) & next(u_letter)
+            #[cfg(feature = "test-hooks")]
+            { st.v_t99 = st.p_m_backslash & (!st.p_t1 & lv) & (st.p_m_u_letter >> 1 | st.v_m_u_letter << 63); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t108[q] = v_t108;
+                o.t99[q] = st.v_t99;
             }
-            // ((dq_c | i_open) | (dq3_c | i_open)) | (dq_c | i_open2)
+            // prev(o.t99, 2) & ~(((hex_digit & next(hex_digit)) & next(hex_digit, 2)) & next(hex_digit, 3))
             #[cfg(feature = "test-hooks")]
-            let v_t109 = (((st.p_m_dq_c | v_m_i_open) | (v_m_dq3_c | v_m_i_open)) | (st.p_m_dq_c | st.v_m_i_open2));
+            let v_t98 = (st.v_t99 << 2 | p_t99 >> 62) & lv & (!(st.p_m_hex_digit & (st.p_m_hex_digit >> 1 | st.v_m_hex_digit << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) & (st.p_m_hex_digit >> 3 | st.v_m_hex_digit << 61)) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t98[q] = v_t98;
+            }
+            // ((dq_c | i_open) | (dq_c | i_open2)) | (dq3_c | i_open2)
+            #[cfg(feature = "test-hooks")]
+            let v_t109 = (((st.p_m_dq_c | v_m_i_open) | (st.p_m_dq_c | st.v_m_i_open2)) | (v_m_dq3_c | st.v_m_i_open2));
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t109[q] = v_t109;
             }
+            // ((dq_c | i_open) | (dq3_c | i_open)) | (dq_c | i_open2)
+            #[cfg(feature = "test-hooks")]
+            let v_t110 = (((st.p_m_dq_c | v_m_i_open) | (v_m_dq3_c | v_m_i_open)) | (st.p_m_dq_c | st.v_m_i_open2));
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t110[q] = v_t110;
+            }
             // prev(((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(name_first))
             #[cfg(feature = "test-hooks")]
-            let v_t112 = (st.v_t91 << 1 | p_t91 >> 63) & lv;
+            let v_t113 = (st.v_t92 << 1 | p_t92 >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t112[q] = v_t112;
+                o.t113[q] = v_t113;
             }
             #[cfg(feature = "test-hooks")]
-            let p_t114 = st.v_t114;
+            let p_t115 = st.v_t115;
             // name_byte & ~next(name_byte)
             #[cfg(feature = "test-hooks")]
-            { st.v_t114 = st.p_m_name_byte & (!(st.p_m_name_byte >> 1 | st.v_m_name_byte << 63) & lv); }
+            { st.v_t115 = st.p_m_name_byte & (!(st.p_m_name_byte >> 1 | st.v_m_name_byte << 63) & lv); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t114[q] = st.v_t114;
+                o.t115[q] = st.v_t115;
             }
             // prev(name_byte & ~next(name_byte))
             #[cfg(feature = "test-hooks")]
-            let v_t113 = (st.v_t114 << 1 | p_t114 >> 63) & lv;
+            let v_t114 = (st.v_t115 << 1 | p_t115 >> 63) & lv;
+            #[cfg(feature = "test-hooks")]
+            { st.p_t112 = st.v_t112; }
+            // fill(o.t113, t114)
+            #[cfg(feature = "test-hooks")]
+            {
+            st.v_t112 = {
+                    let (s, e) = (v_t113, v_t114);
+                    let b = !e | s;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t112) ^ s ^ b;
+                    let f = s | (!e & into);
+                    st.c_t112 = f >> 63;
+                    f & lv
+                };
+                }
             #[cfg(feature = "test-hooks")]
             { st.p_t111 = st.v_t111; }
-            // fill(o.t112, t113)
+            // (~(o.t92 | (((dollar & ~o.t2) & ~prev(esc_dollar)) & ~next(name_first))) & ~t112) & ~(dq3 & next(dq, 3))
             #[cfg(feature = "test-hooks")]
-            {
-            st.v_t111 = {
-                    let (s, e) = (v_t112, v_t113);
-                    let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t111) ^ s ^ b;
-                    let f = s | (!e & into);
-                    st.c_t111 = f >> 63;
-                    f & lv
-                };
-                }
-            #[cfg(feature = "test-hooks")]
-            { st.p_t110 = st.v_t110; }
-            // (~(o.t91 | (((dollar & ~o.t2) & ~prev(esc_dollar)) & ~next(name_first))) & ~t111) & ~(dq3 & next(dq, 3))
-            #[cfg(feature = "test-hooks")]
-            { st.v_t110 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63) | st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv) & (!st.v_t111 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv); }
+            { st.v_t111 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63) | st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv) & (!st.v_t112 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t110[q] = st.v_t110;
+                o.t111[q] = st.v_t111;
             }
             #[cfg(feature = "test-hooks")]
-            let p_t116 = st.v_t116;
+            let p_t117 = st.v_t117;
             // dq & ~next(dq)
             #[cfg(feature = "test-hooks")]
-            { st.v_t116 = st.p_m_dq & (!(st.p_m_dq >> 1 | st.v_m_dq << 63) & lv); }
-            // o.t110 & (~prev(o.t110) | prev(t116))
+            { st.v_t117 = st.p_m_dq & (!(st.p_m_dq >> 1 | st.v_m_dq << 63) & lv); }
+            // o.t111 & (~prev(o.t111) | prev(t117))
             #[cfg(feature = "test-hooks")]
-            let v_t115 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63) | st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv) & (!st.v_t111 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv) & (!(st.v_t110 << 1 | st.p_t110 >> 63) & lv | (st.v_t116 << 1 | p_t116 >> 63) & lv);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t115[q] = v_t115;
-            }
-            #[cfg(feature = "test-hooks")]
-            let p_t120 = st.v_t120;
-            // (t121 & prev(t121)) & next(name_first)
-            #[cfg(feature = "test-hooks")]
-            { st.v_t120 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_t121 << 1 | st.r_t121[(q + RING - 1) % RING] >> 63) & lv & (st.p_m_name_first >> 1 | st.v_m_name_first << 63); }
-            // prev(t120)
-            #[cfg(feature = "test-hooks")]
-            let v_t119 = (st.v_t120 << 1 | p_t120 >> 63) & lv;
+            let v_t116 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63) | st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv) & (!st.v_t112 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv) & (!(st.v_t111 << 1 | st.p_t111 >> 63) & lv | (st.v_t117 << 1 | p_t117 >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t119[q] = v_t119;
+                o.t116[q] = v_t116;
             }
             #[cfg(feature = "test-hooks")]
-            { st.p_t118 = st.v_t118; }
-            // fill(o.t119, t113)
+            let p_t121 = st.v_t121;
+            // (t122 & prev(t122)) & next(name_first)
+            #[cfg(feature = "test-hooks")]
+            { st.v_t121 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_t122 << 1 | st.r_t122[(q + RING - 1) % RING] >> 63) & lv & (st.p_m_name_first >> 1 | st.v_m_name_first << 63); }
+            // prev(t121)
+            #[cfg(feature = "test-hooks")]
+            let v_t120 = (st.v_t121 << 1 | p_t121 >> 63) & lv;
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t120[q] = v_t120;
+            }
+            #[cfg(feature = "test-hooks")]
+            { st.p_t119 = st.v_t119; }
+            // fill(o.t120, t114)
             #[cfg(feature = "test-hooks")]
             {
-            st.v_t118 = {
-                    let (s, e) = (v_t119, v_t113);
+            st.v_t119 = {
+                    let (s, e) = (v_t120, v_t114);
                     let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t118) ^ s ^ b;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t119) ^ s ^ b;
                     let f = s | (!e & into);
-                    st.c_t118 = f >> 63;
+                    st.c_t119 = f >> 63;
                     f & lv
                 };
                 }
             #[cfg(feature = "test-hooks")]
-            { st.p_t117 = st.v_t117; }
-            // (~t121 & ~t118) & ~(dq3 & next(dq, 3))
+            { st.p_t118 = st.v_t118; }
+            // (~t122 & ~t119) & ~(dq3 & next(dq, 3))
             #[cfg(feature = "test-hooks")]
-            { st.v_t117 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.v_t118 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv); }
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t117[q] = st.v_t117;
-            }
-            // o.t117 & (~prev(o.t117) | prev(t116))
-            #[cfg(feature = "test-hooks")]
-            let v_t122 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.v_t118 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv) & (!(st.v_t117 << 1 | st.p_t117 >> 63) & lv | (st.v_t116 << 1 | p_t116 >> 63) & lv);
+            { st.v_t118 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.v_t119 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t122[q] = v_t122;
+                o.t118[q] = st.v_t118;
             }
-            // t116 | o.t110
+            // o.t118 & (~prev(o.t118) | prev(t117))
             #[cfg(feature = "test-hooks")]
-            let v_t123 = (st.p_m_dq & (!(st.p_m_dq >> 1 | st.v_m_dq << 63) & lv) | (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63) | st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv) & (!st.v_t111 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv));
+            let v_t123 = (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.v_t119 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv) & (!(st.v_t118 << 1 | st.p_t118 >> 63) & lv | (st.v_t117 << 1 | p_t117 >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t123[q] = v_t123;
             }
-            // t116 | o.t117
+            // t117 | o.t111
             #[cfg(feature = "test-hooks")]
-            let v_t125 = (st.p_m_dq & (!(st.p_m_dq >> 1 | st.v_m_dq << 63) & lv) | (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.v_t118 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv));
+            let v_t124 = (st.p_m_dq & (!(st.p_m_dq >> 1 | st.v_m_dq << 63) & lv) | (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63) | st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv) & (!st.v_t112 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv));
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t125[q] = v_t125;
+                o.t124[q] = v_t124;
+            }
+            // t117 | o.t118
+            #[cfg(feature = "test-hooks")]
+            let v_t126 = (st.p_m_dq & (!(st.p_m_dq >> 1 | st.v_m_dq << 63) & lv) | (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.v_t119 & lv) & (!(st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61)) & lv));
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t126[q] = v_t126;
             }
             // dq3 & next(dq, 3)
             #[cfg(feature = "test-hooks")]
-            let v_t127 = st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t127[q] = v_t127;
-            }
-            // (t121 & ~next(name_first)) & ~(((t121 & ~next(name_first)) & ~next(lbrace)) & ~(t121 & (((next(d_start) | (next(dollar) & next(d_start, 2))) | ((next(dollar) & next(dollar, 2)) & next(d_start, 3))) | (((next(dollar) & next(dollar, 2)) & next(dollar, 3)) & next(d_start, 4)))))
-            #[cfg(feature = "test-hooks")]
-            let v_t128 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.p_m_d_start >> 1 | st.v_m_d_start << 63) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_d_start >> 2 | st.v_m_d_start << 62)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_d_start >> 3 | st.v_m_d_start << 61)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv)) & lv);
+            let v_t128 = st.v_m_dq3 & (st.p_m_dq >> 3 | st.v_m_dq << 61);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t128[q] = v_t128;
             }
+            // (t122 & ~next(name_first)) & ~(((t122 & ~next(name_first)) & ~next(lbrace)) & ~(t122 & (((next(d_start) | (next(dollar) & next(d_start, 2))) | ((next(dollar) & next(dollar, 2)) & next(d_start, 3))) | (((next(dollar) & next(dollar, 2)) & next(dollar, 3)) & next(d_start, 4)))))
             #[cfg(feature = "test-hooks")]
-            { st.p_t130 = st.v_t130; }
-            // ((t121 & ~next(name_first)) & ~next(lbrace)) & ~(t121 & (((next(d_start) | (next(dollar) & next(d_start, 2))) | ((next(dollar) & next(dollar, 2)) & next(d_start, 3))) | (((next(dollar) & next(dollar, 2)) & next(dollar, 3)) & next(d_start, 4))))
-            #[cfg(feature = "test-hooks")]
-            { st.v_t130 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.p_m_d_start >> 1 | st.v_m_d_start << 63) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_d_start >> 2 | st.v_m_d_start << 62)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_d_start >> 3 | st.v_m_d_start << 61)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv); }
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t130[q] = st.v_t130;
-            }
-            // o.t130 & ~prev(o.t130)
-            #[cfg(feature = "test-hooks")]
-            let v_t129 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.p_m_d_start >> 1 | st.v_m_d_start << 63) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_d_start >> 2 | st.v_m_d_start << 62)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_d_start >> 3 | st.v_m_d_start << 61)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.v_t130 << 1 | st.p_t130 >> 63) & lv);
+            let v_t129 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.p_m_d_start >> 1 | st.v_m_d_start << 63) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_d_start >> 2 | st.v_m_d_start << 62)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_d_start >> 3 | st.v_m_d_start << 61)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv)) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t129[q] = v_t129;
             }
             #[cfg(feature = "test-hooks")]
-            { st.p_t134 = st.v_t134; }
-            // (~t111 & ~o.t91) & ~(t121 & ~next(name_first))
+            { st.p_t131 = st.v_t131; }
+            // ((t122 & ~next(name_first)) & ~next(lbrace)) & ~(t122 & (((next(d_start) | (next(dollar) & next(d_start, 2))) | ((next(dollar) & next(dollar, 2)) & next(d_start, 3))) | (((next(dollar) & next(dollar, 2)) & next(dollar, 3)) & next(d_start, 4))))
             #[cfg(feature = "test-hooks")]
-            { st.v_t134 = (!st.v_t111 & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63)) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv); }
-            #[cfg(feature = "test-hooks")]
-            { st.r_t134[q % RING] = st.v_t134; }
-            #[cfg(feature = "test-hooks")]
-            { st.p_t136 = st.v_t136; }
-            // ~t118 & ~t121
-            #[cfg(feature = "test-hooks")]
-            { st.v_t136 = (!st.v_t118 & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv); }
-            #[cfg(feature = "test-hooks")]
-            { st.r_t136[q % RING] = st.v_t136; }
-            // (((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(dollar)) & next(name_first, 2)
-            #[cfg(feature = "test-hooks")]
-            let v_t139 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62);
+            { st.v_t131 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.p_m_d_start >> 1 | st.v_m_d_start << 63) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_d_start >> 2 | st.v_m_d_start << 62)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_d_start >> 3 | st.v_m_d_start << 61)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t139[q] = v_t139;
+                o.t131[q] = st.v_t131;
             }
-            // ((t121 & next(dollar)) & next(dollar, 2)) & (next(d_start, 3) | (next(dollar, 3) & next(d_start, 4)))
+            // o.t131 & ~prev(o.t131)
             #[cfg(feature = "test-hooks")]
-            let v_t140 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60));
+            let v_t130 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv) & (!(st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.p_m_d_start >> 1 | st.v_m_d_start << 63) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_d_start >> 2 | st.v_m_d_start << 62)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_d_start >> 3 | st.v_m_d_start << 61)) | (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.v_t131 << 1 | st.p_t131 >> 63) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t130[q] = v_t130;
+            }
+            #[cfg(feature = "test-hooks")]
+            { st.p_t135 = st.v_t135; }
+            // (~t112 & ~o.t92) & ~(t122 & ~next(name_first))
+            #[cfg(feature = "test-hooks")]
+            { st.v_t135 = (!st.v_t112 & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_name_first >> 1 | st.v_m_name_first << 63)) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_name_first >> 1 | st.v_m_name_first << 63) & lv)) & lv); }
+            #[cfg(feature = "test-hooks")]
+            { st.r_t135[q % RING] = st.v_t135; }
+            #[cfg(feature = "test-hooks")]
+            { st.p_t137 = st.v_t137; }
+            // ~t119 & ~t122
+            #[cfg(feature = "test-hooks")]
+            { st.v_t137 = (!st.v_t119 & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv); }
+            #[cfg(feature = "test-hooks")]
+            { st.r_t137[q % RING] = st.v_t137; }
+            // (((dollar & ~escaped(bs)) & ~prev(esc_dollar)) & next(dollar)) & next(name_first, 2)
+            #[cfg(feature = "test-hooks")]
+            let v_t140 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t140[q] = v_t140;
             }
+            // ((t122 & next(dollar)) & next(dollar, 2)) & (next(d_start, 3) | (next(dollar, 3) & next(d_start, 4)))
             #[cfg(feature = "test-hooks")]
-            { st.p_t142 = st.v_t142; }
-            // ((((t121 & ~o.t140) & ~o.t139) & ~t120) & ~i_open2) & ~prev(i_open2)
-            #[cfg(feature = "test-hooks")]
-            { st.v_t142 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62)) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_t121 << 1 | st.r_t121[(q + RING - 1) % RING] >> 63) & lv & (st.p_m_name_first >> 1 | st.v_m_name_first << 63)) & lv) & (!st.v_m_i_open2 & lv) & (!(st.v_m_i_open2 << 1 | st.p_m_i_open2 >> 63) & lv); }
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t142[q] = st.v_t142;
-            }
-            // o.t142 & ~prev(o.t142)
-            #[cfg(feature = "test-hooks")]
-            let v_t141 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62)) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_t121 << 1 | st.r_t121[(q + RING - 1) % RING] >> 63) & lv & (st.p_m_name_first >> 1 | st.v_m_name_first << 63)) & lv) & (!st.v_m_i_open2 & lv) & (!(st.v_m_i_open2 << 1 | st.p_m_i_open2 >> 63) & lv) & (!(st.v_t142 << 1 | st.p_t142 >> 63) & lv);
+            let v_t141 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60));
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t141[q] = v_t141;
             }
-            // (((t121 & ~o.t140) & ~o.t139) & ~i_open2) & ~prev(i_open2)
             #[cfg(feature = "test-hooks")]
-            let v_t143 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62)) & lv) & (!st.v_m_i_open2 & lv) & (!(st.v_m_i_open2 << 1 | st.p_m_i_open2 >> 63) & lv);
+            { st.p_t143 = st.v_t143; }
+            // ((((t122 & ~o.t141) & ~o.t140) & ~t121) & ~i_open2) & ~prev(i_open2)
+            #[cfg(feature = "test-hooks")]
+            { st.v_t143 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62)) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_t122 << 1 | st.r_t122[(q + RING - 1) % RING] >> 63) & lv & (st.p_m_name_first >> 1 | st.v_m_name_first << 63)) & lv) & (!st.v_m_i_open2 & lv) & (!(st.v_m_i_open2 << 1 | st.p_m_i_open2 >> 63) & lv); }
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t143[q] = v_t143;
+                o.t143[q] = st.v_t143;
+            }
+            // o.t143 & ~prev(o.t143)
+            #[cfg(feature = "test-hooks")]
+            let v_t142 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62)) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_t122 << 1 | st.r_t122[(q + RING - 1) % RING] >> 63) & lv & (st.p_m_name_first >> 1 | st.v_m_name_first << 63)) & lv) & (!st.v_m_i_open2 & lv) & (!(st.v_m_i_open2 << 1 | st.p_m_i_open2 >> 63) & lv) & (!(st.v_t143 << 1 | st.p_t143 >> 63) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t142[q] = v_t142;
+            }
+            // (((t122 & ~o.t141) & ~o.t140) & ~i_open2) & ~prev(i_open2)
+            #[cfg(feature = "test-hooks")]
+            let v_t144 = st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_dollar >> 2 | st.v_m_dollar << 62) & ((st.p_m_d_start >> 3 | st.v_m_d_start << 61) | (st.p_m_dollar >> 3 | st.v_m_dollar << 61) & (st.p_m_d_start >> 4 | st.v_m_d_start << 60))) & lv) & (!(st.p_m_dollar & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.p_m_dollar >> 1 | st.v_m_dollar << 63) & (st.p_m_name_first >> 2 | st.v_m_name_first << 62)) & lv) & (!st.v_m_i_open2 & lv) & (!(st.v_m_i_open2 << 1 | st.p_m_i_open2 >> 63) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t144[q] = v_t144;
             }
             // ((dq_c | dq3_c) | dq_c) | dq3_c
             #[cfg(feature = "test-hooks")]
-            let v_t146 = (((st.p_m_dq_c | v_m_dq3_c) | st.p_m_dq_c) | v_m_dq3_c);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t146[q] = v_t146;
-            }
-            // prev((backslash & ~escaped(backslash)) & next(u_letter), 2)
-            #[cfg(feature = "test-hooks")]
-            let v_t147 = (st.v_t98 << 2 | p_t98 >> 62) & lv;
+            let v_t147 = (((st.p_m_dq_c | v_m_dq3_c) | st.p_m_dq_c) | v_m_dq3_c);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t147[q] = v_t147;
             }
-            // (backslash & ~escaped(backslash)) & ~next(u_letter)
+            // prev((backslash & ~escaped(backslash)) & next(u_letter), 2)
             #[cfg(feature = "test-hooks")]
-            let v_t148 = st.p_m_backslash & (!st.p_t1 & lv) & (!(st.p_m_u_letter >> 1 | st.v_m_u_letter << 63) & lv);
+            let v_t148 = (st.v_t99 << 2 | p_t99 >> 62) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t148[q] = v_t148;
             }
-            // (digit & ~(zero & ((next(x_letter) & next(hex_digit, 2)) | (next(b_letter) & next(bin_digit, 2))))) & ~prev(o.t19)
+            // (backslash & ~escaped(backslash)) & ~next(u_letter)
             #[cfg(feature = "test-hooks")]
-            let v_t149 = st.p_m_digit & (!(st.p_m_zero & ((st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) | (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62))) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t149 = st.p_m_backslash & (!st.p_t1 & lv) & (!(st.p_m_u_letter >> 1 | st.v_m_u_letter << 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t149[q] = v_t149;
             }
-            // (((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t153)) & ~(((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t153)) & zero) & next(x_letter)) & next(hex_digit, 2))) & ~(((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t153)) & zero) & next(b_letter)) & next(bin_digit, 2))
+            // (digit & ~(zero & ((next(x_letter) & next(hex_digit, 2)) | (next(b_letter) & next(bin_digit, 2))))) & ~prev(o.t19)
             #[cfg(feature = "test-hooks")]
-            let v_t152 = (st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t153 << 1 | st.r_t153[(q + RING - 1) % RING] >> 63) & lv) & (!((st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t153 << 1 | st.r_t153[(q + RING - 1) % RING] >> 63) & lv) & st.p_m_zero & (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62)) & lv) & (!((st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t153 << 1 | st.r_t153[(q + RING - 1) % RING] >> 63) & lv) & st.p_m_zero & (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62)) & lv);
-            #[cfg(feature = "test-hooks")]
-            let p_t151 = st.v_t151;
-            // fill(t152, o.t27)
-            #[cfg(feature = "test-hooks")]
-            {
-            st.v_t151 = {
-                    let (s, e) = (v_t152, st.p_t27);
-                    let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t151) ^ s ^ b;
-                    let f = s | (!e & into);
-                    st.c_t151 = f >> 63;
-                    f & lv
-                };
-                }
-            #[cfg(feature = "test-hooks")]
-            let p_t157 = st.v_t157;
-            // ((dot & prev(t151)) & next(digit)) | (((dot & next(digit)) & ~prev(o.m_name_byte)) & ~prev(dot))
-            #[cfg(feature = "test-hooks")]
-            { st.v_t157 = (st.p_m_dot & (st.v_t151 << 1 | p_t151 >> 63) & lv & (st.p_m_digit >> 1 | st.v_m_digit << 63) | st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)); }
-            // prev(t157)
-            #[cfg(feature = "test-hooks")]
-            let v_t156 = (st.v_t157 << 1 | p_t157 >> 63) & lv;
-            // fill(t156, o.t27)
-            #[cfg(feature = "test-hooks")]
-            let v_t155 = {
-                    let (s, e) = (v_t156, st.p_t27);
-                    let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t155) ^ s ^ b;
-                    let f = s | (!e & into);
-                    st.c_t155 = f >> 63;
-                    f & lv
-                };
-            #[cfg(feature = "test-hooks")]
-            let p_t158 = st.v_t158;
-            // t151 | t155
-            #[cfg(feature = "test-hooks")]
-            { st.v_t158 = (st.v_t151 | v_t155); }
-            #[cfg(feature = "test-hooks")]
-            let p_t159 = st.v_t159;
-            // (e_letter & prev(t158)) & (next(digit) | (next(sign) & next(digit, 2)))
-            #[cfg(feature = "test-hooks")]
-            { st.v_t159 = st.p_m_e_letter & (st.v_t158 << 1 | p_t158 >> 63) & lv & ((st.p_m_digit >> 1 | st.v_m_digit << 63) | (st.p_m_sign >> 1 | st.v_m_sign << 63) & (st.p_m_digit >> 2 | st.v_m_digit << 62)); }
-            #[cfg(feature = "test-hooks")]
-            let p_t162 = st.v_t162;
-            // sign & prev(t159)
-            #[cfg(feature = "test-hooks")]
-            { st.v_t162 = st.p_m_sign & (st.v_t159 << 1 | p_t159 >> 63) & lv; }
-            // (prev(t159) & digit) | prev(t162)
-            #[cfg(feature = "test-hooks")]
-            let v_t161 = ((st.v_t159 << 1 | p_t159 >> 63) & lv & st.p_m_digit | (st.v_t162 << 1 | p_t162 >> 63) & lv);
-            // fill(t161, o.t27)
-            #[cfg(feature = "test-hooks")]
-            let v_t160 = {
-                    let (s, e) = (v_t161, st.p_t27);
-                    let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t160) ^ s ^ b;
-                    let f = s | (!e & into);
-                    st.c_t160 = f >> 63;
-                    f & lv
-                };
-            #[cfg(feature = "test-hooks")]
-            let p_t163 = st.v_t163;
-            // t158 | t160
-            #[cfg(feature = "test-hooks")]
-            { st.v_t163 = ((st.v_t151 | v_t155) | v_t160); }
-            // ((((((t151 | ((dot & prev(t151)) & next(digit))) | (((dot & next(digit)) & ~prev(o.m_name_byte)) & ~prev(dot))) | t155) | t159) | t162) | t160) | (f_letter & prev(t163))
-            #[cfg(feature = "test-hooks")]
-            let v_t150 = (((((((st.v_t151 | st.p_m_dot & (st.v_t151 << 1 | p_t151 >> 63) & lv & (st.p_m_digit >> 1 | st.v_m_digit << 63)) | st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) | v_t155) | st.p_m_e_letter & (st.v_t158 << 1 | p_t158 >> 63) & lv & ((st.p_m_digit >> 1 | st.v_m_digit << 63) | (st.p_m_sign >> 1 | st.v_m_sign << 63) & (st.p_m_digit >> 2 | st.v_m_digit << 62))) | st.p_m_sign & (st.v_t159 << 1 | p_t159 >> 63) & lv) | v_t160) | st.p_m_f_letter & (st.v_t163 << 1 | p_t163 >> 63) & lv);
+            let v_t150 = st.p_m_digit & (!(st.p_m_zero & ((st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) | (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62))) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t150[q] = v_t150;
             }
-            // (((dot & prev(t151)) & next(digit)) | t159) | (f_letter & prev(t163))
+            // (((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t154)) & ~(((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t154)) & zero) & next(x_letter)) & next(hex_digit, 2))) & ~(((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t154)) & zero) & next(b_letter)) & next(bin_digit, 2))
             #[cfg(feature = "test-hooks")]
-            let v_t164 = ((st.p_m_dot & (st.v_t151 << 1 | p_t151 >> 63) & lv & (st.p_m_digit >> 1 | st.v_m_digit << 63) | st.p_m_e_letter & (st.v_t158 << 1 | p_t158 >> 63) & lv & ((st.p_m_digit >> 1 | st.v_m_digit << 63) | (st.p_m_sign >> 1 | st.v_m_sign << 63) & (st.p_m_digit >> 2 | st.v_m_digit << 62))) | st.p_m_f_letter & (st.v_t163 << 1 | p_t163 >> 63) & lv);
+            let v_t153 = (st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t154 << 1 | st.r_t154[(q + RING - 1) % RING] >> 63) & lv) & (!((st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t154 << 1 | st.r_t154[(q + RING - 1) % RING] >> 63) & lv) & st.p_m_zero & (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62)) & lv) & (!((st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t154 << 1 | st.r_t154[(q + RING - 1) % RING] >> 63) & lv) & st.p_m_zero & (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62)) & lv);
+            #[cfg(feature = "test-hooks")]
+            let p_t152 = st.v_t152;
+            // fill(t153, o.t27)
+            #[cfg(feature = "test-hooks")]
+            {
+            st.v_t152 = {
+                    let (s, e) = (v_t153, st.p_t27);
+                    let b = !e | s;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t152) ^ s ^ b;
+                    let f = s | (!e & into);
+                    st.c_t152 = f >> 63;
+                    f & lv
+                };
+                }
+            #[cfg(feature = "test-hooks")]
+            let p_t158 = st.v_t158;
+            // ((dot & prev(t152)) & next(digit)) | (((dot & next(digit)) & ~prev(o.m_name_byte)) & ~prev(dot))
+            #[cfg(feature = "test-hooks")]
+            { st.v_t158 = (st.p_m_dot & (st.v_t152 << 1 | p_t152 >> 63) & lv & (st.p_m_digit >> 1 | st.v_m_digit << 63) | st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)); }
+            // prev(t158)
+            #[cfg(feature = "test-hooks")]
+            let v_t157 = (st.v_t158 << 1 | p_t158 >> 63) & lv;
+            // fill(t157, o.t27)
+            #[cfg(feature = "test-hooks")]
+            let v_t156 = {
+                    let (s, e) = (v_t157, st.p_t27);
+                    let b = !e | s;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t156) ^ s ^ b;
+                    let f = s | (!e & into);
+                    st.c_t156 = f >> 63;
+                    f & lv
+                };
+            #[cfg(feature = "test-hooks")]
+            let p_t159 = st.v_t159;
+            // t152 | t156
+            #[cfg(feature = "test-hooks")]
+            { st.v_t159 = (st.v_t152 | v_t156); }
+            #[cfg(feature = "test-hooks")]
+            let p_t160 = st.v_t160;
+            // (e_letter & prev(t159)) & (next(digit) | (next(sign) & next(digit, 2)))
+            #[cfg(feature = "test-hooks")]
+            { st.v_t160 = st.p_m_e_letter & (st.v_t159 << 1 | p_t159 >> 63) & lv & ((st.p_m_digit >> 1 | st.v_m_digit << 63) | (st.p_m_sign >> 1 | st.v_m_sign << 63) & (st.p_m_digit >> 2 | st.v_m_digit << 62)); }
+            #[cfg(feature = "test-hooks")]
+            let p_t163 = st.v_t163;
+            // sign & prev(t160)
+            #[cfg(feature = "test-hooks")]
+            { st.v_t163 = st.p_m_sign & (st.v_t160 << 1 | p_t160 >> 63) & lv; }
+            // (prev(t160) & digit) | prev(t163)
+            #[cfg(feature = "test-hooks")]
+            let v_t162 = ((st.v_t160 << 1 | p_t160 >> 63) & lv & st.p_m_digit | (st.v_t163 << 1 | p_t163 >> 63) & lv);
+            // fill(t162, o.t27)
+            #[cfg(feature = "test-hooks")]
+            let v_t161 = {
+                    let (s, e) = (v_t162, st.p_t27);
+                    let b = !e | s;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t161) ^ s ^ b;
+                    let f = s | (!e & into);
+                    st.c_t161 = f >> 63;
+                    f & lv
+                };
+            #[cfg(feature = "test-hooks")]
+            let p_t164 = st.v_t164;
+            // t159 | t161
+            #[cfg(feature = "test-hooks")]
+            { st.v_t164 = ((st.v_t152 | v_t156) | v_t161); }
+            // ((((((t152 | ((dot & prev(t152)) & next(digit))) | (((dot & next(digit)) & ~prev(o.m_name_byte)) & ~prev(dot))) | t156) | t160) | t163) | t161) | (f_letter & prev(t164))
+            #[cfg(feature = "test-hooks")]
+            let v_t151 = (((((((st.v_t152 | st.p_m_dot & (st.v_t152 << 1 | p_t152 >> 63) & lv & (st.p_m_digit >> 1 | st.v_m_digit << 63)) | st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) | v_t156) | st.p_m_e_letter & (st.v_t159 << 1 | p_t159 >> 63) & lv & ((st.p_m_digit >> 1 | st.v_m_digit << 63) | (st.p_m_sign >> 1 | st.v_m_sign << 63) & (st.p_m_digit >> 2 | st.v_m_digit << 62))) | st.p_m_sign & (st.v_t160 << 1 | p_t160 >> 63) & lv) | v_t161) | st.p_m_f_letter & (st.v_t164 << 1 | p_t164 >> 63) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t151[q] = v_t151;
+            }
+            // (((dot & prev(t152)) & next(digit)) | t160) | (f_letter & prev(t164))
+            #[cfg(feature = "test-hooks")]
+            let v_t165 = ((st.p_m_dot & (st.v_t152 << 1 | p_t152 >> 63) & lv & (st.p_m_digit >> 1 | st.v_m_digit << 63) | st.p_m_e_letter & (st.v_t159 << 1 | p_t159 >> 63) & lv & ((st.p_m_digit >> 1 | st.v_m_digit << 63) | (st.p_m_sign >> 1 | st.v_m_sign << 63) & (st.p_m_digit >> 2 | st.v_m_digit << 62))) | st.p_m_f_letter & (st.v_t164 << 1 | p_t164 >> 63) & lv);
             if q < nw {
                 #[cfg(feature = "test-hooks")]
-                { o.m[q][S1_T164] = v_t164; }
+                { o.m[q][S1_T165] = v_t165; }
             }
             // ((dot & next(digit)) & ~prev(word | high)) & ~prev(dot)
             #[cfg(feature = "test-hooks")]
-            let v_t168 = st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t168[q] = v_t168;
-            }
-            // ((zero & next(x_letter)) & next(hex_digit, 2)) & ~prev(dot & ~prev(dot))
-            #[cfg(feature = "test-hooks")]
-            let v_t169 = st.p_m_zero & (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t169 = st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t169[q] = v_t169;
             }
+            // ((zero & next(x_letter)) & next(hex_digit, 2)) & ~prev(dot & ~prev(dot))
             #[cfg(feature = "test-hooks")]
-            let p_t173 = st.v_t173;
-            // ((word | high) & e_letter) & ~word_span
-            #[cfg(feature = "test-hooks")]
-            { st.v_t173 = (st.p_m_word | st.p_m_high) & st.p_m_e_letter & (!v_m_word_span & lv); }
-            #[cfg(feature = "test-hooks")]
-            let p_t172 = st.v_t172;
-            // sign & prev(((word | high) & e_letter) & ~word_span)
-            #[cfg(feature = "test-hooks")]
-            { st.v_t172 = st.p_m_sign & (st.v_t173 << 1 | p_t173 >> 63) & lv; }
-            #[cfg(feature = "test-hooks")]
-            let p_t171 = st.v_t171;
-            // ((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t172)) & zero) & next(x_letter)) & next(hex_digit, 2)
-            #[cfg(feature = "test-hooks")]
-            { st.v_t171 = (st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.v_t172 << 1 | p_t172 >> 63) & lv) & st.p_m_zero & (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62); }
-            // prev(t171, 2) & hexd
-            #[cfg(feature = "test-hooks")]
-            let v_t175 = (st.v_t171 << 2 | p_t171 >> 62) & lv & st.p_m_hexd;
-            // fill(t175, o.t23)
-            #[cfg(feature = "test-hooks")]
-            let v_t174 = {
-                    let (s, e) = (v_t175, st.p_t23);
-                    let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t174) ^ s ^ b;
-                    let f = s | (!e & into);
-                    st.c_t174 = f >> 63;
-                    f & lv
-                };
-            // prev(t171) | t174
-            #[cfg(feature = "test-hooks")]
-            let v_t170 = ((st.v_t171 << 1 | p_t171 >> 63) & lv | v_t174);
+            let v_t170 = st.p_m_zero & (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t170[q] = v_t170;
             }
-            // ((zero & next(b_letter)) & next(bin_digit, 2)) & ~prev(dot & ~prev(dot))
             #[cfg(feature = "test-hooks")]
-            let v_t180 = st.p_m_zero & (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            let p_t174 = st.v_t174;
+            // ((word | high) & e_letter) & ~word_span
             #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t180[q] = v_t180;
-            }
+            { st.v_t174 = (st.p_m_word | st.p_m_high) & st.p_m_e_letter & (!v_m_word_span & lv); }
             #[cfg(feature = "test-hooks")]
-            let p_t182 = st.v_t182;
-            // ((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t172)) & zero) & next(b_letter)) & next(bin_digit, 2)
+            let p_t173 = st.v_t173;
+            // sign & prev(((word | high) & e_letter) & ~word_span)
             #[cfg(feature = "test-hooks")]
-            { st.v_t182 = (st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.v_t172 << 1 | p_t172 >> 63) & lv) & st.p_m_zero & (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62); }
-            // prev(t182, 2) & bind
+            { st.v_t173 = st.p_m_sign & (st.v_t174 << 1 | p_t174 >> 63) & lv; }
             #[cfg(feature = "test-hooks")]
-            let v_t184 = (st.v_t182 << 2 | p_t182 >> 62) & lv & st.p_m_bind;
-            // fill(t184, o.t25)
+            let p_t172 = st.v_t172;
+            // ((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t173)) & zero) & next(x_letter)) & next(hex_digit, 2)
             #[cfg(feature = "test-hooks")]
-            let v_t183 = {
-                    let (s, e) = (v_t184, st.p_t25);
+            { st.v_t172 = (st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.v_t173 << 1 | p_t173 >> 63) & lv) & st.p_m_zero & (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62); }
+            // prev(t172, 2) & hexd
+            #[cfg(feature = "test-hooks")]
+            let v_t176 = (st.v_t172 << 2 | p_t172 >> 62) & lv & st.p_m_hexd;
+            // fill(t176, o.t23)
+            #[cfg(feature = "test-hooks")]
+            let v_t175 = {
+                    let (s, e) = (v_t176, st.p_t23);
                     let b = !e | s;
-                    let into = s.wrapping_add(b).wrapping_add(st.c_t183) ^ s ^ b;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t175) ^ s ^ b;
                     let f = s | (!e & into);
-                    st.c_t183 = f >> 63;
+                    st.c_t175 = f >> 63;
                     f & lv
                 };
-            // prev(t182) | t183
+            // prev(t172) | t175
             #[cfg(feature = "test-hooks")]
-            let v_t181 = ((st.v_t182 << 1 | p_t182 >> 63) & lv | v_t183);
+            let v_t171 = ((st.v_t172 << 1 | p_t172 >> 63) & lv | v_t175);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t171[q] = v_t171;
+            }
+            // ((zero & next(b_letter)) & next(bin_digit, 2)) & ~prev(dot & ~prev(dot))
+            #[cfg(feature = "test-hooks")]
+            let v_t181 = st.p_m_zero & (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t181[q] = v_t181;
             }
-            // dollar & next(dq)
             #[cfg(feature = "test-hooks")]
-            let v_t190 = st.p_m_dollar & (st.p_m_dq >> 1 | st.v_m_dq << 63);
+            let p_t183 = st.v_t183;
+            // ((((((o.m_name_byte & digit) & ~prev(o.m_name_byte)) & ~prev(o.t19)) & ~prev(t173)) & zero) & next(b_letter)) & next(bin_digit, 2)
+            #[cfg(feature = "test-hooks")]
+            { st.v_t183 = (st.p_m_word | st.p_m_high) & st.p_m_digit & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv) & (!(st.v_t173 << 1 | p_t173 >> 63) & lv) & st.p_m_zero & (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62); }
+            // prev(t183, 2) & bind
+            #[cfg(feature = "test-hooks")]
+            let v_t185 = (st.v_t183 << 2 | p_t183 >> 62) & lv & st.p_m_bind;
+            // fill(t185, o.t25)
+            #[cfg(feature = "test-hooks")]
+            let v_t184 = {
+                    let (s, e) = (v_t185, st.p_t25);
+                    let b = !e | s;
+                    let into = s.wrapping_add(b).wrapping_add(st.c_t184) ^ s ^ b;
+                    let f = s | (!e & into);
+                    st.c_t184 = f >> 63;
+                    f & lv
+                };
+            // prev(t183) | t184
+            #[cfg(feature = "test-hooks")]
+            let v_t182 = ((st.v_t183 << 1 | p_t183 >> 63) & lv | v_t184);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t190[q] = v_t190;
+                o.t182[q] = v_t182;
             }
-            // punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))
+            // dollar & next(dq)
             #[cfg(feature = "test-hooks")]
-            let v_t191 = st.p_m_punct & (!(st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_word << 1 | st.r_m_word[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) & lv);
+            let v_t191 = st.p_m_dollar & (st.p_m_dq >> 1 | st.v_m_dq << 63);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t191[q] = v_t191;
             }
-            // (next(digit) & ~prev(word | high)) & ~prev(dot)
+            // punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))
             #[cfg(feature = "test-hooks")]
-            let v_t193 = (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t192 = st.p_m_punct & (!(st.p_m_dot & (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_word << 1 | st.r_m_word[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t193[q] = v_t193;
+                o.t192[q] = v_t192;
             }
-            // ~((next(digit) & ~prev(word)) & ~prev(dot))
+            // (next(digit) & ~prev(word | high)) & ~prev(dot)
             #[cfg(feature = "test-hooks")]
-            let v_t194 = !((st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_word << 1 | st.r_m_word[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) & lv;
+            let v_t194 = (st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_name_byte << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t194[q] = v_t194;
             }
-            // ~((next(x_letter) & next(hex_digit, 2)) | (next(b_letter) & next(bin_digit, 2))) & ~prev(o.t19)
+            // ~((next(digit) & ~prev(word)) & ~prev(dot))
             #[cfg(feature = "test-hooks")]
-            let v_t195 = (!((st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) | (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62)) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t195 = !((st.p_m_digit >> 1 | st.v_m_digit << 63) & (!(st.p_m_word << 1 | st.r_m_word[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_m_dot << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t195[q] = v_t195;
             }
-            // (next(x_letter) & next(hex_digit, 2)) & ~prev(dot & ~prev(dot))
+            // ~((next(x_letter) & next(hex_digit, 2)) | (next(b_letter) & next(bin_digit, 2))) & ~prev(o.t19)
             #[cfg(feature = "test-hooks")]
-            let v_t196 = (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t196 = (!((st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) | (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62)) & lv) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t196[q] = v_t196;
             }
-            // (next(b_letter) & next(bin_digit, 2)) & ~prev(dot & ~prev(dot))
+            // (next(x_letter) & next(hex_digit, 2)) & ~prev(dot & ~prev(dot))
             #[cfg(feature = "test-hooks")]
-            let v_t197 = (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t197 = (st.p_m_x_letter >> 1 | st.v_m_x_letter << 63) & (st.p_m_hex_digit >> 2 | st.v_m_hex_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t197[q] = v_t197;
+            }
+            // (next(b_letter) & next(bin_digit, 2)) & ~prev(dot & ~prev(dot))
+            #[cfg(feature = "test-hooks")]
+            let v_t198 = (st.p_m_b_letter >> 1 | st.v_m_b_letter << 63) & (st.p_m_bin_digit >> 2 | st.v_m_bin_digit << 62) & (!(st.p_t19 << 1 | st.r_t19[(q + RING - 1) % RING] >> 63) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t198[q] = v_t198;
             }
         }
         // The masks 2 blocks behind the classes.
@@ -3208,165 +3130,165 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             }
             // (word & digit) & prev(o.t63)
             #[cfg(feature = "test-hooks")]
-            let v_t101 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t63 << 1 | p_t63 >> 63) & lv;
+            let v_t102 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t63 << 1 | p_t63 >> 63) & lv;
             if q < nw {
                 #[cfg(feature = "test-hooks")]
-                { o.m[q][S1_T101] = v_t101; }
+                { o.m[q][S1_T102] = v_t102; }
             }
             // ((t66 & ~next(t66)) & ~t50) & next(o.m_name_byte)
             #[cfg(feature = "test-hooks")]
-            let v_t102 = (((((((st.p_t50 | st.r_m_dot[q % RING] & (st.p_t50 << 1 | st.r_t50[(q + RING - 1) % RING] >> 63) & lv & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63)) | st.r_m_dot[q % RING] & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) & (!(st.r_m_name_byte[q % RING] << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dot[q % RING] << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) | st.p_t54) | st.r_m_e_letter[q % RING] & (st.p_t49 << 1 | st.r_t49[(q + RING - 1) % RING] >> 63) & lv & ((st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) | (st.r_m_sign[q % RING] >> 1 | st.r_m_sign[(q + 1) % RING] << 63) & (st.r_m_digit[q % RING] >> 2 | st.r_m_digit[(q + 1) % RING] << 62))) | st.r_m_sign[q % RING] & (st.p_t48 << 1 | st.r_t48[(q + RING - 1) % RING] >> 63) & lv) | st.p_t64) | st.r_m_f_letter[q % RING] & (st.p_t67 << 1 | st.r_t67[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & (!st.p_t50 & lv) & (st.r_m_name_byte[q % RING] >> 1 | st.r_m_name_byte[(q + 1) % RING] << 63);
+            let v_t103 = (((((((st.p_t50 | st.r_m_dot[q % RING] & (st.p_t50 << 1 | st.r_t50[(q + RING - 1) % RING] >> 63) & lv & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63)) | st.r_m_dot[q % RING] & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) & (!(st.r_m_name_byte[q % RING] << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dot[q % RING] << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) | st.p_t54) | st.r_m_e_letter[q % RING] & (st.p_t49 << 1 | st.r_t49[(q + RING - 1) % RING] >> 63) & lv & ((st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) | (st.r_m_sign[q % RING] >> 1 | st.r_m_sign[(q + 1) % RING] << 63) & (st.r_m_digit[q % RING] >> 2 | st.r_m_digit[(q + 1) % RING] << 62))) | st.r_m_sign[q % RING] & (st.p_t48 << 1 | st.r_t48[(q + RING - 1) % RING] >> 63) & lv) | st.p_t64) | st.r_m_f_letter[q % RING] & (st.p_t67 << 1 | st.r_t67[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & (!st.p_t50 & lv) & (st.r_m_name_byte[q % RING] >> 1 | st.r_m_name_byte[(q + 1) % RING] << 63);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t102[q] = v_t102;
+                o.t103[q] = v_t103;
             }
             // (((t67 & ~next(t66)) | (t68 & ~next(t68))) | (t71 & ~next(t71))) & underscore
             #[cfg(feature = "test-hooks")]
-            let v_t103 = ((((st.p_t50 | st.p_t54) | st.p_t64) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) | st.p_t68 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | st.p_t71 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)) & st.r_m_underscore[q % RING];
+            let v_t104 = ((((st.p_t50 | st.p_t54) | st.p_t64) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) | st.p_t68 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | st.p_t71 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)) & st.r_m_underscore[q % RING];
             if q < nw {
                 #[cfg(feature = "test-hooks")]
-                { o.m[q][S1_T103] = v_t103; }
+                { o.m[q][S1_T104] = v_t104; }
             }
             // (((punct & ~(prev(o.t43) | prev(two_start_three, 2))) & ~t56) & two_start_three) & next(two_start_two, 2)
             #[cfg(feature = "test-hooks")]
-            let v_t106 = st.r_m_punct[q % RING] & (!((st.p_t43 << 1 | st.r_t43[(q + RING - 1) % RING] >> 63) & lv | (st.p_m_two_start_three << 2 | st.r_m_two_start_three[(q + RING - 1) % RING] >> 62) & lv) & lv) & (!(st.r_m_dot[q % RING] & (st.p_t50 << 1 | st.r_t50[(q + RING - 1) % RING] >> 63) & lv & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) | st.r_m_dot[q % RING] & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) & (!(st.r_m_name_byte[q % RING] << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dot[q % RING] << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) & lv) & st.p_m_two_start_three & (st.p_t42 >> 2 | st.v_t42 << 62);
+            let v_t107 = st.r_m_punct[q % RING] & (!((st.p_t43 << 1 | st.r_t43[(q + RING - 1) % RING] >> 63) & lv | (st.p_m_two_start_three << 2 | st.r_m_two_start_three[(q + RING - 1) % RING] >> 62) & lv) & lv) & (!(st.r_m_dot[q % RING] & (st.p_t50 << 1 | st.r_t50[(q + RING - 1) % RING] >> 63) & lv & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) | st.r_m_dot[q % RING] & (st.r_m_digit[q % RING] >> 1 | st.r_m_digit[(q + 1) % RING] << 63) & (!(st.r_m_name_byte[q % RING] << 1 | st.r_m_name_byte[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dot[q % RING] << 1 | st.r_m_dot[(q + RING - 1) % RING] >> 63) & lv)) & lv) & st.p_m_two_start_three & (st.p_t42 >> 2 | st.v_t42 << 62);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t106[q] = v_t106;
+                o.t107[q] = v_t107;
             }
-            // t116 | (o.t110 & ~next(o.t110))
+            // t117 | (o.t111 & ~next(o.t111))
             #[cfg(feature = "test-hooks")]
-            let v_t124 = (st.r_m_dq[q % RING] & (!(st.r_m_dq[q % RING] >> 1 | st.r_m_dq[(q + 1) % RING] << 63) & lv) | (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63) | st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63) & lv)) & lv) & (!st.p_t111 & lv) & (!(st.p_m_dq3 & (st.r_m_dq[q % RING] >> 3 | st.r_m_dq[(q + 1) % RING] << 61)) & lv) & (!(st.p_t110 >> 1 | st.v_t110 << 63) & lv));
+            let v_t125 = (st.r_m_dq[q % RING] & (!(st.r_m_dq[q % RING] >> 1 | st.r_m_dq[(q + 1) % RING] << 63) & lv) | (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63) | st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63) & lv)) & lv) & (!st.p_t112 & lv) & (!(st.p_m_dq3 & (st.r_m_dq[q % RING] >> 3 | st.r_m_dq[(q + 1) % RING] << 61)) & lv) & (!(st.p_t111 >> 1 | st.v_t111 << 63) & lv));
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t124[q] = v_t124;
+                o.t125[q] = v_t125;
             }
-            // t116 | (o.t117 & ~next(o.t117))
+            // t117 | (o.t118 & ~next(o.t118))
             #[cfg(feature = "test-hooks")]
-            let v_t126 = (st.r_m_dq[q % RING] & (!(st.r_m_dq[q % RING] >> 1 | st.r_m_dq[(q + 1) % RING] << 63) & lv) | (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.p_t118 & lv) & (!(st.p_m_dq3 & (st.r_m_dq[q % RING] >> 3 | st.r_m_dq[(q + 1) % RING] << 61)) & lv) & (!(st.p_t117 >> 1 | st.v_t117 << 63) & lv));
+            let v_t127 = (st.r_m_dq[q % RING] & (!(st.r_m_dq[q % RING] >> 1 | st.r_m_dq[(q + 1) % RING] << 63) & lv) | (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv)) & lv) & (!st.p_t119 & lv) & (!(st.p_m_dq3 & (st.r_m_dq[q % RING] >> 3 | st.r_m_dq[(q + 1) % RING] << 61)) & lv) & (!(st.p_t118 >> 1 | st.v_t118 << 63) & lv));
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t126[q] = v_t126;
+                o.t127[q] = v_t127;
             }
-            // o.t130 & ~next(o.t130)
+            // o.t131 & ~next(o.t131)
             #[cfg(feature = "test-hooks")]
-            let v_t131 = st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63) & lv) & (!(st.r_m_lbrace[q % RING] >> 1 | st.r_m_lbrace[(q + 1) % RING] << 63) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.r_m_d_start[q % RING] >> 1 | st.r_m_d_start[(q + 1) % RING] << 63) | (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_d_start[q % RING] >> 2 | st.r_m_d_start[(q + 1) % RING] << 62)) | (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & (st.r_m_d_start[q % RING] >> 3 | st.r_m_d_start[(q + 1) % RING] << 61)) | (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & (st.r_m_dollar[q % RING] >> 3 | st.r_m_dollar[(q + 1) % RING] << 61) & (st.r_m_d_start[q % RING] >> 4 | st.r_m_d_start[(q + 1) % RING] << 60))) & lv) & (!(st.p_t130 >> 1 | st.v_t130 << 63) & lv);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t131[q] = v_t131;
-            }
-            // next(esc_dollar & next(dq))
-            #[cfg(feature = "test-hooks")]
-            let v_t132 = (st.p_t14 >> 1 | st.v_t14 << 63);
+            let v_t132 = st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63) & lv) & (!(st.r_m_lbrace[q % RING] >> 1 | st.r_m_lbrace[(q + 1) % RING] << 63) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & ((((st.r_m_d_start[q % RING] >> 1 | st.r_m_d_start[(q + 1) % RING] << 63) | (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_d_start[q % RING] >> 2 | st.r_m_d_start[(q + 1) % RING] << 62)) | (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & (st.r_m_d_start[q % RING] >> 3 | st.r_m_d_start[(q + 1) % RING] << 61)) | (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & (st.r_m_dollar[q % RING] >> 3 | st.r_m_dollar[(q + 1) % RING] << 61) & (st.r_m_d_start[q % RING] >> 4 | st.r_m_d_start[(q + 1) % RING] << 60))) & lv) & (!(st.p_t131 >> 1 | st.v_t131 << 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t132[q] = v_t132;
             }
-            // o.t132 & ~prev(t134)
+            // next(esc_dollar & next(dq))
             #[cfg(feature = "test-hooks")]
-            let v_t133 = (st.p_t14 >> 1 | st.v_t14 << 63) & (!(st.p_t134 << 1 | st.r_t134[(q + RING - 1) % RING] >> 63) & lv);
+            let v_t133 = (st.p_t14 >> 1 | st.v_t14 << 63);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t133[q] = v_t133;
             }
-            // o.t132 & ~prev(t136)
+            // o.t133 & ~prev(t135)
             #[cfg(feature = "test-hooks")]
-            let v_t135 = (st.p_t14 >> 1 | st.v_t14 << 63) & (!(st.p_t136 << 1 | st.r_t136[(q + RING - 1) % RING] >> 63) & lv);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.t135[q] = v_t135;
-            }
-            // o.t132 & prev(t134)
-            #[cfg(feature = "test-hooks")]
-            let v_t137 = (st.p_t14 >> 1 | st.v_t14 << 63) & (st.p_t134 << 1 | st.r_t134[(q + RING - 1) % RING] >> 63) & lv;
+            let v_t134 = (st.p_t14 >> 1 | st.v_t14 << 63) & (!(st.p_t135 << 1 | st.r_t135[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t137[q] = v_t137;
+                o.t134[q] = v_t134;
             }
-            // o.t132 & prev(t136)
+            // o.t133 & ~prev(t137)
             #[cfg(feature = "test-hooks")]
-            let v_t138 = (st.p_t14 >> 1 | st.v_t14 << 63) & (st.p_t136 << 1 | st.r_t136[(q + RING - 1) % RING] >> 63) & lv;
+            let v_t136 = (st.p_t14 >> 1 | st.v_t14 << 63) & (!(st.p_t137 << 1 | st.r_t137[(q + RING - 1) % RING] >> 63) & lv);
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t136[q] = v_t136;
+            }
+            // o.t133 & prev(t135)
+            #[cfg(feature = "test-hooks")]
+            let v_t138 = (st.p_t14 >> 1 | st.v_t14 << 63) & (st.p_t135 << 1 | st.r_t135[(q + RING - 1) % RING] >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t138[q] = v_t138;
             }
-            // o.t143 & ~next(o.t142)
+            // o.t133 & prev(t137)
             #[cfg(feature = "test-hooks")]
-            let v_t144 = st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & ((st.r_m_d_start[q % RING] >> 3 | st.r_m_d_start[(q + 1) % RING] << 61) | (st.r_m_dollar[q % RING] >> 3 | st.r_m_dollar[(q + 1) % RING] << 61) & (st.r_m_d_start[q % RING] >> 4 | st.r_m_d_start[(q + 1) % RING] << 60))) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_name_first[q % RING] >> 2 | st.r_m_name_first[(q + 1) % RING] << 62)) & lv) & (!st.p_m_i_open2 & lv) & (!(st.p_m_i_open2 << 1 | st.r_m_i_open2[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t142 >> 1 | st.v_t142 << 63) & lv);
+            let v_t139 = (st.p_t14 >> 1 | st.v_t14 << 63) & (st.p_t137 << 1 | st.r_t137[(q + RING - 1) % RING] >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t144[q] = v_t144;
+                o.t139[q] = v_t139;
             }
-            // o.t142 & ~next(o.t142)
+            // o.t144 & ~next(o.t143)
             #[cfg(feature = "test-hooks")]
-            let v_t145 = st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & ((st.r_m_d_start[q % RING] >> 3 | st.r_m_d_start[(q + 1) % RING] << 61) | (st.r_m_dollar[q % RING] >> 3 | st.r_m_dollar[(q + 1) % RING] << 61) & (st.r_m_d_start[q % RING] >> 4 | st.r_m_d_start[(q + 1) % RING] << 60))) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_name_first[q % RING] >> 2 | st.r_m_name_first[(q + 1) % RING] << 62)) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_t121[q % RING] << 1 | st.r_t121[(q + RING - 1) % RING] >> 63) & lv & (st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63)) & lv) & (!st.p_m_i_open2 & lv) & (!(st.p_m_i_open2 << 1 | st.r_m_i_open2[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t142 >> 1 | st.v_t142 << 63) & lv);
+            let v_t145 = st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & ((st.r_m_d_start[q % RING] >> 3 | st.r_m_d_start[(q + 1) % RING] << 61) | (st.r_m_dollar[q % RING] >> 3 | st.r_m_dollar[(q + 1) % RING] << 61) & (st.r_m_d_start[q % RING] >> 4 | st.r_m_d_start[(q + 1) % RING] << 60))) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_name_first[q % RING] >> 2 | st.r_m_name_first[(q + 1) % RING] << 62)) & lv) & (!st.p_m_i_open2 & lv) & (!(st.p_m_i_open2 << 1 | st.r_m_i_open2[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t143 >> 1 | st.v_t143 << 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t145[q] = v_t145;
             }
+            // o.t143 & ~next(o.t143)
             #[cfg(feature = "test-hooks")]
-            let p_t166 = st.v_t166;
-            // (((t67 & ~next(t66)) & t50) | (o.t59 & ~next(t68))) | (o.t59 & ~next(t71))
-            #[cfg(feature = "test-hooks")]
-            { st.v_t166 = ((((st.p_t50 | st.p_t54) | st.p_t64) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & st.p_t50 | 0 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | 0 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)); }
-            // (word & digit) & prev(t166)
-            #[cfg(feature = "test-hooks")]
-            let v_t165 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t166 << 1 | p_t166 >> 63) & lv;
+            let v_t146 = st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_dollar[q % RING] >> 2 | st.r_m_dollar[(q + 1) % RING] << 62) & ((st.r_m_d_start[q % RING] >> 3 | st.r_m_d_start[(q + 1) % RING] << 61) | (st.r_m_dollar[q % RING] >> 3 | st.r_m_dollar[(q + 1) % RING] << 61) & (st.r_m_d_start[q % RING] >> 4 | st.r_m_d_start[(q + 1) % RING] << 60))) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_m_dollar[q % RING] >> 1 | st.r_m_dollar[(q + 1) % RING] << 63) & (st.r_m_name_first[q % RING] >> 2 | st.r_m_name_first[(q + 1) % RING] << 62)) & lv) & (!(st.r_m_dollar[q % RING] & (!st.r_t2[q % RING] & lv) & (!(st.r_m_esc_dollar[q % RING] << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv) & (st.r_t122[q % RING] << 1 | st.r_t122[(q + RING - 1) % RING] >> 63) & lv & (st.r_m_name_first[q % RING] >> 1 | st.r_m_name_first[(q + 1) % RING] << 63)) & lv) & (!st.p_m_i_open2 & lv) & (!(st.p_m_i_open2 << 1 | st.r_m_i_open2[(q + RING - 1) % RING] >> 63) & lv) & (!(st.p_t143 >> 1 | st.v_t143 << 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t165[q] = v_t165;
+                o.t146[q] = v_t146;
+            }
+            #[cfg(feature = "test-hooks")]
+            let p_t167 = st.v_t167;
+            // (((t67 & ~next(t66)) & t50) | (o.t59 & ~next(t68))) | (o.t59 & ~next(t71))
+            #[cfg(feature = "test-hooks")]
+            { st.v_t167 = ((((st.p_t50 | st.p_t54) | st.p_t64) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & st.p_t50 | 0 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | 0 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)); }
+            // (word & digit) & prev(t167)
+            #[cfg(feature = "test-hooks")]
+            let v_t166 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t167 << 1 | p_t167 >> 63) & lv;
+            #[cfg(feature = "test-hooks")]
+            if q < nw {
+                o.t166[q] = v_t166;
             }
             // (t67 & ~next(t66)) & underscore
             #[cfg(feature = "test-hooks")]
-            let v_t167 = ((st.p_t50 | st.p_t54) | st.p_t64) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & st.r_m_underscore[q % RING];
+            let v_t168 = ((st.p_t50 | st.p_t54) | st.p_t64) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & st.r_m_underscore[q % RING];
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t167[q] = v_t167;
+                o.t168[q] = v_t168;
             }
             #[cfg(feature = "test-hooks")]
-            let p_t178 = st.v_t178;
+            let p_t179 = st.v_t179;
             // (((((o.t59 | o.t59) | o.t59) & ~next(t66)) & o.t59) | (t68 & ~next(t68))) | (o.t59 & ~next(t71))
             #[cfg(feature = "test-hooks")]
-            { st.v_t178 = ((((0 | 0) | 0) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & 0 | st.p_t68 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | 0 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)); }
-            // (word & digit) & prev(t178)
+            { st.v_t179 = ((((0 | 0) | 0) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & 0 | st.p_t68 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | 0 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)); }
+            // (word & digit) & prev(t179)
             #[cfg(feature = "test-hooks")]
-            let v_t177 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t178 << 1 | p_t178 >> 63) & lv;
+            let v_t178 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t179 << 1 | p_t179 >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t177[q] = v_t177;
+                o.t178[q] = v_t178;
             }
             // (t68 & ~next(t68)) & underscore
             #[cfg(feature = "test-hooks")]
-            let v_t179 = st.p_t68 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv) & st.r_m_underscore[q % RING];
+            let v_t180 = st.p_t68 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv) & st.r_m_underscore[q % RING];
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t179[q] = v_t179;
+                o.t180[q] = v_t180;
             }
             #[cfg(feature = "test-hooks")]
-            let p_t187 = st.v_t187;
+            let p_t188 = st.v_t188;
             // (((((o.t59 | o.t59) | o.t59) & ~next(t66)) & o.t59) | (o.t59 & ~next(t68))) | (t71 & ~next(t71))
             #[cfg(feature = "test-hooks")]
-            { st.v_t187 = ((((0 | 0) | 0) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & 0 | 0 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | st.p_t71 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)); }
-            // (word & digit) & prev(t187)
+            { st.v_t188 = ((((0 | 0) | 0) & (!(st.p_t66 >> 1 | st.v_t66 << 63) & lv) & 0 | 0 & (!(st.p_t68 >> 1 | st.v_t68 << 63) & lv)) | st.p_t71 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv)); }
+            // (word & digit) & prev(t188)
             #[cfg(feature = "test-hooks")]
-            let v_t186 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t187 << 1 | p_t187 >> 63) & lv;
+            let v_t187 = st.r_m_word[q % RING] & st.r_m_digit[q % RING] & (st.v_t188 << 1 | p_t188 >> 63) & lv;
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t186[q] = v_t186;
+                o.t187[q] = v_t187;
             }
             // (t71 & ~next(t71)) & underscore
             #[cfg(feature = "test-hooks")]
-            let v_t188 = st.p_t71 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv) & st.r_m_underscore[q % RING];
+            let v_t189 = st.p_t71 & (!(st.p_t71 >> 1 | st.v_t71 << 63) & lv) & st.r_m_underscore[q % RING];
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t188[q] = v_t188;
+                o.t189[q] = v_t189;
             }
             // two_start_three & next(two_start_two, 2)
             #[cfg(feature = "test-hooks")]
-            let v_t192 = st.p_m_two_start_three & (st.p_t42 >> 2 | st.v_t42 << 62);
+            let v_t193 = st.p_m_two_start_three & (st.p_t42 >> 2 | st.v_t42 << 62);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.t192[q] = v_t192;
+                o.t193[q] = v_t193;
             }
         }
         #[cfg(feature = "test-hooks")]
@@ -3490,7 +3412,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         w
     };
     #[cfg(feature = "test-hooks")]
-    let (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_d3, m_f_d3, m_o_d1, m_f_d1, m_o_d3_2, m_f_d3_2, m_o_d1_2, m_f_d1_2, m_o_td1, m_f_td1, m_o_td3, m_f_td3, m_o_td1_2, m_f_td1_2, m_o_td3_2, m_f_td3_2, m_code, m_nb, t33, m_number, m_name_more, m_p_start, t104, t176, t185) = {
+    let (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_d3, m_f_d3, m_o_d1, m_f_d1, m_o_d3_2, m_f_d3_2, m_o_d1_2, m_f_d1_2, m_o_td1, m_f_td1, m_o_td3, m_f_td3, m_o_td1_2, m_f_td1_2, m_o_td3_2, m_f_td3_2, m_code, m_nb, t33, m_number, m_name_more, m_p_start, t105, t177, t186) = {
         // regions hidden { … }: the first opener not hidden opens its region, to its closer.
         let mut m_hidden = vec![0u64; nw];
         let mut m_o_line = vec![0u64; nw];
@@ -3749,12 +3671,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 1, c + 2);
                                         } else {
                                             nest[depth] = 4;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 1;
                                         template = 4;
                                     }
                                     if bit(&s1w.m_i_open, c) { c + 1 } else { c + 2 }
@@ -3778,12 +3700,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 1, c + 2);
                                         } else {
                                             nest[depth] = 5;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 1;
                                         template = 5;
                                     }
                                     if bit(&s1w.m_i_open, c) { c + 1 } else { c + 0 }
@@ -3807,12 +3729,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open2, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 3, c + 4);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 6;
                                             depth += 1;
                                         }
-                                        tb = c + 3;
+                                        tb = c + 2;
                                         template = 6;
                                     }
                                     c + 2
@@ -3836,12 +3758,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open2, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 3, c + 4);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 7;
                                             depth += 1;
                                         }
-                                        tb = c + 3;
+                                        tb = c + 2;
                                         template = 7;
                                     }
                                     if bit(&s1w.m_i_open2, c) { c + 2 } else { c + 0 }
@@ -3867,12 +3789,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 1, c + 2);
                                         } else {
                                             nest[depth] = 5;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 1;
                                         template = 5;
                                     }
                                     if bit(&s1w.m_i_open, c) { c + 1 } else { c + 0 }
@@ -3898,12 +3820,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 1, c + 2);
                                         } else {
                                             nest[depth] = 4;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 1;
                                         template = 4;
                                     }
                                     if bit(&s1w.m_i_open, c) { c + 1 } else { c + 2 }
@@ -3929,12 +3851,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open2, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 3, c + 4);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 7;
                                             depth += 1;
                                         }
-                                        tb = c + 3;
+                                        tb = c + 2;
                                         template = 7;
                                     }
                                     if bit(&s1w.m_i_open2, c) { c + 2 } else { c + 0 }
@@ -3960,12 +3882,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_i_open2, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 3, c + 4);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 6;
                                             depth += 1;
                                         }
-                                        tb = c + 3;
+                                        tb = c + 2;
                                         template = 6;
                                     }
                                     c + 2
@@ -4254,14 +4176,14 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
             p_t32 = w_t32;
         }
     }
-        // A pass over the file's words: the masks below, each word a local of its step, kept for what reads them later (t33, m_number, m_name_more, m_p_start, t104, t176, t185).
+        // A pass over the file's words: the masks below, each word a local of its step, kept for what reads them later (t33, m_number, m_name_more, m_p_start, t105, t177, t186).
     let mut t33 = vec![0u64; nw];
     let mut m_number = vec![0u64; nw];
     let mut m_name_more = vec![0u64; nw];
     let mut m_p_start = vec![0u64; nw];
-    let mut t104 = vec![0u64; nw];
-    let mut t176 = vec![0u64; nw];
-    let mut t185 = vec![0u64; nw];
+    let mut t105 = vec![0u64; nw];
+    let mut t177 = vec![0u64; nw];
+    let mut t186 = vec![0u64; nw];
     {
         let mut p_m_int_last = 0u64;
         let mut c_t33 = 0u64;
@@ -4313,17 +4235,17 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
             // mask p_start = (((code & punct) & ~second) & ~nb) & ~pre_at
             let w_m_p_start = m_code[i] & s1w.m_punct[i] & (!w_m_second & lv[i]) & (!m_nb[i] & lv[i]) & (!s1w.m_pre_at[i] & lv[i]);
             m_p_start[i] = w_m_p_start;
-            let w_t104 = m_code[i] & s1w.m_high[i] & (w_m_number << 1 | p_m_number >> 63);
-            t104[i] = w_t104;
-            let w_t176 = (prev(&m_hex_at, i, 1) | m_hx[i]);
-            t176[i] = w_t176;
-            let w_t185 = (prev(&m_bin_at, i, 1) | m_bx[i]);
-            t185[i] = w_t185;
+            let w_t105 = m_code[i] & s1w.m_high[i] & (w_m_number << 1 | p_m_number >> 63);
+            t105[i] = w_t105;
+            let w_t177 = (prev(&m_hex_at, i, 1) | m_hx[i]);
+            t177[i] = w_t177;
+            let w_t186 = (prev(&m_bin_at, i, 1) | m_bx[i]);
+            t186[i] = w_t186;
             p_m_int_last = w_m_int_last;
             p_m_number = w_m_number;
         }
     }
-        (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_d3, m_f_d3, m_o_d1, m_f_d1, m_o_d3_2, m_f_d3_2, m_o_d1_2, m_f_d1_2, m_o_td1, m_f_td1, m_o_td3, m_f_td3, m_o_td1_2, m_f_td1_2, m_o_td3_2, m_f_td3_2, m_code, m_nb, t33, m_number, m_name_more, m_p_start, t104, t176, t185)
+        (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_d3, m_f_d3, m_o_d1, m_f_d1, m_o_d3_2, m_f_d3_2, m_o_d1_2, m_f_d1_2, m_o_td1, m_f_td1, m_o_td3, m_f_td3, m_o_td1_2, m_f_td1_2, m_o_td3_2, m_f_td3_2, m_code, m_nb, t33, m_number, m_name_more, m_p_start, t105, t177, t186)
     };
     // The tokens: from the first byte `skip` does not hold, the token whose start holds there, to its last byte by its rule.
     // Room for a record a byte, as the lean lexer's: each token's first byte is after the last's, so the writes need no check.
@@ -4422,11 +4344,11 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
         let k_m_lf = unsafe { w_m_lf(src, n, base as isize, &mut 0) };
         let k_m_nul = unsafe { w_m_nul(src, n, base as isize, &mut 0) };
         let k_m_block_end = unsafe { w_m_block_end(src, n, base as isize, &mut 0) };
-        let k_t99 = unsafe { w_t99(src, n, base as isize, &mut 0) };
+        let k_t100 = unsafe { w_t100(src, n, base as isize, &mut 0) };
         let k_m_name_byte = unsafe { w_m_name_byte(src, n, base as isize, &mut 0) };
         let k_m_high = unsafe { w_m_high(src, n, base as isize, &mut 0) };
-        let k_t102_a = unsafe { w_t102_a(src, n, base as isize, &mut 0) };
-        let k_t190 = unsafe { w_t190(src, n, base as isize, &mut 0) };
+        let k_t103_a = unsafe { w_t103_a(src, n, base as isize, &mut 0) };
+        let k_t191 = unsafe { w_t191(src, n, base as isize, &mut 0) };
         let k_t86 = unsafe { w_t86(src, n, base as isize, &mut 0) };
         let k_m_bt = unsafe { w_m_bt(src, n, base as isize, &mut 0) };
         // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.
@@ -4671,7 +4593,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 break 'tokens;
                             }
                             // a `*/*/` in a block comment
-                            if s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t99, s, c - 1, |p: isize, esc: &mut u64| unsafe { w_t99(src, n, p, esc) })).is_some() {
+                            if s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t100, s, c - 1, |p: isize, esc: &mut u64| unsafe { w_t100(src, n, p, esc) })).is_some() {
                                 refused = true;
                                 break 'tokens;
                             }
@@ -4723,30 +4645,30 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     // a name's letter past ASCII touching a number: over the token's bytes after its first.
                     if { let t = (fs_7 && s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_m_high, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_m_high(src, n, p, esc) })).is_some());
                         #[cfg(feature = "test-hooks")]
-                        assert_eq!(t, any_in(&t104, s + 1, l), "assume in simple_identifier: an escape over the token's bytes after its first, by byte {l}");
+                        assert_eq!(t, any_in(&t105, s + 1, l), "assume in simple_identifier: an escape over the token's bytes after its first, by byte {l}");
                         t } {
                         refused = true;
                         break 'tokens;
                     }
                     // a byte above 0x7f outside a comment, not a name's letter
-                    if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s, l, |p: isize, esc: &mut u64| unsafe { l_t93(src, n, p, esc, upto(p, l)) })).is_some() {
+                    if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s, l, |p: isize, esc: &mut u64| unsafe { l_t94(src, n, p, esc, upto(p, l)) })).is_some() {
                         refused = true;
                         break 'tokens;
                     }
                     // a digit after a binary number: at no byte of this token (it holds at a run's end), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(any_in(&Col { m: &s1.m, k: S1_T101 }, s, l)), "escape at a token not its anchor's: a digit after a binary number");
+                    assert!(!(any_in(&Col { m: &s1.m, k: S1_T102 }, s, l)), "escape at a token not its anchor's: a digit after a binary number");
                     // a word touching a real number: at no byte of this token (it holds at a run's end), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t102_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t102_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
+                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t103_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t103_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
                     // a number that ends in `_`: at no byte of this token (it holds at a run's end), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(any_in(&Col { m: &s1.m, k: S1_T103 }, s, l)), "escape at a token not its anchor's: a number that ends in `_`");
+                    assert!(!(any_in(&Col { m: &s1.m, k: S1_T104 }, s, l)), "escape at a token not its anchor's: a number that ends in `_`");
                     (l, u32::from(KINDS[usize::from(src[s])]), false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 3 => {
-                    // `integer_literal`: run nb, read as ((((((t151 | ((dot & prev(t151)) & next(digit))) | (((dot & next(digit)) & ~prev(s1.m_name_byte)) & ~prev(dot))) | t155) | t159) | t162) | t160) | (f_letter & prev(t163)) (assumed)
+                    // `integer_literal`: run nb, read as ((((((t152 | ((dot & prev(t152)) & next(digit))) | (((dot & next(digit)) & ~prev(s1.m_name_byte)) & ~prev(dot))) | t156) | t160) | t163) | t161) | (f_letter & prev(t164)) (assumed)
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
         // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
@@ -4792,7 +4714,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&m_nb, s), l, "assume in integer_literal at byte {s}");
                     let l = l.max(s);
-                    if { let x = end_last & 0b11111010 != 0; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T164 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
+                    if { let x = end_last & 0b11111010 != 0; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T165 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
                         hits |= 1 << 9;
                     }
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in integer_literal: `code` at the token's last byte {l}"); x };
@@ -4802,7 +4724,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_11 = false;
                     // a digit after a binary number, as `integer_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T101 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == (false), "assume in integer_literal: a digit after a binary number at byte {l}");
+                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T102 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == (false), "assume in integer_literal: a digit after a binary number at byte {l}");
                     // a word touching a real number: at the token's end, where it may hold
                     if ((!(end_last >> 0 & 1 == 1) && ((l + 1 < n && matches!(src[l + 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (l + 1 < n && matches!(src[l + 1], 0x80..=0xff))))) {
                         refused = true;
@@ -4810,7 +4732,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     }
                     // a number that ends in `_`, as `integer_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(true) || (Col { m: &s1.m, k: S1_T103 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((((end_last >> 0 & 1 == 1) || (end_last >> 3 & 1 == 1)) || (end_last >> 6 & 1 == 1)) && (l < n && (src[l] == b'_')))), "assume in integer_literal: a number that ends in `_` at byte {l}");
+                    assert!(!(true) || (Col { m: &s1.m, k: S1_T104 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((((end_last >> 0 & 1 == 1) || (end_last >> 3 & 1 == 1)) || (end_last >> 6 & 1 == 1)) && (l < n && (src[l] == b'_')))), "assume in integer_literal: a number that ends in `_` at byte {l}");
                     // a number that ends in `_`: at the token's end, where it may hold
                     if (((((end_last >> 0 & 1 == 1) || (end_last >> 3 & 1 == 1)) || (end_last >> 6 & 1 == 1)) && (l < n && (src[l] == b'_')))) {
                         refused = true;
@@ -4818,12 +4740,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     }
                     // punct: a triple's last byte starts a pair: at no byte of this token (it holds at another's start), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!({ let mut q = s + 1; loop { match s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t106_a(src, n, p, esc, upto(p, l)) })) { Some(i) if ((((i < n && matches!(src[i], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\')) && (i < n && !((i >= 1 && ((((i - 1) + 2 <= n && matches!(&src[(i - 1)..(i - 1) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 1) < n && !af_6(src, n, (i - 1)))) && ((i - 1) < n && !(((i - 1 < n && (src[i - 1] == b'/')) && ((i - 1) >= 1 && (((i - 1) - 1) < n && (src[((i - 1) - 1)] == b'*')))) && ((i - 1) < n && !((i - 1) >= 2 && ((((i - 1) - 2) < n && (src[((i - 1) - 2)] == b'/')) && ((((i - 1) - 2) + 1) < n && (src[(((i - 1) - 2) + 1)] == b'*'))))))))) || (i >= 2 && (((i - 2) + 3 <= n && matches!(&src[(i - 2)..(i - 2) + 3], b"===" | b"!==" | b"..<")) && (((i - 2) + 2 <= n && matches!(&src[(i - 2)..(i - 2) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 2) < n && !af_6(src, n, (i - 2))))))))) && (i < n && !((((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))))) && ((i + 3 <= n && matches!(&src[i..i + 3], b"===" | b"!==" | b"..<")) && ((i + 2 <= n && matches!(&src[i..i + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && (i < n && !af_6(src, n, i))))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its start's: punct: a triple's last byte starts a pair");
+                    assert!(!({ let mut q = s + 1; loop { match s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t107_a(src, n, p, esc, upto(p, l)) })) { Some(i) if ((((i < n && matches!(src[i], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\')) && (i < n && !((i >= 1 && ((((i - 1) + 2 <= n && matches!(&src[(i - 1)..(i - 1) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 1) < n && !af_6(src, n, (i - 1)))) && ((i - 1) < n && !(((i - 1 < n && (src[i - 1] == b'/')) && ((i - 1) >= 1 && (((i - 1) - 1) < n && (src[((i - 1) - 1)] == b'*')))) && ((i - 1) < n && !((i - 1) >= 2 && ((((i - 1) - 2) < n && (src[((i - 1) - 2)] == b'/')) && ((((i - 1) - 2) + 1) < n && (src[(((i - 1) - 2) + 1)] == b'*'))))))))) || (i >= 2 && (((i - 2) + 3 <= n && matches!(&src[(i - 2)..(i - 2) + 3], b"===" | b"!==" | b"..<")) && (((i - 2) + 2 <= n && matches!(&src[(i - 2)..(i - 2) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 2) < n && !af_6(src, n, (i - 2))))))))) && (i < n && !((((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))))) && ((i + 3 <= n && matches!(&src[i..i + 3], b"===" | b"!==" | b"..<")) && ((i + 2 <= n && matches!(&src[i..i + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && (i < n && !af_6(src, n, i))))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its start's: punct: a triple's last byte starts a pair");
                     (l, u32::from(KINDS[usize::from(src[s])]), false, 0x0, 0)
                 }
 ,
                 4 => {
-                    // `real_literal`: run nb, read as ((((((t151 | ((dot & prev(t151)) & next(digit))) | s1.t168) | t155) | t159) | t162) | t160) | (f_letter & prev(t163)) (assumed)
+                    // `real_literal`: run nb, read as ((((((t152 | ((dot & prev(t152)) & next(digit))) | s1.t169) | t156) | t160) | t163) | t161) | (f_letter & prev(t164)) (assumed)
                     // `fill(num_from, ~num_byte)`: at the byte before the token.
                     let fs_7 = fill_7 && s == at;
                     let l = {
@@ -4873,7 +4795,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_11 = false;
                     // a digit after a binary number, as `real_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T101 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == (false), "assume in real_literal: a digit after a binary number at byte {l}");
+                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T102 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == (false), "assume in real_literal: a digit after a binary number at byte {l}");
                     // a word touching a real number: at the token's end, where it may hold
                     if ((!(end_last >> 0 & 1 == 1) && ((l + 1 < n && matches!(src[l + 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (l + 1 < n && matches!(src[l + 1], 0x80..=0xff))))) {
                         refused = true;
@@ -4881,7 +4803,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     }
                     // a number that ends in `_`, as `real_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(true) || (Col { m: &s1.m, k: S1_T103 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((((end_last >> 0 & 1 == 1) || (end_last >> 3 & 1 == 1)) || (end_last >> 6 & 1 == 1)) && (l < n && (src[l] == b'_')))), "assume in real_literal: a number that ends in `_` at byte {l}");
+                    assert!(!(true) || (Col { m: &s1.m, k: S1_T104 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((((end_last >> 0 & 1 == 1) || (end_last >> 3 & 1 == 1)) || (end_last >> 6 & 1 == 1)) && (l < n && (src[l] == b'_')))), "assume in real_literal: a number that ends in `_` at byte {l}");
                     // a number that ends in `_`: at the token's end, where it may hold
                     if (((((end_last >> 0 & 1 == 1) || (end_last >> 3 & 1 == 1)) || (end_last >> 6 & 1 == 1)) && (l < n && (src[l] == b'_')))) {
                         refused = true;
@@ -4889,12 +4811,12 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     }
                     // punct: a triple's last byte starts a pair: at no byte of this token (it holds at another's start), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t106_a(src, n, p, esc, upto(p, l)) })) { Some(i) if ((((i < n && matches!(src[i], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\')) && (i < n && !((i >= 1 && ((((i - 1) + 2 <= n && matches!(&src[(i - 1)..(i - 1) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 1) < n && !af_6(src, n, (i - 1)))) && ((i - 1) < n && !(((i - 1 < n && (src[i - 1] == b'/')) && ((i - 1) >= 1 && (((i - 1) - 1) < n && (src[((i - 1) - 1)] == b'*')))) && ((i - 1) < n && !((i - 1) >= 2 && ((((i - 1) - 2) < n && (src[((i - 1) - 2)] == b'/')) && ((((i - 1) - 2) + 1) < n && (src[(((i - 1) - 2) + 1)] == b'*'))))))))) || (i >= 2 && (((i - 2) + 3 <= n && matches!(&src[(i - 2)..(i - 2) + 3], b"===" | b"!==" | b"..<")) && (((i - 2) + 2 <= n && matches!(&src[(i - 2)..(i - 2) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 2) < n && !af_6(src, n, (i - 2))))))))) && (i < n && !((((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))))) && ((i + 3 <= n && matches!(&src[i..i + 3], b"===" | b"!==" | b"..<")) && ((i + 2 <= n && matches!(&src[i..i + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && (i < n && !af_6(src, n, i))))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its start's: punct: a triple's last byte starts a pair");
+                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t107_a(src, n, p, esc, upto(p, l)) })) { Some(i) if ((((i < n && matches!(src[i], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\')) && (i < n && !((i >= 1 && ((((i - 1) + 2 <= n && matches!(&src[(i - 1)..(i - 1) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 1) < n && !af_6(src, n, (i - 1)))) && ((i - 1) < n && !(((i - 1 < n && (src[i - 1] == b'/')) && ((i - 1) >= 1 && (((i - 1) - 1) < n && (src[((i - 1) - 1)] == b'*')))) && ((i - 1) < n && !((i - 1) >= 2 && ((((i - 1) - 2) < n && (src[((i - 1) - 2)] == b'/')) && ((((i - 1) - 2) + 1) < n && (src[(((i - 1) - 2) + 1)] == b'*'))))))))) || (i >= 2 && (((i - 2) + 3 <= n && matches!(&src[(i - 2)..(i - 2) + 3], b"===" | b"!==" | b"..<")) && (((i - 2) + 2 <= n && matches!(&src[(i - 2)..(i - 2) + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && ((i - 2) < n && !af_6(src, n, (i - 2))))))))) && (i < n && !((((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))))) && ((i + 3 <= n && matches!(&src[i..i + 3], b"===" | b"!==" | b"..<")) && ((i + 2 <= n && matches!(&src[i..i + 2], b"->" | b"==" | b"!=" | b"<=" | b"&&" | b"||" | b"++" | b"--" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"::" | b"?:" | b".." | b"!!")) && (i < n && !af_6(src, n, i))))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its start's: punct: a triple's last byte starts a pair");
                     (l, 8, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 5 => {
-                    // `hex_literal`: run prev(hex_at) | hx, read as prev(t171) | t174 (assumed)
+                    // `hex_literal`: run prev(hex_at) | hx, read as prev(t172) | t175 (assumed)
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
         // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
@@ -4913,7 +4835,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
     };
                     // Not proved: a test build checks it against the rule over the file.
                     #[cfg(feature = "test-hooks")]
-                    assert_eq!(run_last(&t176, s), l, "assume in hex_literal at byte {s}");
+                    assert_eq!(run_last(&t177, s), l, "assume in hex_literal at byte {s}");
                     let l = l.max(s);
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in hex_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in hex_literal: `number` at the token's last byte {l}"); x };
@@ -4922,13 +4844,13 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_11 = false;
                     // a digit after a binary number, as `hex_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T101 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == (false), "assume in hex_literal: a digit after a binary number at byte {l}");
+                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T102 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == (false), "assume in hex_literal: a digit after a binary number at byte {l}");
                     // a word touching a real number: at no byte of this token (it holds at a run's end), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t102_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t102_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
+                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t103_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t103_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
                     // a number that ends in `_`, as `hex_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(true) || (Col { m: &s1.m, k: S1_T103 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((end_last >> 1 & 1 == 1) && (l < n && (src[l] == b'_')))), "assume in hex_literal: a number that ends in `_` at byte {l}");
+                    assert!(!(true) || (Col { m: &s1.m, k: S1_T104 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((end_last >> 1 & 1 == 1) && (l < n && (src[l] == b'_')))), "assume in hex_literal: a number that ends in `_` at byte {l}");
                     // a number that ends in `_`: at the token's end, where it may hold
                     if (((end_last >> 1 & 1 == 1) && (l < n && (src[l] == b'_')))) {
                         refused = true;
@@ -4938,7 +4860,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                 }
 ,
                 6 => {
-                    // `bin_literal`: run prev(bin_at) | bx, read as prev(t182) | t183 (assumed)
+                    // `bin_literal`: run prev(bin_at) | bx, read as prev(t183) | t184 (assumed)
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
         // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
@@ -4957,7 +4879,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
     };
                     // Not proved: a test build checks it against the rule over the file.
                     #[cfg(feature = "test-hooks")]
-                    assert_eq!(run_last(&t185, s), l, "assume in bin_literal at byte {s}");
+                    assert_eq!(run_last(&t186, s), l, "assume in bin_literal at byte {s}");
                     let l = l.max(s);
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in bin_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in bin_literal: `number` at the token's last byte {l}"); x };
@@ -4966,7 +4888,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_11 = false;
                     // a digit after a binary number, as `bin_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T101 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == ((((l + 1 < n && matches!(src[l + 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (l + 1 < n && matches!(src[l + 1], b'0'..=b'9'))) && (end_last >> 1 & 1 == 1))), "assume in bin_literal: a digit after a binary number at byte {l}");
+                    assert!(!(l + 1 < n && true) || (Col { m: &s1.m, k: S1_T102 }[(l + 1) / 64] >> ((l + 1) % 64) & 1 == 1) == ((((l + 1 < n && matches!(src[l + 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (l + 1 < n && matches!(src[l + 1], b'0'..=b'9'))) && (end_last >> 1 & 1 == 1))), "assume in bin_literal: a digit after a binary number at byte {l}");
                     // a digit after a binary number: at the token's end, where it may hold
                     if l + 1 < n && ((((l + 1 < n && matches!(src[l + 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (l + 1 < n && matches!(src[l + 1], b'0'..=b'9'))) && (end_last >> 1 & 1 == 1))) {
                         refused = true;
@@ -4974,10 +4896,10 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     }
                     // a word touching a real number: at no byte of this token (it holds at a run's end), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t102_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t102_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
+                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t103_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t103_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
                     // a number that ends in `_`, as `bin_literal`'s assumptions read it: not proved, a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!(true) || (Col { m: &s1.m, k: S1_T103 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((end_last >> 1 & 1 == 1) && (l < n && (src[l] == b'_')))), "assume in bin_literal: a number that ends in `_` at byte {l}");
+                    assert!(!(true) || (Col { m: &s1.m, k: S1_T104 }[(l) / 64] >> ((l) % 64) & 1 == 1) == (((end_last >> 1 & 1 == 1) && (l < n && (src[l] == b'_')))), "assume in bin_literal: a number that ends in `_` at byte {l}");
                     // a number that ends in `_`: at the token's end, where it may hold
                     if (((end_last >> 1 & 1 == 1) && (l < n && (src[l] == b'_')))) {
                         refused = true;
@@ -5572,7 +5494,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
 ,
                 15 => {
                     // `string_prefix`: run dollar & next(dq)
-                    let l = s1_past(src, &mut st1, &mut s1, brun_last(n, base, k_t190, s, |p: isize, esc: &mut u64| unsafe { w_t190(src, n, p, esc) }));
+                    let l = s1_past(src, &mut st1, &mut s1, brun_last(n, base, k_t191, s, |p: isize, esc: &mut u64| unsafe { w_t191(src, n, p, esc) }));
                     let l = l.max(s);
                     xl_3 = true;
                     xl_5 = false;
@@ -5619,8 +5541,13 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 refused = true;
                                 break 'tokens;
                             }
+                            // a character literal with more than one character
+                            if (((((!(s + 1 < n && (src[s + 1] == b'\\')) && !(s + 1 < n && matches!(src[s + 1], 0x80..=0xff))) && !(s + 2 < n && (src[s + 2] == b'\''))) || (((s + 1 < n && (src[s + 1] == b'\\')) && !(s + 2 < n && (src[s + 2] == b'u'))) && !(s + 3 < n && (src[s + 3] == b'\'')))) || (((s + 1 < n && (src[s + 1] == b'\\')) && (s + 2 < n && (src[s + 2] == b'u'))) && !(s + 7 < n && (src[s + 7] == b'\''))))) {
+                                refused = true;
+                                break 'tokens;
+                            }
                             // a `\u` without four hex digits
-                            if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t97(src, n, p, esc, upto(p, c - 1)) })).is_some() || s1_past(src, &mut st1, &mut s1, wfirst_in(n, c, last, |p: isize, esc: &mut u64| unsafe { l_t97(src, n, p, esc, upto(p, last)) })).is_some() {
+                            if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t98(src, n, p, esc, upto(p, c - 1)) })).is_some() || s1_past(src, &mut st1, &mut s1, wfirst_in(n, c, last, |p: isize, esc: &mut u64| unsafe { l_t98(src, n, p, esc, upto(p, last)) })).is_some() {
                                 refused = true;
                                 break 'tokens;
                             }
@@ -5722,7 +5649,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     }
                     // a word touching a real number: at no byte of this token (it holds at a run's end), not proved: a test build checks it.
                     #[cfg(feature = "test-hooks")]
-                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t102_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t102_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
+                    assert!(!({ let mut q = s; loop { match s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t103_a, q, l, |p: isize, esc: &mut u64| unsafe { w_t103_a(src, n, p, esc) })) { Some(i) if (((((((((af_1(src, n, i) || (((i < n && (src[i] == b'.')) && (i >= 1 && af_1(src, n, (i - 1)))) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9')))) || ((((i < n && (src[i] == b'.')) && (i + 1 < n && matches!(src[i + 1], b'0'..=b'9'))) && (i < n && !(i >= 1 && ((i - 1 < n && matches!(src[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (i - 1 < n && matches!(src[i - 1], 0x80..=0xff)))))) && (i < n && !(i >= 1 && (i - 1 < n && (src[i - 1] == b'.')))))) || af_2(src, n, i)) || (((i < n && matches!(src[i], b'e' | b'E')) && (i >= 1 && (af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))))) && ((i + 1 < n && matches!(src[i + 1], b'0'..=b'9')) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && (i + 2 < n && matches!(src[i + 2], b'0'..=b'9')))))) || ((i < n && matches!(src[i], b'+' | b'-')) && (i >= 1 && (((i - 1 < n && matches!(src[i - 1], b'e' | b'E')) && ((i - 1) >= 1 && (af_1(src, n, ((i - 1) - 1)) || af_2(src, n, ((i - 1) - 1))))) && ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'0'..=b'9')) || ((((i - 1) + 1) < n && matches!(src[((i - 1) + 1)], b'+' | b'-')) && (((i - 1) + 2) < n && matches!(src[((i - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, i)) || ((i < n && matches!(src[i], b'f' | b'F')) && (i >= 1 && ((af_1(src, n, (i - 1)) || af_2(src, n, (i - 1))) || af_3(src, n, (i - 1)))))) && (i < n && !(((((((af_1(src, n, (i + 1)) || (((i + 1 < n && (src[i + 1] == b'.')) && ((i + 1) >= 1 && af_1(src, n, ((i + 1) - 1)))) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')))) || ((((i + 1 < n && (src[i + 1] == b'.')) && (((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9'))) && ((i + 1) < n && !((i + 1) >= 1 && ((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], 0x80..=0xff)))))) && ((i + 1) < n && !((i + 1) >= 1 && (((i + 1) - 1) < n && (src[((i + 1) - 1)] == b'.')))))) || af_2(src, n, (i + 1))) || (((i + 1 < n && matches!(src[i + 1], b'e' | b'E')) && ((i + 1) >= 1 && (af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))))) && ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'0'..=b'9')) || ((((i + 1) + 1) < n && matches!(src[((i + 1) + 1)], b'+' | b'-')) && (((i + 1) + 2) < n && matches!(src[((i + 1) + 2)], b'0'..=b'9')))))) || ((i + 1 < n && matches!(src[i + 1], b'+' | b'-')) && ((i + 1) >= 1 && (((((i + 1) - 1) < n && matches!(src[((i + 1) - 1)], b'e' | b'E')) && (((i + 1) - 1) >= 1 && (af_1(src, n, (((i + 1) - 1) - 1)) || af_2(src, n, (((i + 1) - 1) - 1))))) && (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'0'..=b'9')) || (((((i + 1) - 1) + 1) < n && matches!(src[(((i + 1) - 1) + 1)], b'+' | b'-')) && ((((i + 1) - 1) + 2) < n && matches!(src[(((i + 1) - 1) + 2)], b'0'..=b'9')))))))) || af_3(src, n, (i + 1))) || ((i + 1 < n && matches!(src[i + 1], b'f' | b'F')) && ((i + 1) >= 1 && ((af_1(src, n, ((i + 1) - 1)) || af_2(src, n, ((i + 1) - 1))) || af_3(src, n, ((i + 1) - 1)))))))) && (i < n && !af_1(src, n, i))) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some()), "escape at a token not its anchor's: a word touching a real number");
                     // a name with a letter past ASCII before an `@`
                     if (((src[s] == b'@') && (s >= 1 && (s - 1 < n && matches!(src[s - 1], 0x80..=0xff))))) {
                         refused = true;
@@ -6780,7 +6707,7 @@ fn at_u_lead2(src: &[u8], n: usize, q: usize) -> bool {
 #[inline]
 #[allow(unused_variables, dead_code)]
 fn at_u_lead3(src: &[u8], n: usize, q: usize) -> bool {
-    ((((((q < n && (src[q] == 0xe3)) && ((((q + 1 < n && (src[q + 1] == 0x81)) && (q + 2 < n && matches!(src[q + 2], 0x81..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x82)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0x96 | 0x9d..=0x9f | 0xa1..=0xbf)))) || ((q + 1 < n && (src[q + 1] == 0x83)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xba | 0xbc..=0xbf))))) || (((q < n && (src[q] == 0xe4)) && (q + 1 < n && matches!(src[q + 1], 0xb8..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || (((q < n && matches!(src[q], 0xe5..=0xe9 | 0xeb | 0xec)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || (((q < n && (src[q] == 0xea)) && (q + 1 < n && matches!(src[q + 1], 0xb0..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || ((q < n && (src[q] == 0xed)) && (((q + 1 < n && matches!(src[q + 1], 0x80..=0x9d)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x9e)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xa3))))))
+    ((q < n && (src[q] == 0xe3)) && ((((q + 1 < n && (src[q + 1] == 0x81)) && (q + 2 < n && matches!(src[q + 2], 0x81..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x82)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0x96 | 0x9d..=0x9f | 0xa1..=0xbf)))) || ((q + 1 < n && (src[q + 1] == 0x83)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xba | 0xbc..=0xbf)))))
 }
 
 /// Whether a fill or an escape holds at byte `q`, from the bytes.
@@ -6956,24 +6883,24 @@ unsafe fn cls_u_letter(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
-/// `t98`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t99`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t98(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t99(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ({ let a = unsafe { cls_backslash(src, n, p) }; if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, p) } & valid(n, p)) } } & (unsafe { cls_u_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x75)) << 63))
-}
-
-/// `t147`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t147(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    ({ let a = (unsafe { cls_backslash(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x5c)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x5c)) << 1); if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, (p - 2)) } & valid(n, (p - 2))) } } & (unsafe { cls_u_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x75))))
 }
 
 /// `t148`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
 unsafe fn w_t148(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    ({ let a = (unsafe { cls_backslash(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x5c)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x5c)) << 1); if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, (p - 2)) } & valid(n, (p - 2))) } } & (unsafe { cls_u_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x75))))
+}
+
+/// `t149`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_t149(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ({ let a = unsafe { cls_backslash(src, n, p) }; if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, p) } & valid(n, p)) } } & (!(unsafe { cls_u_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x75)) << 63) & valid(n, p)))
 }
 
@@ -7081,10 +7008,10 @@ unsafe fn w_t11(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     { let a = unsafe { d_block_open(src, n, p) }; if a == 0 { 0 } else { a & (!unsafe { d_block_end(src, n, p) } & valid(n, p)) } }
 }
 
-/// `t99`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t100`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t99(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t100(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ((unsafe { cls_slash(src, n, p) } & (unsafe { cls_star(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2a)))) & ((unsafe { cls_slash(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2f)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2f)) << 1) & (unsafe { cls_star(src, n, p) } << 3 | u64::from(p >= 3 && matches!(unsafe { *src.get_unchecked((p - 3) as usize) }, 0x2a)) | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2a)) << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2a)) << 2)))
 }
 
@@ -7119,17 +7046,17 @@ unsafe fn w_m_high(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
 }
 
 
-/// `t93`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+/// `t94`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn l_t93(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+unsafe fn l_t94(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     { let a = (live & unsafe { cls_high(src, n, p) }); if a == 0 { 0 } else { at_bits(a, p, |q| !at_uni(src, n, q)) } }
 }
 
-/// `t102_a`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t103_a`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t102_a(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t103_a(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ((unsafe { cls_word(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 63) | (unsafe { cls_high(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xff)) << 63))
 }
 
@@ -7361,11 +7288,11 @@ unsafe fn cls_pair_byte_2e(src: &[u8], n: usize, p: isize) -> u64 {
 }
 
 
-/// `t106_a`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+/// `t107_a`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
 #[cfg(feature = "test-hooks")]
-unsafe fn l_t106_a(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+unsafe fn l_t107_a(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     { let a = live; if a == 0 { 0 } else { a & ((((((((((((((((((unsafe { cls_pair_byte_2d(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2d)) << 63) & (unsafe { cls_pair_byte_3e(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3e)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3e)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3e)) << 63)) | ((unsafe { cls_pair_byte_3d(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_21(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x21)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x21)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_3c(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3c)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3c)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_26(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x26)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x26)) << 63) & (unsafe { cls_pair_byte_26(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x26)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x26)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x26)) << 63))) | ((unsafe { cls_pair_byte_7c(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7c)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x7c)) << 63) & (unsafe { cls_pair_byte_7c(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7c)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x7c)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x7c)) << 63))) | ((unsafe { cls_pair_byte_2b(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2b)) << 63) & (unsafe { cls_pair_byte_2b(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2b)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x2b)) << 63))) | ((unsafe { cls_pair_byte_2d(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2d)) << 63) & (unsafe { cls_pair_byte_2d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x2d)) << 63))) | ((unsafe { cls_pair_byte_2b(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2b)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_2d(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2d)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_2a(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2a)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2a)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_2f(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2f)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2f)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_25(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x25)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x25)) << 63) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_3a(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3a)) << 63) & (unsafe { cls_pair_byte_3a(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3a)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3a)) << 63))) | ((unsafe { cls_pair_byte_3f(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3f)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3f)) << 63) & (unsafe { cls_pair_byte_3a(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3a)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x3a)) << 63))) | ((unsafe { cls_pair_byte_2e(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2e)) << 63) & (unsafe { cls_pair_byte_2e(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2e)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x2e)) << 63))) | ((unsafe { cls_pair_byte_21(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x21)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x21)) << 63) & (unsafe { cls_pair_byte_21(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x21)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x21)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x21)) << 63))) } }
 }
 
@@ -7430,10 +7357,10 @@ unsafe fn cls_dq(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
-/// `t190`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t191`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t190(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t191(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_dollar(src, n, p) } & (unsafe { cls_dq(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 63))
 }
 
@@ -7460,10 +7387,10 @@ unsafe fn w_t86(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
 }
 
 
-/// `t97`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+/// `t98`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn l_t97(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+unsafe fn l_t98(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     { let a = { let a = live; if a == 0 { 0 } else { a & ({ let a = (unsafe { cls_backslash(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x5c)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x5c)) << 1); if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, (p - 2)) } & valid(n, (p - 2))) } } & (unsafe { cls_u_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x75)))) } }; if a == 0 { 0 } else { a & (!(((unsafe { cls_hex_digit(src, n, p) } & (unsafe { cls_hex_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 63)) & (unsafe { cls_hex_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 63)) & (unsafe { cls_hex_digit(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 63)) & valid(n, p)) } }
 }
 
@@ -7530,6 +7457,10 @@ impl Entry {
         self.opened = opened;
         self.depth = depth;
         self.template = if depth == 0 { usize::MAX } else { nest[depth - 1] };
+    }
+
+    fn over_nest(&self) -> bool {
+        false
     }
 
     /// The values a lane keeps of its entry (`Lane::keep`), `from`'s: the loop keeps none apart from its nest.
@@ -7697,11 +7628,11 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let k_m_lf = unsafe { w_m_lf(src, n, base as isize, &mut 0) };
         let k_m_nul = unsafe { w_m_nul(src, n, base as isize, &mut 0) };
         let k_m_block_end = unsafe { w_m_block_end(src, n, base as isize, &mut 0) };
-        let k_t99 = unsafe { w_t99(src, n, base as isize, &mut 0) };
+        let k_t100 = unsafe { w_t100(src, n, base as isize, &mut 0) };
         let k_m_name_byte = unsafe { w_m_name_byte(src, n, base as isize, &mut 0) };
         let k_m_high = unsafe { w_m_high(src, n, base as isize, &mut 0) };
-        let k_t102_a = unsafe { w_t102_a(src, n, base as isize, &mut 0) };
-        let k_t190 = unsafe { w_t190(src, n, base as isize, &mut 0) };
+        let k_t103_a = unsafe { w_t103_a(src, n, base as isize, &mut 0) };
+        let k_t191 = unsafe { w_t191(src, n, base as isize, &mut 0) };
         let k_t86 = unsafe { w_t86(src, n, base as isize, &mut 0) };
         let k_m_bt = unsafe { w_m_bt(src, n, base as isize, &mut 0) };
         // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.
@@ -7952,7 +7883,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                                 break 'tokens;
                             }
                             // a `*/*/` in a block comment
-                            if s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t99, s, c - 1, |p: isize, esc: &mut u64| unsafe { w_t99(src, n, p, esc) })).is_some() {
+                            if s1_past(src, &mut st1, &mut s1, bfirst_in(n, base, k_t100, s, c - 1, |p: isize, esc: &mut u64| unsafe { w_t100(src, n, p, esc) })).is_some() {
                                 refused = true;
                                 break 'tokens;
                             }
@@ -8005,7 +7936,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         break 'tokens;
                     }
                     // a byte above 0x7f outside a comment, not a name's letter
-                    if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s, l, |p: isize, esc: &mut u64| unsafe { l_t93(src, n, p, esc, upto(p, l)) })).is_some() {
+                    if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s, l, |p: isize, esc: &mut u64| unsafe { l_t94(src, n, p, esc, upto(p, l)) })).is_some() {
                         refused = true;
                         break 'tokens;
                     }
@@ -8019,7 +7950,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 }
 ,
                 3 => {
-                    // `integer_literal`: run nb, read as ((((((t151 | ((dot & prev(t151)) & next(digit))) | (((dot & next(digit)) & ~prev(s1.m_name_byte)) & ~prev(dot))) | t155) | t159) | t162) | t160) | (f_letter & prev(t163)) (assumed)
+                    // `integer_literal`: run nb, read as ((((((t152 | ((dot & prev(t152)) & next(digit))) | (((dot & next(digit)) & ~prev(s1.m_name_byte)) & ~prev(dot))) | t156) | t160) | t163) | t161) | (f_letter & prev(t164)) (assumed)
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
         // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
@@ -8092,7 +8023,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 }
 ,
                 4 => {
-                    // `real_literal`: run nb, read as ((((((t151 | ((dot & prev(t151)) & next(digit))) | s1.t168) | t155) | t159) | t162) | t160) | (f_letter & prev(t163)) (assumed)
+                    // `real_literal`: run nb, read as ((((((t152 | ((dot & prev(t152)) & next(digit))) | s1.t169) | t156) | t160) | t163) | t161) | (f_letter & prev(t164)) (assumed)
                     // `fill(num_from, ~num_byte)`: at the byte before the token.
                     let fs_7 = fill_7 && s == at;
                     let l = {
@@ -8159,7 +8090,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 }
 ,
                 5 => {
-                    // `hex_literal`: run prev(hex_at) | hx, read as prev(t171) | t174 (assumed)
+                    // `hex_literal`: run prev(hex_at) | hx, read as prev(t172) | t175 (assumed)
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
         // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
@@ -8199,7 +8130,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 }
 ,
                 6 => {
-                    // `bin_literal`: run prev(bin_at) | bx, read as prev(t182) | t183 (assumed)
+                    // `bin_literal`: run prev(bin_at) | bx, read as prev(t183) | t184 (assumed)
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
         // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
@@ -8410,7 +8341,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
 ,
                 15 => {
                     // `string_prefix`: run dollar & next(dq)
-                    let l = s1_past(src, &mut st1, &mut s1, brun_last(n, base, k_t190, s, |p: isize, esc: &mut u64| unsafe { w_t190(src, n, p, esc) }));
+                    let l = s1_past(src, &mut st1, &mut s1, brun_last(n, base, k_t191, s, |p: isize, esc: &mut u64| unsafe { w_t191(src, n, p, esc) }));
                     let l = l.max(s);
                     xl_3 = true;
                     xl_5 = false;
@@ -8457,8 +8388,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                                 refused = true;
                                 break 'tokens;
                             }
+                            // a character literal with more than one character
+                            if (((((!(s + 1 < n && (src[s + 1] == b'\\')) && !(s + 1 < n && matches!(src[s + 1], 0x80..=0xff))) && !(s + 2 < n && (src[s + 2] == b'\''))) || (((s + 1 < n && (src[s + 1] == b'\\')) && !(s + 2 < n && (src[s + 2] == b'u'))) && !(s + 3 < n && (src[s + 3] == b'\'')))) || (((s + 1 < n && (src[s + 1] == b'\\')) && (s + 2 < n && (src[s + 2] == b'u'))) && !(s + 7 < n && (src[s + 7] == b'\''))))) {
+                                refused = true;
+                                break 'tokens;
+                            }
                             // a `\u` without four hex digits
-                            if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t97(src, n, p, esc, upto(p, c - 1)) })).is_some() || s1_past(src, &mut st1, &mut s1, wfirst_in(n, c, last, |p: isize, esc: &mut u64| unsafe { l_t97(src, n, p, esc, upto(p, last)) })).is_some() {
+                            if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t98(src, n, p, esc, upto(p, c - 1)) })).is_some() || s1_past(src, &mut st1, &mut s1, wfirst_in(n, c, last, |p: isize, esc: &mut u64| unsafe { l_t98(src, n, p, esc, upto(p, last)) })).is_some() {
                                 refused = true;
                                 break 'tokens;
                             }
@@ -9320,6 +9256,9 @@ pub fn apply(s: &Summary, e: &Entry, recs: usize) -> Option<(Entry, usize, bool)
         }
     }
     x.set_levels(&nest, &held, opened, rest + usize::from(l.pn));
+    if x.over_nest() {
+        return Some((Entry::START, recs + l.recs, true));
+    }
     // What the lane keeps of its entry (`keep`): the entry's.
     x.carry(e, l.keep);
     Some((x, recs + l.recs, l.refused))

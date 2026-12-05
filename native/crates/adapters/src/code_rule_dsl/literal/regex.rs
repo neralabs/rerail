@@ -128,17 +128,17 @@ impl Parser<'_> {
             return Err("groups nest too deep");
         }
         let start = self.i;
-        let mut parts = vec![self.concatenation(depth)?];
+        let mut parts = vec![(self.i, self.concatenation(depth)?)];
         while self.at("|") {
             self.i += 1;
-            parts.push(self.concatenation(depth)?);
+            parts.push((self.i, self.concatenation(depth)?));
         }
         if parts.len() == 1 {
-            return Ok(parts.pop().flatten());
+            return Ok(parts.pop().and_then(|(_, p)| p));
         }
         let mut node = self.node("alternation", start);
-        // An empty part (`a|`) is an empty concatenation at its place.
-        node.children = parts.into_iter().map(|p| p.unwrap_or_else(|| PNode::new(self.g, "concatenation", self.i, self.i))).collect();
+        // An empty part (`|b`, `a|`) is an empty concatenation at its place.
+        node.children = parts.into_iter().map(|(at, p)| p.unwrap_or_else(|| PNode::new(self.g, "concatenation", at, at))).collect();
         Ok(Some(node))
     }
 

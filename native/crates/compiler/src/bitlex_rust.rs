@@ -3193,6 +3193,11 @@ impl<'a> G<'a> {
                 }
                 let bit = all(bit_c);
                 c.push(if def.end { Cond::Or(vec![Cond::text("self.i >= self.n"), bit]) } else { bit });
+                match def.column {
+                    Some(::bitlex::syntax::Column::Deeper) => c.push(Cond::text("self.level() > self.indent")),
+                    Some(::bitlex::syntax::Column::Shallower) => c.push(Cond::text("self.level() < self.indent")),
+                    None => {}
+                }
                 ors.push(all(c));
                 continue;
             }
@@ -4957,7 +4962,7 @@ impl<'a> G<'a> {
                 ("            if !self.gone.contains(&j) {\n                let (s, e) = self.extra_span(j);\n                self.w.push_leaf(u32::from(extra_kind(c)) | 1 << 16, s, e);\n                self.last_end = self.last_end.max(e);\n            }\n", "            let (s, e) = (self.xs[j].start, self.xs[j].last + 1);\n            self.w.push_leaf(u32::from(extra_kind(c)) | 1 << 16, s, e);\n            self.last_end = self.last_end.max(e);\n"),
                 ("    /// Extra `j`'s span: its bytes, or of no width where a mark's `loses since` moved it.\n    fn extra_span(&self, j: usize) -> (u32, u32) {\n        match self.moved {\n            Some((m, s)) if m == j => (s, s),\n            _ => (self.xs[j].start, self.xs[j].last + 1),\n        }\n    }\n\n", ""),
                 ("    /// `loses since`: the first extra pending of no width at the next one's start (the lean\n    /// lexer's `asi` reads a block comment through to another comment and loses its bytes there).\n    fn move_first(&mut self) {\n        let mut pending = (self.pend..self.xi).filter(|j| !self.gone.contains(j));\n        if let (Some(a), Some(b)) = (pending.next(), pending.next()) {\n            self.moved = Some((a, self.xs[b].start));\n        }\n    }\n\n", ""),
-                ("    /// The extra pending last before the token (not yet written, not dropped or lost).\n    fn pending_last(&self) -> Option<usize> {\n        (self.pend..self.xi).rev().find(|j| !self.gone.contains(j))\n    }\n\n    /// `drops`: the extra pending last gone; with none left pending, the nodes closed next end\n    /// at the token, where the semicolon of no width is (the lean lexer's `Asi::Swallow`).\n    fn drop_pending(&mut self) {\n        if let Some(j) = self.pending_last() {\n            self.gone.push(j);\n            if self.pending_last().is_none() {\n                self.last_end = self.start();\n            }\n        }\n    }\n\n    /// `loses`: the extra pending last made again after the token is taken, of no width at its\n    /// start (the lean lexer's `asi` loses it); once a token.\n    fn lose_pending(&mut self) {\n        if self.lost.is_some() {\n            return;\n        }\n        if let Some(j) = self.pending_last() {\n            self.gone.push(j);\n            self.lost = Some((extra_kind(self.xs[j].code), None));\n        }\n    }\n\n", ""),
+                ("    /// The extra pending last before the token (not yet written, not dropped or lost).\n    fn pending_last(&self) -> Option<usize> {\n        (self.pend..self.xi).rev().find(|j| !self.gone.contains(j))\n    }\n\n    /// `drops`: the extra pending last gone; with none left pending, the nodes closed next end\n    /// at the token, where the semicolon of no width is (the lean lexer's `Asi::Swallow`).\n    fn drop_pending(&mut self) {\n        if let Some(j) = self.pending_last() {\n            self.gone.push(j);\n            if self.pending_last().is_none() {\n                self.last_end = self.start();\n            }\n        }\n    }\n\n    /// `loses`: the extra pending last made again of no width at the token's start (the lean\n    /// lexer's `asi` loses it); once a token.\n    fn lose_pending(&mut self) {\n        if self.lost.is_some() {\n            return;\n        }\n        if let Some(j) = self.pending_last() {\n            self.gone.push(j);\n            self.lost = Some((extra_kind(self.xs[j].code), Some(self.start())));\n        }\n    }\n\n", ""),
             ] {
                 if !out.contains(a) {
                     return Err(format!("tier 2: the runtime's lost extras, not where they were: {a:?}"));
@@ -5768,11 +5773,6 @@ impl<'a, L: Layout> P<'a, L> {
     /// The comments before the token, written into the node open: the one a mark lost first.
     #[inline(always)]
     fn flush(&mut self) {
-        if let Some((kind, Some(s))) = self.lost {
-            self.lost = None;
-            let at = self.w.push(u32::from(kind) | 1 << 16, s);
-            self.w.close(at, s);
-        }
         while self.pend < self.xi {
             let j = self.pend;
             self.pend += 1;
@@ -5780,6 +5780,11 @@ impl<'a, L: Layout> P<'a, L> {
                 let (s, e) = self.extra_span(j);
                 self.w.push_leaf(u32::from(extra_kind(self.xs[j].code)) | 1 << 16, s, e);
             }
+        }
+        if let Some((kind, Some(s))) = self.lost {
+            self.lost = None;
+            let at = self.w.push(u32::from(kind) | 1 << 16, s);
+            self.w.close(at, s);
         }
     }
 
@@ -5838,15 +5843,15 @@ impl<'a, L: Layout> P<'a, L> {
         }
     }
 
-    /// `loses`: the extra pending last made again after the token is taken, of no width at its
-    /// start (the lean lexer's `asi` loses it); once a token.
+    /// `loses`: the extra pending last made again of no width at the token's start (the lean
+    /// lexer's `asi` loses it); once a token.
     fn lose_pending(&mut self) {
         if self.lost.is_some() {
             return;
         }
         if let Some(j) = self.pending_last() {
             self.gone.push(j);
-            self.lost = Some((extra_kind(self.xs[j].code), None));
+            self.lost = Some((extra_kind(self.xs[j].code), Some(self.start())));
         }
     }
 

@@ -1617,6 +1617,11 @@ code	454	29	4	-	-
 code	454	30	4	-	-
 code	454	31	4	-	-
 code	454	32	4	-	-
+code	351	0	4	-	-
+code	351	3	4	-	-
+code	351	16	4	-	-
+code	351	29	4	-	-
+code	351	32	4	-	-
 kind	2	0	enum
 kind	3	0	:
 kind	4	0	{

@@ -357,20 +357,11 @@ fn calls_open_by_stack(f: &mut FunctionBuilder<'_>, ctx: Value) -> Value {
     f.ins().ushr(depth, shift)
 }
 
-/// `TOKEN`, taking a token: the extra a mark lost at it (`Mem::Lost`), made again after its
-/// leaf, of no width at its start, as the lean lexer's `asi` places it.
-fn lost_leaf(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, wrapping: bool) {
-    let lost = (e.get)(f, Mem::Lost);
-    let (remake, done) = (f.create_block(), f.create_block());
-    f.ins().brif(lost, remake, &[], done, &[]);
-    f.switch_to_block(remake);
-    f.set_cold_block(remake);
+/// `TOKEN`, taking a token: clears the once-per-token `Mem::Lost` guard (the lost extra was
+/// already edited in place to zero width at the token's start by `Op::LoseLast`).
+fn lost_leaf(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _t: Table<'_>, _wrapping: bool) {
     let zero = f.ins().iconst(types::I64, 0);
     (e.set)(f, Mem::Lost, zero);
-    let kind = f.ins().iadd_imm(lost, -1);
-    leaf_word(f, e, t, kind, LeafShape { deferred: true, extra: true, end: EndAt::Untaken }, wrapping);
-    f.ins().jump(done, &[]);
-    f.switch_to_block(done);
 }
 
 /// `dispatch` weighted by a profile: a run with half the weight or more is tested first (one
@@ -537,8 +528,6 @@ enum WordFn {
     Close16 { this: bool, end: EndAt },
     /// `MERGE m=1`.
     Fold,
-    /// `SETTLE m=2`: the extra pending last made again at the token, of no width.
-    Lose,
     /// `REMEMBER #WORD_KIND`: the level's word, its token's word's kind.
     RememberWord,
     Merge { end: EndAt },
@@ -6179,12 +6168,9 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     let first = f.ins().isub(nodes, pending);
                     // The token's record is `Next - 1`, at the end too: `Next` is one past the
                     // count once the end is taken, so the end's token is the count.
-                    let (next, lost) = (mget(&mut f, Mem::Next), mget(&mut f, Mem::Lost));
+                    let next = mget(&mut f, Mem::Next);
                     let token = f.ins().iadd_imm(next, -1);
-                    let was_lost = f.ins().icmp_imm(IntCC::NotEqual, lost, 0);
-                    let was_lost = f.ins().uextend(types::I64, was_lost);
                     let from = f.ins().isub(token, pending);
-                    let from = f.ins().isub(from, was_lost);
                     // Record `from + (i - first)` for node `i`.
                     let record_of = f.ins().isub(from, first);
                     let (codes, stride) = (codes_p, load(&mut f, RECORD_STRIDE));
@@ -6324,23 +6310,19 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     let lose = f.create_block();
                     f.ins().brif(holds, lose, &[], fall, &[]);
                     f.switch_to_block(lose);
-                    word!(WordFn::Lose, &[], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| {
-                        let p = (e.get)(g, Mem::Pending);
-                        let p = g.ins().iadd_imm(p, -1);
-                        (e.set)(g, Mem::Pending, p);
-                        let n = (e.get)(g, Mem::Nodes);
-                        let n = g.ins().iadd_imm(n, -1);
-                        (e.set)(g, Mem::Nodes, n);
-                        let rows = (e.ctx)(g, ROWS);
-                        let row = NodeCol::row(g, rows, n);
-                        let kind = g.ins().uload32(MemFlags::trusted(), row, AT_KIND);
-                        let kind = g.ins().iadd_imm(kind, 1);
-                        (e.set)(g, Mem::Lost, kind);
-                        // None left pending: the nodes closed next end at the token before.
-                        let (keep, le) = ((e.get)(g, Mem::Keep), (e.get)(g, Mem::LastEnd));
-                        let le = g.ins().select(p, le, keep);
-                        (e.set)(g, Mem::LastEnd, le);
-                    });
+                    f.set_cold_block(lose);
+                    let rows = env_ctx(&mut f, ROWS);
+                    let n = mget(&mut f, Mem::Nodes);
+                    let last = f.ins().iadd_imm(n, -1);
+                    table.uncode(&mut f, &env, last);
+                    let row = NodeCol::row(&mut f, rows, last);
+                    let s = mget(&mut f, Mem::Start);
+                    NodeCol::of(rows, AT_START).put_row(&mut f, row, s);
+                    NodeCol::of(rows, AT_END).put_row(&mut f, row, s);
+                    let one = f.ins().iconst(types::I64, 1);
+                    table.close_cells(&mut f, &env, last, one);
+                    mset(&mut f, Mem::Lost, one);
+                    f.ins().jump(fall, &[]);
                 }
                 Op::MoveFirst { pattern, flag } => {
                     // `loses since`: two extras pending or more, and the question holding at the

@@ -7576,11 +7576,12 @@ impl Gen<'_> {
                     Some((c2, m)) if *m != r.bytes => format!("if bit(&{c2}, c) {{ c + {} }} else {{ c + {} }}", m - 1, r.bytes - 1),
                     Some(_) | None => format!("c + {}", r.bytes - 1),
                 };
-                // With a nest, a template's level: pushed, its `{` the byte after its second
-                // closer's last (`tb`: `or C2 bytes M`, `M` bytes on).
+                // With a nest, a template's level: pushed, its `{` the last byte of its second
+                // closer (`or C2 bytes M`, `M - 1` bytes on, already behind `at = c + M`).
                 let tm = ors[k].as_ref().map_or(1, |(_, m)| *m);
+                let tb_off = tm.saturating_sub(1);
                 let push = |q: usize| match &self.nest {
-                    Some((_, _, d, deep)) => format!("if depth == {d} {{\n                                        set(&mut m_{}, c + {tm}, c + {});\n                                    }} else {{\n                                        nest[depth] = {q};\n                                        depth += 1;\n                                    }}\n                                    tb = c + {tm};\n                                    template = {q};", ident(deep), tm + 1),
+                    Some((_, _, d, deep)) => format!("if depth == {d} {{\n                                        set(&mut m_{}, c + {tb_off}, c + {tm});\n                                    }} else {{\n                                        nest[depth] = {q};\n                                        depth += 1;\n                                    }}\n                                    tb = c + {tb_off};\n                                    template = {q};", ident(deep)),
                     None => format!("template = {q};"),
                 };
                 let resumed = r.after.first().and_then(|a| ks.iter().position(|q| q.kind == *a)).unwrap_or(usize::MAX);

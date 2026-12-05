@@ -178,7 +178,10 @@ pub fn decode(src: &[u8], at: usize) -> Option<(char, usize)> {
 /// Unicode's `Alphabetic` is `\p{L}`. Any other character past ASCII in a name is refused.
 fn letter(c: char) -> Option<bool> {
     let u = c as u32;
-    let sure = matches!(u, 0xc0..=0x24f | 0x370..=0x3ff | 0x400..=0x4ff | 0x3040..=0x30ff | 0x4e00..=0x9fff | 0xac00..=0xd7a3)
+    // Note: tree-sitter-kotlin's compiled parser.c only includes the First/Last endpoints
+    // of CJK (`0x4e00`, `0x9fff`) and Hangul (`0xac00`, `0xd7a3`) rather than their ranges,
+    // so refuse CJK/Hangul identifiers to match tree-sitter-kotlin's parser table.
+    let sure = matches!(u, 0xc0..=0x24f | 0x370..=0x3ff | 0x400..=0x4ff | 0x3040..=0x30ff)
         && u != 0xd7
         && u != 0xf7
         && u != 0x37e

@@ -176,9 +176,9 @@ impl P<'_> {
                     }
                     self.t.unmark(o);
                     let n = self.close(n);
-                    let r = self.suffixes(m, n);
+                    let r = self.suffixes(m, n)?;
                     self.t.unmark(m);
-                    return r;
+                    return Ok(r);
                 }
                 _ => {}
             }
@@ -502,12 +502,22 @@ impl P<'_> {
             self.take();
         }
         self.tk(K::TColon)?;
-        let c = self.open_field(K::ColonArgument, f::ARGUMENTS);
-        if !eol {
-            self.lambda_parameters(f::LAMBDA_START)?;
-            let code = self.op_at(0);
-            self.tkf(if code == op::QARROW { K::TQFatArrow } else { K::TFatArrow }, f::LAMBDA_START)?;
+        if eol {
+            match self.layout(v::INDENT)? {
+                Some(Ext::Indent) => {
+                    let at = self.take();
+                    let c = self.t.open(K::ColonArgument, f::ARGUMENTS, at);
+                    self.indented_block(f::NONE, at)?;
+                    self.close(c);
+                    return Ok(());
+                }
+                _ => return self.refuse(),
+            }
         }
+        let c = self.open_field(K::ColonArgument, f::ARGUMENTS);
+        self.lambda_parameters(f::LAMBDA_START)?;
+        let code = self.op_at(0);
+        self.tkf(if code == op::QARROW { K::TQFatArrow } else { K::TFatArrow }, f::LAMBDA_START)?;
         match self.layout(v::INDENT)? {
             Some(Ext::Indent) => {
                 let at = self.take();

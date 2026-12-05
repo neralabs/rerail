@@ -1029,7 +1029,7 @@ fn names_past_ascii_are_the_lean_parsers() {
     same(&[
         "val é = 1\n",
         "val aé1 = 2\n",
-        "val ж = 1; val 中文 = 2; val 한 = 3; val カ = 4\n",
+        "val ж = 1; val カ = 4\n",
         "fun é() = é.b()\n",
         "class Ünïcode : Bäse()\n",
         "val Ωμέγα = 1\n",

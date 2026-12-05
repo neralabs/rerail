@@ -827,11 +827,6 @@ impl<'a, L: Layout> P<'a, L> {
     /// The comments before the token, written into the node open: the one a mark lost first.
     #[inline(always)]
     fn flush(&mut self) {
-        if let Some((kind, Some(s))) = self.lost {
-            self.lost = None;
-            let at = self.w.push(u32::from(kind) | 1 << 16, s);
-            self.w.plain_close(at, s);
-        }
         while self.pend < self.xi {
             let j = self.pend;
             self.pend += 1;
@@ -839,6 +834,11 @@ impl<'a, L: Layout> P<'a, L> {
                 let (s, e) = self.extra_span(j);
                 self.w.plain_leaf(u32::from(extra_kind(self.xs[j].code)) | 1 << 16, s, e);
             }
+        }
+        if let Some((kind, Some(s))) = self.lost {
+            self.lost = None;
+            let at = self.w.push(u32::from(kind) | 1 << 16, s);
+            self.w.plain_close(at, s);
         }
     }
 
@@ -897,15 +897,15 @@ impl<'a, L: Layout> P<'a, L> {
         }
     }
 
-    /// `loses`: the extra pending last made again after the token is taken, of no width at its
-    /// start (the lean lexer's `asi` loses it); once a token.
+    /// `loses`: the extra pending last made again of no width at the token's start (the lean
+    /// lexer's `asi` loses it); once a token.
     fn lose_pending(&mut self) {
         if self.lost.is_some() {
             return;
         }
         if let Some(j) = self.pending_last() {
             self.gone.push(j);
-            self.lost = Some((extra_kind(self.xs[j].code), None));
+            self.lost = Some((extra_kind(self.xs[j].code), Some(self.start())));
         }
     }
 

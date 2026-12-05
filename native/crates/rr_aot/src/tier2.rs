@@ -783,7 +783,9 @@ impl<L: Layout> P<'_, L> {
                 }
                 if self.word() == w::EQ_GT_27 {
                     self.implied()?;
-                    self.list(f::EDIT, Self::term)?;
+                    if self.ahead_3() || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 {
+                        self.list(f::EDIT, Self::term)?;
+                    }
                 }
                 self.p(w::DOT_5)?;
                 self.close()?;

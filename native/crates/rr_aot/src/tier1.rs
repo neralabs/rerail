@@ -695,6 +695,11 @@ impl Entry {
     fn set_levels(&mut self, _nest: &[usize; MAXD], _held: &[usize; MAXD], _opened: usize, _depth: usize) {}
 
     #[inline]
+    fn over_nest(&self) -> bool {
+        false
+    }
+
+    #[inline]
     fn carry(&mut self, _from: &Entry, _keep: u8) {}
 
     #[inline]
@@ -1461,6 +1466,9 @@ pub fn apply(s: &Summary, e: &Entry, recs: usize) -> Option<(Entry, usize, bool)
         }
     }
     x.set_levels(&nest, &held, opened, rest + usize::from(l.pn));
+    if x.over_nest() {
+        return Some((Entry::START, recs + l.recs, true));
+    }
     // What the lane keeps of its entry (`keep`): the entry's.
     x.carry(e, l.keep);
     Some((x, recs + l.recs, l.refused))

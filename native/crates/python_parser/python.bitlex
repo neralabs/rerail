@@ -67,6 +67,8 @@ class punct     = '(' ')' '[' ']' '{' '}' ',' ':' ';' '.' '=' '+' '-' '*' '/' '%
 # its operators do not take. A backslash is an escape too (below). A byte past ASCII is an escape alone, and its
 # bytes are left free for the kinds a reader moves (decision 0509).
 class junk      = 0x00..0x08 0x0b 0x0e..0x1f '$' '?' '`' '\\' 0x7f
+class nul       = 0x00
+class eol       = '\n' '\r'
 
 # --- Regions -----------------------------------------------------------------------------------
 
@@ -85,7 +87,7 @@ class junk      = 0x00..0x08 0x0b 0x0e..0x1f '$' '?' '`' '\\' 0x7f
 # An interpolation's `=` before its end, but `==`, `!=`, `<=`, `>=` (`{x=}`: the lean parser keeps the `=` and the `}`).
 mask eq_end     = eq & ~prev(eq | bang | lt_gt)
 regions hidden {
-  cmt = hash .. lf outside
+  cmt = hash .. eol outside
   read string {
     prefix pfx max 2 after word
     flags raw = raw_l, bytes = bytes_l, format = f_l, template = t_l
@@ -102,6 +104,7 @@ regions hidden {
     refuse "a string open at the end of the file" at fill ~next(~empty)
     refuse "a line break in a one-line string that no backslash escapes" at fill unless triple lf & ~escaped(bslash)
     refuse "a carriage return in a string" at fill cr
+    refuse "a NUL byte in a string" at fill nul
     # A triple opened by four quotes or more (but the empty triple's six), or closed by four or more not after a
     # backslash: the lean lexer closes at the first three.
     refuse "a triple-quoted string opened by four quotes or more" at open if triple next(quote, 3) & ~(next(quote, 4) & next(quote, 5) & ~next(quote, 6))
@@ -123,6 +126,8 @@ regions hidden {
   }
 }
 mask code       = ~hidden & ~o_cmt & ~o_str & ~o_t & ~o_spec
+escape "a NUL byte in a comment" when f_cmt & nul
+escape "a bare carriage return" when cr & ~next(lf)
 
 # --- Strings -----------------------------------------------------------------------------------
 
@@ -152,7 +157,7 @@ mask e_sign0    = code & sign & prev(exp_l & fill(num0, ~w)) & next(digit)
 mask num_first  = num0 & ~prev(dot) & ~prev(e_sign0)
 mask based_at   = num_first & zero & next(x_any | o_any | b_any)
 mask int_start  = num_first & ~based_at
-mask dot_start  = code & dot & next(digit) & ~prev(w)
+mask dot_start  = code & dot & next(digit) & ~prev(w) & ~prev(dot)
 mask num_run    = word | dot | sign & prev(exp_l) & next(digit)
 mask number     = fill(based_at | int_start | dot_start, ~num_run)
 mask based_n    = fill(based_at, ~word)
@@ -166,7 +171,7 @@ assume "a `#` at a start opens a comment" at starts o_cmt = hash
 assume "a name starts at a word's first letter that starts no string's prefix: a start is never in a word" at starts word_start = alpha & ~p1 & ~p2
 assume "a number starts at a digit, `0x`, `0o` and `0b` apart: a start is never in a word or a number's run" at starts int_start = digit & ~prev(dot) & ~(zero & next(x_any | o_any | b_any))
 assume "a number starts at `0x`, `0o` or `0b`: a start is never in a word or a number's run" at starts based_at = zero & next(x_any | o_any | b_any) & ~prev(dot)
-assume "a number starts at a `.` before a digit after no word" at starts dot_start = dot & next(digit) & ~prev(word)
+assume "a number starts at a `.` before a digit after no word or `.`" at starts dot_start = dot & next(digit) & ~prev(word) & ~prev(dot)
 assume "a decimal number's bytes are a number's, and no based number's" in integer number = ~empty
 assume "a decimal number's bytes are no based number's" in integer based_n = empty
 
@@ -221,12 +226,12 @@ token bad       = start bad_first pair empty
 # The bracket depth over code, the lean lexer's count of its loop: a line break inside brackets is a blank.
 # An interpolation's `{` and its tail's `}` are brackets too: a line break in it is a blank.
 scan depth      = count(code & opens | i_at, code & closes | o_t) max 31
-# A line break of code outside brackets, and the file's end: a statement's end.
-mark newline    = lf & code & depth.eq(0), end, settles, ends
 # The next line deeper than the level's indent: a block's start, after its header's `:`. Less
 # deep: the end of each block it is less than (decision 0698), as tree-sitter's scanner gives
-# INDENT and DEDENT.
+# INDENT and DEDENT. Declared before `newline` so `suite` checks `indent` before `newline`.
 mark indent     = lf & code & depth.eq(0), deeper
+# A line break of code outside brackets, and the file's end: a statement's end.
+mark newline    = lf & code & depth.eq(0), end, settles, ends
 mark dedent     = lf & code & depth.eq(0), end, shallower, settles, ends
 # A list's trailing comma, before its closer (a target list's, before its `=`): the lean parser
 # keeps it and the closer.
@@ -284,7 +289,10 @@ tree python {
   node with_clause      = w_paren '(' with_item (',' with_item)* (trail_paren | ')') | with_item (',' with_item)*
   node with_item        = value: as_value
   # An expression, or one bound by `as` (an `as_pattern` in the expression's slot).
-  choice as_value supertype expression = expression [wrap as_pattern _ in expression 'as' alias: as_pattern_target]
+  # In tree-sitter-python, `as` binds tighter than a conditional (`with x if y else z as w:`).
+  choice as_value supertype expression nested = (not_operator | primary_expression [comparison | walrus]) (and_op | or_op)* (as_conditional | [wrap as_pattern _ in expression 'as' alias: as_pattern_target])
+                        | lambda [wrap as_pattern _ in expression 'as' alias: as_pattern_target]
+  choice as_conditional = wrap conditional_expression _ in expression 'if' expression 'else' as_value
   node as_pattern_target = primary_expression
   # `match`: its soft word no leaf (`m_stmt`), its `:` a leaf; its body a block from the end of
   # the record before its first `case` (`attached`), as tree-sitter's.
@@ -331,8 +339,8 @@ tree python {
   # indent), to the first line less deep than its own: its first token's column.
   node block nested     = statement+
   # A header's body: an indented block, or its line's simple statements (`def f(): ...`), a
-  # block too.
-  choice suite          = indent block | inline_block
+  # block too. A line break without deeper indent refuses rather than falling into `inline_block`.
+  choice suite          = indent block | newline refused | inline_block
   node inline_block     = retag block simple_statements
   indented block
   indented match_block
@@ -415,8 +423,9 @@ tree python {
                         | keyword_separator
   # Its operators a level of their own: the comparison ends at a line break after some uses only.
   choice comparison     = wrap comparison_operator _ in primary_expression compare_rest
-  # `a := b`: a `named_expression` in the expression's slot, its name with none.
-  choice walrus         = wrap named_expression name ':=' value: expression
+  # `a := b`: a `named_expression` in the expression's slot, its name must be an identifier.
+  reading ident_root    = keep identifier
+  choice walrus         = reread ident_root wrap named_expression name ':=' value: expression
   choice compare_rest nested = (operators: compare_op primary_expression)+
   choice compare_op     = '<' | '<=' | '==' | '!=' | '>=' | '>' | '<>' | 'in' | 'not' wrap 'not in' _ 'in'
                         | 'is' [wrap 'is not' _ 'not']
@@ -445,7 +454,7 @@ tree python {
   choice bor_operand supertype primary_expression nested = (unary_operator | power) (mul_op | add_op | shift_op | xor_op | band_op)*
   # A primary and its postfix operations, each a wrap of the primary so far.
   choice primary        = atom postfix* | await
-  node await            = 'await' await_operand
+  node await            = 'await' (newline refused | await_operand)
   choice await_operand supertype primary_expression nested = primary
   choice postfix        = wrap attribute object in primary_expression '.' attribute: identifier
                         | wrap call function in primary_expression arguments: argument_list
@@ -467,7 +476,7 @@ tree python {
 
   # A generator as a call's only argument stands for its list (`arguments:`).
   node argument_list    = '(' (')' | argument (relabel body retag generator_expression comprehension ')' | (',' argument)* (trail_paren | ')')))
-  choice argument       = expression [wrap keyword_argument name '=' value: expression] | list_splat | dictionary_splat
+  choice argument       = expression [reread ident_root wrap keyword_argument name '=' value: expression] | list_splat | dictionary_splat
   node list_splat       = '*' expression
   node dictionary_splat = '**' expression
   # A list whose one item is a splat (`[*b]`) tree-sitter reads otherwise (the splat a primary's):
@@ -509,7 +518,7 @@ tree python {
   # A backslash that starts no escape is a leaf of its own (lean's `Backslash`); a raw string's
   # are its text.
   node string_content   = (str_text | escape_sequence | '\\' | escape_interpolation)+
-  hidden newline indent dedent trail trail_expr trail_nl future generic kw_sep real w_paren target_paren l_many t_alias m_stmt kw_pat
+  hidden indent newline dedent trail trail_expr trail_nl future generic kw_sep real w_paren target_paren l_many t_alias m_stmt kw_pat
   # The tokens tree-sitter's grammar implies: no leaf on the tape.
   implied pass_statement 'pass'
   implied string_content str_text
@@ -575,6 +584,7 @@ tree python {
   implied parenthesized_expression '(' ')'
   implied not_operator 'not'
   implied conditional 'if' 'else'
+  implied as_conditional 'if' 'else'
   implied paren_more ',' ')'
   implied def_rest '->' ':'
   implied for_in_clause 'in'

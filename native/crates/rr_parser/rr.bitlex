@@ -405,7 +405,7 @@ tree rr {
   # A type is a level of its own: a `<` after its name is its own, not a functor's modifier's (the engine reads the
   # type first), as the lean parser's `ty`.
   node type nested      = name: identifier [empty_angle '<' '>' | implied '<' argument: identifier implied '>']
-  node clause           = head: head (',' head: head)* [':-' body: body] ['=>' edit: term (',' edit: term)*] '.'
+  node clause           = head: head (',' head: head)* [':-' body: body] ['=>' [edit: term (',' edit: term)*]] '.'
   # A head's modal: `must` or `may` before its relation, as the lean parser's; before a `(` it is the relation.
   node head             = [modal_on modal: ('must' | 'may')] relation: identifier arguments: argument_list
   node argument_list nested = '(' [argument: term (',' argument: term)*] ')'

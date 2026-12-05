@@ -112,8 +112,10 @@ class eol       = '\n' '\r'
 
 mask last_byte  = ~next(~empty)
 # The letters' lead bytes, then each of their bytes (`uni`).
+# Note: CJK (`0x4e00..=0x9fff`) and Hangul (`0xac00..=0xd7a3`) are excluded to match
+# tree-sitter-kotlin's compiled parser.c (which only included the First/Last endpoints).
 mask u_lead2    = u_c3 & next(u2_c3) | u_c4 & next(cont) | u_c9 & next(u2_c9) | u_cd & next(u2_cd) | u_ce & next(u2_ce) | u_cf & next(u2_cf) | u_d2 & next(u2_d2)
-mask u_lead3    = u_e3 & (next(u2_81) & next(u3_81, 2) | next(u2_82) & next(u3_82, 2) | next(u2_83) & next(u3_83, 2)) | u_e4 & next(u2_b8) & next(cont, 2) | u_e5 & next(cont) & next(cont, 2) | u_ea & next(u2_b0) & next(cont, 2) | u_ed & (next(u2_ed) & next(cont, 2) | next(u2_9e) & next(u3_9e, 2))
+mask u_lead3    = u_e3 & (next(u2_81) & next(u3_81, 2) | next(u2_82) & next(u3_82, 2) | next(u2_83) & next(u3_83, 2))
 mask uni        = u_lead2 | prev(u_lead2) | u_lead3 | prev(u_lead3) | prev(u_lead3, 2)
 
 # --- Regions -----------------------------------------------------------------------------------
@@ -183,6 +185,7 @@ error "a backtick name open at the end of the file" by tokens when f_tick & last
 # string over a line is: the lean lexer reads it to its quote.
 escape "a character or a backtick name over a line" when (f_chr | f_tick) & eol
 escape "an empty character literal" when o_chr & next(sq)
+escape "a character literal with more than one character" when o_chr & (~next(backslash) & ~next(high) & ~next(sq, 2) | next(backslash) & ~next(u_letter, 2) & ~next(sq, 3) | next(backslash) & next(u_letter, 2) & ~next(sq, 7))
 
 # --- Strings -----------------------------------------------------------------------------------
 

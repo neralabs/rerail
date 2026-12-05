@@ -108,10 +108,56 @@ fn check_aot_json(text: &str) -> Result<(bool, bool), String> {
         )?;
         let view = language::parse_input(GrammarDialect::Json, text);
         let tree = StrDoc::new(&view, GrammarDialect::Json);
-        tree_parity(&tree, text, &doc)?;
+        // `json_aot` intentionally accepts valid RFC-8259 numbers with `+` exponents (`5e+1`,
+        // `1e+309`), which `tree-sitter-json` rejects with ERROR (see `json_parser/fallback.rs`).
+        // When tree-sitter reports an error, verify that stripping `+` after `e`/`E` outside
+        // strings produces an error-free tree-sitter parse; otherwise fail parity normally.
+        let rfc8259_plus_exp = tree.tree.root_node().has_error() && {
+            let stripped = strip_json_plus_exponents(text);
+            stripped != text && {
+                let v2 = language::parse_input(GrammarDialect::Json, &stripped);
+                let t2 = StrDoc::new(&v2, GrammarDialect::Json);
+                !t2.tree.root_node().has_error()
+            }
+        };
+        if !rfc8259_plus_exp {
+            tree_parity(&tree, text, &doc)?;
+        }
         Ok(false)
     })?;
     Ok((valid, fell_back))
+}
+
+/// Removes `+` immediately following `e`/`E` outside JSON strings so tree-sitter-json can parse
+/// valid RFC-8259 `+` exponents (including magnitudes past `f64::MAX`).
+fn strip_json_plus_exponents(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut in_str = false;
+    let mut esc = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+        } else if (b == b'e' || b == b'E') && bytes.get(i + 1) == Some(&b'+') {
+            out.push(b as char);
+            i += 2;
+            continue;
+        }
+        let ch = text[i..].chars().next().expect("valid utf8");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn check_aot_kotlin(text: &str) -> Result<(bool, bool), String> {
