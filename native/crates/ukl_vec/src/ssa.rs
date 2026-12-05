@@ -442,11 +442,22 @@ pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn
     build_with(vt, data, names, called, &|_| None, &|_| false, &|_| None, &|_| false)
 }
 
+/// Whether address `y` of `f` is in its frame: a frame address, plus or minus offsets.
+fn in_frame(f: &Func, y: V) -> bool {
+    let Some(i) = f.insts.get(y as usize) else { return false };
+    match i.op {
+        O::FrameAddr => true,
+        O::Cast => in_frame(f, i.a),
+        O::Bin if i.m == M::PTR && matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub) => in_frame(f, i.a) || in_frame(f, i.b),
+        _ => false,
+    }
+}
+
 /// Each argument of version `at` whether its being uniform may change more than values it stores: a pointer or a
 /// structure, or a value in lanes that reaches (through arithmetic, conversions, selections' values and its blocks'
-/// parameters) anything but a store's value or a callee's argument that does not matter (as this says of the
-/// version called): an address, a condition or mask, the result, an atomic's operand. A call's uniform argument of
-/// the other kind is stored splat, as in lanes: no version for it.
+/// parameters) anything but a store's value to memory (not the frame's: `in_frame`) or a callee's argument that does
+/// not matter (as this says of the version called): an address, a condition or mask, the result, an atomic's operand.
+/// A call's uniform argument of the other kind is stored splat, as in lanes: no version for it.
 fn arg_matters(funcs: &[Func], at: usize, cache: &mut HashMap<usize, Vec<bool>>) -> Vec<bool> {
     if let Some(m) = cache.get(&at) {
         return m.clone();
@@ -478,6 +489,8 @@ fn arg_matters(funcs: &[Func], at: usize, cache: &mut HashMap<usize, Vec<bool>>)
                             O::Select if tv(i.a) => return true,
                             O::Select => tv(i.b) || tv(i.c),
                             O::Store if tv(i.a) || tv(i.c) => return true,
+                            // Into the function's frame (a variable, its result's slot): read again, or returned.
+                            O::Store if tv(i.b) && in_frame(f, i.a) => return true,
                             O::Store => false,
                             O::Jump => {
                                 let args = &f.extra[i.b as usize..][..i.c as usize];
