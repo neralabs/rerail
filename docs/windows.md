@@ -255,7 +255,8 @@ cannot leave it empty, but for session records, which a hook rewrites while its 
 `writeLedgerFile` gives `replaceFile` `sync: false`, and the `unsynced-replace` row fails on that option anywhere
 else. `replaceFile` and
 `replaceFileSync` make text the whole of a file, `linkNewFileSync` makes a file only where none is there, and
-`placeFileSync` puts in place a file another writer made. `renameWithRetry` and `renameWithRetrySync` move a file or
+`placeFileSync` puts in place a file another writer made, unsynced when its sync fails rather than lose it.
+`renameWithRetry` and `renameWithRetrySync` move a file or
 folder the caller did not just write, and the `file-place` row fails on them outside the files its `LEFT_OUT` table
 names, each with its reason. A removal that waits out a held file calls `removeWithRetry`, and the `folder-removal` row
 fails on an `rm` given `maxRetries` anywhere else.

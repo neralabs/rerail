@@ -359,21 +359,24 @@ describe("placeFileSync", () => {
     expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
   });
 
-  it("throws the sync's or the rename's failure, keeps the file at its path and removes the one it was given", async () => {
-    const synced = await copies();
-    const error = failure("EIO: i/o error, fsync");
-    failNextSync(error);
-    expect(() => placeFileSync(synced.staged, synced.target)).toThrow(error);
-    expect(readdirSync(synced.root)).toEqual(["rerail.sqlite.pre-update"]);
-    expect(readFileSync(synced.target, "utf8")).toBe("last copy");
+  it("puts the file in place unsynced when its sync fails, rather than lose a file another writer made", async () => {
+    const { root, target, staged } = await copies();
+    failNextSync(failure("EIO: i/o error, fsync"));
 
-    const renamed = await copies();
+    placeFileSync(staged, target);
+
+    expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
+    expect(readFileSync(target, "utf8")).toBe("new copy");
+  });
+
+  it("throws the rename's failure, keeps the file at its path and removes the one it was given", async () => {
+    const { root, target, staged } = await copies();
     const refused = failure("EXDEV: cross-device link not permitted, rename");
-    expect(() => placeFileSync(renamed.staged, renamed.target, { rename: () => {
+    expect(() => placeFileSync(staged, target, { rename: () => {
       throw refused;
     } })).toThrow(refused);
-    expect(readdirSync(renamed.root)).toEqual(["rerail.sqlite.pre-update"]);
-    expect(readFileSync(renamed.target, "utf8")).toBe("last copy");
+    expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
+    expect(readFileSync(target, "utf8")).toBe("last copy");
   });
 });
 

@@ -11,7 +11,8 @@
  *
  * Each helper that puts a file in place syncs it to the disk first: a rename or link can reach the disk before the
  * file's text, so a power cut or an operating system crash just after it could leave the file empty or cut short. Only
- * `replaceFile` given `sync: false` skips it, for the session records a hook rewrites while its coding agent waits. To
+ * `replaceFile` given `sync: false` skips it, for the session records a hook rewrites while its coding agent waits, and
+ * `placeFileSync` goes on without it when the sync fails, rather than lose a file another writer made. To
  * make text the whole of a file, use `replaceFile` or `replaceFileSync`; to make a file only where no file is there, so
  * that two processes making it at once agree on one text, `linkNewFileSync`; to put in place a file another writer
  * made, such as SQLite's `VACUUM INTO`, `placeFileSync`. Each removes its new file when a step fails.
@@ -262,12 +263,18 @@ function linkUnlessThere(from: string, to: string): void {
  * `path` by {@link renameWithRetrySync}. The sync does not count on the writer: a writer may have synced its file
  * already, as SQLite syncs a `VACUUM INTO` copy at its commit unless its source runs with `synchronous = OFF`, and then
  * it costs one more sync of a file already on the disk. Without any sync a power cut or an operating system crash just
- * after the rename can leave `path` empty or cut short, as the rename may reach the disk before the text. When the
- * sync or the rename fails, `from` is removed, the file at `path` stays as it was, and the error is the step's.
+ * after the rename can leave `path` empty or cut short, as the rename may reach the disk before the text. A sync that
+ * fails, as its open does on Windows while another program holds the file, leaves the rename to go on: the file goes
+ * in unsynced, as it did before the sync, rather than being lost. When the rename fails, `from` is removed, the file at
+ * `path` stays as it was, and the error is the rename's.
  */
 export function placeFileSync(from: string, path: string, options: RenameSyncOptions = {}): void {
   try {
     syncFileSync(from);
+  } catch {
+    // The file may be the only copy of what its writer made: unsynced in place beats removed.
+  }
+  try {
     renameWithRetrySync(from, path, options);
   } catch (error) {
     removeQuietlySync(from);

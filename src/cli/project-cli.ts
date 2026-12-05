@@ -108,8 +108,8 @@ export async function updateWithSnapshot(
  * `VACUUM INTO` commits its copy at the source's sync level, and the read-only source `stageSnapshot` opens keeps
  * SQLite's default, which syncs. It goes in through {@link placeFileSync} all the same, the one function that puts a
  * file another writer made in place, so the check's `file-place` row holds here too; that costs one more sync of the
- * copy. With no copy, or one that cannot be kept, the last one is removed: it is not the database as it was before
- * this change.
+ * copy, and a sync that fails there leaves the copy to go in as SQLite synced it. With no copy, or one that cannot be
+ * kept, the last one is removed: it is not the database as it was before this change.
  */
 function keepSnapshot(staged: string | undefined, databasePath: string): void {
   if (staged === undefined) {

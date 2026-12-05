@@ -1,11 +1,11 @@
-import { chmodSync, existsSync, fdatasyncSync, fsyncSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fdatasyncSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
@@ -252,6 +252,36 @@ describe("rerail update", () => {
     const placed = statSync(preUpdateSnapshotPath(path), { bigint: true });
     expect(seen).toContainEqual({ ino: placed.ino, size: placed.size, there: last.ino });
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["after", "before"]);
+  });
+
+  /**
+   * Refuses the next open of a file for writing in place (`r+`, the open that syncs one) with EBUSY, as Windows refuses
+   * a file another program holds; every other open is node:fs's own. Returns how many opens it refused.
+   */
+  async function refuseNextSyncOpen(): Promise<() => number> {
+    const { openSync: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let refused = 0;
+    vi.mocked(openSync).mockImplementation((file, flags, mode) => {
+      if (flags !== "r+" || refused > 0) return open(file, flags, mode);
+      refused += 1;
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${String(file)}'`), { code: "EBUSY" });
+    });
+    onTestFinished(() => {
+      vi.mocked(openSync).mockReset();
+    });
+    return () => refused;
+  }
+
+  // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
+  it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
+    const path = await database();
+    const refused = await refuseNextSyncOpen();
+
+    await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
+
+    expect(refused()).toBe(1);
+    expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
+    expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
   });
 
   // An update that finds nothing newer, or fails, must not replace the copy taken before the last version change.
