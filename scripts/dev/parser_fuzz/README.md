@@ -106,7 +106,36 @@ Exit codes for `fuzz-background run`:
 - `73`: another fuzzer instance already holds the lock on `--state`
 - `2`: invalid arguments or unrecoverable error
 
-### 4. Inspect and merge state across hosts
+### 4. Register as a build-farm idle job
+
+The build farm's `idle` system runs a registered command on every idle host from a pushed GitHub commit, automatically pausing (`SIGSTOP`/`SIGCONT`) when other work runs, stopping (`SIGTERM`) on leases or memory pressure, and pulling `work/out/` every 5 minutes.
+
+1. Push the branch so farm hosts can fetch the commit from GitHub:
+   ```sh
+   git push
+   ```
+2. Register `scripts/dev/fuzz-background idle` (use `--os linux` for Linux farm hosts, or `--os any` if macOS hosts have Homebrew `llvm` installed; `--memory 12` gives headroom for the one-time instrumented build while skipping low-memory VMs):
+   ```sh
+   ~/.local/share/rerail-farm/idle register parser-fuzz --os linux --memory 12 --follow -- \
+     python3 scripts/dev/fuzz-background idle
+   ~/.local/share/rerail-farm/idle plan
+   ~/.local/share/rerail-farm/idle place
+   ```
+3. What `fuzz-background idle` handles automatically on each host:
+   - Stores SQLite state in `$RERAIL_FARM_IDLE_DIR/state` and the cached instrumented binary in `$RERAIL_FARM_IDLE_DIR/cache` (outside `CARGO_TARGET_DIR` and `work/out/`).
+   - Auto-sizes worker count from `$RERAIL_FARM_IDLE_HOST_CORES` (`2..8` workers at `1024 MB` RSS limit each) so multi-core hosts stay well above the farm's `5%` starvation floor while using modest RAM.
+   - Diversifies the starting PRNG seed and initial target rotation per host so parallel farm hosts explore distinct targets and mutation streams.
+   - Exports only immutable SHA-1/SHA-256-verified `corpus/` entries, `findings/`, and a compact `summary.json` into `$RERAIL_FARM_IDLE_DIR/out` (automatically pulled by `idle` every 5 minutes into `~/.local/state/rerail-farm/idle/parser-fuzz/<host>/`).
+   - Ingests any corpora pushed with `idle push parser-fuzz <dir>` from `$RERAIL_FARM_IDLE_DIR/in`.
+   - Stops cleanly with exit `0` in `< 100 ms` on `SIGTERM` or `$RERAIL_FARM_IDLE_DIR/shutdown`.
+4. Collect pulled farm results into a local campaign directory and triage:
+   ```sh
+   ~/.local/share/rerail-farm/idle pull parser-fuzz
+   scripts/dev/fuzz-background collect --idle-name parser-fuzz --to "$HOME/.local/state/rerail/parser-fuzzing"
+   scripts/dev/fuzz-parsers --triage --out "$HOME/.local/state/rerail/parser-fuzzing"
+   ```
+
+### 5. Inspect and merge state directly
 
 ```sh
 scripts/dev/fuzz-background status --state "$state" --json
@@ -114,7 +143,7 @@ scripts/dev/fuzz-background stop --state "$state" --json
 scripts/dev/fuzz-background merge --from "$host_state" --to "$central_state" --json
 ```
 
-`merge` verifies SHA-1/SHA-256 digests and copies newly discovered `corpus/` inputs and `findings/` into `--to` atomically without colliding attempt directories.
+`merge` and `collect` verify SHA-1/SHA-256 digests and copy newly discovered `corpus/` inputs and `findings/` into `--to` atomically without colliding attempt directories.
 
 ## Run a continuous campaign
 

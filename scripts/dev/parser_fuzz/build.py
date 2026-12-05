@@ -236,7 +236,7 @@ def runtime():
     darwin = sys.platform == "darwin"
     filename = "libclang_rt.fuzzer_no_main_osx.a" if darwin else f"libclang_rt.fuzzer_no_main-{machine}.a"
     dirs = []
-    for clang in [shutil.which("clang"), "/opt/homebrew/opt/llvm/bin/clang"]:
+    for clang in [shutil.which("clang"), "/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang"]:
         if clang and Path(clang).is_file():
             search = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip()
             dirs.append(Path(search) / "lib" / ("darwin" if darwin else "linux"))
@@ -250,10 +250,31 @@ def runtime():
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / filename
     if not archive.exists():
-        with tempfile.TemporaryDirectory(dir=cache) as tmp:
-            nice("apt-get", "download", "libclang-rt-19-dev", cwd=tmp, stdout=sys.stderr)
-            nice("dpkg-deb", "-x", str(next(Path(tmp).glob("*.deb"))), tmp)
-            next(Path(tmp).rglob(filename)).replace(archive)
+        last_err = None
+        for pkg in ("libclang-rt-19-dev", "libclang-rt-20-dev", "libclang-rt-18-dev", "libclang-rt-17-dev"):
+            with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                res = subprocess.run(
+                    ["nice", "-n", "19", "apt-get", "download", pkg],
+                    cwd=tmp,
+                    stdout=sys.stderr,
+                    stderr=sys.stderr,
+                )
+                if res.returncode != 0:
+                    last_err = pkg
+                    continue
+                debs = list(Path(tmp).glob("*.deb"))
+                if not debs:
+                    continue
+                nice("dpkg-deb", "-x", str(debs[0]), tmp)
+                found = next(Path(tmp).rglob(filename), None)
+                if found is not None:
+                    found.replace(archive)
+                    break
+        if not archive.exists():
+            raise SystemExit(
+                f"Could not download {filename} via apt-get (last tried {last_err}). "
+                "Set LIBFUZZER_RUNTIME to the compiler-rt fuzzer_no_main archive."
+            )
     return archive
 
 

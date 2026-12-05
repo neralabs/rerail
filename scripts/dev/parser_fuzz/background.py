@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -42,6 +43,8 @@ DEFAULT_STOP_GRACE = 1.5
 TERM_GRACE_SECONDS = 0.25
 INPUT_TIMEOUT_SECONDS = 5
 RSS_LIMIT_MB = 2048
+IDLE_RSS_LIMIT_MB = 1024
+DEFAULT_IDLE_RESULTS_ROOT = Path.home() / ".local/state/rerail-farm/idle"
 
 FINDING_FILE = re.compile(r"^[a-f0-9]{64}\.(input|diagnostic)$")
 CORPUS_FILE = re.compile(r"^[a-f0-9]{40}$")
@@ -225,7 +228,201 @@ def _materialize_target(state_dir, target, target_seeds):
                         campaign.atomic(dest, data)
 
 
-def _ensure_state_initialized(db, state_dir, *, requested_targets, turn_seconds, seed, max_len, revision, loader):
+def _host_hash():
+    return int(hashlib.sha256(socket.gethostname().encode("utf-8")).hexdigest()[:12], 16)
+
+
+def _host_tag():
+    return f"{_host_hash():012x}"[:8]
+
+
+def _auto_workers():
+    raw = os.environ.get("RERAIL_FARM_IDLE_HOST_CORES")
+    try:
+        cores = int(raw) if raw else (os.cpu_count() or 2)
+    except ValueError:
+        cores = os.cpu_count() or 2
+    if cores <= 1:
+        return 1
+    return max(2, min(cores // 2, 8))
+
+
+def _link_or_copy(src: Path, dst: Path):
+    if dst.exists():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(src, dst)
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        campaign.atomic(dst, src.read_bytes())
+        return True
+
+
+def _export_target_outputs(state_dir: Path, export_dir: Path, host_tag: str, slot, exported_corpus):
+    """Export newly discovered immutable corpus entries and findings into `work/out/` for `idle pull`."""
+    if export_dir is None:
+        return 0, 0
+    target = slot.target
+    corpus_added = 0
+    findings_added = 0
+
+    src_corpus = state_dir / target / "corpus"
+    dst_corpus = export_dir / target / "corpus"
+    seen = exported_corpus.get(target)
+    if seen is None:
+        seen = (
+            {p.name for p in dst_corpus.iterdir() if p.is_file() and not p.name.startswith(".")}
+            if dst_corpus.is_dir()
+            else set()
+        )
+        exported_corpus[target] = seen
+
+    if src_corpus.is_dir():
+        for path in src_corpus.iterdir():
+            if not path.is_file() or path.name in seen or not CORPUS_FILE.fullmatch(path.name):
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            if hashlib.sha1(data).hexdigest() != path.name:
+                continue  # Still being written by libFuzzer.
+            if _link_or_copy(path, dst_corpus / path.name):
+                corpus_added += 1
+            seen.add(path.name)
+
+    if slot.findings_dir.is_dir():
+        dst_findings = export_dir / target / "findings" / f"{host_tag}-{slot.attempt}"
+        for path in slot.findings_dir.iterdir():
+            if not path.is_file() or path.name.startswith(".") or path.name == "summary.json":
+                continue
+            artifact = campaign.LIBFUZZER_ARTIFACT.fullmatch(path.name)
+            if artifact:
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                if hashlib.sha1(data).hexdigest() != artifact.group(2):
+                    continue
+                if _link_or_copy(path, dst_findings / path.name):
+                    findings_added += 1
+            elif FINDING_FILE.fullmatch(path.name):
+                if path.name.endswith(".diagnostic") and not path.with_suffix(".input").is_file():
+                    continue
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                if path.name.endswith(".input") and hashlib.sha256(data).hexdigest() != path.stem:
+                    continue
+                if _link_or_copy(path, dst_findings / path.name):
+                    findings_added += 1
+            elif path.name == "libfuzzer.log":
+                if _link_or_copy(path, dst_findings / path.name):
+                    findings_added += 1
+
+    return corpus_added, findings_added
+
+
+def _write_export_summary(db, state_dir: Path, export_dir: Path, *, host_tag: str, revision: str, workers: int, slots):
+    if export_dir is None:
+        return
+    turns_done = db.execute("SELECT COUNT(*) FROM attempts WHERE state='done'").fetchone()[0]
+    turns_paused = db.execute("SELECT COUNT(*) FROM attempts WHERE state='paused'").fetchone()[0]
+    held = [
+        r[0]
+        for r in db.execute(
+            "SELECT DISTINCT target FROM attempts WHERE state='failed' AND revision=? ORDER BY target",
+            (revision,),
+        )
+    ]
+    mutations = 0
+    differences = 0
+    for (raw_stats,) in db.execute("SELECT stats FROM attempts"):
+        st = json.loads(raw_stats or "{}")
+        differences += st.get("differences", 0)
+        if "initial_callbacks" in st:
+            mutations += max(0, st.get("callbacks", 0) - st["initial_callbacks"])
+    corpus_inputs = sum(
+        1 for p in state_dir.glob("*/corpus/*") if p.is_file() and not p.name.startswith(".")
+    )
+    artifacts = sum(
+        1
+        for p in state_dir.glob("*/findings/*/*")
+        if p.is_file() and campaign.LIBFUZZER_ARTIFACT.fullmatch(p.name)
+    )
+    payload = {
+        "host_tag": host_tag,
+        "revision": revision,
+        "workers": workers,
+        "turns_done": turns_done,
+        "turns_paused": turns_paused,
+        "mutations": mutations,
+        "differences": differences,
+        "corpus_inputs": corpus_inputs,
+        "artifact_findings": artifacts,
+        "held": held,
+        "active_targets": [s.target for s in sorted(slots.values(), key=lambda x: x.slot)],
+        "updated_at": int(time.time()),
+    }
+    campaign.atomic(export_dir / "summary.json", json.dumps(payload, indent=2).encode("utf-8"))
+
+
+def _import_incoming_corpora(import_dir: Path, state_dir: Path, active_targets, seen_imports):
+    """Ingest corpus/seed files pushed via `idle push` into `<work>/in/<target>/{corpus,seeds}/`."""
+    if import_dir is None or not import_dir.is_dir():
+        return 0
+    allowed = set(active_targets)
+    added = 0
+    for target_dir in sorted(import_dir.iterdir()):
+        if not target_dir.is_dir() or target_dir.name not in allowed:
+            continue
+        target = target_dir.name
+        dst_corpus = state_dir / target / "corpus"
+        for sub in ("corpus", "seeds"):
+            src_sub = target_dir / sub
+            if not src_sub.is_dir():
+                continue
+            for path in src_sub.iterdir():
+                if not path.is_file() or path.name.startswith("."):
+                    continue
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                key = (target, sub, path.name, st.st_mtime_ns, st.st_size)
+                if key in seen_imports:
+                    continue
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                sha1 = hashlib.sha1(data).hexdigest()
+                if sub == "corpus" and CORPUS_FILE.fullmatch(path.name) and sha1 != path.name:
+                    continue
+                dest = dst_corpus / sha1
+                if not dest.exists():
+                    campaign.atomic(dest, data)
+                    added += 1
+                seen_imports.add(key)
+    return added
+
+
+def _ensure_state_initialized(
+    db,
+    state_dir,
+    *,
+    requested_targets,
+    turn_seconds,
+    seed,
+    max_len,
+    revision,
+    loader,
+    diversify_host=False,
+):
     db.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
     db.execute(
         "CREATE TABLE IF NOT EXISTS reader_checks (target TEXT, digest TEXT, PRIMARY KEY(target,digest))"
@@ -258,6 +455,11 @@ def _ensure_state_initialized(db, state_dir, *, requested_targets, turn_seconds,
             targets = list(requested_targets)
         else:
             targets = _default_cpu_targets(seeds_map)
+        if diversify_host and len(targets) > 1:
+            h = _host_hash()
+            offset = h % len(targets)
+            targets = targets[offset:] + targets[:offset]
+            seed = 1 + (seed + (h % 1_000_000)) % 2_147_483_646
         cfg = dict(
             version=1,
             targets=targets,
@@ -785,6 +987,18 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
     if args.stop_on_eof or os.environ.get("RERAIL_FUZZ_STOP_ON_EOF") == "1":
         threading.Thread(target=_watch_stdin_eof, args=(stop_event, reason_box), daemon=True).start()
 
+    export_dir = Path(args.export_dir).expanduser().resolve() if getattr(args, "export_dir", None) else None
+    import_dir = Path(args.import_dir).expanduser().resolve() if getattr(args, "import_dir", None) else None
+    shutdown_file = (
+        Path(args.shutdown_file).expanduser().resolve() if getattr(args, "shutdown_file", None) else None
+    )
+    diversify_host = bool(getattr(args, "diversify_host", False))
+    host_tag = _host_tag()
+    exported_corpus = {}
+    seen_imports = set()
+    if export_dir is not None:
+        export_dir.mkdir(parents=True, exist_ok=True)
+
     dir_fd = os.open(state_dir, os.O_RDONLY)
     try:
         try:
@@ -827,9 +1041,11 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                 max_len=args.max_len,
                 revision=revision,
                 loader=loader,
+                diversify_host=diversify_host,
             )
             with db:
                 db.execute("UPDATE attempts SET state='interrupted' WHERE state='running'")
+            _import_incoming_corpora(import_dir, state_dir, active_targets, seen_imports)
 
             worker_count = max(1, min(args.workers, len(active_targets)))
             pid = os.getpid()
@@ -860,6 +1076,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
             stop_file = state_dir / STOP_REQUEST
             pause_file = state_dir / PAUSE_REQUEST
             last_state_write = time.monotonic()
+            last_import_scan = last_state_write
 
             try:
                 while not stop_event.is_set():
@@ -871,8 +1088,15 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                         reason_box.setdefault("reason", "pause_request")
                         stop_event.set()
                         break
+                    if shutdown_file is not None and shutdown_file.exists():
+                        reason_box.setdefault("reason", "shutdown")
+                        stop_event.set()
+                        break
 
                     now = time.monotonic()
+                    if import_dir is not None and now - last_import_scan >= 30.0:
+                        _import_incoming_corpora(import_dir, state_dir, active_targets, seen_imports)
+                        last_import_scan = now
                     run_dt = min(max(0.0, now - last_run_tick), MAX_TICK_SECONDS)
                     last_run_tick = now
                     active_run_seconds += run_dt
@@ -978,6 +1202,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                                     ),
                                 )
                             slot.last_checkpoint = tick_now
+                            _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
                             callbacks = combined.get("callbacks", 0)
                             if callbacks > slot.last_callbacks:
                                 slot.last_callbacks = callbacks
@@ -1013,6 +1238,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                                     slot.proc.kill()
                                 slot.proc.wait()
                         state = _finalize_slot(db, slot, preempted=False, json_events=args.json_events)
+                        _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
                         if state == "done":
                             turns_completed += 1
                         elif state == "paused":
@@ -1029,6 +1255,16 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                             workers=worker_count,
                             slots=slots,
                         )
+                        if finished_ids:
+                            _write_export_summary(
+                                db,
+                                state_dir,
+                                export_dir,
+                                host_tag=host_tag,
+                                revision=revision,
+                                workers=worker_count,
+                                slots=slots,
+                            )
                         last_state_write = time.monotonic()
 
                     if not finished_ids and not stop_event.is_set():
@@ -1042,8 +1278,18 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                     for slot_idx in sorted(list(slots)):
                         slot = slots.pop(slot_idx)
                         state = _finalize_slot(db, slot, preempted=True, json_events=args.json_events)
+                        _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
                         if state == "paused":
                             turns_paused += 1
+                _write_export_summary(
+                    db,
+                    state_dir,
+                    export_dir,
+                    host_tag=host_tag,
+                    revision=revision,
+                    workers=worker_count,
+                    slots=slots,
+                )
                 (state_dir / RUNNER_STATE).unlink(missing_ok=True)
                 (state_dir / STOP_REQUEST).unlink(missing_ok=True)
                 stop_ms = int((time.monotonic() - stop_started) * 1000)
@@ -1214,14 +1460,8 @@ def cmd_status(args):
     return EXIT_OK
 
 
-def cmd_merge(args):
-    src = Path(args.src).expanduser().resolve()
-    dst = Path(args.dst).expanduser().resolve()
-    if not src.is_dir():
-        raise FileNotFoundError(f"Source state directory not found: {src}")
-    dst.mkdir(parents=True, exist_ok=True)
+def _merge_one(src: Path, dst: Path):
     src_tag = hashlib.sha256(str(src).encode("utf-8")).hexdigest()[:8]
-
     corpus_added = 0
     findings_added = 0
     targets_touched = set()
@@ -1273,7 +1513,21 @@ def cmd_merge(args):
                         campaign.atomic(dest, data)
                         findings_added += 1
                         targets_touched.add(target)
+                    elif path.name == "libfuzzer.log":
+                        campaign.atomic(dest, path.read_bytes())
+                        findings_added += 1
+                        targets_touched.add(target)
 
+    return corpus_added, findings_added, targets_touched
+
+
+def cmd_merge(args):
+    src = Path(args.src).expanduser().resolve()
+    dst = Path(args.dst).expanduser().resolve()
+    if not src.is_dir():
+        raise FileNotFoundError(f"Source state directory not found: {src}")
+    dst.mkdir(parents=True, exist_ok=True)
+    corpus_added, findings_added, targets_touched = _merge_one(src, dst)
     result = {
         "from": str(src),
         "to": str(dst),
@@ -1288,6 +1542,102 @@ def cmd_merge(args):
             f"Merged {corpus_added} corpus inputs and {findings_added} finding files "
             f"across {len(targets_touched)} targets."
         )
+    return EXIT_OK
+
+
+def cmd_idle(args):
+    work_raw = args.work or os.environ.get("RERAIL_FARM_IDLE_DIR")
+    if not work_raw:
+        raise ValueError("Set RERAIL_FARM_IDLE_DIR (done automatically by farm idle) or pass --work DIR.")
+    work = Path(work_raw).expanduser().resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    run_args = argparse.Namespace(
+        state=work / "state",
+        cache_dir=work / "cache",
+        export_dir=work / "out",
+        import_dir=work / "in",
+        shutdown_file=work / "shutdown",
+        diversify_host=not args.no_diversify,
+        workers=args.workers if args.workers is not None else _auto_workers(),
+        turn_seconds=args.turn_seconds,
+        max_seconds=args.max_seconds,
+        stop_grace=args.stop_grace,
+        target=args.target,
+        binary=args.binary,
+        no_build=args.no_build,
+        allow_stale=args.allow_stale,
+        stop_on_eof=False,
+        nice=args.nice,
+        input_timeout=args.input_timeout,
+        rss_limit_mb=args.rss_limit_mb,
+        seed=args.seed,
+        max_len=args.max_len,
+        json_events=args.json_events,
+    )
+    return run_background(run_args)
+
+
+def cmd_collect(args):
+    idle_dir = (
+        Path(args.idle_dir).expanduser().resolve()
+        if args.idle_dir
+        else (DEFAULT_IDLE_RESULTS_ROOT / args.idle_name).resolve()
+    )
+    dst = Path(args.dst).expanduser().resolve()
+    if not idle_dir.is_dir():
+        raise FileNotFoundError(f"Idle results directory not found: {idle_dir}")
+    dst.mkdir(parents=True, exist_ok=True)
+
+    total_corpus = 0
+    total_findings = 0
+    targets_touched = set()
+    hosts = []
+    for host_dir in sorted(idle_dir.iterdir()):
+        if not host_dir.is_dir() or host_dir.name.startswith("."):
+            continue
+        c_added, f_added, touched = _merge_one(host_dir, dst)
+        total_corpus += c_added
+        total_findings += f_added
+        targets_touched |= touched
+        host_summary = None
+        summary_file = host_dir / "summary.json"
+        if summary_file.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                host_summary = json.loads(summary_file.read_bytes())
+        hosts.append(
+            {
+                "host": host_dir.name,
+                "corpus_added": c_added,
+                "findings_added": f_added,
+                "summary": host_summary,
+            }
+        )
+
+    result = {
+        "idle_dir": str(idle_dir),
+        "to": str(dst),
+        "hosts": hosts,
+        "corpus_added": total_corpus,
+        "findings_added": total_findings,
+        "targets_touched": len(targets_touched),
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(
+            f"Collected {total_corpus} corpus inputs and {total_findings} finding files "
+            f"from {len(hosts)} host(s) across {len(targets_touched)} targets into {dst}."
+        )
+        for h in hosts:
+            s = h["summary"] or {}
+            if s:
+                print(
+                    f"  {h['host']}: rev={str(s.get('revision', '?'))[:10]}, workers={s.get('workers', '?')}, "
+                    f"turns={s.get('turns_done', 0)}, mutations={s.get('mutations', 0)}, "
+                    f"artifacts={s.get('artifact_findings', 0)}, +{h['corpus_added']} corpus, +{h['findings_added']} findings"
+                )
+            else:
+                print(f"  {h['host']}: +{h['corpus_added']} corpus, +{h['findings_added']} findings")
     return EXIT_OK
 
 
@@ -1355,6 +1705,36 @@ def build_parser():
     p_merge.add_argument("--to", dest="dst", type=Path, required=True, help="destination state directory")
     p_merge.add_argument("--json", action="store_true", help="print merge counts as JSON")
 
+    p_idle = sub.add_parser(
+        "idle",
+        help="run inside the build farm's idle-work supervisor (uses RERAIL_FARM_IDLE_DIR)",
+    )
+    p_idle.add_argument("--work", type=Path, help="override RERAIL_FARM_IDLE_DIR for local testing")
+    p_idle.add_argument("--workers", type=int, help="override auto-sized worker count")
+    p_idle.add_argument("--turn-seconds", type=int, default=300, help="active fuzz seconds per target turn (default 300)")
+    p_idle.add_argument("--max-seconds", type=float, help="optional maximum active run duration")
+    p_idle.add_argument("--stop-grace", type=float, default=DEFAULT_STOP_GRACE, help="SIGUSR1 grace seconds")
+    p_idle.add_argument("--target", action="append", help="restrict to specific CPU target(s)")
+    p_idle.add_argument("--binary", type=Path, help="explicit prebuilt instrumented fuzzer binary")
+    p_idle.add_argument("--no-build", action="store_true", help="exit 75 if no cached binary is ready")
+    p_idle.add_argument("--allow-stale", action="store_true", help="reuse cached binary across commits")
+    p_idle.add_argument("--no-diversify", action="store_true", help="disable per-host seed/target-order offset")
+    p_idle.add_argument("--nice", type=int, default=19, help="process nice value (default 19)")
+    p_idle.add_argument("--input-timeout", type=int, default=INPUT_TIMEOUT_SECONDS, help="per-input timeout in seconds")
+    p_idle.add_argument("--rss-limit-mb", type=int, default=IDLE_RSS_LIMIT_MB, help="per-worker RSS limit in MB (default 1024)")
+    p_idle.add_argument("--seed", type=int, default=19701, help="base libFuzzer PRNG seed")
+    p_idle.add_argument("--max-len", type=int, default=2048, help="default max input length in bytes")
+    p_idle.add_argument("--json-events", action="store_true", help="emit one-line JSON lifecycle events to stdout")
+
+    p_collect = sub.add_parser(
+        "collect",
+        help="merge pulled farm idle results (~/.local/state/rerail-farm/idle/NAME/*) into a campaign directory",
+    )
+    p_collect.add_argument("--idle-name", default="parser-fuzz", help="farm idle job name (default parser-fuzz)")
+    p_collect.add_argument("--idle-dir", type=Path, help="explicit directory containing per-host pulled outputs")
+    p_collect.add_argument("--to", dest="dst", type=Path, required=True, help="destination campaign directory")
+    p_collect.add_argument("--json", action="store_true", help="print collected summary as JSON")
+
     return parser
 
 
@@ -1371,11 +1751,21 @@ def main(argv=None):
         if args.stop_grace <= 0:
             parser.error("--stop-grace must be positive")
         return run_background(args)
+    if args.command == "idle":
+        if (args.workers is not None and args.workers < 1) or args.turn_seconds < 1 or args.seed < 1 or args.max_len < 1:
+            parser.error("--workers, --turn-seconds, --seed, and --max-len must be positive")
+        if args.max_seconds is not None and args.max_seconds <= 0:
+            parser.error("--max-seconds must be positive")
+        if args.stop_grace <= 0:
+            parser.error("--stop-grace must be positive")
+        return cmd_idle(args)
     if args.command == "stop":
         return cmd_stop(args)
     if args.command == "status":
         return cmd_status(args)
     if args.command == "merge":
         return cmd_merge(args)
+    if args.command == "collect":
+        return cmd_collect(args)
     parser.error(f"Unknown command: {args.command}")
     return 2

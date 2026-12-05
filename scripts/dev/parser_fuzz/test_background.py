@@ -367,3 +367,93 @@ class BackgroundFuzzerTest(unittest.TestCase):
             self.assertEqual((merged_dirs[0] / f"{f_sha256}.input").read_bytes(), f_data)
             self.assertEqual((merged_dirs[0] / f"crash-{c_sha1}").read_bytes(), c_data)
             self.assertFalse((merged_dirs[0] / f"crash-{'1' * 40}").exists())
+
+    def test_idle_mode_exports_findings_corpus_summary_ingests_in_and_stops_on_shutdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            (work / "in/json/corpus").mkdir(parents=True)
+            pushed = b'{"pushed": true}'
+            pushed_sha1 = hashlib.sha1(pushed).hexdigest()
+            (work / "in/json/corpus" / pushed_sha1).write_bytes(pushed)
+
+            driver = _write_fake_driver(root / "fake-driver")
+            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            env = dict(
+                os.environ,
+                RERAIL_FARM_IDLE="1",
+                RERAIL_FARM_IDLE_DIR=str(work),
+                RERAIL_FARM_IDLE_HOST_CORES="8",
+            )
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    str(cli),
+                    "idle",
+                    "--binary",
+                    str(driver),
+                    "--turn-seconds",
+                    "60",
+                    "--target",
+                    "json",
+                    "--target",
+                    "python",
+                    "--target",
+                    "rust",
+                    "--json-events",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            ) as proc:
+                started_ev = json.loads(proc.stdout.readline())
+                self.assertEqual(started_ev["event"], "started")
+                # 8 host cores -> auto workers = 4, capped to 3 eligible targets.
+                self.assertEqual(started_ev["workers"], 3)
+                started_targets = set()
+                while len(started_targets) < 3:
+                    ev = json.loads(proc.stdout.readline())
+                    if ev["event"] == "turn_started":
+                        started_targets.add(ev["target"])
+                self.assertEqual(started_targets, {"json", "python", "rust"})
+                time.sleep(0.15)
+                # Farm idle-shutdown writes `work/shutdown` alongside SIGTERM.
+                (work / "shutdown").write_text(f"{time.time()}\n")
+                out, err = proc.communicate(timeout=5.0)
+                self.assertEqual(proc.returncode, 0, msg=err)
+                last = json.loads(out.strip().splitlines()[-1])
+                self.assertEqual(last["reason"], "shutdown")
+
+            # Verify pushed corpus was ingested into state/json/corpus.
+            self.assertEqual((work / "state/json/corpus" / pushed_sha1).read_bytes(), pushed)
+            # Verify work/out/ has exported corpus + summary.json, and NO SQLite DB files!
+            self.assertTrue((work / "out/summary.json").is_file())
+            self.assertFalse((work / "out/campaign.sqlite3").exists())
+            summary = json.loads((work / "out/summary.json").read_bytes())
+            self.assertEqual(summary["workers"], 3)
+            self.assertEqual(summary["turns_paused"], 3)
+            self.assertTrue(any((work / "out/json/corpus").iterdir()))
+            self.assertTrue(any((work / "out/python/corpus").iterdir()))
+
+            # Test `fuzz-background collect` merges pulled multi-host outputs into a central campaign dir.
+            idle_root = root / "pulled"
+            (idle_root / "host-a").mkdir(parents=True)
+            for item in (work / "out").rglob("*"):
+                if item.is_file():
+                    rel = item.relative_to(work / "out")
+                    dest = idle_root / "host-a" / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(item.read_bytes())
+            central = root / "central"
+            res = subprocess.run(
+                [sys.executable, str(cli), "collect", "--idle-dir", str(idle_root), "--to", str(central), "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            collected = json.loads(res.stdout)
+            self.assertEqual(len(collected["hosts"]), 1)
+            self.assertGreaterEqual(collected["corpus_added"], 3)
+            self.assertEqual((central / "json/corpus" / pushed_sha1).read_bytes(), pushed)
