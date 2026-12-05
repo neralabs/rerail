@@ -1340,15 +1340,18 @@ describe("a Claude Code hook while the daemon is not reading", () => {
 // process ended at once: a request still connecting was lost, and a failure that came later was recorded nowhere. Real
 // time throughout: the wait under test is the hook's own against a real socket, which fake timers would not drive.
 describe.skipIf(process.platform === "win32")("a Claude Code session's end handed to the daemon", () => {
-  /** An engine socket at `root` that answers each event 500 `answerMs` after its request is read, and the requests read. */
-  async function slowEngine(root: string, answerMs: number) {
+  /**
+   * An engine socket at `root` that answers each event `answer`, a failure of the daemon's unless given, `answerMs` after
+   * its request is read, and the requests read.
+   */
+  async function slowEngine(root: string, answerMs: number, answer = { status: 500, text: "the daemon broke" }) {
     const socketPath = join(root, "engine.sock");
     const read: string[] = [];
     const server = createHttpServer((request, response) => {
       request.resume();
       request.on("end", () => {
         read.push(request.url ?? "");
-        void delay(answerMs).then(() => response.writeHead(500).end("the daemon broke"));
+        void delay(answerMs).then(() => response.writeHead(answer.status).end(answer.text));
       });
     });
     server.listen(socketPath);
@@ -1378,6 +1381,23 @@ describe.skipIf(process.platform === "win32")("a Claude Code session's end hande
       await vi.waitFor(async () => expect(await failures()).toContainEqual(
         expect.objectContaining({ event: "SessionEnd", reason: expect.stringContaining("the daemon broke") }),
       ), { timeout: 5_000, interval: 20 });
+    } finally {
+      await engine.close();
+    }
+  });
+
+  // A late answer that does not parse throws the parser's error, whose message quotes the answer's text: the log names
+  // the error's kind in fixed words, as for a hook that waited for its answer (`runHostHook`).
+  it("records a late answer that does not parse by the parser's kind, never the answer's text", async () => {
+    const root = await temporaryDirectory();
+    const mark = ["Lx2Wp3", "Hs8Qm7"].join("");
+    const engine = await slowEngine(root, 600, { status: 200, text: `#${mark}` });
+    try {
+      expect(await runClaudeHook({ session_id: "ending", cwd: root, hook_event_name: "SessionEnd", reason: "exit" }, engine.options)).toEqual({});
+      await vi.waitFor(async () => expect((await failures()).map(({ event }) => event)).toContain("SessionEnd"), { timeout: 5_000, interval: 20 });
+      expect((await failures()).filter(({ event }) => event === "SessionEnd").map(({ reason }) => reason)).toEqual([
+        "SyntaxError: Rerail read a text that does not parse; the parser's message is left out, since it quotes that text",
+      ]);
     } finally {
       await engine.close();
     }
