@@ -169,6 +169,11 @@ future_stmt("future_import_statement").
 bare_annotation(a, l, x, s) :- kind(a, "assignment"), field(a, "type", _), !field(a, "right", _), field(a, "left", l),
     kind(l, "identifier"), text(l, x), nearest(a, s, scope).
 .decl annotated_on_chain(n: node, x: symbol)
+// A read's chain is its (start, name) pair's shared walk and its own walk (python/scopes: `swalk`, `walk`); the
+// pair's test is the pair's own (`annotated_on_pair`), probed once a read.
+.decl annotated_on_pair(s0: node, x: symbol)
+annotated_on_pair(s0, x) :- swalk(s0, x, s), bare_annotation(_, _, x, s).
+annotated_on_chain(n, x) :- nameref(n, x), wstart(n, s0), !tp_ref(n, x), annotated_on_pair(s0, x).
 annotated_on_chain(n, x) :- walk(n, x, s), bare_annotation(_, _, x, s).
 // resolves_builtin(e, x): e is the name x, unbound in the file, and x is a builtin: `type`, `int`, `print`.
 // Ruff's has_builtin_binding. A star import does not change it: Ruff binds no name for one.
