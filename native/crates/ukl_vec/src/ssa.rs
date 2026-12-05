@@ -1035,7 +1035,7 @@ pub fn build_with(
     let mut last_sites: HashMap<(usize, usize, usize), usize> = HashMap::new();
     let mut last_alias_ok = true;
     let mut this: Vec<Last>;
-    let (mut funcs, plan) = 'round: loop {
+    let (funcs, plan) = 'round: loop {
     // A function's uniform-pointer version before it: its version in lanes calls it (`Fb::function`). Its versions
     // for calls' uniform arguments, and of one lane, after both.
     let plan: Vec<(usize, usize)> = order

@@ -310,7 +310,7 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
     type Key = (String, usize);
     type Calls = HashMap<Key, usize>;
     let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
-    let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called);
+    let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called, false);
     if cands.is_empty() {
         return crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called);
     }
@@ -2167,6 +2167,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             }
             O::Bar | O::SgBar => {}
             O::Yield => return err("a poll"),
+            O::Clock => return err("the device's clock"),
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
