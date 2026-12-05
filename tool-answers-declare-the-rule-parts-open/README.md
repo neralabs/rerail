@@ -1,6 +1,6 @@
 # SDK clients list Rerail's tools with a quarter of the CPU
 
-For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head 03dfad180e. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head f6baac8ada. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 542 lines in 5 files: 89 ship, 453 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 4 |
+| 560 lines in 5 files: 91 ship, 469 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 4 |
 
 ## 2. Intent, and the gap
 
