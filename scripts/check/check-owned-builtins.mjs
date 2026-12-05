@@ -316,14 +316,33 @@ function declaredNames(scope) {
   return names;
 }
 
-/** The name of the function `node` is in, for an EXEMPT key: a declared function's or method's, or the variable's an arrow is. */
+/** A variable whose value is a function written there: `const f = () => ...`, `const f = function () {...}`. */
+const isFunctionVariable = node => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined
+  && SCOPES.has(node.initializer.kind);
+
+/** The name `node` gives the function it declares: a function's or method's own, or the variable's it is the value of. */
+function ownName(node) {
+  if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name !== undefined) return node.name.getText();
+  return isFunctionVariable(node) ? node.name.text : undefined;
+}
+
+/** The name of the function `node` is in, for an EXEMPT key; "" at a file's top level. */
 function functionName(node) {
   for (let at = node.parent; at !== undefined; at = at.parent) {
-    if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at)) && at.name !== undefined) return at.name.getText();
-    if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && at.initializer !== undefined && SCOPES.has(at.initializer.kind)) return at.name.text;
+    const name = ownName(at);
+    if (name !== undefined) return name;
   }
   return "";
 }
+
+/** How {@link FileTexts#isFileText} reads a node of each kind but the wrappers, which it reads through. */
+const TEXT_OF = new Map([
+  [ts.SyntaxKind.Identifier, (texts, node) => texts.keys.has(texts.keyOf(node))],
+  [ts.SyntaxKind.CallExpression, (texts, node) => texts.isRead(node) || texts.isTextMethod(node)],
+  [ts.SyntaxKind.BinaryExpression, (texts, node) => TEXT_JOINS.has(node.operatorToken.kind) && texts.eitherIsFileText(node.left, node.right)],
+  [ts.SyntaxKind.ConditionalExpression, (texts, node) => texts.eitherIsFileText(node.whenTrue, node.whenFalse)],
+  [ts.SyntaxKind.TemplateExpression, (texts, node) => node.templateSpans.some(span => texts.isFileText(span.expression))],
+]);
 
 /**
  * Which values of one file hold the text a file read returned, for the rules that refuse decoding it (`decodes`): a
@@ -352,9 +371,7 @@ class FileTexts {
 
   noteFunction(node) {
     if (ts.isFunctionDeclaration(node) && node.name !== undefined) this.functions.set(node.name.text, node);
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined && SCOPES.has(node.initializer.kind)) {
-      this.functions.set(node.name.text, node.initializer);
-    }
+    if (isFunctionVariable(node)) this.functions.set(node.name.text, node.initializer);
   }
 
   /** A variable given a file's text, an assignment of one, or a call of the file's own function handing one on. */
@@ -390,11 +407,11 @@ class FileTexts {
   /** Whether `node` evaluates to text a file read returned, or text that holds it. */
   isFileText(node) {
     if (WRAPPERS.has(node.kind)) return this.isFileText(node.expression);
-    if (ts.isIdentifier(node)) return this.keys.has(this.keyOf(node));
-    if (ts.isCallExpression(node)) return this.isRead(node) || this.isTextMethod(node);
-    if (ts.isBinaryExpression(node)) return TEXT_JOINS.has(node.operatorToken.kind) && (this.isFileText(node.left) || this.isFileText(node.right));
-    if (ts.isConditionalExpression(node)) return this.isFileText(node.whenTrue) || this.isFileText(node.whenFalse);
-    return ts.isTemplateExpression(node) && node.templateSpans.some(span => this.isFileText(span.expression));
+    return TEXT_OF.get(node.kind)?.(this, node) ?? false;
+  }
+
+  eitherIsFileText(one, other) {
+    return this.isFileText(one) || this.isFileText(other);
   }
 
   /** A call that reads a file whole: a FileHandle's readFile, or a read name of a rule's module. */
@@ -614,11 +631,15 @@ class Walk {
 
   /** A `JSON.parse` of a file's text, outside the functions a decoding rule exempts. */
   checkDecode(call) {
-    if (this.decodeRules.length === 0 || !isJsonParse(call)) return;
-    const [text] = call.arguments;
-    if (text === undefined || !this.texts.isFileText(text)) return;
+    if (!this.parsesFileText(call)) return;
     const at = `${this.source.fileName}#${functionName(call)}`;
     for (const rule of this.decodeRules) if (rule.exempt?.has(at) !== true) this.report(call, rule);
+  }
+
+  /** Whether `call` is a `JSON.parse` of a file's text, in a file a rule on decoding covers. */
+  parsesFileText(call) {
+    const [text] = call.arguments;
+    return this.decodeRules.length > 0 && isJsonParse(call) && text !== undefined && this.texts.isFileText(text);
   }
 
   /** A call that names its program without a folder, reported as program-path under each rule with `programPath`. */
