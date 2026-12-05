@@ -130,6 +130,10 @@ functions! {
     /// ECMAScript's `Number.prototype.toPrecision(p)` of the text's float (`lang_ecma`'s `to_precision`, the main
     /// engine's): `Infinity` or `-Infinity` for an infinite one; none for NaN, a text no float, or `p` past 1..=100.
     ToPrecision = "to_precision"(Text, Number) -> Text;
+    /// Whether the third text, a standard padded base64 signature, is Ed25519's of the second's bytes under the first, a
+    /// public key in 64 hex digits: `ed25519_dalek`'s `verify_strict` (`facts_base`'s `crypto::ed25519_ok`). 0 for
+    /// anything malformed.
+    Ed25519Ok = "ed25519_ok"(Text, Text, Text) -> Number;
 }
 
 impl F {
@@ -612,6 +616,7 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             }
             text
         }
+        F::Ed25519Ok => Some(Value::Number(i64::from(ed25519_ok(t[0].as_bytes(), t[1].as_bytes(), t[2].as_bytes())))),
         F::Sha256 => {
             for b in sha256(t[0].as_bytes()) {
                 let _ = write!(out, "{b:02x}");
@@ -1433,6 +1438,346 @@ fn to_precision(x: f64, p: usize, out: &mut Out<'_>) {
         }
         out.push_str(ds);
     }
+}
+
+// ---- Ed25519 (`ed25519_ok`) ------------------------------------------------------------------------------------------
+
+/// SHA-512's round constants (FIPS 180-4 §4.2.3).
+pub const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+/// SHA-512's first hash value (FIPS 180-4 §5.3.5).
+pub const SHA512_H: [u64; 8] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
+
+/// SHA-512 of the three parts one after another (`R ‖ A ‖ M`), each byte of the padded message read where it lies.
+fn sha512(parts: [&[u8]; 3]) -> [u8; 64] {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let blocks = (len + 17).div_ceil(128);
+    let byte = |at: usize| -> u8 {
+        if at < len {
+            let mut k = at;
+            for p in parts {
+                if k < p.len() {
+                    return p[k];
+                }
+                k -= p.len();
+            }
+            0
+        } else if at == len {
+            0x80
+        } else if at >= blocks * 128 - 8 {
+            ((len as u64 * 8) >> (8 * (blocks * 128 - 1 - at))) as u8
+        } else {
+            0
+        }
+    };
+    let mut h = SHA512_H;
+    for b in 0..blocks {
+        let mut w = [0u64; 80];
+        for i in 0..80 {
+            w[i] = if i < 16 {
+                (0..8).fold(0u64, |v, j| v << 8 | u64::from(byte(b * 128 + 8 * i + j)))
+            } else {
+                let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+                let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+                w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+            };
+        }
+        let mut v = h;
+        for i in 0..80 {
+            let s1 = v[4].rotate_right(14) ^ v[4].rotate_right(18) ^ v[4].rotate_right(41);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA512_K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(28) ^ v[0].rotate_right(34) ^ v[0].rotate_right(39);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            v = [t1.wrapping_add(s0.wrapping_add(maj)), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for (x, y) in h.iter_mut().zip(v) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut d = [0u8; 64];
+    for (i, x) in h.iter().enumerate() {
+        d[8 * i..8 * i + 8].copy_from_slice(&x.to_be_bytes());
+    }
+    d
+}
+
+/// An element of the field mod p = 2^255 - 19: sixteen signed limbs of 16 bits, carried lazily (TweetNaCl's `gf`).
+type Gf = [i64; 16];
+/// A point of the curve in extended coordinates (X, Y, Z, T), x = X/Z, y = Y/Z, xy = T/Z.
+type Pt = [Gf; 4];
+
+const GF0: Gf = [0; 16];
+const GF1: Gf = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// The curve's d = -121665/121666, 2d, sqrt(-1), and the base point's x and y = 4/5 (`ed_constants` checks each).
+pub const ED_D: Gf = [0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203];
+pub const ED_D2: Gf = [0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406];
+pub const ED_I: Gf = [0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43, 0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83];
+pub const ED_BX: Gf = [0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c, 0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169];
+pub const ED_BY: Gf = [0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666];
+/// The group's order ℓ = 2^252 + 27742317777372353535851937790883648493, its bytes lowest first.
+pub const ED_L: [i64; 32] = [0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10];
+
+/// Each limb back under 2^16, its carry into the next, the top's times 38 (2^256 = 38) into the lowest.
+fn gf_carry(o: &mut Gf) {
+    for i in 0..16 {
+        o[i] += 1 << 16;
+        let c = o[i] >> 16;
+        if i < 15 {
+            o[i + 1] += c - 1;
+        } else {
+            o[0] += 38 * (c - 1);
+        }
+        o[i] -= c << 16;
+    }
+}
+fn gf_add(a: &Gf, b: &Gf) -> Gf {
+    core::array::from_fn(|i| a[i] + b[i])
+}
+fn gf_sub(a: &Gf, b: &Gf) -> Gf {
+    core::array::from_fn(|i| a[i] - b[i])
+}
+fn gf_mul(a: &Gf, b: &Gf) -> Gf {
+    let mut t = [0i64; 31];
+    for i in 0..16 {
+        for j in 0..16 {
+            t[i + j] += a[i] * b[j];
+        }
+    }
+    for i in 0..15 {
+        t[i] += 38 * t[i + 16];
+    }
+    let mut o: Gf = core::array::from_fn(|i| t[i]);
+    gf_carry(&mut o);
+    gf_carry(&mut o);
+    o
+}
+/// `a^(p - 2)` = 1/a: 2^255 - 21's bits, every one set but those of 2 and 8.
+fn gf_inv(a: &Gf) -> Gf {
+    let mut c = *a;
+    for k in (0..254).rev() {
+        c = gf_mul(&c, &c);
+        if k != 2 && k != 4 {
+            c = gf_mul(&c, a);
+        }
+    }
+    c
+}
+/// `a^((p - 5)/8)` = a^(2^252 - 3).
+fn gf_pow2523(a: &Gf) -> Gf {
+    let mut c = *a;
+    for k in (0..251).rev() {
+        c = gf_mul(&c, &c);
+        if k != 1 {
+            c = gf_mul(&c, a);
+        }
+    }
+    c
+}
+/// The element's canonical 32 bytes (its value mod p, the lowest byte first).
+fn gf_pack(n: &Gf) -> [u8; 32] {
+    let mut t = *n;
+    gf_carry(&mut t);
+    gf_carry(&mut t);
+    gf_carry(&mut t);
+    for _ in 0..2 {
+        let mut m = [0i64; 16];
+        m[0] = t[0] - 0xffed;
+        for i in 1..15 {
+            m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
+            m[i - 1] &= 0xffff;
+        }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+        m[14] &= 0xffff;
+        if (m[15] >> 16) & 1 == 0 {
+            t = m;
+        }
+    }
+    core::array::from_fn(|i| (t[i / 2] >> (8 * (i % 2))) as u8)
+}
+/// The low 255 bits of 32 bytes, not reduced (as `curve25519_dalek`'s `FieldElement::from_bytes`).
+fn gf_unpack(n: &[u8; 32]) -> Gf {
+    let mut o: Gf = core::array::from_fn(|i| i64::from(n[2 * i]) | i64::from(n[2 * i + 1]) << 8);
+    o[15] &= 0x7fff;
+    o
+}
+
+/// `p + q`, by the complete formula of the twisted Edwards curve (it doubles too).
+fn ed_add(p: &Pt, q: &Pt) -> Pt {
+    let a = gf_mul(&gf_sub(&p[1], &p[0]), &gf_sub(&q[1], &q[0]));
+    let b = gf_mul(&gf_add(&p[0], &p[1]), &gf_add(&q[0], &q[1]));
+    let c = gf_mul(&gf_mul(&p[3], &q[3]), &ED_D2);
+    let d0 = gf_mul(&p[2], &q[2]);
+    let d = gf_add(&d0, &d0);
+    let (e, f, g, h) = (gf_sub(&b, &a), gf_sub(&d, &c), gf_add(&d, &c), gf_add(&b, &a));
+    [gf_mul(&e, &f), gf_mul(&h, &g), gf_mul(&g, &f), gf_mul(&e, &h)]
+}
+/// `[s]q`, `s`'s 256 bits from the highest.
+fn ed_mul(q: &Pt, s: &[u8; 32]) -> Pt {
+    let mut p: Pt = [GF0, GF1, GF1, GF0];
+    for i in (0..256).rev() {
+        p = ed_add(&p, &p);
+        if (s[i / 8] >> (i % 8)) & 1 == 1 {
+            p = ed_add(&p, q);
+        }
+    }
+    p
+}
+/// The point's compressed bytes: y's, x's parity in the top bit.
+fn ed_pack(p: &Pt) -> [u8; 32] {
+    let zi = gf_inv(&p[2]);
+    let mut r = gf_pack(&gf_mul(&p[1], &zi));
+    r[31] ^= (gf_pack(&gf_mul(&p[0], &zi))[0] & 1) << 7;
+    r
+}
+/// The negation of the point the bytes name (`curve25519_dalek`'s `decompress`, then `-`): y the low 255 bits, x the
+/// root of (y² - 1)/(dy² + 1) of the top bit's parity; none when that is no square.
+fn ed_unpack_neg(b: &[u8; 32]) -> Option<Pt> {
+    let y = gf_unpack(b);
+    let yy = gf_mul(&y, &y);
+    let num = gf_sub(&yy, &GF1);
+    let den = gf_add(&GF1, &gf_mul(&yy, &ED_D));
+    let den2 = gf_mul(&den, &den);
+    let den6 = gf_mul(&gf_mul(&den2, &den2), &den2);
+    let t = gf_pow2523(&gf_mul(&gf_mul(&den6, &num), &den));
+    let mut x = gf_mul(&gf_mul(&gf_mul(&gf_mul(&t, &num), &den), &den), &den);
+    let chk = |x: &Gf| gf_pack(&gf_mul(&gf_mul(x, x), &den)) == gf_pack(&num);
+    if !chk(&x) {
+        x = gf_mul(&x, &ED_I);
+    }
+    if !chk(&x) {
+        return None;
+    }
+    if gf_pack(&x)[0] & 1 == b[31] >> 7 {
+        x = gf_sub(&GF0, &x);
+    }
+    Some([x, y, GF1, gf_mul(&x, &y)])
+}
+/// Whether `[8]p` is the identity.
+fn ed_small(p: &Pt) -> bool {
+    let mut q = *p;
+    for _ in 0..3 {
+        q = ed_add(&q, &q);
+    }
+    ed_pack(&q) == gf_pack(&GF1)
+}
+/// The 64 bytes' value mod ℓ (TweetNaCl's `modL`).
+fn sc_reduce(h: &[u8; 64]) -> [u8; 32] {
+    let mut x: [i64; 64] = core::array::from_fn(|i| i64::from(h[i]));
+    for i in (32..64).rev() {
+        let mut carry = 0;
+        let mut j = i - 32;
+        while j < i - 12 {
+            x[j] += carry - 16 * x[i] * ED_L[j - (i - 32)];
+            carry = (x[j] + 128) >> 8;
+            x[j] -= carry << 8;
+            j += 1;
+        }
+        x[j] += carry;
+        x[i] = 0;
+    }
+    let mut carry = 0;
+    for j in 0..32 {
+        x[j] += carry - (x[31] >> 4) * ED_L[j];
+        carry = x[j] >> 8;
+        x[j] &= 255;
+    }
+    for j in 0..32 {
+        x[j] -= carry * ED_L[j];
+    }
+    let mut r = [0u8; 32];
+    for i in 0..32 {
+        x[i + 1] += x[i] >> 8;
+        r[i] = (x[i] & 255) as u8;
+    }
+    r
+}
+/// The 64 bytes a standard base64 text of 88 characters with its `==` names, its last 4 bits unset (`base64`'s
+/// `STANDARD`, which pads canonically and allows no trailing bits); none for any other text.
+fn base64_64(s: &[u8]) -> Option<[u8; 64]> {
+    if s.len() != 88 || s[86] != b'=' || s[87] != b'=' {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    let (mut acc, mut bits, mut n) = (0u32, 0u32, 0usize);
+    for &c in &s[..86] {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = acc << 6 | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out[n] = (acc >> bits) as u8;
+            n += 1;
+            acc &= (1 << bits) - 1;
+        }
+    }
+    (acc == 0).then_some(out)
+}
+/// `ed25519_dalek`'s `VerifyingKey::from_bytes(key).verify_strict(message, signature)`, the key 64 hex digits, the
+/// signature `STANDARD` base64 of at most 128 characters: `s` below ℓ; `R` and `A` points of the curve, neither of
+/// small order; `R`'s own bytes those of `[s]B - [k]A`, `k` = SHA-512(R ‖ A ‖ M) mod ℓ.
+fn ed25519_ok(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    if key.len() != 64 || signature.len() > 128 {
+        return false;
+    }
+    let mut a = [0u8; 32];
+    for (i, x) in a.iter_mut().enumerate() {
+        let hex = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        };
+        let (Some(high), Some(low)) = (hex(key[2 * i]), hex(key[2 * i + 1])) else {
+            return false;
+        };
+        *x = high * 16 + low;
+    }
+    let Some(sig) = base64_64(signature) else {
+        return false;
+    };
+    let r: [u8; 32] = core::array::from_fn(|i| sig[i]);
+    let s: [u8; 32] = core::array::from_fn(|i| sig[32 + i]);
+    // `s` below ℓ, compared from the highest byte.
+    if (0..32).rev().find(|&i| i64::from(s[i]) != ED_L[i]).is_none_or(|i| i64::from(s[i]) > ED_L[i]) {
+        return false;
+    }
+    let (Some(neg_a), Some(neg_r)) = (ed_unpack_neg(&a), ed_unpack_neg(&r)) else {
+        return false;
+    };
+    if ed_small(&neg_r) || ed_small(&neg_a) {
+        return false;
+    }
+    let k = sc_reduce(&sha512([&r, &a, message]));
+    let base: Pt = [ED_BX, ED_BY, GF1, gf_mul(&ED_BX, &ED_BY)];
+    ed_pack(&ed_add(&ed_mul(&neg_a, &k), &ed_mul(&base, &s))) == r
 }
 
 #[cfg(test)]

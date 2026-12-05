@@ -2854,6 +2854,17 @@ pub(super) unsafe fn i2abaa6759b74e3c5(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 	(x0.wrapping_add(368usize) as *mut u64).write_unaligned((x0.wrapping_add(368usize) as *const u64).read_unaligned().wrapping_add(1u64));
 }
 
+/// `ch_item_flags`.
+#[inline]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i2ad05d0bb0a48b95(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32) -> u32 {
+	let mut live = k;
+	let mut res: u32 = 0;
+	if !any(&live) { return res; }
+	res = (x0.wrapping_add((2624u32.wrapping_add(16u32.wrapping_mul(x1)).wrapping_add(8u32) as u64) as usize) as *const u32).read_unaligned();
+	return res;
+}
+
 /// `ch_maps_in`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i2ade6d11fee12c5d(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32) -> u32 {

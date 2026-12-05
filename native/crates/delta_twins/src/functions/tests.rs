@@ -667,3 +667,22 @@ mod nfkc_tables {
         }
     }
 }
+
+/// Each curve constant is what its definition makes it: d × 121666 = -121665, 2d, sqrt(-1)² = -1, the base point's
+/// y × 5 = 4 and x even and on the curve (-x² + y² = 1 + dx²y²), and ℓ's bytes.
+#[test]
+fn ed_constants() {
+    let small = |v: i64| -> Gf { core::array::from_fn(|i| if i == 0 { v } else { 0 }) };
+    let eq = |a: &Gf, b: &Gf| gf_pack(a) == gf_pack(b);
+    assert!(eq(&gf_mul(&ED_D, &small(121666)), &gf_sub(&GF0, &small(121665))));
+    assert!(eq(&ED_D2, &gf_add(&ED_D, &ED_D)));
+    assert!(eq(&gf_mul(&ED_I, &ED_I), &gf_sub(&GF0, &GF1)));
+    assert!(eq(&gf_mul(&ED_BY, &small(5)), &small(4)));
+    assert_eq!(gf_pack(&ED_BX)[0] & 1, 0);
+    let (xx, yy) = (gf_mul(&ED_BX, &ED_BX), gf_mul(&ED_BY, &ED_BY));
+    assert!(eq(&gf_sub(&yy, &xx), &gf_add(&GF1, &gf_mul(&ED_D, &gf_mul(&xx, &yy)))));
+    let l: [u8; 32] = core::array::from_fn(|i| ED_L[i] as u8);
+    let mut wide = [0u8; 64];
+    wide[..32].copy_from_slice(&l);
+    assert_eq!(sc_reduce(&wide), [0u8; 32], "ℓ mod ℓ");
+}

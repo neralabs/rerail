@@ -1579,6 +1579,339 @@ UKL_RARE void fn_py_repr(Ft x, UKL_PRIVATE Fo* o) {
     fo_byte(o, q);
 }
 
+// ---- Ed25519 (`ed25519_ok`) ------------------------------------------------------------------------------------------
+
+// The twin's `ed25519_ok`: `ed25519_dalek`'s `verify_strict` over TweetNaCl's field (sixteen signed limbs of 16 bits,
+// carried lazily) and points (four elements: extended coordinates), its constants `unicode.h`'s `ED_*` (the twin's).
+// One workspace: field elements as registers of 16 limbs, a point four of them, and bytes one to a word.
+#define ED_REGS 32u
+#define ED_NA 0u    // -A
+#define ED_NR 4u    // -R
+#define ED_SB 8u    // [s]B, or a point tested for small order
+#define ED_B 12u    // the base point
+#define ED_P 16u    // [k](-A), then the sum
+#define ED_T 20u    // twelve temporaries
+#define ED_KEY 0u   // A's bytes
+#define ED_RB 32u   // R's
+#define ED_SS 64u   // s's
+#define ED_K 96u    // k's
+#define ED_H 128u   // SHA-512(R ‖ A ‖ M): 64 bytes
+#define ED_P1 192u  // a packed element
+#define ED_P2 224u  // another
+typedef struct Ed {
+    int64_t g[ED_REGS * 16u];
+    uint32_t b[256];
+} Ed;
+UKL_INLINE void ed_add(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a, uint32_t b) {
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = e->g[16u * a + i] + e->g[16u * b + i];
+}
+UKL_INLINE void ed_sub(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a, uint32_t b) {
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = e->g[16u * a + i] - e->g[16u * b + i];
+}
+UKL_INLINE void ed_set(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a) {
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = e->g[16u * a + i];
+}
+UKL_INLINE void ed_small_gf(UKL_PRIVATE Ed* e, uint32_t o, int64_t x) {
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = i == 0u ? x : 0;
+}
+// Constant `k` of `ED_GF`: 0 d, 1 2d, 2 sqrt(-1), 3 the base point's x, 4 its y.
+UKL_INLINE void ed_const(UKL_PRIVATE Ed* e, uint32_t o, uint32_t k) {
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = (int64_t)ED_GF[16u * k + i];
+}
+// Each limb back under 2^16, its carry into the next, the top's times 38 (2^256 = 38) into the lowest.
+UKL_INLINE void ed_carry(UKL_PRIVATE Ed* e, uint32_t o) {
+    for (uint32_t i = 0u; i < 16u; i++) {
+        e->g[16u * o + i] += 65536;
+        int64_t c = e->g[16u * o + i] >> 16;
+        if (i < 15u) e->g[16u * o + i + 1u] += c - 1;
+        else e->g[16u * o] += 38 * (c - 1);
+        e->g[16u * o + i] -= c * 65536;
+    }
+}
+// `o = a × b` (`o` may be `a` or `b`: the product is made before it is written).
+UKL_INLINE void ed_mul(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a, uint32_t b) {
+    int64_t t[31];
+    for (uint32_t i = 0u; i < 31u; i++) t[i] = 0;
+    for (uint32_t i = 0u; i < 16u; i++)
+        for (uint32_t j = 0u; j < 16u; j++) t[i + j] += e->g[16u * a + i] * e->g[16u * b + j];
+    for (uint32_t i = 0u; i < 15u; i++) t[i] += 38 * t[i + 16u];
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = t[i];
+    ed_carry(e, o);
+    ed_carry(e, o);
+}
+// `o = a^(p - 2)` = 1/a (`o` not `a`): 2^255 - 21's bits, every one set but those of 2 and 8.
+UKL_INLINE void ed_inv(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a) {
+    ed_set(e, o, a);
+    for (uint32_t k = 254u; k > 0u; k--) {
+        ed_mul(e, o, o, o);
+        if (k - 1u != 2u && k - 1u != 4u) ed_mul(e, o, o, a);
+    }
+}
+// `o = a^((p - 5)/8)` = a^(2^252 - 3) (`o` not `a`).
+UKL_INLINE void ed_pow2523(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a) {
+    ed_set(e, o, a);
+    for (uint32_t k = 251u; k > 0u; k--) {
+        ed_mul(e, o, o, o);
+        if (k - 1u != 1u) ed_mul(e, o, o, a);
+    }
+}
+// Register `a`'s canonical 32 bytes at `at` (its value mod p, the lowest byte first).
+UKL_INLINE void ed_pack(UKL_PRIVATE Ed* e, uint32_t at, uint32_t a) {
+    int64_t t[16], m[16];
+    for (uint32_t i = 0u; i < 16u; i++) t[i] = e->g[16u * a + i];
+    for (uint32_t r = 0u; r < 3u; r++) {
+        for (uint32_t i = 0u; i < 16u; i++) {
+            t[i] += 65536;
+            int64_t c = t[i] >> 16;
+            if (i < 15u) t[i + 1u] += c - 1;
+            else t[0] += 38 * (c - 1);
+            t[i] -= c * 65536;
+        }
+    }
+    for (uint32_t r = 0u; r < 2u; r++) {
+        m[0] = t[0] - 0xffed;
+        for (uint32_t i = 1u; i < 15u; i++) {
+            m[i] = t[i] - 0xffff - ((m[i - 1u] >> 16) & 1);
+            m[i - 1u] &= 0xffff;
+        }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+        m[14] &= 0xffff;
+        if (((m[15] >> 16) & 1) == 0)
+            for (uint32_t i = 0u; i < 16u; i++) t[i] = m[i];
+    }
+    for (uint32_t i = 0u; i < 32u; i++) e->b[at + i] = (uint32_t)(t[i / 2u] >> (8u * (i % 2u))) & 0xFFu;
+}
+// Whether 32 bytes at `a` and at `b` are the same.
+UKL_INLINE bool ed_same(UKL_PRIVATE const Ed* e, uint32_t a, uint32_t b) {
+    bool same = true;
+    for (uint32_t i = 0u; i < 32u; i++) same = same && e->b[a + i] == e->b[b + i];
+    return same;
+}
+// `p += q` by the complete formula of the twisted Edwards curve (`p` may be `q`: it doubles).
+UKL_INLINE void ed_padd(UKL_PRIVATE Ed* e, uint32_t p, uint32_t q) {
+    ed_sub(e, ED_T, p + 1u, p);
+    ed_sub(e, ED_T + 8u, q + 1u, q);
+    ed_mul(e, ED_T, ED_T, ED_T + 8u);
+    ed_add(e, ED_T + 1u, p, p + 1u);
+    ed_add(e, ED_T + 8u, q, q + 1u);
+    ed_mul(e, ED_T + 1u, ED_T + 1u, ED_T + 8u);
+    ed_mul(e, ED_T + 2u, p + 3u, q + 3u);
+    ed_const(e, ED_T + 8u, 1u);
+    ed_mul(e, ED_T + 2u, ED_T + 2u, ED_T + 8u);
+    ed_mul(e, ED_T + 3u, p + 2u, q + 2u);
+    ed_add(e, ED_T + 3u, ED_T + 3u, ED_T + 3u);
+    ed_sub(e, ED_T + 4u, ED_T + 1u, ED_T);
+    ed_sub(e, ED_T + 5u, ED_T + 3u, ED_T + 2u);
+    ed_add(e, ED_T + 6u, ED_T + 3u, ED_T + 2u);
+    ed_add(e, ED_T + 7u, ED_T + 1u, ED_T);
+    ed_mul(e, p, ED_T + 4u, ED_T + 5u);
+    ed_mul(e, p + 1u, ED_T + 7u, ED_T + 6u);
+    ed_mul(e, p + 2u, ED_T + 6u, ED_T + 5u);
+    ed_mul(e, p + 3u, ED_T + 4u, ED_T + 7u);
+}
+// `p = [s]q`, the scalar's 32 bytes at `at`, its 256 bits from the highest.
+UKL_INLINE void ed_pmul(UKL_PRIVATE Ed* e, uint32_t p, uint32_t q, uint32_t at) {
+    ed_small_gf(e, p, 0);
+    ed_small_gf(e, p + 1u, 1);
+    ed_small_gf(e, p + 2u, 1);
+    ed_small_gf(e, p + 3u, 0);
+    for (uint32_t i = 256u; i > 0u; i--) {
+        ed_padd(e, p, p);
+        if (((e->b[at + (i - 1u) / 8u] >> ((i - 1u) % 8u)) & 1u) != 0u) ed_padd(e, p, q);
+    }
+}
+// Point `p`'s compressed bytes at `at`: y's, x's parity in the top bit.
+UKL_INLINE void ed_ppack(UKL_PRIVATE Ed* e, uint32_t at, uint32_t p) {
+    ed_inv(e, ED_T + 9u, p + 2u);
+    ed_mul(e, ED_T + 10u, p, ED_T + 9u);
+    ed_mul(e, ED_T + 11u, p + 1u, ED_T + 9u);
+    ed_pack(e, at, ED_T + 11u);
+    ed_pack(e, ED_P2, ED_T + 10u);
+    e->b[at + 31u] ^= (e->b[ED_P2] & 1u) << 7;
+}
+// Point `p` the negation of the one the 32 bytes at `at` name (`curve25519_dalek`'s `decompress`, then `-`): y their
+// low 255 bits, x the root of (y² - 1)/(dy² + 1) of the top bit's parity; false when that is no square.
+UKL_INLINE bool ed_unpack_neg(UKL_PRIVATE Ed* e, uint32_t p, uint32_t at) {
+    for (uint32_t i = 0u; i < 16u; i++) e->g[16u * (p + 1u) + i] = (int64_t)(e->b[at + 2u * i] | e->b[at + 2u * i + 1u] << 8);
+    e->g[16u * (p + 1u) + 15u] &= 0x7fff;
+    ed_small_gf(e, p + 2u, 1);
+    ed_mul(e, ED_T, p + 1u, p + 1u);
+    ed_const(e, ED_T + 8u, 0u);
+    ed_mul(e, ED_T + 1u, ED_T, ED_T + 8u);
+    ed_sub(e, ED_T, ED_T, p + 2u);           // num = y² - 1
+    ed_add(e, ED_T + 1u, p + 2u, ED_T + 1u); // den = dy² + 1
+    ed_mul(e, ED_T + 2u, ED_T + 1u, ED_T + 1u);
+    ed_mul(e, ED_T + 3u, ED_T + 2u, ED_T + 2u);
+    ed_mul(e, ED_T + 4u, ED_T + 3u, ED_T + 2u);
+    ed_mul(e, ED_T + 5u, ED_T + 4u, ED_T);
+    ed_mul(e, ED_T + 5u, ED_T + 5u, ED_T + 1u);
+    ed_pow2523(e, ED_T + 6u, ED_T + 5u);
+    ed_mul(e, ED_T + 6u, ED_T + 6u, ED_T);
+    ed_mul(e, ED_T + 6u, ED_T + 6u, ED_T + 1u);
+    ed_mul(e, ED_T + 6u, ED_T + 6u, ED_T + 1u);
+    ed_mul(e, p, ED_T + 6u, ED_T + 1u);
+    ed_pack(e, ED_P2, ED_T);
+    for (uint32_t r = 0u; r < 2u; r++) {
+        ed_mul(e, ED_T + 7u, p, p);
+        ed_mul(e, ED_T + 7u, ED_T + 7u, ED_T + 1u);
+        ed_pack(e, ED_P1, ED_T + 7u);
+        if (!ed_same(e, ED_P1, ED_P2)) {
+            if (r == 1u) return false;
+            ed_const(e, ED_T + 8u, 2u);
+            ed_mul(e, p, p, ED_T + 8u);
+        }
+    }
+    ed_pack(e, ED_P1, p);
+    if ((e->b[ED_P1] & 1u) == e->b[at + 31u] >> 7) {
+        ed_small_gf(e, ED_T + 8u, 0);
+        ed_sub(e, p, ED_T + 8u, p);
+    }
+    ed_mul(e, p + 3u, p, p + 1u);
+    return true;
+}
+// Whether `[8]p` is the identity.
+UKL_INLINE bool ed_small_order(UKL_PRIVATE Ed* e, uint32_t p) {
+    for (uint32_t i = 0u; i < 4u; i++) ed_set(e, ED_SB + i, p + i);
+    for (uint32_t r = 0u; r < 3u; r++) ed_padd(e, ED_SB, ED_SB);
+    ed_ppack(e, ED_P1, ED_SB);
+    bool one = e->b[ED_P1] == 1u;
+    for (uint32_t i = 1u; i < 32u; i++) one = one && e->b[ED_P1 + i] == 0u;
+    return one;
+}
+UKL_INLINE uint64_t ed_ror(uint64_t x, uint32_t n) { return x >> n | x << (64u - n); }
+// Byte `at` of `R ‖ A ‖ m`'s padded message (FIPS 180-4: `0x80`, zeros, its length in bits), `blocks` of 128.
+UKL_INLINE uint32_t ed_sha_byte(UKL_PRIVATE const Ed* e, Ft m, uint32_t at, uint32_t blocks) {
+    uint32_t len = 64u + m.len;
+    if (at < 32u) return e->b[ED_RB + at];
+    if (at < 64u) return e->b[ED_KEY + at - 32u];
+    if (at < len) return ft_byte(m, at - 64u);
+    if (at == len) return 0x80u;
+    if (at >= blocks * 128u - 8u) return (uint32_t)(((uint64_t)len * 8u) >> (8u * (blocks * 128u - 1u - at)) & 0xFFu);
+    return 0u;
+}
+// SHA-512(R ‖ A ‖ m) into the 64 bytes at `ED_H`.
+UKL_INLINE void ed_sha512(UKL_PRIVATE Ed* e, Ft m) {
+    uint64_t h[8], w[80];
+    for (uint32_t i = 0u; i < 8u; i++) h[i] = (uint64_t)ED_SHA512_H[2u * i] << 32 | ED_SHA512_H[2u * i + 1u];
+    uint32_t blocks = (64u + m.len + 17u + 127u) / 128u;
+    for (uint32_t b = 0u; b < blocks; b++) {
+        for (uint32_t i = 0u; i < 80u; i++) {
+            if (i < 16u) {
+                uint64_t v = 0u;
+                for (uint32_t j = 0u; j < 8u; j++) v = v << 8 | ed_sha_byte(e, m, b * 128u + 8u * i + j, blocks);
+                w[i] = v;
+            } else {
+                uint64_t s0 = ed_ror(w[i - 15u], 1u) ^ ed_ror(w[i - 15u], 8u) ^ (w[i - 15u] >> 7);
+                uint64_t s1 = ed_ror(w[i - 2u], 19u) ^ ed_ror(w[i - 2u], 61u) ^ (w[i - 2u] >> 6);
+                w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
+            }
+        }
+        uint64_t a = h[0], bb = h[1], c = h[2], d = h[3], x = h[4], f = h[5], g = h[6], hh = h[7];
+        for (uint32_t i = 0u; i < 80u; i++) {
+            uint64_t s1 = ed_ror(x, 14u) ^ ed_ror(x, 18u) ^ ed_ror(x, 41u);
+            uint64_t ch = (x & f) ^ (~x & g);
+            uint64_t k = (uint64_t)ED_SHA512_K[2u * i] << 32 | ED_SHA512_K[2u * i + 1u];
+            uint64_t t1 = hh + s1 + ch + k + w[i];
+            uint64_t s0 = ed_ror(a, 28u) ^ ed_ror(a, 34u) ^ ed_ror(a, 39u);
+            uint64_t maj = (a & bb) ^ (a & c) ^ (bb & c);
+            hh = g;
+            g = f;
+            f = x;
+            x = d + t1;
+            d = c;
+            c = bb;
+            bb = a;
+            a = t1 + s0 + maj;
+        }
+        h[0] += a;
+        h[1] += bb;
+        h[2] += c;
+        h[3] += d;
+        h[4] += x;
+        h[5] += f;
+        h[6] += g;
+        h[7] += hh;
+    }
+    for (uint32_t i = 0u; i < 64u; i++) e->b[ED_H + i] = (uint32_t)(h[i / 8u] >> (8u * (7u - i % 8u))) & 0xFFu;
+}
+// The 64 bytes at `ED_H` mod ℓ, into `ED_K` (TweetNaCl's `modL`).
+UKL_INLINE void ed_reduce(UKL_PRIVATE Ed* e) {
+    int64_t x[64];
+    for (uint32_t i = 0u; i < 64u; i++) x[i] = (int64_t)e->b[ED_H + i];
+    for (uint32_t i = 63u; i >= 32u; i--) {
+        int64_t carry = 0;
+        uint32_t j = i - 32u;
+        for (; j < i - 12u; j++) {
+            x[j] += carry - 16 * x[i] * (int64_t)ED_L[j - (i - 32u)];
+            carry = (x[j] + 128) >> 8;
+            x[j] -= carry * 256;
+        }
+        x[j] += carry;
+        x[i] = 0;
+    }
+    int64_t carry = 0;
+    for (uint32_t j = 0u; j < 32u; j++) {
+        x[j] += carry - (x[31] >> 4) * (int64_t)ED_L[j];
+        carry = x[j] >> 8;
+        x[j] &= 255;
+    }
+    for (uint32_t j = 0u; j < 32u; j++) x[j] -= carry * (int64_t)ED_L[j];
+    for (uint32_t i = 0u; i < 32u; i++) {
+        x[i + 1u] += x[i] >> 8;
+        e->b[ED_K + i] = (uint32_t)(x[i] & 255);
+    }
+}
+UKL_INLINE uint32_t ed_hex(uint32_t c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10u : c >= 'A' && c <= 'F' ? c - 'A' + 10u : 16u;
+}
+UKL_INLINE uint32_t ed_b64(uint32_t c) {
+    return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26u : c >= '0' && c <= '9' ? c - '0' + 52u : c == '+' ? 62u : c == '/' ? 63u : 64u;
+}
+// `ed25519_dalek`'s `VerifyingKey::from_bytes(key).verify_strict(m, signature)` (the twin's `ed25519_ok`): the key 64
+// hex digits; the signature `STANDARD` base64, so 88 characters with its `==` and its last 4 bits unset; `s` below ℓ;
+// `R` and `A` points, neither of small order; `R`'s own bytes those of `[s]B - [k]A`, `k` = SHA-512(R ‖ A ‖ m) mod ℓ.
+UKL_RARE bool fn_ed25519_ok(Ft key, Ft m, Ft sig) {
+    Ed e;
+    if (key.len != 64u || sig.len != 88u || ft_byte(sig, 86u) != '=' || ft_byte(sig, 87u) != '=') return false;
+    for (uint32_t i = 0u; i < 32u; i++) {
+        uint32_t hi = ed_hex(ft_byte(key, 2u * i)), lo = ed_hex(ft_byte(key, 2u * i + 1u));
+        if (hi > 15u || lo > 15u) return false;
+        e.b[ED_KEY + i] = hi * 16u + lo;
+    }
+    uint32_t acc = 0u, bits = 0u, n = 0u;
+    for (uint32_t i = 0u; i < 86u; i++) {
+        uint32_t v = ed_b64(ft_byte(sig, i));
+        if (v > 63u) return false;
+        acc = acc << 6 | v;
+        bits += 6u;
+        if (bits >= 8u) {
+            bits -= 8u;
+            e.b[ED_RB + n] = acc >> bits & 0xFFu;
+            n++;
+            acc &= (1u << bits) - 1u;
+        }
+    }
+    if (acc != 0u) return false;
+    // `s` below ℓ, compared from the highest byte.
+    uint32_t below = 2u;
+    for (uint32_t i = 32u; i > 0u; i--)
+        if (below == 2u && e.b[ED_SS + i - 1u] != ED_L[i - 1u]) below = e.b[ED_SS + i - 1u] < ED_L[i - 1u] ? 1u : 0u;
+    if (below != 1u) return false;
+    if (!ed_unpack_neg(&e, ED_NA, ED_KEY) || !ed_unpack_neg(&e, ED_NR, ED_RB)) return false;
+    if (ed_small_order(&e, ED_NR) || ed_small_order(&e, ED_NA)) return false;
+    ed_sha512(&e, m);
+    ed_reduce(&e);
+    ed_const(&e, ED_B, 3u);
+    ed_const(&e, ED_B + 1u, 4u);
+    ed_small_gf(&e, ED_B + 2u, 1);
+    ed_mul(&e, ED_B + 3u, ED_B, ED_B + 1u);
+    ed_pmul(&e, ED_P, ED_NA, ED_K);
+    ed_pmul(&e, ED_SB, ED_B, ED_SS);
+    ed_padd(&e, ED_P, ED_SB);
+    ed_ppack(&e, ED_P1, ED_P);
+    return ed_same(&e, ED_P1, ED_RB);
+}
+
 // ---- the call --------------------------------------------------------------------------------------------------------
 
 // Function `f` of `a` (its signature's kinds, in order): its answer (`FN_NONE`, `FN_NUM` with `*num`, `FN_TEXT` made
@@ -1721,6 +2054,7 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
     case FN_CONVERT: fn_convert(t0, t1, t2, o); return FN_TEXT;
     case FN_NFKC: fn_nfkc(t0, o); return FN_TEXT;
     case FN_PY_REPR: fn_py_repr(t0, o); return FN_TEXT;
+    case FN_ED25519_OK: *num = fn_ed25519_ok(t0, t1, t2) ? 1 : 0; return FN_NUM;
     case FN_TO_PRECISION:
         if (n1 < 1 || n1 > 100 || !fl_parse(ft_trim(t0, false), &fb)) return FN_NONE;
         if ((fb & ~FL_SIGN) == FL_INF) {
