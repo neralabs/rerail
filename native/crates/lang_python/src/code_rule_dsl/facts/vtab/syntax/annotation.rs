@@ -93,6 +93,121 @@ type CachedFound = Arc<[(usize, usize, Option<usize>)]>;
 #[derive(Default)]
 struct SharedAnnotations(std::sync::RwLock<rustc_hash::FxHashMap<[u8; 32], Result<CachedFound, String>>>);
 
+/// Trailing ASCII/UTF-8 identifier segment of a call callee or subscript value expression (e.g. `typing.cast`,
+/// `(t.List)` -> `"cast"`, `"List"`), matching `sweep.rs`'s `last_segment`.
+fn last_ident(text: &str) -> &str {
+    let trimmed = text.trim_end_matches(|c: char| c.is_ascii_whitespace() || c == ')');
+    let start = trimmed
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    &trimmed[start..]
+}
+
+/// Sound fast pre-check on `FactsIn` before building a full `ScopeTable` for `string_annotations`: returns `false`
+/// only when no `string` or `concatenated_string` node in `f` can possibly sit inside any `TypeRoot` that
+/// `scope::python::sweep` records (`type`, `type_alias_statement`, `type_parameter`, `generic_type`, `TypeAlias`
+/// annotated assignment, or a `call`/`subscript` whose head or aliased import matches `TYPING_CALLABLES` /
+/// `SUBSCRIPT_MEMBERS`).
+fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>, dialect: &Dialect) -> bool {
+    use crate::code_rule_dsl::facts::core::kind_atom;
+    use crate::code_rule_dsl::scope::python::typedefs::{SUBSCRIPT_MEMBERS, TYPING_CALLABLES};
+
+    let source = f.source.as_str();
+    let tag = f.tag;
+    let kind_count = dialect.catalog.kind_count() as u16;
+    let mut string_codes = [0u16; 4];
+    let mut n_str = 0usize;
+    let mut alias_code: Option<u16> = None;
+    for c in 0..kind_count {
+        match dialect.catalog.kind_name(c) {
+            Some("string" | "concatenated_string") if n_str < string_codes.len() => {
+                string_codes[n_str] = c;
+                n_str += 1;
+            }
+            Some("aliased_import") => alias_code = Some(c),
+            _ => {}
+        }
+    }
+    let has_type_alias = source.contains("TypeAlias");
+    let mut aliased_checked = false;
+    let mut has_typing_alias = false;
+    let mut check_aliased = |f: crate::code_rule_dsl::facts::core::FactsIn<'_>| -> bool {
+        if !aliased_checked {
+            aliased_checked = true;
+            if let Some(ac) = alias_code {
+                f.each_of_kind(kind_atom(tag, ac), &mut |aid| {
+                    if has_typing_alias {
+                        return;
+                    }
+                    let (a, b) = (f.start(aid) as usize, f.end(aid) as usize);
+                    if let Some(seg) = source.get(a..b) {
+                        let orig = seg.split_once(" as ").map_or(seg, |(l, _)| l).trim();
+                        let last = orig.rsplit('.').next().unwrap_or(orig);
+                        if TYPING_CALLABLES.contains(&last) || SUBSCRIPT_MEMBERS.contains(&last) {
+                            has_typing_alias = true;
+                        }
+                    }
+                });
+            }
+        }
+        has_typing_alias
+    };
+
+    let mut may = false;
+    for &sc in &string_codes[..n_str] {
+        if may {
+            break;
+        }
+        f.each_of_kind(kind_atom(tag, sc), &mut |sid| {
+            if may {
+                return;
+            }
+            let mut cur = f.parent(sid);
+            while let Some(p) = cur {
+                match dialect.name(f, p) {
+                    "type" | "type_alias_statement" | "type_parameter" | "generic_type" => {
+                        may = true;
+                        return;
+                    }
+                    "assignment" if has_type_alias => {
+                        may = true;
+                        return;
+                    }
+                    "call" => {
+                        if let Some(&func) = f.children(p).first() {
+                            let (a, b) = (f.start(func) as usize, f.end(func) as usize);
+                            if source.get(a..b).is_some_and(|s| TYPING_CALLABLES.contains(&last_ident(s))) {
+                                may = true;
+                                return;
+                            }
+                        }
+                        if check_aliased(f) {
+                            may = true;
+                            return;
+                        }
+                    }
+                    "subscript" => {
+                        if let Some(&val) = f.children(p).first() {
+                            let (a, b) = (f.start(val) as usize, f.end(val) as usize);
+                            if source.get(a..b).is_some_and(|s| SUBSCRIPT_MEMBERS.contains(&last_ident(s))) {
+                                may = true;
+                                return;
+                            }
+                        }
+                        if check_aliased(f) {
+                            may = true;
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                cur = f.parent(p);
+            }
+        });
+    }
+    may
+}
+
 impl Annotations {
     pub(super) fn new(reads: &BTreeSet<String>) -> Self {
         Self { string_annotation: reads.contains(RELATION), ..Self::default() }
@@ -134,6 +249,11 @@ impl Annotations {
             Some(Ok(found)) => found,
             Some(Err(_)) => return Ok(()),
             None => {
+                if !may_have_string_annotations(f, dialect) {
+                    let empty: CachedFound = Arc::from([]);
+                    shared.0.write().unwrap_or_else(|e| e.into_inner()).entry(d.digest).or_insert(Ok(empty));
+                    return Ok(());
+                }
                 let res = string_annotations(tape).map(|v| {
                     v.into_iter().map(|a| (a.start, a.end, a.outer)).collect::<Vec<_>>().into()
                 });
