@@ -41,10 +41,21 @@ pub(super) fn jit_registry() -> Arc<dyn JitRegistry> {
     }
 }
 
+pub(super) fn cone_gpu_fraction() -> f32 {
+    if switch_on("RERAIL_CONE_GPU") {
+        1.0
+    } else if switch_on("RERAIL_CONE_HYBRID") {
+        0.5
+    } else {
+        0.0
+    }
+}
+
 pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassExecutor {
     if class_exec_on() {
         let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
         ce.allow_requests = allow_requests;
+        ce.gpu_fraction = cone_gpu_fraction();
         ce
     } else {
         rerail_class_exec::ClassExecutor::declining()
@@ -54,6 +65,7 @@ pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassEx
 pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {
     let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
     ce.allow_requests = false;
+    ce.gpu_fraction = cone_gpu_fraction();
     ce
 }
 

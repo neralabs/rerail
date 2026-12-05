@@ -38,6 +38,98 @@ impl ScanWindow {
     }
 }
 
+/// Execution placement target produced by `choose_placement` (C-ABI constants shared with GPU UKL planning kernels).
+pub const PLACEMENT_CPU: u32 = 0;
+pub const PLACEMENT_GPU: u32 = 1;
+pub const PLACEMENT_HYBRID: u32 = 2;
+
+/// Flat 32-byte C-ABI operator descriptor for GPU-capable cost estimation & placement planning over shared blocks
+/// (`rerail_blocks::vector::Vector<PlanOpDesc>`), matching `abstraction-design` P1–P9.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanOpDesc {
+    /// `0=Scan, 1=Probe, 2=Semi, 3=Anti, 4=Filter, 5=Map, 6=Agg, 7=TapeAxis, 8=AstMatch, 9=Other`.
+    pub op_tag: u32,
+    /// Input / probed relation row count (`0` for non-relation ops).
+    pub src_rows: u32,
+    /// Estimated selectivity in parts-per-million (`1_000_000` = 1.0x).
+    pub sel_ppm: u32,
+    /// Operator arity / key count.
+    pub arity: u32,
+    /// `1` if this operator lowers to a GPU UKL kernel, `0` otherwise.
+    pub gpu_capable: u32,
+    pub _pad: u32,
+    /// Estimated per-input-row work weight.
+    pub cost_weight: u64,
+}
+const _: () = assert!(core::mem::size_of::<PlanOpDesc>() == 32);
+// SAFETY: `PlanOpDesc` is `#[repr(C)]` with only integer fields and zero uninitialized padding.
+unsafe impl rerail_blocks::Pod for PlanOpDesc {}
+
+/// Flat C-ABI placement decision computed over `PlanOpDesc` arrays (CPU or GPU planning).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementDecision {
+    /// `PLACEMENT_CPU` (0), `PLACEMENT_GPU` (1), or `PLACEMENT_HYBRID` (2).
+    pub target: u32,
+    /// For `PLACEMENT_HYBRID`, GPU executes `[0..split)` and CPU executes `[split..total_rows)` simultaneously.
+    pub split: u32,
+    pub est_cpu_cost: u64,
+    pub est_gpu_cost: u64,
+}
+
+/// Pure flat-array cost & placement planner over `PlanOpDesc` slices (identical logic on CPU or GPU planning kernel).
+pub fn choose_placement(
+    descs: &[PlanOpDesc],
+    total_rows: u32,
+    gpu_available: bool,
+    gpu_fraction: f32,
+) -> PlacementDecision {
+    const GPU_DISPATCH_OVERHEAD: u64 = 16_384;
+    const HYBRID_MIN_ROWS: u32 = 2_048;
+
+    let mut cur_rows = u64::from(total_rows);
+    let mut cpu_cost = 0u64;
+    let mut gpu_cost = GPU_DISPATCH_OVERHEAD;
+    let mut all_gpu = !descs.is_empty();
+    for d in descs {
+        if d.gpu_capable == 0 {
+            all_gpu = false;
+        }
+        let step_work = cur_rows.saturating_mul(d.cost_weight.max(1));
+        cpu_cost = cpu_cost.saturating_add(step_work);
+        // GPU amortizes parallel work across SIMD groups/warps (~8x throughput above launch overhead).
+        gpu_cost = gpu_cost.saturating_add((step_work / 8).max(1));
+        cur_rows = cur_rows.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
+        if cur_rows == 0 && total_rows > 0 {
+            cur_rows = 1;
+        }
+    }
+    if !gpu_available || !all_gpu || total_rows == 0 {
+        return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
+    }
+    let frac = gpu_fraction.clamp(0.0, 1.0);
+    if frac <= 0.0 {
+        return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
+    }
+    if frac >= 0.999 {
+        return PlacementDecision {
+            target: PLACEMENT_GPU,
+            split: total_rows,
+            est_cpu_cost: cpu_cost,
+            est_gpu_cost: gpu_cost,
+        };
+    }
+    if total_rows < HYBRID_MIN_ROWS {
+        let target = if gpu_cost < cpu_cost { PLACEMENT_GPU } else { PLACEMENT_CPU };
+        let split = if target == PLACEMENT_GPU { total_rows } else { 0 };
+        return PlacementDecision { target, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
+    }
+    let split = ((total_rows as f64) * f64::from(frac)).round() as u32;
+    let split = split.clamp(1, total_rows.saturating_sub(1));
+    PlacementDecision { target: PLACEMENT_HYBRID, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost }
+}
+
 /// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.
 pub const CHUNK: usize = 256;
 /// Number of `u64` live-mask words per chunk (`256 / 64 = 4`).
@@ -1239,6 +1331,113 @@ impl ConePlan {
             stages,
             digest,
         })
+    }
+
+    /// Lowers pipeline `pi` into a flat C-ABI `PlanOpDesc` array in a `rerail_blocks::vector::Vector` for
+    /// GPU-capable cost estimation and CPU/GPU/Hybrid placement decisions (`choose_placement`).
+    pub fn plan_descriptors(
+        &self,
+        pi: usize,
+        input_rows: &[u32],
+    ) -> rerail_blocks::vector::Vector<PlanOpDesc> {
+        let mut out = rerail_blocks::vector::Vector::new();
+        let Some(p) = self.pipelines.get(pi) else {
+            return out;
+        };
+        let rows_of_scan = |src: ScanSrc| match src {
+            ScanSrc::Input(i) => input_rows.get(i).copied().unwrap_or(0),
+            _ => 0,
+        };
+        let rows_of_probe = |src: ProbeSrc| match src {
+            ProbeSrc::Input(i) => input_rows.get(i).copied().unwrap_or(0),
+            _ => 0,
+        };
+        for op in &p.ops {
+            let d = match op {
+                OpPlan::Scan { src, binds, consts, tests, range, .. } => PlanOpDesc {
+                    op_tag: 0,
+                    src_rows: rows_of_scan(*src),
+                    sel_ppm: if consts.is_empty() && tests.is_empty() && range.is_none() {
+                        1_000_000
+                    } else {
+                        500_000
+                    },
+                    arity: binds.len() as u32,
+                    gpu_capable: u32::from(matches!(src, ScanSrc::Input(_)) && range.is_none()),
+                    _pad: 0,
+                    cost_weight: 2,
+                },
+                OpPlan::Probe { src, keys, range, neg, semi, .. } => PlanOpDesc {
+                    op_tag: if *neg { 3 } else if *semi { 2 } else { 1 },
+                    src_rows: rows_of_probe(*src),
+                    sel_ppm: if *neg { 750_000 } else if *semi { 500_000 } else { 1_000_000 },
+                    arity: keys.len() as u32,
+                    gpu_capable: u32::from(matches!(src, ProbeSrc::Input(_)) && !keys.is_empty() && range.is_none()),
+                    _pad: 0,
+                    cost_weight: 12,
+                },
+                OpPlan::Eq { .. } | OpPlan::Ne { .. } | OpPlan::Lt { .. } | OpPlan::Doc { .. } => PlanOpDesc {
+                    op_tag: 4,
+                    src_rows: 0,
+                    sel_ppm: 500_000,
+                    arity: 2,
+                    gpu_capable: 1,
+                    _pad: 0,
+                    cost_weight: 2,
+                },
+                OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => PlanOpDesc {
+                    op_tag: 5,
+                    src_rows: 0,
+                    sel_ppm: 1_000_000,
+                    arity: 1,
+                    gpu_capable: 1,
+                    _pad: 0,
+                    cost_weight: 2,
+                },
+                OpPlan::Agg { src, keys, kind, .. } => PlanOpDesc {
+                    op_tag: 6,
+                    src_rows: rows_of_probe(*src),
+                    sel_ppm: 1_000_000,
+                    arity: keys.len() as u32,
+                    gpu_capable: u32::from(
+                        matches!(src, ProbeSrc::Input(_))
+                            && !keys.is_empty()
+                            && matches!(kind, AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max),
+                    ),
+                    _pad: 0,
+                    cost_weight: 16,
+                },
+                OpPlan::TapeAxis { .. } => PlanOpDesc {
+                    op_tag: 7,
+                    src_rows: 0,
+                    sel_ppm: 500_000,
+                    arity: 1,
+                    gpu_capable: 0,
+                    _pad: 0,
+                    cost_weight: 10,
+                },
+                OpPlan::AstMatch { captures, .. } => PlanOpDesc {
+                    op_tag: 8,
+                    src_rows: 0,
+                    sel_ppm: 250_000,
+                    arity: captures.len() as u32,
+                    gpu_capable: 0,
+                    _pad: 0,
+                    cost_weight: 24,
+                },
+                _ => PlanOpDesc {
+                    op_tag: 9,
+                    src_rows: 0,
+                    sel_ppm: 500_000,
+                    arity: 0,
+                    gpu_capable: 0,
+                    _pad: 0,
+                    cost_weight: 8,
+                },
+            };
+            out.push(d);
+        }
+        out
     }
 }
 

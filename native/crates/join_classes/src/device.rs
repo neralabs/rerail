@@ -302,7 +302,9 @@ mod ctl {
     pub const QP_WANT: usize = 2;
     pub const QP_SHORT: usize = 3;
     /// A queue item's longs: the slots, then a candidate's place.
+    /// Must match `CP_SLOTS` (`16u`) and `CP_ITEM` (`CP_SLOTS + 1u`) in `parts.uglykl`.
     pub const ITEM: usize = crate::class::DEVICE_SLOTS + 1;
+    const _: () = assert!(crate::class::DEVICE_SLOTS == 16, "DEVICE_SLOTS must match CP_SLOTS in parts.uglykl");
     /// A threadgroup's threads (`JOIN_TG`).
     pub const TG: usize = 256;
 }

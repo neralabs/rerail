@@ -4694,7 +4694,9 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
+ "rerail-accel-gpu",
  "rerail-blocks",
+ "rerail-clif",
  "rerail-exec",
  "rerail-join-chunk",
  "rerail-join-classes",
@@ -4703,6 +4705,8 @@ dependencies = [
  "rerail-join-site",
  "rerail-jp-rowprog",
  "rerail-logic-core",
+ "rerail-reads",
+ "rerail-tape-format",
 ]
 
 [[package]]
@@ -5467,6 +5471,7 @@ dependencies = [
  "rerail-jp-rowprog",
  "rerail-logic-core",
  "rerail-prof",
+ "rerail-reads",
  "rerail-section",
  "rusqlite",
  "rustc-hash 2.1.3",

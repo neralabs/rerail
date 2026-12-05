@@ -1450,6 +1450,249 @@ fn bench_aot_vs_generic_and_fused_cones() {
         w4_gen_rows.len(),
         m4_gen / m4_jit
     );
+
+    // --- Workload 5: 40,000-node format-16 AST Tape linear `AstMatch` (Generic Rust vs Inlined CLIF Cranelift JIT) ---
+    {
+        use rerail_exec::HeadInfo;
+        use rerail_exec::pipeline::{AstInst, ConeStage, KeyPlan, OpPlan, PipelinePlan, ScanSrc, SinkPlan, TapeCode, TapeHandle, TermPlan};
+        use rerail_join_forms::{Emit, Form};
+        use rerail_tape_format::f16;
+        use rerail_tape_format::newlines::Terminators;
+        use rerail_tape_format::tape::{CodeTable, Entry};
+
+        const N_CALLS: usize = 10_000; // 1 root + 10_000 * 4 = 40_001 nodes
+        let codes = vec![
+            TapeCode { kind: 1, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 10, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 20, field: 1, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 30, field: 2, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 40, field: 0, flags: 1, _pad: [0; 3] },
+        ];
+        let entries: Vec<Entry> = codes
+            .iter()
+            .map(|c| Entry { kind: c.kind, field: c.field, flags: c.flags, alias: None, classes: Vec::new() })
+            .collect();
+        let lang = f16::Lang::new(CodeTable::new(entries), [4, 2, 2], 1).expect("lang");
+        let total_nodes = 1 + N_CALLS * 4;
+        let src_bytes = vec![b'a'; total_nodes * 2];
+        let mut nodes_spec = Vec::with_capacity(total_nodes);
+        nodes_spec.push(f16::Node { number: 0, start: 0, end: (total_nodes * 2) as u64, subtree_end: total_nodes });
+        for i in 0..N_CALLS {
+            let base = 1 + i * 4;
+            let p = (base * 2) as u64;
+            nodes_spec.push(f16::Node { number: 1, start: p, end: p + 8, subtree_end: base + 4 });
+            nodes_spec.push(f16::Node { number: 2, start: p, end: p + 2, subtree_end: base + 2 });
+            nodes_spec.push(f16::Node { number: 3, start: p + 2, end: p + 8, subtree_end: base + 4 });
+            nodes_spec.push(f16::Node { number: 4, start: p + 4, end: p + 6, subtree_end: base + 4 });
+        }
+        let written = f16::write(&lang, nodes_spec.len(), &src_bytes, Terminators::Lf, 0, false, |i| nodes_spec[i])
+            .expect("write");
+        let f16::Written::F16(tape16) = written else { panic!("f16") };
+        let tape_bytes = tape16.as_bytes();
+        let view = f16::view_in_place(tape_bytes, &lang).expect("view");
+        let handle = TapeHandle {
+            bytes_ptr: tape_bytes.as_ptr(),
+            bytes_len: tape_bytes.len(),
+            view: &view as *const _,
+            cache: std::ptr::null(),
+            codes_ptr: codes.as_ptr(),
+            codes_len: codes.len() as u32,
+            node_base: 0,
+            doc_id: 1,
+        };
+        let all_nodes: Vec<[i64; 1]> = (0..total_nodes as i64).map(|i| [i]).collect();
+        let all_refs: Vec<&[i64]> = all_nodes.iter().map(|r| r.as_slice()).collect();
+        let mut r_tpl = TestRun::new();
+        r_tpl.add_rel("nodes", 1, &all_refs, vec![(0, total_nodes as u32, vec![0])], true);
+        let nodes_held = Arc::clone(&r_tpl.rels["nodes"]);
+
+        let prog = vec![
+            AstInst::Kind(10),
+            AstInst::SaveCursor(0),
+            AstInst::FirstChild { named: false },
+            AstInst::Kind(20),
+            AstInst::Field(1),
+            AstInst::Capture(0),
+            AstInst::NextSibling { named: false },
+            AstInst::Kind(30),
+            AstInst::Field(2),
+            AstInst::FirstChild { named: false },
+            AstInst::Kind(40),
+            AstInst::Capture(1),
+            AstInst::RestoreCursor(0),
+            AstInst::Capture(2),
+            AstInst::Emit,
+        ];
+        let p5 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 4,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::AstMatch {
+                    tape: 0,
+                    root: KeyPlan::Slot(0),
+                    program: prog,
+                    captures: vec![(2, 1), (0, 2), (1, 3)],
+                    max_matches: 0,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(1), TermPlan::Slot(2), TermPlan::Slot(3)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone5 = ConePlan {
+            name: "w5_ast_match".into(),
+            inputs: vec![Source::Native("nodes".into())],
+            heads: vec![HeadInfo {
+                name: "calls".into(),
+                k: 3,
+                types: vec![b'i'; 3],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1, 2]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p5],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0x0505_5555,
+        };
+        let mut t5_gen = Vec::new();
+        let mut t5_jit = Vec::new();
+        let mut w5_rows = 0usize;
+        for iter in 0..6 {
+            let mut rg = TestRun::new();
+            rg.tapes.push(handle);
+            rg.rels.insert("nodes".into(), Arc::clone(&nodes_held));
+            let t0 = Instant::now();
+            runner::run_cone(&cone5, &mut rg, &NoJit).expect("w5 gen");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 { w5_rows = rg.exits["calls"].n; } else { t5_gen.push(ms); }
+
+            let mut rj = TestRun::new();
+            rj.tapes.push(handle);
+            rj.rels.insert("nodes".into(), Arc::clone(&nodes_held));
+            let t0 = Instant::now();
+            runner::run_cone(&cone5, &mut rj, &*jit).expect("w5 jit");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(rg.exit_rows("calls"), rj.exit_rows("calls"), "W5 parity");
+            } else {
+                t5_jit.push(ms);
+            }
+        }
+        let m5_gen = median_ms(t5_gen);
+        let m5_jit = median_ms(t5_jit);
+        println!(
+            "[W5 40k-node AST tape linear AstMatch] matches={w5_rows} | generic_rust={m5_gen:.2} ms | clif_inlined_JIT={m5_jit:.2} ms | speedup={:.2}x",
+            m5_gen / m5_jit
+        );
+    }
+
+    // --- Workload 6: 100,000-row 3-way join + anti-join (CPU Generic vs CPU AOT vs 100% GPU UKL vs Simultaneous Hybrid CPU+GPU) ---
+    {
+        let n6 = 100_000i64;
+        let a_data: Vec<[i64; 2]> = (0..n6).map(|i| [i, i * 2]).collect();
+        let b_data: Vec<[i64; 2]> = (0..n6).map(|i| [i * 2, i * 3 + 1]).collect();
+        let c_data: Vec<[i64; 2]> = (0..n6).filter(|i| i % 2 == 0).map(|i| [i * 3 + 1, i + 42]).collect();
+        let ban_data: Vec<[i64; 1]> = (0..n6).filter(|i| i % 5 == 0).map(|i| [i]).collect();
+        let a_refs: Vec<&[i64]> = a_data.iter().map(|r| r.as_slice()).collect();
+        let b_refs: Vec<&[i64]> = b_data.iter().map(|r| r.as_slice()).collect();
+        let c_refs: Vec<&[i64]> = c_data.iter().map(|r| r.as_slice()).collect();
+        let ban_refs: Vec<&[i64]> = ban_data.iter().map(|r| r.as_slice()).collect();
+
+        let mut r6_tpl = TestRun::new();
+        let ah = r6_tpl.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        let bh = r6_tpl.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+        let ch = r6_tpl.add_rel("c", 2, &c_refs, vec![(0, c_refs.len() as u32, vec![0, 1])], true);
+        let banh = r6_tpl.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        // Pre-build shared block hash indexes once (realistic steady-state).
+        let _ = bh.rows.in_one_block_unlinked().unwrap().own_index(&[0]);
+        let _ = ch.rows.in_one_block_unlinked().unwrap().own_index(&[0]);
+        let _ = banh.rows.in_one_block_unlinked().unwrap().own_index(&[0]);
+
+        let w6_spec = ComponentSpec {
+            name: "w6_gpu_hybrid".into(),
+            lines: vec![
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(2)), Arg::Tok(Tok::Slot(3))] },
+                        JoinItem::Atom { neg: true, src: Source::Native("ban".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3))]),
+                    ]).encode(),
+                    est: Est(rerail_blocks::vector![n6 as f64]),
+                },
+            ],
+        };
+        let planned6 = plan_component(&w6_spec.encode(), &mut r6_tpl, CLASS_LIMITS).expect("plan w6");
+        let cone6 = ConePlan::from_comp_plan("w6_gpu_hybrid", &planned6.as_comp_plan()).expect("cone w6");
+        let clone_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("a".into(), Arc::clone(&ah));
+            r.rels.insert("b".into(), Arc::clone(&bh));
+            r.rels.insert("c".into(), Arc::clone(&ch));
+            r.rels.insert("ban".into(), Arc::clone(&banh));
+            r
+        };
+
+        let mut t6_aot = Vec::new();
+        let mut t6_gpu = Vec::new();
+        let mut t6_hyb = Vec::new();
+        let mut w6_rows = 0usize;
+        for iter in 0..6 {
+            let mut ra = clone_run();
+            let t0 = Instant::now();
+            runner::run_cone(&cone6, &mut ra, &NoJit).expect("w6 aot");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 { w6_rows = ra.exits["out"].n; } else { t6_aot.push(ms); }
+
+            let mut rg = clone_run();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_gpu(&cone6, &mut rg, &*jit).expect("w6 gpu");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(ra.exit_rows("out"), rg.exit_rows("out"), "W6 GPU parity");
+            } else { t6_gpu.push(ms); }
+
+            let mut rh = clone_run();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_hybrid(&cone6, &mut rh, &*jit, 0.5).expect("w6 hyb");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(ra.exit_rows("out"), rh.exit_rows("out"), "W6 Hybrid parity");
+            } else { t6_hyb.push(ms); }
+        }
+        let m6_aot = median_ms(t6_aot);
+        let m6_gpu = median_ms(t6_gpu);
+        let m6_hyb = median_ms(t6_hyb);
+        println!(
+            "[W6 100k 3-way+anti GPU/Hybrid] rows={w6_rows} | cpu_AOT={m6_aot:.2} ms | gpu_UKL={m6_gpu:.2} ms ({:.2}x) | hybrid_CPU+GPU={m6_hyb:.2} ms ({:.2}x)",
+            m6_aot / m6_gpu,
+            m6_aot / m6_hyb
+        );
+    }
 }
 
 #[test]
@@ -2094,4 +2337,149 @@ fn tape_axis_and_ast_match_jit_parity() {
     assert_eq!(r3_gen.exit_rows("out_branch"), want_branch);
     assert_eq!(r3_jit.exit_rows("out_branch"), want_branch, "expanding TapeAxis + packed-word AstMatch JIT parity");
     assert_eq!(jit.compiled_cones(), 3, "branching AstMatch cone must compile to Tier 2 JIT");
+}
+
+/// Phase 5 & 6 verification:
+/// 1. GPU-capable flat C-ABI planning descriptors (`ConePlan::plan_descriptors` + `choose_placement`).
+/// 2. 100% GPU UKL cone execution (`gpu::run_cone_gpu`) over shared `rerail_blocks` `Facts` blocks on real GPU hardware.
+/// 3. Simultaneous Hybrid CPU+GPU execution (`gpu::run_cone_hybrid`) splitting `[0..split)` onto GPU UKL and
+///    `[split..N)` onto CPU SIMD Cranelift JIT / AOT concurrently over the exact same frozen `Facts` blocks, with
+///    zero-copy `FactsPart` adoption + 100% bit-exact parity across 3-way join+anti-join AND `Agg(Max)`!
+#[test]
+fn gpu_ukl_and_simultaneous_hybrid_cpu_gpu_parity() {
+    use rerail_exec::pipeline::{PLACEMENT_CPU, PLACEMENT_GPU, PLACEMENT_HYBRID, choose_placement};
+
+    let n = 10_000i64;
+    let a_data: Vec<[i64; 2]> = (0..n).map(|i| [i, i * 2]).collect();
+    let b_data: Vec<[i64; 2]> = (0..n).map(|i| [i * 2, i * 3 + 1]).collect();
+    let c_data: Vec<[i64; 2]> = (0..n).filter(|i| i % 2 == 0).map(|i| [i * 3 + 1, i + 42]).collect();
+    let ban_data: Vec<[i64; 1]> = (0..n).filter(|i| i % 5 == 0).map(|i| [i]).collect();
+
+    let a_refs: Vec<&[i64]> = a_data.iter().map(|r| r.as_slice()).collect();
+    let b_refs: Vec<&[i64]> = b_data.iter().map(|r| r.as_slice()).collect();
+    let c_refs: Vec<&[i64]> = c_data.iter().map(|r| r.as_slice()).collect();
+    let ban_refs: Vec<&[i64]> = ban_data.iter().map(|r| r.as_slice()).collect();
+
+    // out(x, w) :- a(x, y), b(y, z), c(z, w), !ban(x).
+    let join_spec = ComponentSpec {
+        name: "gpu_3way_anti".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(2)), Arg::Tok(Tok::Slot(3))] },
+                    JoinItem::Atom { neg: true, src: Source::Native("ban".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n as f64]),
+            },
+        ],
+    };
+
+    let make_run = || {
+        let mut r = TestRun::new();
+        r.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("c", 2, &c_refs, vec![(0, c_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        r
+    };
+
+    let mut r_cpu = make_run();
+    let enc = join_spec.encode();
+    let planned = plan_component(&enc, &mut r_cpu, CLASS_LIMITS).expect("plan");
+    let cone_plan = ConePlan::from_comp_plan("gpu_3way_anti", &planned.as_comp_plan()).expect("cone_plan");
+    assert!(crate::gpu::is_gpu_pipeline_eligible(&cone_plan, 0), "3-way join + anti must have GPU UKL kernel");
+
+    // 1) Verify flat C-ABI GPU-capable placement descriptors (`PlanOpDesc` + `choose_placement`).
+    let descs = cone_plan.plan_descriptors(0, &[n as u32, n as u32, (n / 2) as u32, (n / 5) as u32]);
+    assert_eq!(descs.len(), 4);
+    assert!(descs.iter().all(|d| d.gpu_capable == 1));
+    assert_eq!(choose_placement(&descs, n as u32, false, 0.5).target, PLACEMENT_CPU);
+    assert_eq!(choose_placement(&descs, n as u32, true, 1.0).target, PLACEMENT_GPU);
+    let hyb_dec = choose_placement(&descs, n as u32, true, 0.5);
+    assert_eq!(hyb_dec.target, PLACEMENT_HYBRID);
+    assert_eq!(hyb_dec.split, (n / 2) as u32);
+
+    // 2) Run CPU AOT/generic vs CPU SIMD Cranelift JIT vs 100% GPU UKL vs Simultaneous Hybrid CPU+GPU!
+    let jit = crate::jit::CraneliftJit::new().expect("jit");
+    let mut r_jit = make_run();
+    let mut r_gpu = make_run();
+    let mut r_hyb = make_run();
+
+    runner::run_cone(&cone_plan, &mut r_cpu, &NoJit).expect("cpu run");
+    runner::run_cone(&cone_plan, &mut r_jit, &jit).expect("jit run");
+    let rep_gpu = crate::gpu::run_cone_gpu(&cone_plan, &mut r_gpu, &jit).expect("gpu run");
+    let rep_hyb = crate::gpu::run_cone_hybrid(&cone_plan, &mut r_hyb, &jit, 0.5).expect("hybrid run");
+
+    let want = r_cpu.exit_rows("out");
+    assert_eq!(want.len(), 4_000, "even indices not divisible by 5 => 4,000 rows");
+    assert_eq!(r_jit.exit_rows("out"), want, "CPU JIT parity");
+    assert_eq!(r_gpu.exit_rows("out"), want, "100% GPU UKL parity");
+    assert_eq!(r_hyb.exit_rows("out"), want, "Simultaneous Hybrid CPU+GPU parity");
+
+    if crate::gpu::gpu_available() {
+        assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU);
+        assert_eq!(rep_gpu.gpu_rows, 4_000, "GPU must produce all 4,000 rows directly into FactsPart");
+        assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID);
+        assert_eq!(rep_hyb.gpu_rows, 2_000, "Hybrid GPU half [0..5000) produces 2,000 rows");
+        assert_eq!(rep_hyb.cpu_rows, 2_000, "Hybrid CPU half [5000..10000) produces 2,000 rows");
+        assert_eq!(rep_hyb.merged_rows, 4_000, "Merged zero-copy output holds all 4,000 rows");
+    }
+
+    // 3) Also verify `Scan` + `Agg(Max)` on GPU UKL and Simultaneous Hybrid CPU+GPU!
+    let keys_data: Vec<[i64; 1]> = (0..4_000i64).map(|i| [i]).collect();
+    let vals_data: Vec<[i64; 2]> = (0..4_000i64)
+        .flat_map(|i| [[i, i * 2], [i, i * 5 + 3], [i, i + 1]])
+        .collect();
+    let k_refs: Vec<&[i64]> = keys_data.iter().map(|r| r.as_slice()).collect();
+    let v_refs: Vec<&[i64]> = vals_data.iter().map(|r| r.as_slice()).collect();
+
+    let agg_spec = ComponentSpec {
+        name: "gpu_agg_max".into(),
+        lines: vec![
+            SLine::Rel { name: "max_v".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Extreme {
+                        op: Extreme::Max,
+                        src: Source::Native("v".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Local("v".into())],
+                        col: 1,
+                        out: Tok::Slot(1),
+                        bound: None,
+                    },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4_000.0]),
+            },
+        ],
+    };
+    let make_agg_run = || {
+        let mut r = TestRun::new();
+        r.add_rel("k", 1, &k_refs, vec![(0, k_refs.len() as u32, vec![0])], true);
+        r.add_rel("v", 2, &v_refs, vec![(0, v_refs.len() as u32, vec![0, 1])], true);
+        r
+    };
+    let mut ra_cpu = make_agg_run();
+    let mut ra_gpu = make_agg_run();
+    let mut ra_hyb = make_agg_run();
+    let planned_agg = plan_component(&agg_spec.encode(), &mut ra_cpu, CLASS_LIMITS).expect("plan agg");
+    let cone_agg = ConePlan::from_comp_plan("gpu_agg_max", &planned_agg.as_comp_plan()).expect("cone agg");
+    assert!(crate::gpu::is_gpu_pipeline_eligible(&cone_agg, 0), "Scan+Agg must have GPU UKL kernel");
+
+    runner::run_cone(&cone_agg, &mut ra_cpu, &NoJit).expect("agg cpu");
+    let _ = crate::gpu::run_cone_gpu(&cone_agg, &mut ra_gpu, &jit).expect("agg gpu");
+    let rep_agg_hyb = crate::gpu::run_cone_hybrid(&cone_agg, &mut ra_hyb, &jit, 0.5).expect("agg hybrid");
+    assert_eq!(ra_gpu.exit_rows("max_v"), ra_cpu.exit_rows("max_v"), "GPU Agg(Max) parity");
+    assert_eq!(ra_hyb.exit_rows("max_v"), ra_cpu.exit_rows("max_v"), "Hybrid CPU+GPU Agg(Max) parity");
+    if crate::gpu::gpu_available() {
+        assert_eq!(rep_agg_hyb.gpu_rows, 2_000);
+        assert_eq!(rep_agg_hyb.cpu_rows, 2_000);
+    }
 }
