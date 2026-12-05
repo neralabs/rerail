@@ -259,10 +259,11 @@ function linkUnlessThere(from: string, to: string): void {
 
 /**
  * Puts the file at `from`, which another writer made whole, in place as `path`: synced to the disk, then moved over
- * `path` by {@link renameWithRetrySync}. SQLite's `VACUUM INTO`, for one, writes its copy itself and syncs none of it.
- * Without the sync a power cut or an operating system crash just after the rename can leave `path` empty or cut short,
- * as the rename may reach the disk before the text. When the sync or the rename fails, `from` is removed, the file at
- * `path` stays as it was, and the error is the step's.
+ * `path` by {@link renameWithRetrySync}. The sync does not count on the writer: a writer may have synced its file
+ * already, as SQLite syncs a `VACUUM INTO` copy at its commit unless its source runs with `synchronous = OFF`, and then
+ * it costs one more sync of a file already on the disk. Without any sync a power cut or an operating system crash just
+ * after the rename can leave `path` empty or cut short, as the rename may reach the disk before the text. When the
+ * sync or the rename fails, `from` is removed, the file at `path` stays as it was, and the error is the step's.
  */
 export function placeFileSync(from: string, path: string, options: RenameSyncOptions = {}): void {
   try {

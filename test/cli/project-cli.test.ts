@@ -236,8 +236,8 @@ describe("rerail update", () => {
     expect(vi.mocked(process.stdout.write)).toHaveBeenCalledWith(`Copied ${path} to ${preUpdateSnapshotPath(path)}\n`);
   });
 
-  // VACUUM INTO syncs none of its copy: without a sync before the rename, a power cut or system crash just after an
-  // update could leave the copy a person goes back to empty or cut short, in place of the last good one.
+  // SQLite syncs a VACUUM INTO copy as it commits it, which this watch of node:fs does not see. The copy goes in
+  // through placeFileSync, the one function that puts a file another writer made in place, and that syncs it again.
   it("syncs the new copy to the disk before it takes the place of the copy from the last version change", async () => {
     const path = await database();
     const updater = new FakeUpdater();
