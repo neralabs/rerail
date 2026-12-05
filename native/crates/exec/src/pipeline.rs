@@ -1246,70 +1246,161 @@ impl ConePlan {
             ordered
         };
 
-        // Partition pipelines into `Acyclic` vs `Recursive` stages. Components with gates or requests also run in the
-        // multi-wave recursive driver so gates fire when `quiet` converges and requests can suspend/resume.
-        let mut rec_heads: Vec<usize> = (0..heads.len()).filter(|&h| cp.recursive.get(h).copied().unwrap_or(false)).collect();
-        let has_control = !cp.gates.is_empty() || !cp.requests.is_empty();
-        if has_control && rec_heads.is_empty() {
-            rec_heads = (0..heads.len()).collect();
+        // Partition pipelines into a topological sequence of `ConeStage`s (`Acyclic` and `Recursive`), one `Recursive`
+        // stage per strongly connected component (SCC) of heads. A fused cone may span multiple dependent recursive
+        // strata (e.g. `walk`/`miss` -> `builtin_ref` -> `lsym`/`sym_of`): placing each SCC in its own topological
+        // stage guarantees upstream recursive SCCs (and delta-driven consumers like `miss` reading `delta(walk)`)
+        // reach fixpoint before any downstream SCC's seeds read them.
+        let n_heads = heads.len();
+        let active_roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
+        let mut h_adj: Vec<Vec<usize>> = vec![Vec::new(); n_heads];
+        let mut add_edge = |u: usize, v: usize| {
+            if u < n_heads && v < n_heads && u != v && !h_adj[u].contains(&v) {
+                h_adj[u].push(v);
+            }
+        };
+        let mut pipes_by_head: Vec<Vec<usize>> = vec![Vec::new(); n_heads];
+        for &pi in &active_roots {
+            let (deps, terminal_head) = chain_deps_and_head(pi);
+            if terminal_head < n_heads {
+                pipes_by_head[terminal_head].push(pi);
+            }
+            for dep in deps {
+                add_edge(dep, terminal_head);
+            }
+            // A non-recursive head driven by `delta(d)` (e.g. `miss` reading `HeadDelta(walk)`) must execute inside
+            // `d`'s `ConeStage::Recursive` loop while `d`'s round deltas are live.
+            if let Some(d) = pipelines[pi].delta {
+                add_edge(d, terminal_head);
+                add_edge(terminal_head, d);
+            }
         }
+        // Keep gated heads in one recursive stage with their `quiet`/`src`/`done` dependencies.
+        for g in cp.gates {
+            let mut group: Vec<usize> = g.quiet.to_vec();
+            group.push(g.done);
+            if let Some(s) = g.src {
+                group.push(s);
+            }
+            group.extend_from_slice(&g.after);
+            for &a in &group {
+                for &b in &group {
+                    add_edge(a, b);
+                }
+            }
+        }
+
+        // Tarjan's SCC over `0..n_heads` -> returns SCCs in reverse topological order (sinks first).
+        let mut index_counter = 0usize;
+        let mut indices: Vec<Option<usize>> = vec![None; n_heads];
+        let mut lowlink: Vec<usize> = vec![0; n_heads];
+        let mut on_stack: Vec<bool> = vec![false; n_heads];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut sccs: Vec<Vec<usize>> = Vec::new();
+        struct Tarjan<'a> {
+            adj: &'a [Vec<usize>],
+            index_counter: &'a mut usize,
+            indices: &'a mut [Option<usize>],
+            lowlink: &'a mut [usize],
+            on_stack: &'a mut [bool],
+            stack: &'a mut Vec<usize>,
+            sccs: &'a mut Vec<Vec<usize>>,
+        }
+        fn strongconnect(v: usize, t: &mut Tarjan<'_>) {
+            t.indices[v] = Some(*t.index_counter);
+            t.lowlink[v] = *t.index_counter;
+            *t.index_counter += 1;
+            t.stack.push(v);
+            t.on_stack[v] = true;
+            for &w in &t.adj[v] {
+                if t.indices[w].is_none() {
+                    strongconnect(w, t);
+                    t.lowlink[v] = t.lowlink[v].min(t.lowlink[w]);
+                } else if t.on_stack[w] {
+                    t.lowlink[v] = t.lowlink[v].min(t.indices[w].unwrap());
+                }
+            }
+            if t.lowlink[v] == t.indices[v].unwrap() {
+                let mut comp = Vec::new();
+                while let Some(w) = t.stack.pop() {
+                    t.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                comp.sort_unstable();
+                t.sccs.push(comp);
+            }
+        }
+        {
+            let mut t = Tarjan {
+                adj: &h_adj,
+                index_counter: &mut index_counter,
+                indices: &mut indices,
+                lowlink: &mut lowlink,
+                on_stack: &mut on_stack,
+                stack: &mut stack,
+                sccs: &mut sccs,
+            };
+            for v in 0..n_heads {
+                if t.indices[v].is_none() {
+                    strongconnect(v, &mut t);
+                }
+            }
+        }
+        // Reverse Tarjan order -> topological order (producers before consumers).
+        sccs.reverse();
+
         let mut stages: Vec<ConeStage> = Vec::new();
-        if rec_heads.is_empty() {
-            let roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
-            let roots = topo_order_roots(roots);
-            if !roots.is_empty() {
-                stages.push(ConeStage::Acyclic { roots });
+        let mut pending_acyclic: Vec<usize> = Vec::new();
+        for comp in sccs {
+            let mut comp_pipes: Vec<usize> = Vec::new();
+            for &h in &comp {
+                comp_pipes.extend_from_slice(&pipes_by_head[h]);
             }
-        } else {
-            // Split non-recursive pipelines into:
-            // - `pre_roots`: run BEFORE the recursive SCC (do not depend on `rec_heads` or downstream post heads)
-            // - `Recursive { heads, seeds, steps }`
-            // - `post_roots`: run AFTER the recursive SCC (depend directly or transitively on `rec_heads`)
-            let mut seeds = Vec::new();
-            let mut steps = Vec::new();
-            let mut non_rec = Vec::new();
-            for (i, p) in pipelines.iter().enumerate() {
-                if streamed_consumers[i] {
-                    continue;
+            if comp_pipes.is_empty() {
+                continue;
+            }
+            comp_pipes.sort_unstable();
+            let comp_has_gate = cp.gates.iter().any(|g| {
+                comp.contains(&g.done)
+                    || g.src.is_some_and(|s| comp.contains(&s))
+                    || g.quiet.iter().any(|q| comp.contains(q))
+                    || g.after.iter().any(|a| comp.contains(a))
+            });
+            let comp_has_req = cp.requests.iter().any(|r| comp.contains(&r.rel));
+            let is_rec = comp.len() > 1
+                || comp.iter().any(|&h| cp.recursive.get(h).copied().unwrap_or(false))
+                || comp_pipes.iter().any(|&pi| pipelines[pi].delta.is_some())
+                || comp_has_gate
+                || comp_has_req;
+            if !is_rec {
+                pending_acyclic.extend(comp_pipes);
+            } else {
+                if !pending_acyclic.is_empty() {
+                    let roots = topo_order_roots(std::mem::take(&mut pending_acyclic));
+                    stages.push(ConeStage::Acyclic { roots });
                 }
-                let (_, terminal_head) = chain_deps_and_head(i);
-                let gated_after = cp.gates.iter().any(|g| g.after.contains(&p.head) || g.after.contains(&terminal_head));
-                if gated_after {
-                    steps.push(i);
-                } else if rec_heads.contains(&terminal_head) {
-                    if p.delta.is_some() {
-                        steps.push(i);
+                let mut seeds = Vec::new();
+                let mut steps = Vec::new();
+                for pi in comp_pipes {
+                    let p = &pipelines[pi];
+                    let (_, terminal_head) = chain_deps_and_head(pi);
+                    let gated_after =
+                        cp.gates.iter().any(|g| g.after.contains(&p.head) || g.after.contains(&terminal_head));
+                    if gated_after || p.delta.is_some() {
+                        steps.push(pi);
                     } else {
-                        seeds.push(i);
+                        seeds.push(pi);
                     }
-                } else if p.delta.is_none() {
-                    non_rec.push(i);
-                } else {
-                    steps.push(i);
                 }
+                stages.push(ConeStage::Recursive { heads: comp, seeds, steps });
             }
-            let non_rec = topo_order_roots(non_rec);
-            let mut post_heads: Vec<usize> = rec_heads.clone();
-            let mut pre_roots = Vec::new();
-            let mut post_roots = Vec::new();
-            for r in non_rec {
-                let (deps, terminal_head) = chain_deps_and_head(r);
-                if deps.iter().any(|h| post_heads.contains(h)) {
-                    post_roots.push(r);
-                    if !post_heads.contains(&terminal_head) {
-                        post_heads.push(terminal_head);
-                    }
-                } else {
-                    pre_roots.push(r);
-                }
-            }
-            if !pre_roots.is_empty() {
-                stages.push(ConeStage::Acyclic { roots: pre_roots });
-            }
-            stages.push(ConeStage::Recursive { heads: rec_heads, seeds, steps });
-            if !post_roots.is_empty() {
-                stages.push(ConeStage::Acyclic { roots: post_roots });
-            }
+        }
+        if !pending_acyclic.is_empty() {
+            let roots = topo_order_roots(pending_acyclic);
+            stages.push(ConeStage::Acyclic { roots });
         }
 
         let mut h = DefaultHasher::new();

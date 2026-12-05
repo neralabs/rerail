@@ -2528,3 +2528,107 @@ fn bounded_min_max_strict_and_non_strict() {
     assert_eq!(run_case(Extreme::Max, true), BTreeSet::from([vec![1, 10]]), "maxlt(20) must be 10");
     assert_eq!(run_case(Extreme::Max, false), BTreeSet::from([vec![1, 20]]), "maxle(20) must be 20");
 }
+
+/// Regression test: a fused cone spanning two dependent recursive SCCs (`walk`/`miss` -> `sym`, where `miss` is
+/// driven by `HeadDelta(walk)` and `sym`'s seed reads `HeadFull(miss)`) must stage them into two separate
+/// `ConeStage::Recursive` stages in topological order so `miss` reaches fixpoint before `sym`'s seed runs.
+#[test]
+fn multi_scc_cone_stages_separate_recursive_strata_in_topological_order() {
+    use rerail_exec::pipeline::{ConePlan, ConeStage};
+
+    // Stratum 1 (SCC 1): `walk` transitive closure + `miss` driven by `delta(walk)` on sink nodes.
+    let s1 = ComponentSpec {
+        name: "walk_scc".into(),
+        lines: vec![
+            SLine::Rel { name: "walk".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "miss".into(), types: "i".into(), start: SStart::Empty },
+            // Seed: walk(n, s) :- start(n, s).
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("start".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0]),
+            },
+            // Step: walk(n, p) :- delta(walk)(n, s), up(s, p).
+            SLine::Join {
+                head: 0,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("up".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ])
+                .encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+            // Delta-driven non-recursive member of SCC 1: miss(n) :- delta(walk)(n, m), top(m).
+            SLine::Join {
+                head: 1,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("top".into()), args: vec![Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![2.0, 1.0]),
+            },
+        ],
+    };
+
+    // Stratum 2 (SCC 2): recursive `sym(n)` seeded from `miss(n)` and stepping along `alias(n, m)`.
+    let s2 = ComponentSpec {
+        name: "sym_scc".into(),
+        lines: vec![
+            SLine::Rel { name: "sym".into(), types: "i".into(), start: SStart::Empty },
+            // Seed: sym(n) :- miss(n).
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("miss".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0]),
+            },
+            // Step: sym(m) :- delta(sym)(n), alias(n, m).
+            SLine::Join {
+                head: 0,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("alias".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+        ],
+    };
+
+    let exits: BTreeSet<String> = ["sym".to_owned()].into_iter().collect();
+    let fused = rerail_exec::cones::fuse_specs("multi_scc", &[&s1, &s2], &exits).expect("fuse");
+    let enc = fused.spec.encode();
+
+    let mut r = TestRun::new();
+    // Node 10 starts at scope 1 -> up(1, 2) -> up(2, 3), top(3) => miss(10) => sym(10) -> alias(10, 20) => sym(20).
+    // Node 11 starts at scope 100 (no path to top) => not in miss/sym.
+    r.add_rel("start", 2, &[&[10, 1], &[11, 100]], vec![(0, 2, vec![0, 1])], true);
+    r.add_rel("up", 2, &[&[1, 2], &[2, 3]], vec![(0, 2, vec![0, 1])], true);
+    r.add_rel("top", 1, &[&[3]], vec![(0, 1, vec![0])], true);
+    r.add_rel("alias", 2, &[&[10, 20]], vec![(0, 2, vec![0, 1])], true);
+
+    let planned = plan_component_with_roles(&enc, &mut r, CLASS_LIMITS, Some(&fused.roles)).expect("plan");
+    let cone = ConePlan::from_comp_plan("multi_scc", &planned.as_comp_plan()).expect("cone_plan");
+    let rec_stages = cone.stages.iter().filter(|s| matches!(s, ConeStage::Recursive { .. })).count();
+    assert_eq!(rec_stages, 2, "dependent recursive SCCs must be staged separately: {:?}", cone.stages);
+
+    runner::run_cone(&cone, &mut r, &NoJit).expect("run_cone");
+    assert_eq!(r.exit_rows("sym"), BTreeSet::from([vec![10], vec![20]]));
+}
