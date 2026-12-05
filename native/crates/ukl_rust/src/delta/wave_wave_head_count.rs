@@ -21,12 +21,12 @@ pub unsafe fn wave_head_count_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "wave_head_count: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 136192);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 135680);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i2bc7b5a4dcfef59f(cx);
+		ib6fe6d6a40f18647(cx);
 	}
 }

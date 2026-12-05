@@ -456,21 +456,20 @@ UKL_INLINE void px_insert(Blk map, uint32_t cap, uint32_t k, CBlk r, uint32_t pl
 
 // ---- a cross-file tuple's reads ------------------------------------------------------------------------------------
 
-// What a cross-file tuple's reads need: the table, the chain block, the relations bound, its frame and place, and the
-// run's rounds.
+// What a cross-file tuple's reads need: the table, the chain block, the relations bound, its frame, and the run's
+// rounds; alike in every lane. Its place in the frame (each lane's own) is passed beside it (`xi`), so the structure is
+// one for the group, not each lane's copy.
 typedef struct Xt {
     DT t;
     CBlk ch, rels, fin;
-    uint32_t i;
     Fx f;
 } Xt;
-UKL_INLINE Xt xt_of(DT t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f) {
+UKL_INLINE Xt xt_of(DT t, CBlk ch, CBlk rels, CBlk fin, Fx f) {
     Xt x;
     x.t = t;
     x.ch = ch;
     x.rels = rels;
     x.fin = fin;
-    x.i = i;
     x.f = f;
     return x;
 }
@@ -479,7 +478,7 @@ UKL_INLINE Xt xt_of(DT t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f) {
 // present, `wv_present`; its rows this run wrote are read only as a round's source); in a pass that reads no input's
 // change, every other's its after state (a round's terms are those over the component's change alone); else
 // `rl_head`'s.
-UKL_INLINE uint32_t wv_rhead(Xt x, uint32_t e, uint32_t side, int32_t sign) {
+UKL_INLINE uint32_t wv_rhead(Xt x, uint32_t xi, uint32_t e, uint32_t side, int32_t sign) {
     if (rl(x.rels, e, RL_OUT) != NONE) return rl(x.rels, e, RL_BEFORE);
     if (!fx_inputs(x.f)) return rl(x.rels, e, RL_AFTER);
     return rl_head(x.rels, e, side, sign);
@@ -503,30 +502,30 @@ UKL_INLINE int64_t wv_run_get(DT t, Fx f, uint32_t k, uint32_t place, uint32_t c
 // The value at location `l` for the tuple: the cell of the row its frame column holds, in the state the step that
 // added the column read (a change's by the tuple's sign; a negation's change, whose sign is its key's flip, the
 // other).
-UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
-    uint32_t f = l & 0xFFu, c = l >> 16u & 0xFFu, s = wv_adder(x.ch, FT(x.fin, x.i, T_CHAIN), f);
+UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t xi, uint32_t l) {
+    uint32_t f = l & 0xFFu, c = l >> 16u & 0xFFu, s = wv_adder(x.ch, FT(x.fin, xi, T_CHAIN), f);
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
     // A round's source row: a place in its output's runs.
     uint32_t k = st_side(x.ch, s) == CH_SIDE_CHANGE ? fx_own(x.rels, x.f, e) : NONE;
-    if (k != NONE) return runs_get(fx_runs(x.t, x.f, k), FT(x.fin, x.i, T_COLS + f), c);
-    int32_t sign = (int32_t)FT(x.fin, x.i, T_SIGN);
+    if (k != NONE) return runs_get(fx_runs(x.t, x.f, k), FT(x.fin, xi, T_COLS + f), c);
+    int32_t sign = (int32_t)FT(x.fin, xi, T_SIGN);
     if (st_side(x.ch, s) == CH_SIDE_CHANGE && st_neg(x.ch, s)) sign = -sign;
     // A row the run added, found by a pattern index: a place in its output's runs.
-    uint32_t id = FT(x.fin, x.i, T_COLS + f), mine = fx_rounds_own(x.rels, x.f, e);
+    uint32_t id = FT(x.fin, xi, T_COLS + f), mine = fx_rounds_own(x.rels, x.f, e);
     if ((id & RUN_ROW) != 0u && mine != NONE) return wv_run_get(x.t, x.f, mine, id, c);
-    uint32_t head = wv_rhead(x, e, st_side(x.ch, s), sign);
+    uint32_t head = wv_rhead(x, xi, e, st_side(x.ch, s), sign);
     return rl_cell(x.t, x.rels, e, head, id, c);
 }
-UKL_INLINE int64_t wv_xval(Xt x, uint32_t e) { return U32(x.ch, e) == CH_TAG_READ ? wv_xvalue(x, U32(x.ch, e + 4u)) : col_val(x.ch, e); }
+UKL_INLINE int64_t wv_xval(Xt x, uint32_t xi, uint32_t e) { return U32(x.ch, e) == CH_TAG_READ ? wv_xvalue(x, xi, U32(x.ch, e + 4u)) : col_val(x.ch, e); }
 
 // Whether row `id` of relation `e`'s state at `h` agrees with step `s`'s known columns and its columns tested against
 // its own row.
-UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) {
+UKL_INLINE bool wv_xfits(Xt x, uint32_t xi, uint32_t s, uint32_t e, uint32_t h, uint32_t id) {
     for (uint32_t c = 0u; c < st_arity(x.ch, s); c++) {
         uint32_t en = st_col(s, c);
         if (U32(x.ch, en) == CH_TAG_SAME) {
             if (rl_cell(x.t, x.rels, e, h, id, c) != rl_cell(x.t, x.rels, e, h, id, U32(x.ch, en + 4u) >> 16u & 0xFFu)) return false;
-        } else if (wv_known(x.ch, en) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xval(x, en)) {
+        } else if (wv_known(x.ch, en) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xval(x, xi, en)) {
             return false;
         }
     }
@@ -535,12 +534,12 @@ UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) 
 
 // Whether place `id` of runs `r` (a round's source) agrees with step `s`'s known columns and its columns tested against
 // its own row.
-UKL_INLINE bool wv_rfits(Xt x, uint32_t s, CBlk r, uint32_t id) {
+UKL_INLINE bool wv_rfits(Xt x, uint32_t xi, uint32_t s, CBlk r, uint32_t id) {
     for (uint32_t c = 0u; c < st_arity(x.ch, s); c++) {
         uint32_t en = st_col(s, c);
         if (U32(x.ch, en) == CH_TAG_SAME) {
             if (runs_get(r, id, c) != runs_get(r, id, U32(x.ch, en + 4u) >> 16u & 0xFFu)) return false;
-        } else if (wv_known(x.ch, en) && runs_get(r, id, c) != wv_xval(x, en)) {
+        } else if (wv_known(x.ch, en) && runs_get(r, id, c) != wv_xval(x, xi, en)) {
             return false;
         }
     }
@@ -549,14 +548,14 @@ UKL_INLINE bool wv_rfits(Xt x, uint32_t s, CBlk r, uint32_t id) {
 
 // A probe of relation `e`'s state at `h` by step `s`'s first two known columns that lie in its trace (none: every
 // row); each candidate then checked on every column (`wv_xfits`).
-UKL_INLINE Probe wv_xprobe(Xt x, uint32_t s, uint32_t e, uint32_t h) {
+UKL_INLINE Probe wv_xprobe(Xt x, uint32_t xi, uint32_t s, uint32_t e, uint32_t h) {
     uint32_t n = 0u, c0 = 0u, c1 = 0u;
     int64_t v0 = 0, v1 = 0;
     for (uint32_t c = 0u; c < st_arity(x.ch, s) && n < 2u; c++) {
         uint32_t en = st_col(s, c), tc = rl_col(x.rels, e, c);
         if (tc == NONE || !wv_known(x.ch, en)) continue;
-        if (n == 0u) { c0 = tc; v0 = wv_xval(x, en); }
-        else { c1 = tc; v1 = wv_xval(x, en); }
+        if (n == 0u) { c0 = tc; v0 = wv_xval(x, xi, en); }
+        else { c1 = tc; v1 = wv_xval(x, xi, en); }
         n++;
     }
     Probe p = probe_none(x.t, h);
@@ -570,7 +569,7 @@ UKL_INLINE Probe wv_xprobe(Xt x, uint32_t s, uint32_t e, uint32_t h) {
 // The lowest row of relation `e`'s state at `h` that agrees with row `id` of its state at `mine` on negated step `s`'s
 // variables, and fits its constants and repeats (NONE: none, or the empty state): a probe by its first two variables
 // that lie in its trace.
-UKL_INLINE uint32_t wv_key_lowest(Xt x, uint32_t s, uint32_t e, uint32_t mine, uint32_t id, uint32_t h) {
+UKL_INLINE uint32_t wv_key_lowest(Xt x, uint32_t xi, uint32_t s, uint32_t e, uint32_t mine, uint32_t id, uint32_t h) {
     if (h == NONE) return NONE;
     uint32_t n = 0u, c0 = 0u, c1 = 0u;
     int64_t v0 = 0, v1 = 0;
@@ -604,22 +603,22 @@ UKL_INLINE uint32_t wv_key_lowest(Xt x, uint32_t s, uint32_t e, uint32_t mine, u
 // Whether row `id` of step `s`'s change (added, `sign` > 0, in the after state; gone, in the before) is a match: any
 // row of a positive step's, and of a negation's (D3) the one that stands for its key's flip: its key's match came
 // (none before it) or went (none after it), and it is the key's lowest row in its own state, so each key flips once.
-UKL_INLINE bool wv_flips(Xt x, uint32_t s, uint32_t e, uint32_t id, int32_t sign) {
+UKL_INLINE bool wv_flips(Xt x, uint32_t xi, uint32_t s, uint32_t e, uint32_t id, int32_t sign) {
     if (!st_neg(x.ch, s)) return true;
     uint32_t mine = rl(x.rels, e, sign > 0 ? RL_AFTER : RL_BEFORE), other = rl(x.rels, e, sign > 0 ? RL_BEFORE : RL_AFTER);
-    return wv_key_lowest(x, s, e, mine, id, other) == NONE && wv_key_lowest(x, s, e, mine, id, mine) == id;
+    return wv_key_lowest(x, xi, s, e, mine, id, other) == NONE && wv_key_lowest(x, xi, s, e, mine, id, mine) == id;
 }
 
 // A match: counted, or (`out` not 0) written as a tuple at place `at + n` of `out`, its sign the tuple's times
 // `sign`. The count after it.
-UKL_INLINE uint32_t wv_xemit(Xt x, uint32_t s, uint32_t id, int32_t sign, Blk out, uint32_t at, uint32_t n) {
-    if (out != 0) wv_put(x.fin, x.i, out, at + n, sign, st_adds(x.ch, s), id);
+UKL_INLINE uint32_t wv_xemit(Xt x, uint32_t xi, uint32_t s, uint32_t id, int32_t sign, Blk out, uint32_t at, uint32_t n) {
+    if (out != 0) wv_put(x.fin, xi, out, at + n, sign, st_adds(x.ch, s), id);
     return n + 1u;
 }
 
 // Whether the tuple's chain ends at the component's set head (a levelled output of its group, not counted).
-UKL_INLINE bool wv_own_set_chain(Xt x) {
-    uint32_t c = FT(x.fin, x.i, T_CHAIN), s = wv_step(x.ch, c, U32(x.ch, wv_chain_at(x.ch, c) + 24u));
+UKL_INLINE bool wv_own_set_chain(Xt x, uint32_t xi) {
+    uint32_t c = FT(x.fin, xi, T_CHAIN), s = wv_step(x.ch, c, U32(x.ch, wv_chain_at(x.ch, c) + 24u));
     if (st_op(x.ch, s) != CH_OP_HEAD || st_counted(x.ch, s)) return false;
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), k = e == NONE ? NONE : fx_own(x.rels, x.f, e);
     return k != NONE && wv_levelled(x.rels, x.f.group * OUTS + k);
@@ -629,7 +628,7 @@ UKL_INLINE bool wv_own_set_chain(Xt x) {
 // index (one bucket walked), each counted or written (`first`: the first alone), with `RUN_ROW` on its place; in a
 // removal round's check, those below the level decided (the twin's `each_run_match`). A pattern the run's terms do not
 // probe (a check's) has none. The count after them, from `n`.
-UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk out, uint32_t at, uint32_t n) {
+UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t xi, uint32_t s, uint32_t k, bool first, Blk out, uint32_t at, uint32_t n) {
     uint32_t cap = U32(x.f.cands, CD_MAPCAP_AT);
     if (cap == 0u) return n;
     CBlk map = x.f.map, r = fx_runs(x.t, x.f, k);
@@ -639,7 +638,7 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
     if (p == NONE) return n;
     uint32_t h = 0x9E3779B9u ^ (k | mask << 8u);
     for (uint32_t c = 0u; c < st_arity(x.ch, s); c++)
-        if ((mask >> c & 1u) != 0u) h = wv_mix(h, wv_xval(x, st_col(s, c)));
+        if ((mask >> c & 1u) != 0u) h = wv_mix(h, wv_xval(x, xi, st_col(s, c)));
     h ^= h >> 15u;
     uint32_t level = runs_arity(r) - 1u, nx = px_word(map, cap, p, PX_NEXT);
     uint32_t b = px_word(map, cap, p, PX_BUCKETS) + 4u * (h & (px_word(map, cap, p, PX_NB) - 1u));
@@ -647,8 +646,8 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
         uint32_t i = y - 1u;
         if (runs_sign(r, i) <= 0) continue;
         if (fx_capped(x.f) && runs_get(r, i, level) >= (int64_t)x.f.level) continue;
-        if (!wv_rfits(x, s, r, i)) continue;
-        n = wv_xemit(x, s, i | RUN_ROW, 1, out, at, n);
+        if (!wv_rfits(x, xi, s, r, i)) continue;
+        n = wv_xemit(x, xi, s, i | RUN_ROW, 1, out, at, n);
         if (first) return n;
     }
     return n;
@@ -659,30 +658,30 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
 // after state's ids past the before state's) then each gone (−1: each id a member above the before state kills, at the
 // lowest that does, or, when the after state's members do not reach the before state's head, the before state's ids
 // walked), an input's in the passes its sign and its chain's head take (`fx_wants`).
-UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
+UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t xi, uint32_t s, bool first, Blk out, uint32_t at) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), n = 0u;
     if (e == NONE) return 0u;
     if (st_side(x.ch, s) != CH_SIDE_CHANGE) {
-        uint32_t h = wv_rhead(x, e, st_side(x.ch, s), (int32_t)FT(x.fin, x.i, T_SIGN)), own = fx_rounds_own(x.rels, x.f, e);
+        uint32_t h = wv_rhead(x, xi, e, st_side(x.ch, s), (int32_t)FT(x.fin, xi, T_SIGN)), own = fx_rounds_own(x.rels, x.f, e);
         // No kept rows: a component's are the run's alone.
-        if (h == NONE) return own != NONE ? wv_run_walk(x, s, own, first, out, at, 0u) : 0u;
+        if (h == NONE) return own != NONE ? wv_run_walk(x, xi, s, own, first, out, at, 0u) : 0u;
         // The kept rows: the after state's, live in the before state too.
         bool kept = st_side(x.ch, s) == CH_SIDE_KEPT;
         uint32_t b = rl(x.rels, e, RL_BEFORE);
         if (kept && b == NONE) return 0u;
         uint32_t bend = kept ? state_end(x.t, b) : 0u, mine = fx_rounds_own(x.rels, x.f, e);
         // A step past a gone row's source joins the before state: a component's rows this round's source holds gone too.
-        bool gone = st_side(x.ch, s) == CH_SIDE_SIGNED && (int32_t)FT(x.fin, x.i, T_SIGN) < 0;
-        Probe p = wv_xprobe(x, s, e, h);
+        bool gone = st_side(x.ch, s) == CH_SIDE_SIGNED && (int32_t)FT(x.fin, xi, T_SIGN) < 0;
+        Probe p = wv_xprobe(x, xi, s, e, h);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
             if (kept && (id >= bend || !state_live(x.t, b, id))) continue;
-            if (!wv_xfits(x, s, e, h, id)) continue;
+            if (!wv_xfits(x, xi, s, e, h, id)) continue;
             if (mine != NONE && !wv_present(x.t, x.rels, x.f, e, mine, h, id, gone)) continue;
-            n = wv_xemit(x, s, id, 1, out, at, n);
+            n = wv_xemit(x, xi, s, id, 1, out, at, n);
             if (first) return n;
         }
         // A component's rows the run added: its pattern's bucket walked.
-        return mine != NONE ? wv_run_walk(x, s, mine, first, out, at, n) : n;
+        return mine != NONE ? wv_run_walk(x, xi, s, mine, first, out, at, n) : n;
     }
     // A component's change is the round's rows (`LO..N` of its runs); after the first round, any other's is none.
     uint32_t own = fx_own(x.rels, x.f, e);
@@ -691,8 +690,8 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         if (lo >= hi) return 0u;
         CBlk r = fx_runs(x.t, x.f, own);
         for (uint32_t id = lo; id < hi; id++) {
-            if (!wv_rfits(x, s, r, id)) continue;
-            n = wv_xemit(x, s, id, runs_sign(r, id), out, at, n);
+            if (!wv_rfits(x, xi, s, r, id)) continue;
+            n = wv_xemit(x, xi, s, id, runs_sign(r, id), out, at, n);
             if (first) return n;
         }
         return n;
@@ -702,20 +701,20 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
     // Each sign only in the passes that take it: none at all when neither does.
     uint32_t b = rl(x.rels, e, RL_BEFORE), a = rl(x.rels, e, RL_AFTER), bend = state_end(x.t, b);
     int32_t up = st_neg(x.ch, s) ? -1 : 1;
-    bool oc = wv_own_set_chain(x), adds = fx_wants(x.f, up, oc), goes = fx_wants(x.f, -up, oc);
+    bool oc = wv_own_set_chain(x, xi), adds = fx_wants(x.f, up, oc), goes = fx_wants(x.f, -up, oc);
     if (a == NONE) {
         if (b == NONE || !goes) return 0u;
         Probe p = probe_none(x.t, b);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
-            if (!wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-            n = wv_xemit(x, s, id, -up, out, at, n);
+            if (!wv_xfits(x, xi, s, e, b, id) || !wv_flips(x, xi, s, e, id, -1)) continue;
+            n = wv_xemit(x, xi, s, id, -up, out, at, n);
             if (first) return n;
         }
         return n;
     }
     for (uint32_t id = bend, end = adds ? state_end(x.t, a) : bend; id < end; id++) {
-        if (!state_live(x.t, a, id) || !wv_xfits(x, s, e, a, id) || !wv_flips(x, s, e, id, 1)) continue;
-        n = wv_xemit(x, s, id, up, out, at, n);
+        if (!state_live(x.t, a, id) || !wv_xfits(x, xi, s, e, a, id) || !wv_flips(x, xi, s, e, id, 1)) continue;
+        n = wv_xemit(x, xi, s, id, up, out, at, n);
         if (first) return n;
     }
     if (b == NONE || !goes) return n;
@@ -726,8 +725,8 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
             Layer l = layer_of(x.t, k);
             for (uint32_t j = 0u, nk = member_kills_n(l); j < nk; j++) {
                 uint32_t id = member_kill(x.t, l, j);
-                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-                n = wv_xemit(x, s, id, -up, out, at, n);
+                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, xi, s, e, b, id) || !wv_flips(x, xi, s, e, id, -1)) continue;
+                n = wv_xemit(x, xi, s, id, -up, out, at, n);
                 if (first) return n;
             }
             k = l.below;
@@ -735,32 +734,32 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         return n;
     }
     for (uint32_t id = 0u; id < bend; id++) {
-        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-        n = wv_xemit(x, s, id, -up, out, at, n);
+        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, xi, s, e, b, id) || !wv_flips(x, xi, s, e, id, -1)) continue;
+        n = wv_xemit(x, xi, s, id, -up, out, at, n);
         if (first) return n;
     }
     return n;
 }
 
 // Whether a row of trace step `s`'s relation on side `side` matches the tuple.
-UKL_INLINE bool wv_xany(Xt x, uint32_t s, uint32_t side) {
+UKL_INLINE bool wv_xany(Xt x, uint32_t xi, uint32_t s, uint32_t side) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
     if (e == NONE) return false;
-    uint32_t h = wv_rhead(x, e, side, (int32_t)FT(x.fin, x.i, T_SIGN));
+    uint32_t h = wv_rhead(x, xi, e, side, (int32_t)FT(x.fin, xi, T_SIGN));
     if (h == NONE) return false;
-    Probe p = wv_xprobe(x, s, e, h);
+    Probe p = wv_xprobe(x, xi, s, e, h);
     for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
-        if (wv_xfits(x, s, e, h, id)) return true;
+        if (wv_xfits(x, xi, s, e, h, id)) return true;
     return false;
 }
 
 // A recheck chain's given step: the candidate's row (frame column 0, a row id of the head's before state), when the
 // chain's head is its relation, the candidate is the pass's to check (`fx_checked_here`), and the row fits its
 // constants and repeats.
-UKL_INLINE bool wv_given(Xt x, CBlk cands, uint32_t s) {
+UKL_INLINE bool wv_given(Xt x, uint32_t xi, CBlk cands, uint32_t s) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
-    if (e == NONE || CD(cands, FT(x.fin, x.i, T_DOC), CW_REL) != e || !fx_checked_here(x.f, FT(x.fin, x.i, T_DOC))) return false;
-    uint32_t h = rl(x.rels, e, RL_BEFORE), id = FT(x.fin, x.i, T_COLS);
+    if (e == NONE || CD(cands, FT(x.fin, xi, T_DOC), CW_REL) != e || !fx_checked_here(x.f, FT(x.fin, xi, T_DOC))) return false;
+    uint32_t h = rl(x.rels, e, RL_BEFORE), id = FT(x.fin, xi, T_COLS);
     if (h == NONE) return false;
     for (uint32_t c = 0u; c < st_arity(x.ch, s); c++) {
         uint32_t en = st_col(s, c), tag = U32(x.ch, en);
@@ -782,15 +781,15 @@ UKL_INLINE bool wv_compare(uint32_t code, int64_t a, int64_t b) {
 
 // A cross-file tuple's outputs at step `s` (a cold chain's, a term's, a recheck's): their count, or (`out` not 0)
 // each written from place `at` of `out`.
-UKL_INLINE uint32_t wv_xoutputs(Xt x, CBlk cands, uint32_t s, Blk out, uint32_t at) {
+UKL_INLINE uint32_t wv_xoutputs(Xt x, uint32_t xi, CBlk cands, uint32_t s, Blk out, uint32_t at) {
     uint32_t op = st_op(x.ch, s), n;
-    if (op == CH_OP_SOURCE || op == CH_OP_JOIN) return wv_xwalk(x, s, false, out, at);
-    if (op == CH_OP_GIVEN) n = wv_given(x, cands, s) ? 1u : 0u;
+    if (op == CH_OP_SOURCE || op == CH_OP_JOIN) return wv_xwalk(x, xi, s, false, out, at);
+    if (op == CH_OP_GIVEN) n = wv_given(x, xi, cands, s) ? 1u : 0u;
     // A `not` on the kept side holds where no match is in either state.
-    else if (op == CH_OP_ANTI && st_side(x.ch, s) == CH_SIDE_KEPT) n = !wv_xany(x, s, CH_SIDE_AFTER) && !wv_xany(x, s, CH_SIDE_BEFORE) ? 1u : 0u;
-    else if (op == CH_OP_SEMI || op == CH_OP_ANTI) n = (wv_xwalk(x, s, true, 0, 0u) > 0u) != st_neg(x.ch, s) ? 1u : 0u;
-    else n = wv_compare(st_view(x.ch, s), wv_xval(x, st_col(s, 0u)), wv_xval(x, st_col(s, 1u))) ? 1u : 0u;
-    if (n == 1u && out != 0) wv_put(x.fin, x.i, out, at, 1, NONE, 0u);
+    else if (op == CH_OP_ANTI && st_side(x.ch, s) == CH_SIDE_KEPT) n = !wv_xany(x, xi, s, CH_SIDE_AFTER) && !wv_xany(x, xi, s, CH_SIDE_BEFORE) ? 1u : 0u;
+    else if (op == CH_OP_SEMI || op == CH_OP_ANTI) n = (wv_xwalk(x, xi, s, true, 0, 0u) > 0u) != st_neg(x.ch, s) ? 1u : 0u;
+    else n = wv_compare(st_view(x.ch, s), wv_xval(x, xi, st_col(s, 0u)), wv_xval(x, xi, st_col(s, 1u))) ? 1u : 0u;
+    if (n == 1u && out != 0) wv_put(x.fin, xi, out, at, 1, NONE, 0u);
     return n;
 }
 
@@ -801,7 +800,7 @@ UKL_INLINE uint32_t wv_outputs(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, C
         if (out != 0) wv_put(fin, i, out, at, 1, NONE, 0u);
         return 1u;
     }
-    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xoutputs(xt_of(t, ch, rels, fin, i, f), cands, s, out, at);
+    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xoutputs(xt_of(t, ch, rels, fin, f), i, cands, s, out, at);
     uint32_t d = FT(fin, i, T_DOC);
     Rr r = wv_doc(t, docs, d, lang);
     int64_t module = docs_module(docs, d);
@@ -1061,7 +1060,7 @@ UKL_INLINE bool wv_writes(uint32_t end) { return end != NONE && end != WV_CHECK 
 
 // Head column `c`'s value for tuple `i` ending at step `s`.
 UKL_INLINE int64_t wv_head_col(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t c) {
-    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xval(xt_of(t, ch, rels, fin, i, f), st_col(s, c));
+    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xval(xt_of(t, ch, rels, fin, f), i, st_col(s, c));
     uint32_t d = FT(fin, i, T_DOC);
     Rr r = wv_doc(t, docs, d, lang);
     return wv_val(ch, &r, docs_module(docs, d), fin, i, st_col(s, c));
@@ -1141,7 +1140,7 @@ UKL_INLINE uint32_t wv_find(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f
 // read (a kept row's level column; a round's source row's, in its runs), 1 when it read none.
 UKL_INLINE int64_t wv_level(DT t, CBlk ch, CBlk rels, Fx f, CBlk fin, uint32_t i) {
     uint32_t x = FT(fin, i, T_CHAIN), steps = U32(ch, wv_chain_at(ch, x) + 24u);
-    Xt xt = xt_of(t, ch, rels, fin, i, f);
+    Xt xt = xt_of(t, ch, rels, fin, f);
     int64_t level = 0;
     for (uint32_t p = 0u; p < steps; p++) {
         uint32_t s = wv_step(ch, x, p);
@@ -1159,7 +1158,7 @@ UKL_INLINE int64_t wv_level(DT t, CBlk ch, CBlk rels, Fx f, CBlk fin, uint32_t i
             CBlk r = fx_runs(t, f, k);
             l = runs_get(r, id, runs_arity(r) - 1u);
         } else {
-            l = state_get(t, wv_rhead(xt, e, st_side(ch, s), (int32_t)FT(fin, i, T_SIGN)), id, rl(rels, e, RL_ARITY) - 1u);
+            l = state_get(t, wv_rhead(xt, i, e, st_side(ch, s), (int32_t)FT(fin, i, T_SIGN)), id, rl(rels, e, RL_ARITY) - 1u);
         }
         if (l > level) level = l;
     }
