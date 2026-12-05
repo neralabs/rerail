@@ -833,6 +833,19 @@ def top():
         // python/imports', made by python.scopes.
         ("impmod", &["node", "symbol"]),
         ("import_alias", &["node", "node", "symbol", "symbol", "symbol"]),
+        // Additional python/scopes & python/imports exits read by packs (django, python-317).
+        ("aug_target", &["node"]),
+        ("bound_in", &["node", "symbol"]),
+        ("decl", &["node", "symbol", "node"]),
+        ("first_for", &["node", "node"]),
+        ("ibind", &["node", "symbol", "symbol"]),
+        ("modnode", &["doc", "node"]),
+        ("module_text", &["node", "symbol"]),
+        ("otgt", &["node", "symbol"]),
+        ("rasg", &["node", "symbol", "node", "node"]),
+        ("tgt", &["node"]),
+        ("tscope", &["node", "node"]),
+        ("walk", &["node", "symbol", "node"]),
         ("reference_def", &["node", "symbol"]),
         // python.refs' (P3).
         ("rf_ref_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),

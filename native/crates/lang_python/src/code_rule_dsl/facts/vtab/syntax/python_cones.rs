@@ -117,6 +117,18 @@ const EXITS: &[(&str, &[&str])] = &[
     ("del_unbinds", &["node", "node"]),
     ("impmod", &["node", "sym"]),
     ("import_alias", &["node", "node", "sym", "sym", "sym"]),
+    ("aug_target", &["node"]),
+    ("bound_in", &["node", "sym"]),
+    ("decl", &["node", "sym", "node"]),
+    ("first_for", &["node", "node"]),
+    ("ibind", &["node", "sym", "sym"]),
+    ("modnode", &["int", "node"]),
+    ("module_text", &["node", "sym"]),
+    ("otgt", &["node", "sym"]),
+    ("rasg", &["node", "sym", "node", "node"]),
+    ("tgt", &["node"]),
+    ("tscope", &["node", "node"]),
+    ("walk", &["node", "sym", "node"]),
 ];
 
 /// The kinds the rules name, by bit.
@@ -302,6 +314,18 @@ pub struct DocScopes {
     pub impmod: Vec<(u32, Sym)>,
     /// python/imports' `import_alias(i, a, m, x, local)`.
     pub import_alias: Vec<(u32, u32, Sym, Sym, Sym)>,
+    pub aug_target: Vec<u32>,
+    pub bound_in: Vec<(u32, Sym)>,
+    pub decl: Vec<(u32, Sym, u32)>,
+    pub first_for: Vec<(u32, u32)>,
+    pub ibind: Vec<(u32, Sym, Sym)>,
+    pub modnode: Vec<u32>,
+    pub module_text: Vec<(u32, Sym)>,
+    pub otgt: Vec<(u32, Sym)>,
+    pub rasg: Vec<(u32, Sym, u32, u32)>,
+    pub tgt: Vec<u32>,
+    pub tscope: Vec<(u32, u32)>,
+    pub walk: Vec<(u32, Sym, u32)>,
 }
 
 /// `binding`'s forms, by `DocScopes::binding`'s index.
@@ -326,6 +350,18 @@ impl DocScopes {
         tidy(&mut self.del_unbinds);
         tidy(&mut self.impmod);
         tidy(&mut self.import_alias);
+        tidy(&mut self.aug_target);
+        tidy(&mut self.bound_in);
+        tidy(&mut self.decl);
+        tidy(&mut self.first_for);
+        tidy(&mut self.ibind);
+        tidy(&mut self.modnode);
+        tidy(&mut self.module_text);
+        tidy(&mut self.otgt);
+        tidy(&mut self.rasg);
+        tidy(&mut self.tgt);
+        tidy(&mut self.tscope);
+        tidy(&mut self.walk);
     }
     fn remap_syms(&mut self, map: &[Sym]) {
         for r in &mut self.nameref { r.1 = map[r.1 as usize]; }
@@ -341,6 +377,16 @@ impl DocScopes {
             r.3 = map[r.3 as usize];
             r.4 = map[r.4 as usize];
         }
+        for r in &mut self.bound_in { r.1 = map[r.1 as usize]; }
+        for r in &mut self.decl { r.1 = map[r.1 as usize]; }
+        for r in &mut self.ibind {
+            r.1 = map[r.1 as usize];
+            r.2 = map[r.2 as usize];
+        }
+        for r in &mut self.module_text { r.1 = map[r.1 as usize]; }
+        for r in &mut self.otgt { r.1 = map[r.1 as usize]; }
+        for r in &mut self.rasg { r.1 = map[r.1 as usize]; }
+        for r in &mut self.walk { r.1 = map[r.1 as usize]; }
     }
 }
 
@@ -746,12 +792,15 @@ impl Executor for Scopes {
                             let local_magic = (local.sym("__qualname__"), local.sym("__module__"));
                             let mut out = DocScopes { doc: di, ..DocScopes::default() };
                             imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut local, &mut out);
-                            let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
+                            let mut impmods_of: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+                            for &(i, m) in &out.impmod {
+                                impmods_of.entry(i).or_default().push(m);
+                            }
                             let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
                             for &(_, a, _, _, l) in &out.import_alias {
                                 site_of.entry(d.cell(a)).or_default().push(l);
                             }
-                            document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
+                            document(&d, &mut local, &impmods_of, &site_of, local_magic, &mut out);
                             out.finish();
                             drop(d);
                             (out, for_refs.then_some(st), local.syms)
@@ -778,12 +827,15 @@ impl Executor for Scopes {
                 let mut out = DocScopes { doc: di, ..DocScopes::default() };
                 // python/imports first: scopes reads what the imports bind (`impmod`'s statements, `import_site`'s names).
                 imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut syms, &mut out);
-                let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
+                let mut impmods_of: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+                for &(i, m) in &out.impmod {
+                    impmods_of.entry(i).or_default().push(m);
+                }
                 let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
                 for &(_, a, _, _, l) in &out.import_alias {
                     site_of.entry(d.cell(a)).or_default().push(l);
                 }
-                document(&d, &mut syms, &with_module, &site_of, magic, &mut out);
+                document(&d, &mut syms, &impmods_of, &site_of, magic, &mut out);
                 out.finish();
                 drop(d);
                 v.docs.push(out);
@@ -846,6 +898,42 @@ impl Executor for Scopes {
                     let (m, x, l) = (s(m, out), s(x, out), s(l, out));
                     out.push(&[c(i), c(a), m, x, l]);
                 }),
+                Some("aug_target") => d.aug_target.iter().for_each(|&n| out.push(&[c(n)])),
+                Some("bound_in") => d.bound_in.iter().for_each(|&(sc, x)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x]);
+                }),
+                Some("decl") => d.decl.iter().for_each(|&(sc, x, t)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(t)]);
+                }),
+                Some("first_for") => d.first_for.iter().for_each(|&(co, fc)| out.push(&[c(co), c(fc)])),
+                Some("ibind") => d.ibind.iter().for_each(|&(sc, x, q)| {
+                    let (x, q) = (s(x, out), s(q, out));
+                    out.push(&[c(sc), x, q]);
+                }),
+                Some("modnode") => {
+                    let doc_key = i64::from(batch.file(d.doc));
+                    d.modnode.iter().for_each(|&m| out.push(&[doc_key, c(m)]));
+                }
+                Some("module_text") => d.module_text.iter().for_each(|&(i, m)| {
+                    let m = s(m, out);
+                    out.push(&[c(i), m]);
+                }),
+                Some("otgt") => d.otgt.iter().for_each(|&(sc, x)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x]);
+                }),
+                Some("rasg") => d.rasg.iter().for_each(|&(sc, x, r, a)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(r), c(a)]);
+                }),
+                Some("tgt") => d.tgt.iter().for_each(|&t| out.push(&[c(t)])),
+                Some("tscope") => d.tscope.iter().for_each(|&(t, sc)| out.push(&[c(t), c(sc)])),
+                Some("walk") => d.walk.iter().for_each(|&(n, x, sc)| {
+                    let x = s(x, out);
+                    out.push(&[c(n), x, c(sc)]);
+                }),
                 _ => return Err(format!("python.scopes: no exit {exit}")),
             }
         }
@@ -856,8 +944,6 @@ impl Executor for Scopes {
 /// python/imports' statements of one document (`pkg`: its packages, `pkg(d, p)`): `impmod` and `import_alias` into
 /// `v`, with `rel_base`, `module_text` and `dotted` as their rules state them.
 fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
-    // `module_text`'s fourth rule (`import a.b`'s `dotted`) is read by no rule here: `import_alias` takes an import
-    // statement's names from its items.
     let text = |l: u32| d.text(l);
     for i in 0..d.len() as u32 {
         if d.is(i, IMPORT) {
@@ -867,11 +953,14 @@ fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
                     let m = text(n);
                     let local = m.split('.').next().unwrap_or("");
                     let (m, e, local) = (syms.sym(m), syms.sym(""), syms.sym(local));
+                    v.module_text.push((i, m));
                     v.import_alias.push((i, n, m, e, local));
                 } else if d.is(n, ALIASED) {
                     for dn in d.child_by(n, F_NAME) {
+                        let m = syms.sym(text(dn));
+                        v.module_text.push((i, m));
                         for al in d.child_by(n, F_ALIAS) {
-                            let (m, e, l) = (syms.sym(text(dn)), syms.sym(""), syms.sym(text(al)));
+                            let (e, l) = (syms.sym(""), syms.sym(text(al)));
                             v.import_alias.push((i, n, m, e, l));
                         }
                     }
@@ -920,6 +1009,10 @@ fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
             let m = syms.sym(m);
             v.impmod.push((i, m));
         }
+        for m in &module_text {
+            let m = syms.sym(m);
+            v.module_text.push((i, m));
+        }
         for n in d.child_by(i, F_NAME) {
             for m in &module_text {
                 if d.is(n, DOTTED) {
@@ -939,10 +1032,11 @@ fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
 }
 
 /// One document's layers (python/scopes' numbering), its exits' rows into `v`.
-fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of: &FxHashMap<i64, Vec<Sym>>, (qualname, module): (Sym, Sym), v: &mut DocScopes) {
+fn document(d: &Doc, syms: &mut Interner, impmods_of: &FxHashMap<u32, Vec<Sym>>, site_of: &FxHashMap<i64, Vec<Sym>>, (qualname, module): (Sym, Sym), v: &mut DocScopes) {
     let n = d.len();
     let all = || 0..n as u32;
     let root_modules: Vec<u32> = all().filter(|&l| d.is(l, MODULE)).collect();
+    v.modnode.extend(root_modules.iter().copied());
     // ---- layer 1: names read, raw bindings, targets. One pass in tape order: a parent before its children.
     let mut nameref: Vec<(u32, Sym)> = Vec::new();
     let mut rdefn: Vec<(u32, Sym, u32)> = Vec::new();
@@ -1043,8 +1137,9 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             }
         }
     }
-    // The imports' raw bindings (python/imports): ribind's (by name: no exit reads its qualified name) and irel_open's
+    // The imports' raw bindings (python/imports): ribind's (with qualified name for `ibind`) and irel_open's
     // untracked targets.
+    let mut ribind_q: Vec<(u32, Sym, Sym)> = Vec::new();
     let mut ribind: FxHashSet<(u32, Sym)> = FxHashSet::default();
     for i in all() {
         let im = d.mask[i as usize];
@@ -1057,23 +1152,37 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         }
         if im & IMPORT_FROM != 0 {
             // rifrom needs impmod; irel_open is a relative import without one.
-            let has_mod = with_module.contains(&d.cell(i));
+            let mods: &[Sym] = impmods_of.get(&i).map_or(&[][..], Vec::as_slice);
+            let has_mod = !mods.is_empty();
             let rel_open = !has_mod && d.child_by(i, F_MODULE_NAME).any(|mn| d.is(mn, RELATIVE));
             for nm in d.child_by(i, F_NAME) {
                 if d.is(nm, DOTTED) {
-                    let x = syms.sym(d.text(nm));
+                    let y = d.text(nm);
+                    let x = syms.sym(y);
                     if has_mod {
                         ribind.insert((s, x));
+                        for &m in mods {
+                            let ms = syms.syms[m as usize].clone();
+                            let q = syms.sym(&dot(&ms, y));
+                            ribind_q.push((s, x, q));
+                        }
                     }
                     if rel_open {
                         rotgt.insert((s, x));
                     }
                 } else if d.is(nm, ALIASED) {
-                    let named = d.child_by(nm, F_NAME).next().is_some();
+                    let names: Vec<&str> = d.child_by(nm, F_NAME).map(|n| d.text(n)).collect();
                     for al in d.child_by(nm, F_ALIAS) {
                         let x = syms.sym(d.text(al));
-                        if has_mod && named {
+                        if has_mod && !names.is_empty() {
                             ribind.insert((s, x));
+                            for &m in mods {
+                                let ms = syms.syms[m as usize].clone();
+                                for &y in &names {
+                                    let q = syms.sym(&dot(&ms, y));
+                                    ribind_q.push((s, x, q));
+                                }
+                            }
                         }
                         if rel_open {
                             rotgt.insert((s, x));
@@ -1085,11 +1194,20 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             for nm in d.child_by(i, F_NAME) {
                 if d.is(nm, DOTTED) {
                     for c in d.child_at(nm, 0) {
-                        ribind.insert((s, syms.sym(d.text(c))));
+                        let t = syms.sym(d.text(c));
+                        ribind.insert((s, t));
+                        ribind_q.push((s, t, t));
                     }
-                } else if d.is(nm, ALIASED) && d.child_by(nm, F_NAME).next().is_some() {
-                    for al in d.child_by(nm, F_ALIAS) {
-                        ribind.insert((s, syms.sym(d.text(al))));
+                } else if d.is(nm, ALIASED) {
+                    let names: Vec<Sym> = d.child_by(nm, F_NAME).map(|n| syms.sym(d.text(n))).collect();
+                    if !names.is_empty() {
+                        for al in d.child_by(nm, F_ALIAS) {
+                            let a = syms.sym(d.text(al));
+                            ribind.insert((s, a));
+                            for &m in &names {
+                                ribind_q.push((s, a, m));
+                            }
+                        }
                     }
                 }
             }
@@ -1324,6 +1442,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             while at < walk.len() {
                 let s = walk[at];
                 at += 1;
+                v.walk.push((nn, x, s));
                 let bound = bound_in(s, x);
                 let gbefore = gbind.get(&(s, x)).is_some_and(|bs| bs.iter().any(|&b| cell(b) < ncell && !d.within(nn, b)));
                 let cls_late = bound
@@ -1451,6 +1570,38 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
     }
     v.tp_ref.extend(tp_ref.iter().copied());
     v.bind_only.extend(all().filter(|&l| bind_only[l as usize]));
+    v.aug_target.extend(all().filter(|&l| aug_target[l as usize]));
+    for &(s, x) in defn.keys().chain(asg.keys()).chain(params.iter()).chain(otgt.iter()).chain(ibind.iter()) {
+        v.bound_in.push((s, x));
+    }
+    for c in all() {
+        if d.is(c, CLASS) {
+            v.bound_in.push((c, qualname));
+            v.bound_in.push((c, module));
+        }
+        if d.is(c, COMP) {
+            if let Some(fc) = first_for(c) {
+                let min_idx = d.idx[fc as usize];
+                for &g in d.children(c) {
+                    if d.is(g, FOR_IN) && d.idx[g as usize] == min_idx {
+                        v.first_for.push((c, g));
+                    }
+                }
+            }
+        }
+    }
+    for (&(s, x), ts) in &decl {
+        v.decl.extend(ts.iter().map(|&t| (s, x, t)));
+    }
+    for &(s, x, q) in &ribind_q {
+        for t in home(s, x) {
+            v.ibind.push((t, x, q));
+        }
+    }
+    v.otgt.extend(otgt.iter().copied());
+    v.rasg.extend(rasg.iter().copied());
+    v.tgt.extend(all().filter(|&l| tgt[l as usize]));
+    v.tscope.extend(tscope.iter().copied());
 }
 
 /// The relations of python/references' per-file cone `python.refs` makes (P3: references-defs and references.rerail's
