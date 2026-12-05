@@ -766,7 +766,12 @@ call's id then takes an id of its own, and the call it failed ends with the agen
 start file gives `<path>, where Rerail keeps that this Cursor cloud agent's session start was sent and the note it
 still owes the agent, is no JSON` (or `is not what Rerail writes there`) `: the start stays sent, and a note it owed
 is not given`, and is written again as a start that owes nothing, so the start is never sent twice. Each line names
-the hook that met the file and is written once.
+the hook that put the file right and is written once: a hook that holds no session lock, as one that leaves its event
+for a daemon that is not reading, reads such a file and leaves it for the next hook that holds the lock.
+
+Any of these files Rerail cannot remove or write again, as when another program holds it open on Windows, stays: the
+hook still records its event, its line ends `; it stays, since Rerail could not remove or rewrite it:` and the error,
+and the next hook that reads the file names it again.
 
 A hook that throws a `SyntaxError`, as `JSON.parse` does on text that does not parse, gives the reason `SyntaxError:
 Rerail read a text that does not parse; the parser's message is left out, since it quotes that text`: the parser's own

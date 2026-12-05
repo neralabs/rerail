@@ -209,6 +209,16 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  // An argument past a function's last parameter has no name to bind, whether the function takes the rest as a list or
+  // is a same-named function of the file with fewer parameters; that list, as any list, is not followed.
+  it("walks a hook's call with more arguments than parameters, and follows no file's text into a rest parameter", () => {
+    expect(ownedBuiltinProblems([
+      { path: "src/hosts/a.ts", text: "function f(...xs) {}\nf(a, b);\n" },
+      { path: "src/hosts/b.ts", text: "function outer() {\n  function f(a, b) {}\n  f(a, b);\n}\nfunction f(a) {}\n" },
+      { path: "src/hosts/c.ts", text: 'import { readFileSync } from "node:fs";\nfunction f(...texts) {\n  return JSON.parse(`${texts}`);\n}\nf(readFileSync(path, "utf8"));\n' },
+    ])).toEqual([]);
+  });
+
   it("exits 0 as a process over a repository whose src/ reaches each owned built-in through its owner, reading src/ alone", () => {
     const run = runCheck("check-owned-builtins.mjs", OWNED);
     expect(run.stderr).toBe("");

@@ -1,8 +1,7 @@
-import { rm } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { replaceFile } from "../engine/file-replace.js";
+import { removeWithRetry, replaceFile } from "../engine/file-replace.js";
 import { readLedgerFile } from "../engine/storage/ledger-paths.js";
-import { recordHookFailure } from "./hook-failures.js";
+import { recordHookFailure, thrownReason } from "./hook-failures.js";
 
 /**
  * A kind of file a host's hooks keep for a session between its events, in `<host>-pending/` beside the session's held
@@ -35,26 +34,36 @@ export function pendingHost(pendingFile: string): string | undefined {
   return /^(.+)-pending$/.exec(basename(dirname(pendingFile)))?.[1];
 }
 
+/** How a hook reads a held file ({@link readHeldFile}). */
+export interface HeldRead {
+  /**
+   * False for a read that may run without the session's lock: a damaged file reads as what it reads as and is left as
+   * it is, unnamed, for the session's next read under the lock, which names it and puts it right. Put right here, it
+   * could be removed or written over just after a hook holding the lock wrote it again.
+   */
+  readonly repair?: boolean;
+}
+
 /**
  * What the held file at `path` holds, `file` saying what that is; undefined when there is no file. A symlink on the way
  * to it under `.rerail` is refused (`readLedgerFile`). A file that does not parse, or holds something else, as a hand
  * edit or a system crash right after its write can leave it, holds nothing the hook can trust, so the hook goes on and
- * only what the file held is lost. It is named in the hook failure log, which `rerail status` prints, for the hook
- * `event`, by its path and fixed words, never its text: the parser's message quotes the characters around the damage.
- * Then it is removed, or replaced by what it reads as (`HeldFile.replacement`), so no later hook meets it.
+ * only what the file held is lost. It reads as its replacement (`HeldFile.replacement`), or as no file, and is put
+ * right (`putInPlace`) unless `read` says not to.
  */
-export async function readHeldFile<T>(path: string, file: HeldFile<T>, event: string): Promise<T | undefined> {
+export async function readHeldFile<T>(path: string, file: HeldFile<T>, event: string, read: HeldRead = {}): Promise<T | undefined> {
   const text = await readLedgerFile(path, dirname(path));
   if (text === undefined) return undefined;
   const held = heldValue(text, file);
   if ("value" in held) return held.value;
-  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason: `${path}, ${file.where}, ${held.why}: ${file.lost}` });
-  return await putInPlace(path, file);
+  const value = file.replacement?.();
+  if (read.repair !== false) await putInPlace(path, value, `${path}, ${file.where}, ${held.why}: ${file.lost}`, event);
+  return value;
 }
 
-/** The list the held file at `path` holds (`readHeldFile`); none when there is no file or it is damaged. */
-export async function readHeldList(path: string, file: HeldFile<unknown[]>, event: string): Promise<unknown[]> {
-  return (await readHeldFile(path, file, event)) ?? [];
+/** The list the held file at `path` holds (`readHeldFile`, `read` saying how); none when there is no file or it is damaged. */
+export async function readHeldList(path: string, file: HeldFile<unknown[]>, event: string, read?: HeldRead): Promise<unknown[]> {
+  return (await readHeldFile(path, file, event, read)) ?? [];
 }
 
 /** What the held file `text` holds, `file` saying what that is, or why it holds nothing, in fixed words. */
@@ -69,13 +78,20 @@ export function heldValue<T>(text: string, file: HeldFile<T>): { value: T } | { 
   return value === undefined ? { why: `is not ${file.shape} Rerail writes there` } : { value };
 }
 
-/** Puts a damaged held file right: its replacement written whole and flushed, or the file removed. */
-async function putInPlace<T>(path: string, file: HeldFile<T>): Promise<T | undefined> {
-  if (file.replacement === undefined) {
-    await rm(path, { force: true });
-    return undefined;
+/**
+ * Puts the damaged held file at `path` right, `value` written whole and flushed in its place, or with none the file
+ * removed (`removeWithRetry`, which waits out another program holding it on Windows), so no later hook meets it. It is
+ * named in the hook failure log, which `rerail status` prints, for the hook `event`, by `reason`: its path and fixed
+ * words, never its text, since the parser's message quotes the characters around the damage. A removal or a write that
+ * still fails leaves the file, and the hook goes on: the line says so, and the next hook that reads it names it again.
+ */
+async function putInPlace(path: string, value: unknown, reason: string, event: string): Promise<void> {
+  let stays = "";
+  try {
+    if (value === undefined) await removeWithRetry(path);
+    else await replaceFile(path, JSON.stringify(value), { mode: 0o600 });
+  } catch (error) {
+    stays = `; it stays, since Rerail could not remove or rewrite it: ${thrownReason(error)}`;
   }
-  const value = file.replacement();
-  await replaceFile(path, JSON.stringify(value), { mode: 0o600 });
-  return value;
+  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason: `${reason}${stays}` });
 }

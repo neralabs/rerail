@@ -5,7 +5,7 @@ import {
 } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { readHeldFile, type HeldFile } from "../../harness/held-file.js";
+import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/held-file.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
@@ -53,9 +53,9 @@ const RECORDED_START: HeldFile<CloudStart> = {
   replacement: () => ({}),
 };
 
-/** The session's recorded start, or undefined when none was sent (`readHeldFile`), for the hook `hook`. */
-async function readCloudStart(pending: string, hook: string): Promise<CloudStart | undefined> {
-  return await readHeldFile(`${pending}${CLOUD_START_SUFFIX}`, RECORDED_START, hook);
+/** The session's recorded start, or undefined when none was sent (`readHeldFile`, `read` saying how), for the hook `hook`. */
+async function readCloudStart(pending: string, hook: string, read?: HeldRead): Promise<CloudStart | undefined> {
+  return await readHeldFile(`${pending}${CLOUD_START_SUFFIX}`, RECORDED_START, hook, read);
 }
 
 async function writeCloudStart(pending: string, start: CloudStart): Promise<void> {
@@ -81,11 +81,12 @@ async function writeCloudStart(pending: string, start: CloudStart): Promise<void
  * caller keeps the session's lock through this (`SessionLock.kept`), so a parallel first hook waits for the record
  * rather than sending a second start. While the daemon is not reading (`RerailEventLoop.untaken`) the start and the
  * stand-in are left for it as the hook's own event is, the hook holds no lock, and the start is recorded once that
- * event is left (`recordLeftCloudStart`): returns true then.
+ * event is left (`recordLeftCloudStart`): returns true then. Such a hook leaves a damaged start file as it is
+ * (`HeldRead.repair`), for the next hook that holds the lock.
  */
 export async function cloudSessionStart(hook: string, descriptor: AdapterSession, eventLoop: RerailEventLoop, storageRoot: string): Promise<boolean> {
   const pending = pendingPath(storageRoot, "cursor", descriptor.sessionId);
-  if (await readCloudStart(pending, hook) !== undefined) return false;
+  if (await readCloudStart(pending, hook, { repair: eventLoop.untaken !== true }) !== undefined) return false;
   // One id for every hook's start of the session, so a start two parallel hooks both left is recorded once.
   const start: AdapterEvent = { kind: "session-start", eventId: `${descriptor.sessionId}:session-start`, session: descriptor };
   const started = await heldSteers(eventLoop, start);

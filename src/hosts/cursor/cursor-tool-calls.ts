@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { heldList, readHeldList } from "../../harness/held-file.js";
+import { heldList, readHeldList, type HeldRead } from "../../harness/held-file.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 import { hookName } from "./cursor-transcript.js";
 
@@ -39,9 +39,9 @@ function callKey(input: HookInput): string | undefined {
   return createHash("sha256").update(tool).update("\0").update(toolInput).digest("hex");
 }
 
-/** The session's open calls (`readHeldList`), for the hook `input`; an entry that is not one is passed over. */
-async function readCalls(pending: string, input: HookInput): Promise<KeptCall[]> {
-  const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input));
+/** The session's open calls (`readHeldList`, `read` saying how), for the hook `input`; an entry that is not one is passed over. */
+async function readCalls(pending: string, input: HookInput, read?: HeldRead): Promise<KeptCall[]> {
+  const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input), read);
   return entries.flatMap(entry => keptCallSchema.safeParse(entry).data ?? []);
 }
 
@@ -50,14 +50,16 @@ async function readCalls(pending: string, input: HookInput): Promise<KeptCall[]>
  * `tool_use_id` (seen in its cloud agents, for a Read of a missing file), though its `preToolUse` named the call. Such a
  * failure ({@link pairsByMatch}) takes the id of the latest open call it matches by tool and input (`recordToolCall`
  * keeps them), so its result ends that call. A failure that matches none gets an id of its own: its result is recorded,
- * and the call it failed ends with the turn, as an interrupted call does. It only reads the calls' file: a caller that
- * may run beside another such failure of the session holds the session's lock through this and `recordToolCall`, so
- * the two never take the same call.
+ * and the call it failed ends with the turn, as an interrupted call does. It only reads the calls' file, and leaves a
+ * damaged one as it is (`HeldRead.repair`), since a caller whose wait for the session's lock ran out pairs without it:
+ * `recordToolCall`, which the hook runs next under the lock, names a damaged file and removes it. A caller that may run
+ * beside another such failure of the session holds the session's lock through this and `recordToolCall`, so the two
+ * never take the same call.
  */
 export async function withToolUseId(input: HookInput, pending: string): Promise<HookInput> {
   if (!pairsByMatch(input)) return input;
   const key = callKey(input);
-  const call = key === undefined ? undefined : (await readCalls(pending, input)).findLast(kept => kept.key === key);
+  const call = key === undefined ? undefined : (await readCalls(pending, input, { repair: false })).findLast(kept => kept.key === key);
   return { ...input, tool_use_id: call?.toolUseId ?? unpairedFailureId(input) };
 }
 

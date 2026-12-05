@@ -390,12 +390,13 @@ async function answerCursorHook(
  * (`RerailEventLoop.untaken`), only whether the transcript carries the session's text, so its lines stay unread for the
  * next hook the daemon answers, which sends them through the rules. A session's `beforeSubmitPrompt` says the session
  * sends its own text from then on, so the transcript carries none of it: the read records that, and a hook that leaves
- * its event records it once the event is left (`leftAnswer`).
+ * its event records it once the event is left (`leftAnswer`). Such a hook holds no lock here, so it leaves a damaged
+ * sidecar as it is, for the next hook that holds it.
  */
 function transcriptStep(input: CursorHookInput, descriptor: AdapterSession, eventLoop: RerailEventLoop, storageRoot: string): () => Promise<boolean> {
   if (eventLoop.untaken !== true) return async () => await ingestCursorTranscript(input, descriptor, linkingByAnswer(eventLoop), storageRoot);
   if (input.hook_event_name === "beforeSubmitPrompt") return async () => false;
-  return async () => await transcriptCarriesText(input, descriptor, storageRoot);
+  return async () => await transcriptCarriesText(input, descriptor, storageRoot, { repair: false });
 }
 
 /**

@@ -381,14 +381,20 @@ class FileTexts {
     else if (ts.isCallExpression(node)) this.bindArguments(node);
   }
 
+  /** `name` holding `value`; an argument past a function's last parameter has no name. */
   bindValue(name, value) {
-    if (ts.isIdentifier(name) && value !== undefined && this.isFileText(value)) this.keys.add(this.keyOf(name));
+    if (name === undefined || value === undefined) return;
+    if (ts.isIdentifier(name) && this.isFileText(value)) this.keys.add(this.keyOf(name));
   }
 
+  /** Binds each argument to its parameter. A rest parameter holds a list of arguments, and no list is followed, `[text]` included. */
   bindArguments(call) {
     const target = ts.isIdentifier(call.expression) ? this.functions.get(call.expression.text) : undefined;
     if (target === undefined) return;
-    call.arguments.forEach((argument, index) => this.bindValue(target.parameters[index]?.name, argument));
+    call.arguments.forEach((argument, index) => {
+      const parameter = target.parameters[index];
+      if (parameter?.dotDotDotToken === undefined) this.bindValue(parameter?.name, argument);
+    });
   }
 
   /** A name as tracked: the position of the function (or file) that declares it, and the name. */
