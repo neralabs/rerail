@@ -5018,6 +5018,9 @@ dependencies = [
 name = "rerail-delta-twins"
 version = "0.1.0"
 dependencies = [
+ "regex",
+ "regex-automata",
+ "regex-syntax",
  "rerail-blocks",
  "rerail-delta-twins",
  "rerail-rr-syntax",
