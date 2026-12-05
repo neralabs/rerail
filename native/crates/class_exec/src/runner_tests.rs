@@ -1218,3 +1218,111 @@ fn bench_aot_vs_generic_and_fused_cones() {
         m3_per / m3_fused
     );
 }
+
+/// Constant-filtered `HeldView` (`!view.eqs.is_empty()`): probing must use indexed source lookups
+/// on the most selective column (never materializing `view.ids()` by scanning/looking up the
+/// unselective constant filter column).
+#[test]
+fn s7_held_view_constant_eqs_uses_selective_indexed_lookup() {
+    struct IndexedSource {
+        rows: Vec<[i64; 3]>,
+        kind_lookups: Arc<AtomicUsize>,
+        node_lookups: Arc<AtomicUsize>,
+    }
+    impl vtab::Source for IndexedSource {
+        fn columns(&self) -> Vec<String> { vec!["kind".into(), "node".into(), "parent".into()] }
+        fn len(&self) -> usize { self.rows.len() }
+        fn value(&self, row: usize, column: usize) -> i64 { self.rows[row][column] }
+        fn indexed(&self, column: usize) -> bool { column == 0 || column == 1 }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if column == 0 {
+                self.kind_lookups.fetch_add(1, Ordering::Relaxed);
+            } else if column == 1 {
+                self.node_lookups.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut out = Vector::new();
+            for (r, row) in self.rows.iter().enumerate() {
+                if values.contains(&row[column]) {
+                    out.push(r);
+                }
+            }
+            Some(out)
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            match column {
+                0 => 1000, // unselective kind column
+                1 => 1,    // unique node column
+                _ => self.rows.len(),
+            }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::no_rows() }
+    }
+
+    let kind_lookups = Arc::new(AtomicUsize::new(0));
+    let node_lookups = Arc::new(AtomicUsize::new(0));
+    let src: Arc<dyn vtab::Source> = Arc::new(IndexedSource {
+        rows: vec![
+            [7, 10, 100], // matches eqs (kind == 7)
+            [8, 20, 200], // wrong kind
+            [7, 30, 300], // matches eqs (kind == 7)
+            [7, 40, 400], // matches eqs, not queried
+        ],
+        kind_lookups: Arc::clone(&kind_lookups),
+        node_lookups: Arc::clone(&node_lookups),
+    });
+    // View exposes (node, parent) filtered to kind == 7.
+    let view = Arc::new(HeldView::new(
+        src,
+        rerail_blocks::vector![1, 2],
+        None,
+        vec![(0, 7)],
+        Some(Arc::from("filtered_nodes")),
+    ));
+    let mut run = TestRun::new();
+    run.rels.insert(
+        "filtered_nodes".into(),
+        Arc::new(HeldRel {
+            name: Some("filtered_nodes".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+    run.add_rel("probe_ids", 1, &[&[10], &[20], &[30]], vec![(0, 3, vec![0])], true);
+
+    // out(n, p) :- probe_ids(n), filtered_nodes(n, p).
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("probe_ids".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: false, src: Source::Native("filtered_nodes".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s7_eqs_view".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![3.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    let ran = prep.run(&mut run).expect("run");
+    assert!(matches!(ran, Ran::Done));
+
+    let got = run.exit_rows("out");
+    let want: BTreeSet<Vec<i64>> = [vec![10, 100], vec![30, 300]].into_iter().collect();
+    assert_eq!(got, want);
+    assert!(node_lookups.load(Ordering::Relaxed) >= 3, "expected indexed lookups on selective node col");
+    assert_eq!(kind_lookups.load(Ordering::Relaxed), 0, "must not materialize view via unselective eqs col");
+}

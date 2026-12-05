@@ -21,7 +21,7 @@ use rerail_exec::pipeline::{
 use rerail_exec::plan_at::held::{HeldRel, HeldView};
 use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
 use rerail_join_forms::Form;
-use rerail_logic_core::code_rule_dsl::facts::vtab::{NO_MEMO, ProbeCursor};
+use rerail_logic_core::code_rule_dsl::facts::vtab::NO_MEMO;
 
 /// Resumable execution state for `PreparedCone` across `Ran::Asking` request suspensions (S8).
 pub struct ConeState {
@@ -790,7 +790,8 @@ fn map_lanes(chunk: &mut FlatChunk, mut f: impl FnMut(&mut FlatChunk, usize)) {
 }
 
 /// Probes `src` for a single key `key_vals` (on columns `key_cols`) using the planned `form` in place, appending
-/// matching row ids to `matches`.
+/// matching row ids to `matches`. Returns `true` when `matches` holds raw `vtab::Source` row ids directly (bypassing
+/// `HeldView::ids()` materialization for constant-filtered views).
 fn probe_source<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
     src: ProbeSrc,
@@ -798,7 +799,8 @@ fn probe_source<R: RunAt + ?Sized>(
     key_cols: &[usize],
     key_vals: &[i64],
     matches: &mut Vec<u32>,
-) {
+    memo: &mut u32,
+) -> bool {
     matches.clear();
     match src {
         ProbeSrc::HeadFull(h) => {
@@ -826,13 +828,14 @@ fn probe_source<R: RunAt + ?Sized>(
                     matches.retain(|&id| !loc.is_dead(id));
                 }
             }
+            false
         }
         ProbeSrc::HeadDelta(h) => {
             let hashed = form == Form::SearchHashLed;
             if let Some(loc) = ctx.locals.get_mut(h) {
                 let delta = loc.delta;
                 if delta.0 >= delta.1 {
-                    return;
+                    return false;
                 }
                 if key_cols.is_empty() {
                     matches.extend(delta.0..delta.1);
@@ -855,12 +858,12 @@ fn probe_source<R: RunAt + ?Sized>(
                     matches.retain(|&id| !loc.is_dead(id));
                 }
             }
+            false
         }
         ProbeSrc::Input(inp_idx) => {
             let rel = &ctx.inputs[inp_idx];
             if rel.view.is_some() {
-                probe_held_view(rel, key_cols, key_vals, matches);
-                return;
+                return probe_held_view(rel, key_cols, key_vals, matches, memo);
             }
             if key_cols.is_empty() {
                 for id in 0..rel.n as u32 {
@@ -868,7 +871,7 @@ fn probe_source<R: RunAt + ?Sized>(
                         matches.push(id);
                     }
                 }
-                return;
+                return false;
             }
             // Fast path 1: ByValue (`NODE_ROWS` in block).
             if form == Form::ByValue && key_cols.len() == 1 && rel.ndead == 0 {
@@ -877,7 +880,7 @@ fn probe_source<R: RunAt + ?Sized>(
                         let ni = ib.relation().node_index(ix);
                         let mut hint = 0u32;
                         matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                        return;
+                        return false;
                     }
                 }
             }
@@ -899,7 +902,7 @@ fn probe_source<R: RunAt + ?Sized>(
                     if r.find_index_from(c16, 0, ib.rows).is_some() {
                         let (iter, _) = rerail_blocks::relation::own_matching(r, c16, key_vals);
                         matches.extend(iter);
-                        return;
+                        return false;
                     }
                 }
             }
@@ -954,7 +957,7 @@ fn probe_source<R: RunAt + ?Sized>(
                             }
                         }
                     }
-                    return;
+                    return false;
                 }
             }
             // Fallback: build/reuse a cached cone-local `LocalOrder` over this input's `Rows` (works for `WaveOrder`,
@@ -990,38 +993,116 @@ fn probe_source<R: RunAt + ?Sized>(
             if rel.ndead > 0 {
                 matches.retain(|&id| !is_dead(rel, id));
             }
+            false
         }
     }
 }
 
-/// Probes a `HeldView` using `vtab::Source::lookup` when indexed (avoiding linear scan), falling back to a forward
-/// memoized scan (`row_at_memo`).
-fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches: &mut Vec<u32>) {
-    let Some(view) = &rel.view else { return };
+/// Probes a `HeldView` using `vtab::Source` indexed lookups for both whole views and constant-filtered (`eqs`) views
+/// without materializing `view.ids()` or linearly scanning the source. Returns `true` when `matches` holds raw
+/// `view.src` row ids directly, or `false` when `matches` holds view row indices (fallback over `view.ids()`).
+fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches: &mut Vec<u32>, memo: &mut u32) -> bool {
+    let Some(view) = &rel.view else { return false };
     let ncols = view.cols.len();
-    let src_cols: Vec<usize> = view.cols.iter().copied().collect();
-    let mut row = vec![0i64; ncols];
-    let mut memo = NO_MEMO;
+    let mut sc_stack = [0usize; 8];
+    let sc_dyn: Vec<usize>;
+    let src_cols: &[usize] = if ncols <= 8 {
+        for (i, &c) in view.cols.iter().enumerate() {
+            sc_stack[i] = c;
+        }
+        &sc_stack[..ncols]
+    } else {
+        sc_dyn = view.cols.iter().copied().collect();
+        &sc_dyn
+    };
 
-    // Fast path: whole view over an indexed source column -> use `vtab::Source::lookup`.
-    if view.whole() && !key_cols.is_empty() {
-        if let Some((ki, &vc)) = key_cols.iter().enumerate().find(|&(_, &c)| view.src.indexed(src_cols[c])) {
-            if let Some(cands) = view.src.lookup(src_cols[vc], &[key_vals[ki]]) {
+    // Fast path: whole view OR constant-filtered view (`!view.eqs.is_empty()`), with no dead rows.
+    // Probes `view.src` directly via indexed lookup (`lookup_in` / `lookup_columns` / `lookup_eq` / `lookup_each`),
+    // avoiding O(N) `view.ids()` materialization and O(N²) linear scans on `field`/`kind`/`nearest` views.
+    let direct_src = rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
+    if direct_src && !key_cols.is_empty() {
+        // Document-kept lookup when eqs are empty.
+        if view.eqs.is_empty()
+            && let Some(dc) = view.src.doc_column()
+            && let Some(j) = key_cols.iter().position(|&c| src_cols[c] == dc)
+            && let Some(i) = key_cols.iter().position(|&c| view.src.kept_to_doc(src_cols[c]))
+            && let Some(cands) = view.src.lookup_in(src_cols[key_cols[i]], &[key_vals[i]], key_vals[j])
+        {
+            for r in cands {
+                if key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == i || idx == j || view.src.value_memo(r, src_cols[c], memo) == v) {
+                    matches.push(r as u32);
+                }
+            }
+            return true;
+        }
+        // Multi-column source lookup when eqs are empty.
+        if key_cols.len() > 1 && view.eqs.is_empty() {
+            let mut ksc_stack = [0usize; 8];
+            let ksc_dyn: Vec<usize>;
+            let ksc: &[usize] = if key_cols.len() <= 8 {
+                for (i, &c) in key_cols.iter().enumerate() {
+                    ksc_stack[i] = src_cols[c];
+                }
+                &ksc_stack[..key_cols.len()]
+            } else {
+                ksc_dyn = key_cols.iter().map(|&c| src_cols[c]).collect();
+                &ksc_dyn
+            };
+            if let Some(cands) = view.src.lookup_columns(ksc, key_vals) {
                 for r in cands {
-                    let id = r as u32;
-                    if is_dead(rel, id) {
-                        continue;
-                    }
-                    view.src.row_at_memo(r, &src_cols, &mut row, &mut memo);
-                    if key_cols.iter().zip(key_vals).all(|(&c, &v)| row[c] == v) {
-                        matches.push(id);
+                    matches.push(r as u32);
+                }
+                return true;
+            }
+        }
+        if let Some((ki, &vc)) = key_cols
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| view.src.indexed(src_cols[c]))
+            .min_by_key(|&(_, &c)| view.src.estimated_matches(src_cols[c], false))
+        {
+            let lead_col = src_cols[vc];
+            let lead_val = key_vals[ki];
+            if !view.eqs.is_empty()
+                && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, &view.eqs)
+            {
+                for r in cands {
+                    if key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v) {
+                        matches.push(r as u32);
                     }
                 }
-                return;
+                return true;
+            }
+            let eqs = &view.eqs;
+            let mut ran = false;
+            if view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
+                if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
+                    && key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v)
+                {
+                    matches.push(r as u32);
+                }
+            }) {
+                ran = true;
+            }
+            if ran {
+                return true;
+            }
+            if let Some(cands) = view.src.lookup(lead_col, &[lead_val]) {
+                for r in cands {
+                    if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
+                        && key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v)
+                    {
+                        matches.push(r as u32);
+                    }
+                }
+                return true;
             }
         }
     }
-    let _cursor = ProbeCursor::default();
+
+    let mut row_stack = [0i64; 8];
+    let mut row_dyn = if ncols > 8 { vec![0i64; ncols] } else { Vec::new() };
+    let row: &mut [i64] = if ncols <= 8 { &mut row_stack[..ncols] } else { &mut row_dyn[..ncols] };
     let ids_opt = view.ids();
     let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
     for idx in 0..count {
@@ -1029,11 +1110,12 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
             continue;
         }
         let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
-        view.src.row_at_memo(src_row, &src_cols, &mut row, &mut memo);
+        view.src.row_at_memo(src_row, src_cols, row, memo);
         if key_cols.iter().zip(key_vals).all(|(&c, &v)| row[c] == v) {
             matches.push(idx as u32);
         }
     }
+    false
 }
 
 #[inline]
@@ -1061,16 +1143,14 @@ fn cmp_rows(rows: &rerail_logic_core::code_rule_dsl::facts::rows::Rows, id: u32,
 }
 
 #[inline]
-fn read_src_val<R: RunAt + ?Sized>(ctx: &ConeRuntimeCtx<'_, R>, src: ProbeSrc, id: u32, col: usize) -> i64 {
+fn read_src_val<R: RunAt + ?Sized>(ctx: &ConeRuntimeCtx<'_, R>, src: ProbeSrc, id: u32, col: usize, src_rows: bool, memo: &mut u32) -> i64 {
     match src {
         ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h) => ctx.locals.get(h).map_or(0, |l| l.get(id, col)),
         ProbeSrc::Input(i) => {
             let rel = &ctx.inputs[i];
             if let Some(v) = &rel.view {
-                let src_row = v.ids().map_or(id as usize, |ids| ids[id as usize] as usize);
-                let mut out = [0i64; 1];
-                v.src.row_at(src_row, &[v.cols[col]], &mut out);
-                out[0]
+                let src_row = if src_rows { id as usize } else { v.ids().map_or(id as usize, |ids| ids[id as usize] as usize) };
+                v.src.value_memo(src_row, v.cols[col], memo)
             } else {
                 rel.rows.get(id, col)
             }
@@ -1103,6 +1183,7 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
     let mut kv_stack = [0i64; 8];
     let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
     let mut matches = Vec::new();
+    let mut memo = NO_MEMO;
     let mut probes = 0u64;
     let mut found_total = 0u64;
 
@@ -1119,11 +1200,11 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
                 key_vals[ki] = eval_key(chunk, lane, kp);
             }
             probes += 1;
-            probe_source(ctx, src, form, key_cols, key_vals, &mut matches);
+            let src_rows = probe_source(ctx, src, form, key_cols, key_vals, &mut matches, &mut memo);
             let mut matched = false;
             for &id in &matches {
-                let ok = tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b))
-                    && range.is_none_or(|r| range_match(read_src_val(ctx, src, id, r.col), r, Some((chunk, lane))));
+                let ok = tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a, src_rows, &mut memo) == read_src_val(ctx, src, id, b, src_rows, &mut memo))
+                    && range.is_none_or(|r| range_match(read_src_val(ctx, src, id, r.col, src_rows, &mut memo), r, Some((chunk, lane))));
                 if ok {
                     matched = true;
                     found_total += 1;
@@ -1169,6 +1250,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
     let mut kv_stack = [0i64; 8];
     let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
     let mut matches = Vec::new();
+    let mut memo = NO_MEMO;
     let mut child = ChunkBuf::new(nslots);
     let mut out_lane = 0usize;
     let mut probes = 0u64;
@@ -1186,13 +1268,13 @@ fn exec_probe_join<R: RunAt + ?Sized>(
                 key_vals[ki] = eval_key(chunk, lane, kp);
             }
             probes += 1;
-            probe_source(ctx, src, form, key_cols, key_vals, &mut matches);
+            let src_rows = probe_source(ctx, src, form, key_cols, key_vals, &mut matches, &mut memo);
             for &id in &matches {
-                if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
+                if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a, src_rows, &mut memo) == read_src_val(ctx, src, id, b, src_rows, &mut memo)) {
                     continue;
                 }
                 if let Some(r) = range
-                    && !range_match(read_src_val(ctx, src, id, r.col), r, Some((chunk, lane)))
+                    && !range_match(read_src_val(ctx, src, id, r.col, src_rows, &mut memo), r, Some((chunk, lane)))
                 {
                     continue;
                 }
@@ -1200,7 +1282,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
                 let dst = child.as_chunk_mut();
                 dst.copy_lane_from(out_lane, chunk, lane, nslots);
                 for &(col, slot) in binds {
-                    dst.set(slot, out_lane, read_src_val(ctx, src, id, col));
+                    dst.set(slot, out_lane, read_src_val(ctx, src, id, col, src_rows, &mut memo));
                 }
                 out_lane += 1;
                 if out_lane == CHUNK {
@@ -1410,6 +1492,7 @@ fn exec_agg<R: RunAt + ?Sized>(
     let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let mut key_vals = vec![0i64; keys.len()];
     let mut matches = Vec::new();
+    let mut memo = NO_MEMO;
     for wi in 0..LIVE_WORDS {
         let mut m = chunk.live[wi];
         let mut out_mask = 0u64;
@@ -1421,17 +1504,17 @@ fn exec_agg<R: RunAt + ?Sized>(
             for (ki, &(_, kp)) in keys.iter().enumerate() {
                 key_vals[ki] = eval_key(chunk, l, kp);
             }
-            probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches);
+            let src_rows = probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches, &mut memo);
             let mut count = 0i64;
             let mut sum = 0i64;
             let mut prod = 1i64;
             let mut best: Option<i64> = None;
             let bval = bound.map(|(k, inc)| (eval_key(chunk, l, k), inc));
             for &id in &matches {
-                if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
+                if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a, src_rows, &mut memo) == read_src_val(ctx, src, id, b, src_rows, &mut memo)) {
                     continue;
                 }
-                let v = col.map_or(1, |c| read_src_val(ctx, src, id, c));
+                let v = col.map_or(1, |c| read_src_val(ctx, src, id, c, src_rows, &mut memo));
                 if let Some((bv, inc)) = bval {
                     let ok = match kind {
                         AggKind::Min => if inc { v >= bv } else { v > bv },
@@ -1489,6 +1572,7 @@ fn exec_str_join<R: RunAt + ?Sized>(
     let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let mut key_vals = vec![0i64; keys.len()];
     let mut matches = Vec::new();
+    let mut memo = NO_MEMO;
     let sep_s = ctx.at.text(sep);
     for wi in 0..LIVE_WORDS {
         let mut m = chunk.live[wi];
@@ -1507,21 +1591,21 @@ fn exec_str_join<R: RunAt + ?Sized>(
                 Text(String),
             }
             let form = if key_cols.is_empty() { Form::All } else { Form::SearchKeyLed };
-            probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches);
+            let src_rows = probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches, &mut memo);
             let mut items: Vec<(Vec<SortKey>, String)> = Vec::new();
             for &id in &matches {
-                if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
+                if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a, src_rows, &mut memo) == read_src_val(ctx, src, id, b, src_rows, &mut memo)) {
                     continue;
                 }
                 let sort_k: Vec<SortKey> = by
                     .iter()
                     .chain(std::iter::once(&x))
                     .map(|&(c, is_text)| {
-                        let v = read_src_val(ctx, src, id, c);
+                        let v = read_src_val(ctx, src, id, c, src_rows, &mut memo);
                         if is_text { SortKey::Text(ctx.at.text(v)) } else { SortKey::Num(v) }
                     })
                     .collect();
-                let v = read_src_val(ctx, src, id, x.0);
+                let v = read_src_val(ctx, src, id, x.0, src_rows, &mut memo);
                 let s = if x.1 { ctx.at.text(v) } else { v.to_string() };
                 items.push((sort_k, s));
             }
