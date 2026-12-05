@@ -2013,7 +2013,7 @@ use rerail_blocks::vector::Vector;
                     let _w = wave::suspendable();
                     for (name, _, _) in &strata {
                         let status = super::super::run(&db, name, 0).unwrap();
-                        assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
+                        assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}; {}", wave_room());
                     }
                 }
                 assert_eq!(wave::flush(strata.len()).unwrap(), 1, "one commit for the level's strata");
@@ -2091,7 +2091,7 @@ use rerail_blocks::vector::Vector;
                     let _w = wave::suspendable();
                     for (name, _, _, _) in &strata {
                         let status = super::super::run(&db, name, 0).unwrap();
-                        assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
+                        assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}; {}", wave_room());
                     }
                 }
                 assert_eq!(wave::flush(strata.len()).unwrap(), 1, "one commit for the level's strata");
@@ -2144,7 +2144,7 @@ use rerail_blocks::vector::Vector;
             let _w = wave::suspendable();
             for (name, _, _) in &strata {
                 let status = super::super::run(&db, name, 0).unwrap();
-                assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
+                assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}; {}", wave_room());
                 assert_eq!(rerail_accel::exec::uncommitted_here(), 0, "{name}'s joins are committed: the wave holds no open command buffer");
             }
         }
@@ -2183,10 +2183,10 @@ use rerail_blocks::vector::Vector;
         open_stratum(&db, "inner", "h1", &inner);
         let _w = wave::suspendable();
         let status = super::super::run(&db, "outer", 0).unwrap();
-        assert!(status.ends_with(" 3"), "the outer stratum waits for its wave: {status}");
+        assert!(status.ends_with(" 3"), "the outer stratum waits for its wave: {status}; {}", wave_room());
         // A job on this thread, the outer wave open: it waits for a wave and ends without flushing it.
         let status = rerail_accel::exec::as_job("a test's job", || super::super::run(&db, "inner", 0).unwrap());
-        assert!(status.ends_with(" 3"), "the job's stratum waited for its wave: {status}");
+        assert!(status.ends_with(" 3"), "the job's stratum waited for its wave: {status}; {}", wave_room());
         assert_eq!(rerail_accel::exec::uncommitted_here(), 0);
         // Its wave was finished as the job ended: it resumes now, nothing flushed.
         let status = super::super::run(&db, "inner", 0).unwrap();
@@ -2202,6 +2202,19 @@ use rerail_blocks::vector::Vector;
     }
 
     /// A store with `temp.n` of `rows` rows (`s<k % 37>`, k), the native module registered: the wave tests' input.
+    /// The device's budget a wave has left against the headroom it needs to take a stratum (`submit`): with less, a
+    /// stratum runs apart and does not wait for its wave.
+    fn wave_room() -> String {
+        let (live, idle) = rerail_accel::gpu::shared::held_bytes();
+        format!(
+            "{} MB left of the budget, {} MB of headroom needed ({} MB leased, {} MB idle in the pool)",
+            crate::code_rule_dsl::transducer::packed::metal_join::device_bytes_left() >> 20,
+            super::headroom() >> 20,
+            live >> 20,
+            idle >> 20
+        )
+    }
+
     fn wave_db(rows: i64) -> Connection {
         let store = crate::code_rule_dsl::fixtures::temp();
         drop(crate::content_store::ContentStore::open(&store).unwrap());
@@ -2279,7 +2292,7 @@ use rerail_blocks::vector::Vector;
         {
             let _w = wave::suspendable();
             let status = super::super::run(&db, "in_wave", 0).unwrap();
-            assert!(status.ends_with(" 3"), "it waits for its wave: {status}");
+            assert!(status.ends_with(" 3"), "it waits for its wave: {status}; {}", wave_room());
         }
         // Its driver cannot wait: it runs in a batch of its own, the wave still open.
         let status = super::super::run(&db, "beside", 0).unwrap();

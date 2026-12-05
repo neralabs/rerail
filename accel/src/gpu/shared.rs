@@ -1221,6 +1221,14 @@ pub fn drop_idle() {
     dev().pipelines.lock().expect("the pipelines").clear();
 }
 
+/// Releases idle buffers, least recently returned first, until `need` more bytes fit the Metal budget beside the
+/// ledger's reservations, the live leases and the idle buffers kept (`make_room`'s first step; nothing evicted). A
+/// check of the budget left that counts idle buffers as held (`rerail_metal::runtime::relational_bytes_left`) makes
+/// its room so first: idle buffers are room made on demand, and another lane's left in the pool are not spent.
+pub fn trim_idle_for(need: usize) {
+    dev().trim(&crate::budget::budgets(), need);
+}
+
 /// Releases every idle buffer, keeping the pipelines: what a lane gives back to the device's budget after a refusal
 /// for room.
 pub fn drop_free() {
