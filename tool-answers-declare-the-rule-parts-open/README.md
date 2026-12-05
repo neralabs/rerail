@@ -1,6 +1,6 @@
 # SDK clients list Rerail's tools with a quarter of the CPU
 
-For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head f6baac8ada. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head 8d8117a267. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 560 lines in 5 files: 91 ship, 469 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 4 |
+| 637 lines in 5 files: 91 ship, 546 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -33,7 +33,7 @@ Found on 2 December 2026: an SDK client against a real daemon on Linux x64, at r
 1. **Read first**, 4 min: `mcp-output-schema.ts`: `CODE_RULE_DOCUMENT`, `OpenDocumentId`, `toolOutputJsonSchema`, `reachedDefinitions`. Does every answer the daemon sends still pass, and is the daemon's own check of it unchanged?
 2. 1 min: `toolListing` in `mcp.ts` writes the output schema through `toolOutputJsonSchema`; `COMPONENTS` in `http.ts` takes `CODE_RULE_DOCUMENT`.
 
-**Then skim**, 5 min: Contract: every keyword above the document is the SDK's own; open document: parts by shape; budgets: 1,750 nodes a tool, 10,400 for all; refusal: a broken rule through the daemon.
+**Then skim**, 5 min: Contract: keywords above the document are the SDK's own; open document: parts by shape; budgets: 1,750 nodes a tool and compiled again; refusal: through the daemon.
 
 ## 4. Risk against verification
 
@@ -76,12 +76,11 @@ It stands on `main` alone, merged at 328864acf9 with no Git merge conflict. One 
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 4 not verified</summary>
+<details><summary><b>8. What is not covered</b>: 3 not verified</summary>
 
-1. **A removed rule field with a default** the daemon's parse fills it in, so its check does not refuse it; the SDK's own listing of main would.
-2. **The SDK's compile at each listing** stays: 192 ms here, for every tool, called or not; a report for the SDK's project is written and not yet sent.
-3. **Claude Code's own client** not checked whether it compiles every output check at listing; the runs used the SDK's own `Client`.
-4. **macOS** never ran.
+1. **The SDK's compile at each listing** stays: 192 ms here, for every tool, called or not; a report for the SDK's project is written and not yet sent.
+2. **Claude Code's own client** not checked whether it compiles every output check at listing; the runs used the SDK's own `Client`.
+3. **macOS** never ran.
 
 </details>
 
@@ -96,11 +95,11 @@ The description is the record: "How you tested it" holds the measurement, the re
 | Where | What ran | Result |
 |---|---|---|
 | Linux x64 | An SDK client's listTools() at main, with only the recursive parts open, and at the head, each from a build of its own source, 5 runs at rest | Medians of CPU: listTools() 784, 390 and 205 ms; the 36 checks 767, 369 and 192 ms; the five rule tools' 654, 259 and 71 ms. |
-| Both | The test file over `main`'s source, and at the head | Over `main`'s source the open document, budget, listing budget and answers cases failed on each system; the contract and refusal cases passed, `main`'s daemon checking each answer too. At the head the file passed (67 of 67 on Linux x64; 64 passed, 3 skipped on Windows 11). |
-| Both | Mutants of each deciding line | No output schema registered, or a tools/call handler of the daemon's own: the refusal case failed. One recursive part kept: the open document and contract cases. The definition closed: the answers case failed in the SDK's own client. Bare or annotated: every case passed; with `properties`, `required`, a `$ref` or `anyOf`: the open document case. At b20dcb2683: closed records dropped, the contract case; written out, open document and budget. |
-| Windows 11 | 30 runs of the test file at the head beside CI's shard neighbours | 30 of 30, 170 cases passed and 3 skipped in each. Linux x64's 30 run on GitHub's runner before the ready mark. |
+| Both | The test file over `main`'s source, and at the head | Over `main`'s source the open document, budget, repetition and answers cases failed on each system; the contract and refusal cases passed, `main`'s daemon checking each answer too. At the head the file passed (67 of 67 on Linux x64; 64 passed, 3 skipped on Windows 11). |
+| Both | Mutants of each deciding line | No output schema, or a call handler of the daemon's own: the refusal case failed. One recursive part kept: open document and contract. Definition closed: answers. Open forms (empty `properties`, `additionalProperties` true or `{}`) pass the open document case, failing the old helper; restricting forms fail it. At b20dcb2683: closed records dropped, contract; written out, open document and budget. |
+| Both | 30 runs of the test file at the head beside CI's shard neighbours | 30 of 30 on each system, each neighbour too; on Windows 11, 170 cases passed and 3 skipped in each. GitHub's runner repeats Linux x64's 30 before the ready mark. |
 | Linux x64 | The test files that reach the changed modules, at b20dcb2683 and over `main` f7f1feb6de's source | At b20dcb2683 125 of 127 files passed and 1 was skipped; one attribution timing case failed once under load, as it did over `main`'s source in 1 of 10 runs. Over `main`'s source this change's three cases failed. Integration 19 of 19 at both. Windows 11 not run: no machine had 16.6 GB free. The list is the same at this head; not run again. |
 
-**Sources.** The branch at 03dfad180e and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at 8d8117a267 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
