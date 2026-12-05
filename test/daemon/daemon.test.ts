@@ -1791,23 +1791,24 @@ describe("Rerail daemon", () => {
   /** `node` and every node below it. */
   const checkNodesOf = (node: CheckNode): CheckNode[] => [node, ...node.below.flatMap(checkNodesOf)];
 
-  /** The nodes of `node` in a part of `least` nodes or more that two checks hold, as `holders` gives the tools by shape. */
-  function repeatedNodes(node: CheckNode, holders: ReadonlyMap<string, ReadonlySet<string>>, least: number): number {
-    if (node.nodes >= least && holders.get(node.shape)!.size > 1) return node.nodes;
-    return node.below.reduce((nodes, below) => nodes + repeatedNodes(below, holders, least), 0);
+  /** The nodes of `node` in a part of `least` nodes or more whose shape `before` holds: an earlier check holds it whole. */
+  function repeatedNodes(node: CheckNode, before: ReadonlySet<string>, least: number): number {
+    if (node.nodes >= least && before.has(node.shape)) return node.nodes;
+    return node.below.reduce((nodes, below) => nodes + repeatedNodes(below, before, least), 0);
   }
 
   /**
-   * For each of `tools`' answer checks, as {@link compiledParts} gives it, the schema nodes that sit in a part of
-   * `least` nodes or more that another tool's check also holds whole: a client compiles such a part once for each check.
+   * For each of `tools`' answer checks in listing order, as {@link compiledParts} gives it, the schema nodes that sit
+   * in a part of `least` nodes or more that a check listed before it holds whole: what a client compiles again.
    */
   function repeatedAcrossChecks(tools: readonly Tool[], least: number): Array<{ tool: string; repeated: number }> {
-    const checks = tools.map(tool => ({ tool: tool.name, parts: compiledParts(tool).map(part => checkNode(part)) }));
-    const holders = new Map<string, Set<string>>();
-    for (const { tool, parts } of checks) {
-      for (const node of parts.flatMap(checkNodesOf)) holders.set(node.shape, (holders.get(node.shape) ?? new Set<string>()).add(tool));
-    }
-    return checks.map(({ tool, parts }) => ({ tool, repeated: parts.reduce((nodes, part) => nodes + repeatedNodes(part, holders, least), 0) }));
+    const before = new Set<string>();
+    return tools.map(tool => {
+      const parts = compiledParts(tool).map(part => checkNode(part));
+      const repeated = parts.reduce((nodes, part) => nodes + repeatedNodes(part, before, least), 0);
+      for (const node of parts.flatMap(checkNodesOf)) before.add(node.shape);
+      return { tool: tool.name, repeated };
+    });
   }
 
   /**
@@ -1818,16 +1819,17 @@ describe("Rerail daemon", () => {
   const REPEATED_PART_MIN_NODES = 500;
 
   /**
-   * The most schema nodes all listed checks may hold in parts of {@link REPEATED_PART_MIN_NODES} or more that two or
-   * more of them hold whole: what one check may hold ({@link ANSWER_CHECK_MAX_NODES}). Today none. With the code rule
-   * document written out in the five rule tools, 27,437 of the listing's 35,643 nodes. A tool added with records of its
-   * own, or with the records other tools answer today, adds none.
+   * The most schema nodes a client may compile again at a listing, in parts of {@link REPEATED_PART_MIN_NODES} or more
+   * that a check listed before holds whole: what one check may hold ({@link ANSWER_CHECK_MAX_NODES}). Today none. With
+   * the code rule document written out in the five rule tools, 21,814 of the listing's 35,643 nodes. A tool added with
+   * records of its own adds none, nor does one that answers a smaller record other tools answer; a tool that answers
+   * repository_rules_get's rule records again adds 1,347, and a second one fails the case.
    */
   const LISTING_MAX_REPEATED_NODES = ANSWER_CHECK_MAX_NODES;
 
   // A client compiles each listed check by itself, so a definition written out in several tools' outputs is compiled
-  // once for each: the bound for one tool does not see it, and a bound on all checks together trips on each new tool.
-  it("lists no more nodes in large parts that several MCP tools' answer checks each hold than one check may hold", async () => {
+  // again for each: the bound for one tool does not see it, and a bound on all checks together trips on each new tool.
+  it("repeats in the MCP tools' answer checks no more large parts of earlier checks than one check may hold", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const checks = repeatedAcrossChecks(await listedOutputs(await start()), REPEATED_PART_MIN_NODES);
     expect(checks.length).toBeGreaterThan(0);
