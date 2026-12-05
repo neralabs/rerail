@@ -1,6 +1,6 @@
 # Hooks: a damaged file kept between hooks costs only its entries
 
-For the pull request of branch `JeanFrancoisGagne/a-codex-patch-calls-file-that-does-not-parse-costs-only-its-calls`, not opened yet, head ea3df18fea. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-codex-patch-calls-file-that-does-not-parse-costs-only-its-calls`, not opened yet, head 59664eca4f. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -124,7 +124,7 @@ This change builds on #1405's reader of held steers, merged, and is a step of #1
 <details><summary><b>8. What is not covered</b>: 5 not verified</summary>
 
 1. **What a damaged file held** is lost, as each file's line says.
-2. **A file Rerail cannot remove or rewrite** is named again by each hook that reads it.
+2. **A file Rerail cannot remove or rewrite** is named again by each read under the session's lock.
 3. **The check** reads the hooks' code only; other folders stay for #1420.
 4. **Windows importers** refused under the test machines' free memory.
 5. **macOS, a real Codex or Cursor** never ran.
@@ -146,6 +146,6 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 | Linux x64 | The 498 unit and 34 integration importers at the head, then over `main`'s source | 10684 passed and 1 failed, then 10676 and 9: the eight new cases and `main`'s own timed-out case; integration 134 and 8 on each side, all a missing OMP executable. |
 | Both | The changed test files with their CI shard neighbours, 30 rounds at the head | 30 of 30 on each system, each changed file and each neighbour; no round failed. |
 
-**Sources.** The branch at ea3df18fea and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at 59664eca4f and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
