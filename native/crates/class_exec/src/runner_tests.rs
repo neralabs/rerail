@@ -627,8 +627,12 @@ fn s8_request_suspends_with_asking_and_resumes() {
 
 /// AOT BUILT fast-path: verifies monomorphic `rerail_join_classes::class::run_site` fires for BUILT shapes
 /// (`Scan<OneRun>,Probe<Search<KeyLed>>,Anti<Search<KeyLed>>` and streamed cone producer) and produces exact rows.
+static AOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn aot_built_fast_path_dispatches_join_anti_and_streamed_cone() {
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::aot::set_enabled(true);
     let mut run = TestRun::new();
     let mut a_rows = Vec::new();
     let mut b_rows = Vec::new();
@@ -939,6 +943,7 @@ fn aot_to_head_agg_and_map_parity() {
     let planned = plan_component(&enc, &mut run_aot, CLASS_LIMITS).expect("plan");
     let exec = ClassExecutor::executing(Arc::new(NoJit));
 
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::aot::set_enabled(true);
     crate::aot::reset_aot_hits();
     exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_aot).unwrap();
