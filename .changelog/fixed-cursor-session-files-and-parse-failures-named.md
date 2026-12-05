@@ -1,1 +1,1 @@
-A damaged Cursor file of a session's open tool calls, or of a cloud agent's start, is named once in `rerail status` and put right, where Rerail read it as empty and named nothing. A hook that fails on text that does not parse is named by the parser's kind, never by the text it quotes.
+A damaged Cursor file of a session's open tool calls, or of a cloud agent's start, is named once in `rerail status` and put right, where Rerail read it as empty and named nothing. A hook that throws on JSON that does not parse is named by the error's kind, never by the text its message quotes.

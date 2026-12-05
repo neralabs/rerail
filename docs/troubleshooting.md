@@ -768,9 +768,9 @@ still owes the agent, is no JSON` (or `is not what Rerail writes there`) `: the 
 is not given`, and is written again as a start that owes nothing, so the start is never sent twice. Each line names
 the hook that met the file and is written once.
 
-A hook that fails on any other text that does not parse gives the reason `SyntaxError: Rerail read a text that does not
-parse; the parser's message is left out, since it quotes that text`: the parser's own message quotes the characters
-around the damage, which can be a prompt's or a file's.
+A hook that throws a `SyntaxError`, as `JSON.parse` does on text that does not parse, gives the reason `SyntaxError:
+Rerail read a text that does not parse; the parser's message is left out, since it quotes that text`: the parser's own
+message quotes the characters around the damage, which can be a prompt's or a file's.
 
 With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
 nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
