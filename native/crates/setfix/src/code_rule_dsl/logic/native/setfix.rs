@@ -8177,7 +8177,7 @@ impl View {
                 let all: &[usize] = &self.cols;
                 let mut got = vec![0i64; all.len()];
                 for row in rows {
-                    self.src.row_at(row, all, &mut got);
+                    self.src.row_at_memo(row, all, &mut got, &mut cursor.hint[0]);
                     let mut vals = [0i64; READ];
                     for c in 0..all.len() {
                         if need >> c & 1 != 0 {
@@ -8239,8 +8239,9 @@ impl View {
             return;
         }
         let eqs = &self.eqs;
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
         self.src.lookup_each(self.cols[c], &[v], &mut |r| {
-            if eqs.iter().all(|&(c, v)| self.src.value(r, c) == v) {
+            if eqs.iter().all(|&(c, v)| self.src.value_memo(r, c, &mut memo) == v) {
                 each(r as u32);
             }
         });
