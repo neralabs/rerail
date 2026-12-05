@@ -2727,3 +2727,100 @@ UKL_DEFINE_KERNEL(t, par_add, RWBUFFER, uint32_t, out, "[2]", GID0, uint32_t, i,
     assert_eq!(out[0], 512 * 64);
     assert_eq!(out[1], 512 * 64);
 }
+
+/// A uniform scaled address (`base + idx * 4`) computed before a barrier (so live across the split while `idx` is
+/// dead after it) reloads cleanly in chunked mode (`w < 32`) without `cl::Cg::lin_at` walking past the reloaded
+/// value into the prior region's non-dominating operands.
+#[test]
+fn a_uniform_address_live_across_a_barrier_compiles_at_every_chunk_width() {
+    let text = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(t, chunk_lin,
+                  ROBUFFER, uint32_t, src, "[64]",
+                  RWBUFFER, uint32_t, out, "[64]",
+                  LID0,     uint32_t, lid, ,
+                  LANE,     uint16_t, lane, )
+{
+    uint32_t idx = src[0];
+    UKL_GLOBAL const uint32_t* p = src + idx;
+    uint32_t s = ukl_sg_sum(lid + 1u __UKL_ARGS);
+    out[lid] = p[0] + p[1] + s;
+}
+"#;
+    let src = super::source("/<test>/chunk_lin.uglykl", text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap();
+    let k = super::vector::vectorize(&p, p.kernel("chunk_lin").unwrap()).unwrap();
+    let ssa = ssa_of(&p, &k);
+    let mut input = [0u32; 64];
+    input[0] = 5;
+    input[5] = 100;
+    input[6] = 200;
+    for w in [1u32, 4, 8, 16, 32] {
+        let (code, _) = super::cl::compile(&ssa, &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("w={w}: {}", e.0));
+        let k2 = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = k2.cl.set(Ok(code));
+        let mut out = [0u32; 64];
+        let args = [
+            super::run::Arg::Bytes((input.as_ptr() as u64).to_le_bytes().to_vec()),
+            super::run::Arg::Bytes((out.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+            super::run::Arg::Bytes(vec![0; 8]),
+            super::run::Arg::Bytes(vec![0; 4]),
+        ];
+        super::exec::run(&p, &k2, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa }).unwrap();
+        for l in 0..64u32 {
+            let base = l - (l % 32);
+            let sum: u32 = (0..32).map(|j| base + j + 1).sum();
+            assert_eq!(out[l as usize], 300 + sum, "w={w}, lid={l}");
+        }
+    }
+}
+
+/// A uniform division inside a `group_dec` branch (e.g. `if (lane == 0u)` containing a poll/exchange): in chunked
+/// mode (`w < 32`), inactive chunks enter the branch with an empty mask and read `0` from guarded uniform loads;
+/// the uniform division must gate its zero-divisor check and hardware divide on `any(&mask)`.
+#[test]
+fn a_uniform_division_in_an_inactive_chunk_does_not_fault() {
+    let text = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(t, chunk_udiv,
+                  RWBUFFER, uint32_t, state, "[4]",
+                  RWBUFFER, uint32_t, out, "[64]",
+                  LID0,     uint32_t, lid, ,
+                  LANE,     uint16_t, lane, )
+{
+    uint32_t q = 0u;
+    if (lane == 0u) {
+        uint32_t d = state[0];
+        uint32_t a = ukl_atomic_poll(&state[1]);
+        q = a / d;
+    }
+    q = ukl_sg_shuffle(q, 0u __UKL_ARGS);
+    out[lid] = q + lid;
+}
+"#;
+    let src = super::source("/<test>/chunk_udiv.uglykl", text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap();
+    let k = super::vector::vectorize(&p, p.kernel("chunk_udiv").unwrap()).unwrap();
+    let ssa = ssa_of(&p, &k);
+    let mut state = [7u32, 84u32, 0, 0];
+    for w in [1u32, 4, 8, 16, 32] {
+        let (code, _) = super::cl::compile(&ssa, &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("w={w}: {}", e.0));
+        let k2 = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = k2.cl.set(Ok(code));
+        let mut out = [0u32; 64];
+        let args = [
+            super::run::Arg::Bytes((state.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+            super::run::Arg::Bytes((out.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+            super::run::Arg::Bytes(vec![0; 8]),
+            super::run::Arg::Bytes(vec![0; 4]),
+        ];
+        super::exec::run(&p, &k2, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa }).unwrap_or_else(|e| panic!("w={w}: {}", e.0));
+        for l in 0..64u32 {
+            assert_eq!(out[l as usize], 12 + l, "w={w}, lid={l}");
+        }
+    }
+}
