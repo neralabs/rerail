@@ -48,8 +48,8 @@ impl<'p, P: ProgramFields + ?Sized> Leaves<'p, P> {
         let root = self.root;
         Some(Now::Is(match kind {
             // A document listed unread (none of the run's rules reads one) is as it was whatever its bytes.
-            "doc" if digest.is_empty() => return Some(Now::Still(true)),
-            "doc" | "rule" => super::world::bytes_digest(&root.join(path)),
+            "doc" | "phase_doc" if digest.is_empty() => return Some(Now::Still(true)),
+            "doc" | "phase_doc" | "rule" => super::world::bytes_digest(&root.join(path)),
             // A directory of rule files, by its entries (a command's: the files it runs are those listed).
             "rule_dir" => super::observe(|o| o.listing_digest(&root.join(path))).map(|d| crate::content_store::observe::hex(&d)).unwrap_or_default(),
             "package_marker" => crate::git_workspace::snapshot::is_file(root.join(path).join("__init__.py")).to_string(),

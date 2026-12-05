@@ -94,12 +94,52 @@ pub fn put(store: &ContentStore, key: &[u8; 32], frame: &Frame<'_>) {
     ENTRIES.put_with(store, Entries::part(key), holder, Some(plan()), &frame.facts(), &[(IMAGE, &words)]);
 }
 
-/// The frame `key`, read where the store keeps it; `None` where it keeps none, or one that does not read.
-pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame<'static>> {
-    let (mut reads, mut plans, mut words) = (Vec::new(), Vec::new(), Vec::new());
+static PENDING_PUTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues `frame::put` on a background thread so a nested phase can hand its exports to the main run immediately
+/// without blocking the main thread while encoding `frame_read` + `frame_image`. Always drained via [`wait_pending`]
+/// before the outermost run drains write-back and flushes observations.
+pub fn put_async(store: std::sync::Arc<ContentStore>, key: [u8; 32], frame: Frame<'static>) {
+    let payload = std::sync::Arc::new((store, frame));
+    let moved = std::sync::Arc::clone(&payload);
+    match std::thread::Builder::new().name("rerail-frame-put".into()).spawn(move || {
+        put(&moved.0, &key, &moved.1);
+    }) {
+        Ok(handle) => {
+            PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
+        }
+        Err(_) => put(&payload.0, &key, &payload.1),
+    }
+}
+
+/// Joins all background `put_async` threads so every frame write is queued before the outermost run drains the store.
+pub fn wait_pending() {
+    let handles: Vec<_> = {
+        let mut guard = PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
+/// A run's frame without its output image: checked first (`get_meta`), so an edit that misses never reads the image
+/// from the store (`get_image`).
+#[derive(Clone, Default)]
+pub struct FrameMeta {
+    pub reads: Vec<(String, String, String)>,
+    pub plans: rerail_blocks::vector::Vector<[u8; 32]>,
+    pub summary: Vec<u8>,
+    pub size: usize,
+    pub then: Option<[u8; 32]>,
+}
+
+/// The metadata of frame `key` (everything except `IMAGE`), read where the store keeps it.
+pub fn get_meta(store: &ContentStore, key: &[u8; 32]) -> Option<FrameMeta> {
+    let (mut reads, mut plans) = (Vec::new(), Vec::new());
     let (mut summary, mut size, mut then) = (None, None, None);
     let mut whole = true;
-    let (found, bad) = ENTRIES.visit(store, Some(&[Entries::part(key)]), &|_| true, &mut |_, rel, row| {
+    let (found, bad) = ENTRIES.visit(store, Some(&[Entries::part(key)]), &|rel| rel != IMAGE, &mut |_, rel, row| {
         match rel {
             READ => match (row.text(0), row.text(1), row.text(2)) {
                 (Some(k), Some(p), Some(d)) => reads.push((row.at, (k.to_string(), p.to_string(), d.to_string()))),
@@ -112,10 +152,6 @@ pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame<'static>> {
             SUMMARY => summary = row.text(0).map(|t| t.to_string().into_bytes()),
             SIZE => size = row.int(0),
             THEN => then = row.text(0).and_then(|h| crate::content_store::observe::unhex(&h)),
-            IMAGE => match row.int(0) {
-                Some(w) => words.push((row.at, w)),
-                None => whole = false,
-            },
             _ => {}
         }
         true
@@ -124,12 +160,45 @@ pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame<'static>> {
         return None;
     }
     let size = usize::try_from(size?).ok()?;
-    let mut image: Vec<u8> = ordered(words).into_iter().flat_map(|w: i64| w.to_le_bytes()).collect();
+    Some(FrameMeta { reads: ordered(reads), plans: ordered(plans).into_iter().collect(), summary: summary?, size, then })
+}
+
+/// The output image of frame `key`, of expected byte length `size` (`FrameMeta::size`).
+pub fn get_image(store: &ContentStore, key: &[u8; 32], size: usize) -> Option<Vec<u8>> {
+    if size == 0 {
+        return Some(Vec::new());
+    }
+    let mut words = Vec::with_capacity(size.div_ceil(8));
+    let mut whole = true;
+    let (found, bad) = ENTRIES.visit(store, Some(&[Entries::part(key)]), &|rel| rel == IMAGE, &mut |_, rel, row| {
+        if rel == IMAGE {
+            match row.int(0) {
+                Some(w) => words.push((row.at, w)),
+                None => whole = false,
+            }
+        }
+        true
+    });
+    if found.is_empty() || !bad.is_empty() || !whole {
+        return None;
+    }
+    let ordered_words = ordered(words);
+    let mut image = Vec::with_capacity(ordered_words.len() * 8);
+    for w in ordered_words {
+        image.extend_from_slice(&w.to_le_bytes());
+    }
     if image.len() < size || image.len() > size + 7 {
         return None;
     }
     image.truncate(size);
-    Some(Frame { reads: ordered(reads), plans: ordered(plans).into_iter().collect(), summary: summary?, image: image.into(), then })
+    Some(image)
+}
+
+/// The frame `key`, read where the store keeps it; `None` where it keeps none, or one that does not read.
+pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame<'static>> {
+    let meta = get_meta(store, key)?;
+    let image = get_image(store, key, meta.size)?;
+    Some(Frame { reads: meta.reads, plans: meta.plans, summary: meta.summary, image: image.into(), then: meta.then })
 }
 
 /// Rows read with their places, in their relation's order.

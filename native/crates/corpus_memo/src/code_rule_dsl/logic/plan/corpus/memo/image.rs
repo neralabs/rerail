@@ -141,8 +141,19 @@ fn image(bytes: &SegmentBytes) -> StoreResult<Image> {
     Image::in_block(block, at, bytes.len()).map_err(bad)
 }
 
-/// This process's atoms of the image's symbol strings: the ids it was made with, by string (`IDS`), or each found.
+/// The image of `bytes`, checking only the header, metadata, and relations `keep` demands (plus outputs).
+fn image_projected(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool) -> StoreResult<Image> {
+    let (block, at) = bytes.block();
+    Image::in_block_projected(block, at, bytes.len(), &|name| {
+        name == NODES || name == SYMS || name == IDS || name.starts_with("c:") || name.starts_with("n:") || name.starts_with("o:") || name.strip_prefix("r:").is_some_and(keep)
+    })
+    .map_err(bad)
+}
+
+/// This process's atoms of the image's symbol strings: none needed, the ids it was made with (`IDS`), or each found.
 enum Ids<'i> {
+    /// No kept `r:` relation holds any symbol or path column.
+    Empty,
     /// Each of the image's symbols' ids (`0..SYMS`), every one this table's atom of its string.
     Made(&'i [i64]),
     /// The strings the kept relations name, each found by its string.
@@ -152,6 +163,7 @@ enum Ids<'i> {
 impl Ids<'_> {
     fn of(&self, v: i64) -> StoreResult<i64> {
         match self {
+            Ids::Empty => None,
             Ids::Made(made) => usize::try_from(v).ok().and_then(|v| made.get(v)).copied(),
             Ids::Found(found) => found.get(&(v as u32)).copied(),
         }
@@ -159,24 +171,14 @@ impl Ids<'_> {
     }
 }
 
-/// The ids the image was made with, where this table holds each for its string: every symbol's checked, not the kept
-/// relations' alone, so no value is read to find which.
-fn made_ids<'i>(image: &'i Image, atoms: &Atoms) -> Option<&'i [i64]> {
-    let made = image.rel(IDS)?.col(0);
-    let ids: Vec<Sym> = made.iter().map(|&v| Sym::try_from(v).ok()).collect::<Option<_>>()?;
-    let strings: Vec<&str> = (0..made.len() as u32).map(|i| image.string(i)).collect();
-    atoms.same_strs(&ids, &strings).then_some(made)
-}
-
 /// Each string the symbol columns of the relations `keep` takes hold (by the image's index), as this process's atom.
+/// Skips `IDS` scanning completely when no kept `r:` relation has symbol or path rows, and validates only the wanted
+/// indices against `IDS` when fewer than half of the image's symbols are needed.
 fn atoms_of<'i>(image: &'i Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<Ids<'i>> {
-    if let Some(made) = made_ids(image, atoms) {
-        return Ok(Ids::Made(made));
-    }
     let mut wanted: Vector<u32> = rerail_blocks::vector::Vector::new();
     for (name, rel) in image.relations() {
         let Some(key) = name.strip_prefix("r:") else { continue };
-        if !keep(key) {
+        if !keep(key) || rel.rows == 0 {
             continue;
         }
         for (c, &t) in rel.types().iter().enumerate() {
@@ -187,9 +189,19 @@ fn atoms_of<'i>(image: &'i Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) ->
             }
         }
     }
+    if wanted.is_empty() {
+        return Ok(Ids::Empty);
+    }
     wanted.sort_unstable();
     wanted.dedup();
-    let strings: Vec<&str> = wanted.iter().map(|&i| image.string(i)).collect();
+    let strings: Vec<&str> = wanted.iter().map(|&i| image.checked_string(i).map_err(bad)).collect::<StoreResult<_>>()?;
+    if let Some(made) = image.rel(IDS).map(|r| r.col(0)) {
+        if let Some(w_syms) = wanted.iter().map(|&i| made.get(i as usize).and_then(|&v| Sym::try_from(v).ok())).collect::<Option<Vec<Sym>>>()
+            && atoms.same_strs(&w_syms, &strings)
+        {
+            return Ok(Ids::Made(made));
+        }
+    }
     let got = atoms.intern_all(&strings)?;
     Ok(Ids::Found(wanted.into_iter().zip(got).map(|(i, a)| (i, i64::from(a))).collect()))
 }
@@ -249,7 +261,7 @@ pub fn hold(entries: &[&SegmentBytes], atoms: &Atoms) -> StoreResult<usize> {
 /// The entry of `bytes` (`encode`'s; its key is its row's), keeping only the relations `keep` takes: the others are
 /// checked with the image, not read. Its symbols are this process's atoms of their strings.
 pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<Entry> {
-    let image = image(bytes)?;
+    let image = image_projected(bytes, keep)?;
     let ids = atoms_of(&image, keep, atoms)?;
     let mut entry = Entry::default();
     let mut columns: HashMap<&str, Vector<usize>> = HashMap::new();
@@ -290,10 +302,15 @@ pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) 
                 for (c, &t) in types.iter().enumerate() {
                     let v = rel.col(c)[i];
                     vals.push(if t == col::TEXT {
-                        *at.entry(v as u32).or_insert_with(|| {
-                            texts.push(image.string(v as u32).to_owned());
-                            texts.len() as i64 - 1
-                        })
+                        if let Some(&id) = at.get(&(v as u32)) {
+                            id
+                        } else {
+                            let s = image.checked_string(v as u32).map_err(bad)?;
+                            let id = texts.len() as i64;
+                            texts.push(s.to_owned());
+                            at.insert(v as u32, id);
+                            id
+                        }
                     } else {
                         v
                     });

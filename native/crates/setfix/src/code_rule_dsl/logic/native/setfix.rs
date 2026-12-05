@@ -8849,6 +8849,98 @@ pub fn output_rows(conn: &Connection, table: &str, how: &[Shown]) -> Result<Opti
     Ok(Some(out))
 }
 
+/// Decodes a held native relation directly into flat `(vals, texts, count)` parts suitable for `output::Rows::of_parts`,
+/// avoiding intermediate `Vec<Vec<rusqlite::types::Value>>`, per-cell `String` clones, and per-row `Vec<Cell>` allocations.
+/// Deduplicates symbols and packed paths per relation via integer hash maps so `syms.with_name` runs once per unique atom.
+pub fn output_rows_parts(
+    rel: &InRel,
+    syms: &Interner,
+    table: &str,
+    how: &[Shown],
+    col_types: &[u8],
+    text_col_tag: u8,
+    null_val: i64,
+    decode_int: &(impl Fn(usize, i64) -> Option<String> + Sync),
+) -> Result<(rerail_blocks::vector::Vector<i64>, Vec<String>, usize)> {
+    use foldhash::HashMapExt;
+    let width = col_types.len();
+    if width == 0 {
+        let count = (0..rel.len()).filter(|&id| !is_dead(&rel.dead, id as u32)).count();
+        return Ok((rerail_blocks::vector::Vector::new(), Vec::new(), count));
+    }
+    let live_est = rel.rows();
+    let mut vals = rerail_blocks::vector::Vector::with_capacity(live_est * width);
+    let mut texts: Vec<String> = Vec::new();
+    let mut sym_ids: foldhash::HashMap<i64, i64> = foldhash::HashMap::new();
+    let mut path_ids: foldhash::HashMap<i64, i64> = foldhash::HashMap::new();
+    let mut other_ids: foldhash::HashMap<String, i64> = foldhash::HashMap::new();
+    let mut count = 0usize;
+    let at = format!("{table}: ");
+    let mut intern_other = |s: String, texts: &mut Vec<String>, other_ids: &mut foldhash::HashMap<String, i64>| -> i64 {
+        if let Some(&id) = other_ids.get(&s) {
+            return id;
+        }
+        let id = texts.len() as i64;
+        texts.push(s.clone());
+        other_ids.insert(s, id);
+        id
+    };
+    for id in 0..rel.len() {
+        if is_dead(&rel.dead, id as u32) {
+            continue;
+        }
+        let row = rel.values(id);
+        count += 1;
+        for (c, &v) in row.iter().enumerate() {
+            let h = how.get(c).copied().unwrap_or(Shown::Int);
+            let is_text = col_types[c] == text_col_tag;
+            let out_v = match h {
+                Shown::Text => {
+                    if let Some(&tid) = sym_ids.get(&v) {
+                        tid
+                    } else {
+                        if !syms.known(v)? {
+                            return Err(err(format!("{at}no symbol {v}")));
+                        }
+                        let tid = texts.len() as i64;
+                        syms.with_name(v, |s| texts.push(s.to_owned()));
+                        sym_ids.insert(v, tid);
+                        tid
+                    }
+                }
+                Shown::Path => {
+                    if let Some(&tid) = path_ids.get(&v) {
+                        tid
+                    } else {
+                        let base = i64::from(rerail_blocks::located::path_atom(v));
+                        if !syms.known(base)? {
+                            return Err(err(format!("{at}no symbol {base}")));
+                        }
+                        let tid = texts.len() as i64;
+                        syms.with_name(base, |s| {
+                            texts.push(rerail_lang::code_rule_dsl::path_tables::path_text(s, v));
+                        });
+                        path_ids.insert(v, tid);
+                        tid
+                    }
+                }
+                Shown::Int => {
+                    if let Some(decoded) = decode_int(c, v) {
+                        intern_other(decoded, &mut texts, &mut other_ids)
+                    } else if is_text {
+                        let s = if v == null_val { "None".to_owned() } else { v.to_string() };
+                        intern_other(s, &mut texts, &mut other_ids)
+                    } else {
+                        v
+                    }
+                }
+            };
+            vals.push(out_v);
+        }
+    }
+    Ok((vals, texts, count))
+}
+
 /// The rows of `src`, an input bound on `conn`, as an output is read (`output_rows`): its columns `text` gives as the
 /// symbols' text, the others as integers. An input the run hands on as an output is read where it is bound.
 pub fn source_rows(conn: &Connection, src: &dyn crate::code_rule_dsl::facts::vtab::Source, how: &[Shown]) -> Result<Vec<Vec<Value>>> {

@@ -1009,6 +1009,21 @@ impl<'a> FactsIn<'a> {
     pub fn each_child_code(&self, id: u32, mut f: impl FnMut(u32, u32)) {
         on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, t.code(c))))
     }
+    /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
+    /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
+    pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(0, pass) {
+                visit(r.id, r.code, r.end, r.start, r.stop);
+            }
+        });
+    }
     /// Whether `id` has no children.
     pub fn is_leaf(&self, id: u32) -> bool {
         on_tape!(self, |t| t.subtree_end(id as usize) == id as usize + 1)
