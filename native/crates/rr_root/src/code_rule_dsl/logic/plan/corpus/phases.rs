@@ -2790,18 +2790,21 @@ pub fn sources(
         let (one, exports) = found;
         return Ok((one, PhaseRun { name: NAME.to_owned(), report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: Vec::new(), beside: Vec::new(), prepared_ahead: false }));
     }
-    // The phase's identity across processes (`frame`): the batch's key's parts and the engine.
+    // The phase's identity across processes (`frame`): keyed by the workspace's file list `(p, m, g)` (without
+    // content digests `c`) so single-file content edits still locate the previous frame and can be patched
+    // incrementally when imports did not change. Exact content digests are verified against `kept.reads` / `document`
+    // before reusing or patching the frame.
     let identity: [u8; 32] = {
         use sha2::Digest as _;
         let mut hash = sha2::Sha256::new();
-        hash.update(b"rerail.phase-frame/v1\0");
+        hash.update(b"rerail.phase-frame/v2\0");
         hash.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
         for part in [src.as_str(), label, &root.display().to_string(), modes, &format!("{binding:?}"), &chunk_nodes.to_string(), &format!("{typing:?}"), &options.to_string()] {
             hash.update(part.as_bytes());
             hash.update(b"\0");
         }
-        for (p, m, g, c) in files {
-            for part in [p, m, g, c] {
+        for (p, m, g, _) in files {
+            for part in [p, m, g] {
                 hash.update(part.as_bytes());
                 hash.update(b"\0");
             }
@@ -2844,37 +2847,121 @@ pub fn sources(
             Some(summary) => super::changes_of(&[], &[], Some(&handed), root, typing, &options, &kept.reads, Some(summary))?,
             None => None,
         };
-        match changes {
-            Some(changed) if changed.is_empty() => {
-                if let Some(image) = store.as_deref().and_then(|store| super::frame::get_image(store, &identity, kept.size)) {
-                    crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("kept: every one of its run's {} reads as it was, its exports taken, not run (t33 K4)", kept.reads.len()));
-                    // Its exports, read off the image its run wrote, as that run read them.
-                    let rows = read_exports(NAME, &*program, &declared, &declared.exports, &image)?;
-                    let (one, exports) = one_of_rows(root, label, files, &declared, rows);
-                    let report = Report { consulted: kept.reads, plans: kept.plans, ..Report::default() };
-                    return Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame: Some((identity, None)), rounds: Vec::new(), keys: Vec::new(), beside: Vec::new(), prepared_ahead: false }));
+        if let Some(changed_from_reads) = changes {
+            // Normalize canonical absolute `"doc"` paths recorded by `sources.rerail` back to workspace-relative paths.
+            let root_prefix: Option<String> = (!crate::git_workspace::snapshot::contains(root))
+                .then(|| std::fs::canonicalize(root).ok().map(|p| {
+                    let mut s = super::slashed(&p);
+                    if !s.ends_with('/') { s.push('/'); }
+                    s
+                }))
+                .flatten();
+            fn strip_root<'a>(prefix: Option<&str>, p: &'a str) -> &'a str {
+                prefix.and_then(|pre| p.strip_prefix(pre)).unwrap_or(p)
+            }
+            let new_by_path: rustc_hash::FxHashMap<&str, &str> = files.iter().map(|(p, _, _, c)| (p.as_str(), c.as_str())).collect();
+            let mut old_by_rel: rustc_hash::FxHashMap<&str, String> = rustc_hash::FxHashMap::default();
+            for (k, p, d) in &kept.reads {
+                if k == "doc" && !d.is_empty() {
+                    old_by_rel.insert(strip_root(root_prefix.as_deref(), p), d.clone());
                 }
             }
-            Some(changed) => {
-                // Fast incremental patch for pure Python content edits: when `changes_of` proved that only a small
-                // set of existing workspace Python files changed (no files added/removed, no rules/env/dir/library
-                // changes), verify via exact CST parse that every changed file's `import_statement` /
-                // `import_from_statement` set is identical (and error-free). If so, `library` and `source_library`
-                // are mathematically unchanged and only `document`'s content digests update.
-                if let Some(store_ref) = store.as_deref()
-                    && let Some((one, run)) = try_patch_python_phase_one(store_ref, root, label, files, &*program, &declared, identity, &kept, &changed)?
-                {
-                    crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || {
-                        format!("patched incrementally: {} Python file(s) changed with identical imports; library closure kept", changed.len())
-                    });
-                    if let Some(k) = key {
-                        Batch::put(k, (one.clone(), run.exports.clone()));
+            let mut non_workspace_changed = false;
+            let mut changed_rel: BTreeSet<&str> = BTreeSet::new();
+            for path in &changed_from_reads {
+                let rel = strip_root(root_prefix.as_deref(), path);
+                if new_by_path.contains_key(rel) {
+                    changed_rel.insert(rel);
+                } else {
+                    non_workspace_changed = true;
+                    break;
+                }
+            }
+            if !non_workspace_changed {
+                let mut untracked: Vec<(&str, &str)> = Vec::new();
+                for (p, _, _, c) in files {
+                    match old_by_rel.get(p.as_str()) {
+                        Some(old_c) if old_c == c => {}
+                        Some(_) => { changed_rel.insert(p.as_str()); }
+                        None => untracked.push((p.as_str(), c.as_str())),
                     }
-                    return Ok((one, run));
                 }
-                crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("its frame not taken: {} documents it read changed", changed.len()));
+                let mut cached_rows: Option<BTreeMap<String, Vec<Vec<Value>>>> = None;
+                let mut untracked_ok = true;
+                if !untracked.is_empty() {
+                    if let Some(image) = store.as_deref().and_then(|store| super::frame::get_image(store, &identity, kept.size)) {
+                        let rows = read_exports(NAME, &*program, &declared, &declared.exports, &image)?;
+                        let doc_old: rustc_hash::FxHashMap<&str, &str> = rows
+                            .get("document")
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|row| match row.as_slice() {
+                                [Value::Str(p), Value::Str(_), Value::Str(c)] => Some((p.as_str(), c.as_str())),
+                                _ => None,
+                            })
+                            .collect();
+                        for (p, new_c) in untracked {
+                            match doc_old.get(p) {
+                                Some(&old_c) if old_c == new_c => {}
+                                Some(&old_c) => {
+                                    old_by_rel.insert(p, old_c.to_owned());
+                                    changed_rel.insert(p);
+                                }
+                                None => {
+                                    untracked_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        cached_rows = Some(rows);
+                    } else {
+                        untracked_ok = false;
+                    }
+                }
+                if untracked_ok && changed_rel.is_empty() {
+                    let rows = match cached_rows {
+                        Some(rows) => Some(rows),
+                        None => store
+                            .as_deref()
+                            .and_then(|store| super::frame::get_image(store, &identity, kept.size))
+                            .map(|image| read_exports(NAME, &*program, &declared, &declared.exports, &image))
+                            .transpose()?,
+                    };
+                    if let Some(rows) = rows {
+                        crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("kept: every one of its run's {} reads as it was, its exports taken, not run (t33 K4)", kept.reads.len()));
+                        let (one, exports) = one_of_rows(root, label, files, &declared, rows);
+                        let report = Report { consulted: kept.reads, plans: kept.plans, ..Report::default() };
+                        return Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame: Some((identity, None)), rounds: Vec::new(), keys: Vec::new(), beside: Vec::new(), prepared_ahead: false }));
+                    }
+                } else if untracked_ok {
+                    let changed_vec: Vec<&str> = changed_rel.iter().copied().collect();
+                    // Fast incremental patch for pure Python content edits: when only a small set of existing
+                    // workspace Python files changed (no files added/removed, no rules/env/dir/library changes),
+                    // verify via exact CST parse that every changed file's `import_statement` /
+                    // `import_from_statement` set is identical (and error-free). If so, `library` and `source_library`
+                    // are mathematically unchanged and only `document`'s content digests update.
+                    if let Some(store_ref) = store.as_deref()
+                        && let Some((one, run)) = try_patch_python_phase_one(
+                            store_ref, root, root_prefix.as_deref(), label, files, &*program, &declared, identity, &kept, &changed_vec, &old_by_rel, cached_rows,
+                        )?
+                    {
+                        crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || {
+                            format!("patched incrementally: {} Python file(s) changed with identical imports; library closure kept", changed_vec.len())
+                        });
+                        if let Some(k) = key {
+                            Batch::put(k, (one.clone(), run.exports.clone()));
+                        }
+                        return Ok((one, run));
+                    }
+                    crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("its frame not taken: {} documents it read changed", changed_vec.len()));
+                } else {
+                    crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "its frame not taken: untracked workspace document changed".to_owned());
+                }
+            } else {
+                crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "its frame not taken: a library or non-workspace document changed".to_owned());
             }
-            None => crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "its frame not taken: a read of its run changed".to_owned()),
+        } else {
+            crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "its frame not taken: a read of its run changed".to_owned());
         }
     }
     // The observer's facts: stated, handed down as a phase's exports are (they are its inputs, not its program).
@@ -2952,13 +3039,16 @@ fn python_imports_of(text: &str) -> Option<Vec<String>> {
 fn try_patch_python_phase_one(
     store: &crate::content_store::ContentStore,
     root: &Path,
+    root_prefix: Option<&str>,
     label: &str,
     files: &[(String, String, String, String)],
     program: &(impl ProgramFields + ?Sized),
     declared: &Declared,
     identity: [u8; 32],
     kept: &super::frame::FrameMeta,
-    changed: &[String],
+    changed: &[&str],
+    old_by_rel: &rustc_hash::FxHashMap<&str, String>,
+    cached_rows: Option<BTreeMap<String, Vec<Vec<Value>>>>,
 ) -> Result<Option<(PhaseOne, PhaseRun)>> {
     const NAME: &str = "sources";
     if label != "python" || changed.is_empty() || changed.len() > 32 {
@@ -2969,18 +3059,12 @@ fn try_patch_python_phase_one(
         return Ok(None);
     }
     let new_by_path: rustc_hash::FxHashMap<&str, &str> = files.iter().map(|(p, _, _, c)| (p.as_str(), c.as_str())).collect();
-    let old_by_path: rustc_hash::FxHashMap<&str, &str> = kept
-        .reads
-        .iter()
-        .filter(|(k, _, d)| k == "doc" && !d.is_empty())
-        .map(|(_, p, d)| (p.as_str(), d.as_str()))
-        .collect();
     let mut changed_new: rustc_hash::FxHashMap<&str, &str> = rustc_hash::FxHashMap::default();
-    for path in changed {
-        let Some(&new_c) = new_by_path.get(path.as_str()).filter(|c| !c.is_empty()) else {
+    for &path in changed {
+        let Some(&new_c) = new_by_path.get(path).filter(|c| !c.is_empty()) else {
             return Ok(None);
         };
-        let Some(&old_c) = old_by_path.get(path.as_str()) else {
+        let Some(old_c) = old_by_rel.get(path) else {
             return Ok(None);
         };
         let Some(old_sha) = crate::content_store::observe::unhex(old_c) else {
@@ -3007,12 +3091,17 @@ fn try_patch_python_phase_one(
         if old_imp != new_imp {
             return Ok(None);
         }
-        changed_new.insert(path.as_str(), new_c);
+        changed_new.insert(path, new_c);
     }
-    let Some(kept_image) = super::frame::get_image(store, &identity, kept.size) else {
-        return Ok(None);
+    let mut rows = match cached_rows {
+        Some(rows) => rows,
+        None => {
+            let Some(kept_image) = super::frame::get_image(store, &identity, kept.size) else {
+                return Ok(None);
+            };
+            read_exports(NAME, program, declared, &declared.exports, &kept_image)?
+        }
     };
-    let mut rows = read_exports(NAME, program, declared, &declared.exports, &kept_image)?;
     // Patch `document(p, g, c)` for the changed files.
     let mut patched = 0usize;
     if let Some(doc_rows) = rows.get_mut("document") {
@@ -3057,10 +3146,11 @@ fn try_patch_python_phase_one(
     let new_image = builder.finish();
     let mut reads = kept.reads.clone();
     for (k, p, d) in &mut reads {
-        if k == "doc"
-            && let Some(&new_c) = changed_new.get(p.as_str())
-        {
-            *d = new_c.to_owned();
+        if k == "doc" {
+            let rel = root_prefix.and_then(|pre| p.strip_prefix(pre)).unwrap_or(p.as_str());
+            if let Some(&new_c) = changed_new.get(rel) {
+                *d = new_c.to_owned();
+            }
         }
     }
     let new_frame = super::frame::Frame {

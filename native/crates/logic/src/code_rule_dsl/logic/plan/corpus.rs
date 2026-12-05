@@ -5402,9 +5402,15 @@ fn run_observed_within(
             // An unchanged file on the kept route: its outputs, its rows the kept inputs' (decision 0117 step 1).
             if let (true, true, Some(found), Some(content)) = (memoised, b.outputs, b.found.as_ref(), b.content) {
                 let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the outputs".into());
-                // And what a callable reads of the file (`calls::Held`): an entry's rows, not the kept inputs'.
-                let keep = |r: &str| memo::outputs_alone(r) || call_reads.contains(r);
-                if let Some(entry) = found.projected(*d, &keep).map_err(|e| Error::Plan(e.to_string()))?.filter(|e| is_complete_atom(e, atom)) {
+                // Check `r:own:covered` and `StageDigests` probes directly on the mapped image without decoding
+                // `o:rr_probe_*` into `output::Rows`, and decode only `OWN_DOCS`, `GUESTS`, `call_reads`,
+                // non-probe outputs, and (when demanded) tree distributions.
+                let keep_r = |r: &str| r == OWN_DOCS || r == memo::GUESTS
+                    || (memo_tree_stats && (r == OWN_KINDS || r == OWN_EDGES || r == OWN_FIELDS || r.starts_with(OWN_POSTINGS)))
+                    || call_reads.contains(r);
+                let keep_out = |o: &str| !phases::is_probe(o);
+                let ids = ids_of_atom(atom);
+                if let Some(entry) = found.projected_outputs_if_complete(*d, &keep_r, &keep_out, &ids, &stage_digests).map_err(|e| Error::Plan(e.to_string()))? {
                     return Ok((Some((b.content, Ok(entry))), Some((path.clone(), (content, *d, found.clone())))));
                 }
             }
@@ -10767,13 +10773,18 @@ fn run_observed_within(
                         .filter(|(_, width)| *width > 0)
                         .map(|(rel, width)| {
                             // Take the native engine's held `Arc<InRel>` directly whenever this run derived it natively
-                            // (`got.kept` or `ran_native`), avoiding copying every output row out via `held_rows` and
-                            // rebuilding an identical `InRel::flat`. Only a SQL stratum's relation needs `held_rows`.
+                            // (`got.kept` or `ran_native`) or kept it quiet/unchanged in memory (`unchanged_rels`,
+                            // `Slot::Quiet`), avoiding copying every output row out via `held_rows` and rebuilding an
+                            // identical `InRel::flat`. Only a SQL stratum's relation needs `held_rows`.
                             let held = got.kept.contains(rel.as_str()).then(|| crate::code_rule_dsl::logic::native::component::held(db, rel)).flatten()
                                 .or_else(|| {
-                                    // Only one a native stratum of this run made (`Outcome::native`): any other the engine
-                                    // holds may be a copy left by an earlier run (a stratum that ran in SQL this time).
-                                    ran_native.contains(rel.as_str()).then(|| crate::code_rule_dsl::logic::native::component::held(db, rel)).flatten().filter(|h| h.k == width)
+                                    // Only one a native stratum of this run made (`Outcome::native`) or kept quiet
+                                    // (`Outcome::unchanged`): any other the engine holds may be a copy left by an
+                                    // earlier run (a stratum that ran in SQL this time).
+                                    (ran_native.contains(rel.as_str()) || unchanged_rels.contains(rel.as_str()))
+                                        .then(|| crate::code_rule_dsl::logic::native::component::held(db, rel))
+                                        .flatten()
+                                        .filter(|h| h.k == width)
                                 });
                             if std::env::var_os("RERAIL_SHAPE_TRACE").is_some() && held.as_ref().is_some_and(|h| h.view_kind().is_some() || h.viewed) {
                                 eprintln!("RERAIL_SHAPE_TRACE {rel}: held as a view (kept by the run {}, a native stratum's {})", got.kept.contains(rel.as_str()), ran_native.contains(rel.as_str()));
