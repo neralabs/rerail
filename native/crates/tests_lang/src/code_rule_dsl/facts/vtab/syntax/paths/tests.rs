@@ -246,6 +246,66 @@ fn a_documents_granules_cut_alone_are_the_tables() {
     }
 }
 
+/// A granule's key names it by its kind's rules (`granules::name`): a wrapper by what it wraps, a definition by its
+/// name, `impl T for U`, a SQL statement by its object, an import by its text with its spaces made one, a declaration
+/// by what it binds, a nameless one by its text's digest. Pinned, each language's keys as they were spelled.
+#[test]
+fn granule_keys_name_each_kind_by_its_rules() {
+    use crate::code_rule_dsl::facts::vtab::syntax::granules;
+    let cases: [(&str, &str, &str); 6] = [
+        ("python", "a.py", "import os,   sys\n@dec\ndef f():\n    pass\nclass C:\n    x = 1\n    def m(self):\n        pass\nprint(1)\n"),
+        ("javascript", "a.js", "export function g() {}\nconst a = 1, b = 2;\nclass K { f = 1; #p = 2; m() {} }\nx.y = 3;\n"),
+        ("typescript", "a.ts", "export const z = 1;\ninterface I { a: number }\ntype T = string;\n"),
+        ("rust", "a.rs", "use std::io;\nimpl Display for Foo { fn fmt(&self) {} }\nstruct S;\nfn main() { let x = 1; }\n"),
+        ("php", "a.php", "<?php\nclass P { public $v = 1; function q() {} }\n"),
+        ("sql", "a.sql", "CREATE TABLE   t (a int);\nCREATE VIEW v AS SELECT 1;\n"),
+    ];
+    let mut got = Vec::new();
+    for (label, path, source) in cases {
+        let facts = facts(label, path, source);
+        let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+        let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+        let (_, keys) = granules::table_cut(&p, &dialect);
+        got.extend(keys.iter().map(|k| format!("{label}\t{k}")));
+    }
+    let want: &[&str] = &[
+        "python\t",
+        "python\t/import_statement:import os, sys#0",
+        "python\t/decorated_definition:f#0",
+        "python\t/class_definition:C#0",
+        "python\t/class_definition:C#0/expression_statement:x#0",
+        "python\t/class_definition:C#0/function_definition:m#0",
+        "python\t/expression_statement:d287bb7f9d15abdc#0",
+        "javascript\t",
+        "javascript\t/export_statement:g#0",
+        "javascript\t/lexical_declaration:b,a#0",
+        "javascript\t/class_declaration:K#0",
+        "javascript\t/class_declaration:K#0/field_definition:f#0",
+        "javascript\t/class_declaration:K#0/field_definition:#p#0",
+        "javascript\t/class_declaration:K#0/method_definition:m#0",
+        "javascript\t/expression_statement:addffcf3f1e2f09d#0",
+        "typescript\t",
+        "typescript\t/export_statement:z#0",
+        "typescript\t/interface_declaration:I#0",
+        "typescript\t/type_alias_declaration:T#0",
+        "rust\t",
+        "rust\t/use_declaration:use std::io;#0",
+        "rust\t/impl_item:Display for Foo#0",
+        "rust\t/impl_item:Display for Foo#0/function_item:fmt#0",
+        "rust\t/struct_item:S#0",
+        "rust\t/function_item:main#0",
+        "php\t",
+        "php\t/php_tag:fe5bcb54c56e0b9f#0",
+        "php\t/class_declaration:P#0",
+        "php\t/class_declaration:P#0/property_declaration:$v#0",
+        "php\t/class_declaration:P#0/method_declaration:q#0",
+        "sql\t",
+        "sql\t/statement:t#0",
+        "sql\t/statement:v#0",
+    ];
+    assert_eq!(got, want);
+}
+
 /// A path's anchors are of its own chain (decision 0722 §5, amended): a path in a deep granule is made from its own
 /// chain alone, and a shallow node beside the deep ones keeps the granule's start as its base, whatever anchors
 /// the deep nodes below their common ancestors need. The granule's walk placed anchors from every node of it, so an
