@@ -771,7 +771,7 @@ for a daemon that is not reading, reads such a file and leaves it for the next h
 
 Any of these files Rerail cannot remove or write again, as when another program holds it open on Windows, stays, and
 reading it does not fail the hook: its line ends `; it stays, since Rerail could not remove or rewrite it:` and the
-error, and the next hook that reads the file names it again.
+error, and the next hook that holds the session's lock and reads the file names it again.
 
 A hook that throws a `SyntaxError`, as `JSON.parse` does on text that does not parse, gives the reason `SyntaxError:
 Rerail read a text that does not parse; the parser's message is left out, since it quotes that text`: the parser's own
