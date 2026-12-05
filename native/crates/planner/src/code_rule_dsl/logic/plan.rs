@@ -363,6 +363,9 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
             return Err(anyhow::anyhow!("class executor exit relation has no name"));
         };
         let rec = Arc::new(rel);
+        if let Some(r) = super::run::current() {
+            r.width.note_rows(&name, rec.n);
+        }
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
         held.publish_derived(&name, Arc::clone(&rec));
         // Expose zero-copy to any downstream setfix fallback stratum.
@@ -435,6 +438,51 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
             rusqlite::types::Value::Integer(i) => Some(rerail_exec::plan_at::catalogue::EvalVal::Int(i)),
             rusqlite::types::Value::Text(s) => Some(rerail_exec::plan_at::catalogue::EvalVal::Text(s)),
             _ => None,
+        }
+    }
+    fn width_limits(&self) -> (usize, bool) {
+        match super::run::current() {
+            Some(r) => (r.width.cap(), r.width.cutting()),
+            None => (super::native::width::DEFAULT_ROWS, false),
+        }
+    }
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        let mut rules = Vec::new();
+        if let Some(s) = self.specd.as_deref() {
+            let vs = &self.versions;
+            for (rk, order) in &s.orders {
+                let b = vs.at(*rk);
+                if b.rel(b.head()) == table {
+                    let line = format!("{} :- {}.", b.head_text(), b.shown(order).join(", "));
+                    if !rules.contains(&line) {
+                        rules.push(line);
+                    }
+                }
+            }
+            for (rk, _, order) in &s.probes {
+                let b = vs.at(*rk);
+                if b.rel(b.head()) == table {
+                    let line = format!("{} :- {}.", b.head_text(), b.shown(order).join(", "));
+                    if !rules.contains(&line) {
+                        rules.push(line);
+                    }
+                }
+            }
+        }
+        if cut {
+            if let Some(r) = super::run::current() {
+                if rules.is_empty() {
+                    r.width.note_cut_by(table, format!("{table}(...)"));
+                } else {
+                    for line in rules {
+                        r.width.note_cut_by(table, line);
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            let err = super::native::width::with_rules(super::native::width::too_wide(table, cap), |_| rules);
+            Err(anyhow::Error::new(Error::Sql(err)))
         }
     }
     fn observe(&mut self, read: rerail_exec::ReadSeen) {

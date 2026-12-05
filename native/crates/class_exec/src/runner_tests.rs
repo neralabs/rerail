@@ -35,6 +35,9 @@ struct TestRun {
     atoms: Vec<String>,
     counts: Arc<Counts>,
     observed: Vec<(String, u64, u64)>,
+    width_cap: usize,
+    width_cut: bool,
+    cuts: Vec<String>,
 }
 
 impl TestRun {
@@ -45,6 +48,9 @@ impl TestRun {
             atoms: Vec::new(),
             counts: Arc::new(Counts::default()),
             observed: Vec::new(),
+            width_cap: usize::MAX,
+            width_cut: false,
+            cuts: Vec::new(),
         }
     }
 
@@ -160,6 +166,17 @@ impl RunAt for TestRun {
         let name = rel.name.clone().expect("named exit");
         self.exits.insert(name, rel);
         Ok(())
+    }
+    fn width_limits(&self) -> (usize, bool) {
+        (self.width_cap, self.width_cut)
+    }
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        if cut {
+            self.cuts.push(table.to_owned());
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("`{table}` reached {cap} rows"))
+        }
     }
     fn observe(&mut self, read: ReadSeen) {
         self.observed.push((read.rel.to_owned(), read.probes, read.found));
@@ -1562,4 +1579,119 @@ fn cranelift_jit_tier1_step_and_tier2_cone_parity() {
     assert!(jit.compiled_cones() > cones_before, "Tier 2 must compile probe+anti+streamed cone");
     let want_b: BTreeSet<Vec<i64>> = [vec![2, 40], vec![4, 64]].into_iter().collect();
     assert_eq!(rb_jit.exit_rows("out_b"), want_b);
+}
+
+/// Phase 3 verification:
+/// 1. `LocalOrder` allocates `ids`/`fences`/`prints` in shared `Facts` blocks (`LocalOrderView` pointers match).
+/// 2. `run_cone_morsels` partitions root scans across disjoint `ScanWindow`s under both generic/AOT and Tier 2
+///    Cranelift JIT with 100% parity against single-window `run_cone`.
+/// 3. Width cap (`width_limits` / `on_width_cap`) stops on `!cut` and cleanly truncates + records cuts on `cut`.
+#[test]
+fn shared_block_order_morsels_and_width_cap() {
+    // 1) Shared-block `LocalOrder` + `LocalOrderView` pointer integrity.
+    let head_info = rerail_exec::HeadInfo {
+        name: "ord_test".into(),
+        k: 2,
+        types: vec![b'i', b'i'],
+        role: HeadRole::Exit,
+        ordered: false,
+        kept: false,
+        lattice: None,
+    };
+    let mut loc = rerail_exec::local::LocalRel::new(&head_info, &[0, 1], &[]);
+    for i in (0..200i64).rev() {
+        loc.push_unique(&[i, i * 10]);
+    }
+    let oi = loc.ensure_order(&[0], false);
+    let ord = &loc.orders[oi];
+    let view = ord.view();
+    assert_eq!(view.len, 200);
+    assert_eq!(view.ids_ptr, ord.ids.as_ptr());
+    assert_eq!(view.fences_ptr, ord.fences.as_ptr());
+    assert_eq!(view.prints_ptr, ord.prints.as_ptr());
+    assert_eq!(view.fences_len as usize, 200usize.div_ceil(rerail_blocks::order::FENCE));
+    // Sorted order must begin with row holding value 0 (pushed last = id 199).
+    assert_eq!(loc.get(ord.ids[0], 0), 0);
+    assert_eq!(loc.get(ord.ids[199], 0), 199);
+
+    // 2) `run_cone_morsels` over 4 disjoint `ScanWindow`s (2,000 rows -> 4 × 500) on a 2-stratum streamed cone:
+    //    single-window vs 4-morsel generic vs 4-morsel Cranelift Tier 2 JIT!
+    let n = 2_000i64;
+    let p_data: Vec<[i64; 2]> = (0..n).map(|i| [i, i * 3 + 1]).collect();
+    let p_refs: Vec<&[i64]> = p_data.iter().map(|r| r.as_slice()).collect();
+    let q_data: Vec<[i64; 2]> = (0..n).filter(|i| i % 2 == 0).map(|i| [i, i + 7]).collect();
+    let q_refs: Vec<&[i64]> = q_data.iter().map(|r| r.as_slice()).collect();
+
+    let s1 = ComponentSpec {
+        name: "m_prod".into(),
+        lines: vec![
+            SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(3), args: vec![Tok::Slot(1), Tok::Slot(2)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n as f64]),
+            },
+        ],
+    };
+    let s2 = ComponentSpec {
+        name: "m_cons".into(),
+        lines: vec![
+            SLine::Rel { name: "out_m".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("mid".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(2), args: vec![Tok::Slot(1), Tok::Int(2)] },
+                    JoinItem::Lt { a: Tok::Int(200), b: Tok::Slot(2), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n as f64]),
+            },
+        ],
+    };
+    let exits: BTreeSet<String> = ["out_m".to_owned()].into_iter().collect();
+    let fused = rerail_exec::cones::fuse_specs("morsel_cone", &[&s1, &s2], &exits).expect("fuse");
+    let enc = fused.spec.encode();
+
+    let mut r_single = TestRun::new();
+    let mut r_morsel = TestRun::new();
+    let mut r_morsel_jit = TestRun::new();
+    for r in [&mut r_single, &mut r_morsel, &mut r_morsel_jit] {
+        r.add_rel("p", 2, &p_refs, vec![(0, p_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("q", 2, &q_refs, vec![(0, q_refs.len() as u32, vec![0, 1])], true);
+    }
+    let planned = plan_component_with_roles(&enc, &mut r_single, CLASS_LIMITS, Some(&fused.roles)).expect("plan");
+    let cone_plan = ConePlan::from_comp_plan("morsel_cone", &planned.as_comp_plan()).expect("cone_plan");
+    assert_eq!(cone_plan.stages.len(), 1, "streamed cone must be 1 stage so morsels partition it");
+    let jit = crate::jit::CraneliftJit::new().expect("jit");
+
+    runner::run_cone(&cone_plan, &mut r_single, &NoJit).expect("single");
+    runner::run_cone_morsels(&cone_plan, &mut r_morsel, &NoJit, 4).expect("morsels generic");
+    runner::run_cone_morsels(&cone_plan, &mut r_morsel_jit, &jit, 4).expect("morsels jit");
+    assert_eq!(r_single.exit_rows("out_m"), r_morsel.exit_rows("out_m"), "4-morsel generic parity");
+    assert_eq!(r_single.exit_rows("out_m"), r_morsel_jit.exit_rows("out_m"), "4-morsel Tier 2 JIT parity");
+    assert!(r_single.exits["out_m"].n > 900);
+
+    // 3) Width cap: `!cut` stops with error, `cut` truncates to `<= cap` and records cut!
+    let mut r_stop = TestRun::new();
+    r_stop.width_cap = 100;
+    r_stop.width_cut = false;
+    r_stop.add_rel("p", 2, &p_refs, vec![(0, p_refs.len() as u32, vec![0, 1])], true);
+    r_stop.add_rel("q", 2, &q_refs, vec![(0, q_refs.len() as u32, vec![0, 1])], true);
+    let err = runner::run_cone(&cone_plan, &mut r_stop, &NoJit).expect_err("must stop at width cap");
+    assert!(err.to_string().contains("`out_m` reached 100 rows"), "unexpected err: {err}");
+
+    let mut r_cut = TestRun::new();
+    r_cut.width_cap = 100;
+    r_cut.width_cut = true;
+    r_cut.add_rel("p", 2, &p_refs, vec![(0, p_refs.len() as u32, vec![0, 1])], true);
+    r_cut.add_rel("q", 2, &q_refs, vec![(0, q_refs.len() as u32, vec![0, 1])], true);
+    runner::run_cone(&cone_plan, &mut r_cut, &NoJit).expect("cut must continue");
+    assert_eq!(r_cut.exits["out_m"].n, 100);
+    assert_eq!(r_cut.cuts, vec!["out_m".to_owned()]);
 }

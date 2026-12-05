@@ -363,6 +363,19 @@ pub trait RunAt {
     fn node_read(&self, _name: &str, _n: i64, _more: &[i64]) -> Option<plan_at::catalogue::EvalVal> {
         None
     }
+    /// Run width cap and cut mode (`(cap, cut)`, decision 0462; default uncapped).
+    fn width_limits(&self) -> (usize, bool) {
+        (usize::MAX, false)
+    }
+    /// Called when head relation `table` reaches `cap` rows (returns `Err` when `!cut`, or records the cut and
+    /// returns `Ok(())` when `cut`).
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        if cut {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("`{table}` reached {cap} rows"))
+        }
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

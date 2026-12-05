@@ -18,6 +18,26 @@ use crate::rule::{Key, Of, Src, Step, Term};
 use crate::spec::Source;
 use crate::{CompPlan, Gate, HeadInfo, HeadRole, ProducerWrite, Request, Unfit};
 
+/// Row-id window `[lo..hi)` restricting a root `Scan` for morsel / hybrid CPU+GPU partitioning over shared blocks.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScanWindow {
+    pub lo: u32,
+    pub hi: u32,
+}
+
+impl ScanWindow {
+    /// Full unfiltered scan window covering every row.
+    pub const ALL: Self = ScanWindow { lo: 0, hi: u32::MAX };
+
+    #[inline]
+    pub fn clamp(self, start: u32, end: u32) -> (u32, u32) {
+        let lo = start.max(self.lo);
+        let hi = end.min(self.hi);
+        if lo >= hi { (lo, lo) } else { (lo, hi) }
+    }
+}
+
 /// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.
 pub const CHUNK: usize = 256;
 /// Number of `u64` live-mask words per chunk (`256 / 64 = 4`).

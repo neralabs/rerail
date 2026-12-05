@@ -16,7 +16,8 @@ use std::time::Instant;
 use rerail_exec::local::{LocalOrder, LocalRel, LocalRels};
 use rerail_exec::pipeline::{
     AggKind, CHUNK, ChunkBuf, ConeJitFn, ConePlan, ConeStage, FlatChunk, JitConeVtable, JitContFn, JitRegistry,
-    KeyPlan, LIVE_WORDS, NoJit, OpPlan, PipelinePlan, ProbeSrc, RangePlan, ScanSrc, SinkPlan, StepJitFn, TermPlan,
+    KeyPlan, LIVE_WORDS, NoJit, OpPlan, PipelinePlan, ProbeSrc, RangePlan, ScanSrc, ScanWindow, SinkPlan, StepJitFn,
+    TermPlan,
 };
 use rerail_exec::plan_at::held::{HeldRel, HeldView};
 use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
@@ -107,6 +108,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub locals: LocalRels,
     /// Borrowed pre-compiled fused Tier 1 step-run table (empty when no step JIT is installed).
     pub step_runs: &'a [Vec<Option<(usize, StepJitFn, *mut u8)>>],
+    /// Optional row-id window restricting root `Scan`s for morsel / hybrid CPU+GPU execution (`ScanWindow::ALL` = full).
+    pub scan_window: ScanWindow,
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
@@ -119,8 +122,104 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
         let input_orders = vec![Vec::new(); inputs.len()];
         let input_lying_fences = vec![Vec::new(); inputs.len()];
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
-        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals, step_runs: &[] })
+        Ok(ConeRuntimeCtx {
+            plan,
+            at,
+            inputs,
+            input_orders,
+            input_lying_fences,
+            locals,
+            step_runs: &[],
+            scan_window: ScanWindow::ALL,
+        })
     }
+}
+
+/// Runs `plan` restricted to root scan `window` without publishing exits, returning the populated `LocalRels`.
+/// Used by multi-window CPU morsels and hybrid simultaneous CPU+GPU execution over shared `Facts` blocks.
+pub fn run_cone_windowed<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    window: ScanWindow,
+) -> anyhow::Result<LocalRels> {
+    let mut state = ConeState::new(plan);
+    state.prepare_jit(plan, jit);
+    run_cone_state_inner(plan, &mut state, at, jit, window, false)?;
+    Ok(state.locals)
+}
+
+/// Executes an acyclic single-stage `ConePlan` by partitioning its root input scan `[0..N)` into `morsels` disjoint
+/// `ScanWindow`s over shared `Facts` blocks, merging the per-window `LocalRels` zero-copy, and publishing exits.
+/// Falls back seamlessly to `run_cone` for recursive, multi-stage, gated, or tiny cones.
+pub fn run_cone_morsels<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    morsels: usize,
+) -> anyhow::Result<()> {
+    let t0 = Instant::now();
+    if morsels <= 1 || plan.stages.len() != 1 || !plan.gates.is_empty() || !plan.requests.is_empty() {
+        return run_cone(plan, at, jit);
+    }
+    let ConeStage::Acyclic { roots } = &plan.stages[0] else {
+        return run_cone(plan, at, jit);
+    };
+    if roots.len() != 1 {
+        return run_cone(plan, at, jit);
+    }
+    let root_pi = roots[0];
+    let Some(OpPlan::Scan { src: ScanSrc::Input(inp_idx), .. }) = plan.pipelines[root_pi].ops.first() else {
+        return run_cone(plan, at, jit);
+    };
+    let rel = at.held(&plan.inputs[*inp_idx]).map_err(|e| anyhow::anyhow!("cone {}: bind: {e}", plan.name))?;
+    if rel.view.is_some() || rel.n < morsels * CHUNK {
+        return run_cone(plan, at, jit);
+    }
+    let total = rel.n as u32;
+    let stride = total.div_ceil(morsels as u32);
+    let (cap, cut) = at.width_limits();
+    let mut merged = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+    merged.set_row_cap_all(cap);
+
+    let mut state = ConeState::new(plan);
+    state.prepare_jit(plan, jit);
+    let mut reported: Vec<String> = Vec::new();
+    for m in 0..morsels {
+        let lo = (m as u32).saturating_mul(stride);
+        if lo >= total {
+            break;
+        }
+        let hi = lo.saturating_add(stride).min(total);
+        // Reset per-morsel working state while keeping compiled Tier 1 / Tier 2 JIT kernels warm!
+        state.locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+        state.stage_idx = 0;
+        state.seeded = false;
+        run_cone_state_inner(plan, &mut state, at, jit, ScanWindow { lo, hi }, false)?;
+        for h in 0..plan.heads.len() {
+            if let (Some(dst), Some(src)) = (merged.get_mut(h), state.locals.get(h)) {
+                dst.merge_from(src);
+            }
+        }
+        for tbl in merged.capped_heads() {
+            if !reported.contains(&tbl) {
+                reported.push(tbl.clone());
+                at.on_width_cap(&tbl, cap, cut)?;
+            }
+        }
+    }
+    let mut rows = 0u64;
+    for (h, info) in plan.heads.iter().enumerate() {
+        if info.role == HeadRole::Exit {
+            if let Some(held) = merged.take_exit(h) {
+                rows += held.n as u64;
+                at.publish_exit(h, held)?;
+            }
+        }
+    }
+    let ns = t0.elapsed().as_nanos() as u64;
+    at.count().exec(&plan.name, plan.pipelines.len() as u64, 1, rows, ns);
+    Ok(())
 }
 
 /// Runs `plan` over `at`, consulting `jit` for whole-cone and per-step native kernels.
@@ -142,6 +241,32 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
     at: &mut R,
     jit: &dyn JitRegistry,
 ) -> anyhow::Result<Ran> {
+    run_cone_state_inner(plan, state, at, jit, ScanWindow::ALL, true)
+}
+
+fn check_width_caps<R: RunAt + ?Sized>(
+    ctx: &mut ConeRuntimeCtx<'_, R>,
+    cap: usize,
+    cut: bool,
+    reported: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    for tbl in ctx.locals.capped_heads() {
+        if !reported.contains(&tbl) {
+            reported.push(tbl.clone());
+            ctx.at.on_width_cap(&tbl, cap, cut)?;
+        }
+    }
+    Ok(())
+}
+
+fn run_cone_state_inner<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    state: &mut ConeState,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    scan_window: ScanWindow,
+    publish: bool,
+) -> anyhow::Result<Ran> {
     let t0 = Instant::now();
     state.prepare_jit(plan, jit);
     let mut inputs = Vec::with_capacity(plan.inputs.len());
@@ -151,9 +276,21 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
     }
     let input_orders = vec![Vec::new(); inputs.len()];
     let input_lying_fences = vec![Vec::new(); inputs.len()];
-    let locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
+    let (width_cap, width_cut) = at.width_limits();
+    let mut locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
+    locals.set_row_cap_all(width_cap);
     let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
-    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals, step_runs: step_runs_ref };
+    let mut ctx = ConeRuntimeCtx {
+        plan,
+        at,
+        inputs,
+        input_orders,
+        input_lying_fences,
+        locals,
+        step_runs: step_runs_ref,
+        scan_window,
+    };
+    let mut cap_reported: Vec<String> = Vec::new();
 
     // Whole-cone JIT fast path (only when fresh, no gates/requests).
     if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
@@ -164,7 +301,11 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                 state.locals = ctx.locals;
                 return Err(anyhow::anyhow!("cone JIT kernel {} failed with status {rc}", plan.name));
             }
-            let res = finish_exits(&mut ctx, 1, t0);
+            if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
+                state.locals = ctx.locals;
+                return Err(e);
+            }
+            let res = if publish { finish_exits(&mut ctx, 1, t0) } else { Ok(()) };
             state.locals = ctx.locals;
             res?;
             return Ok(Ran::Done);
@@ -209,7 +350,11 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                     state.locals = ctx.locals;
                     return Err(anyhow::anyhow!("compiled cone JIT {} failed with status {rc}", plan.name));
                 }
-                let res = finish_exits(&mut ctx, plan.stages.len() as u64, t0);
+                if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
+                    state.locals = ctx.locals;
+                    return Err(e);
+                }
+                let res = if publish { finish_exits(&mut ctx, plan.stages.len() as u64, t0) } else { Ok(()) };
                 state.locals = ctx.locals;
                 res?;
                 return Ok(Ran::Done);
@@ -226,6 +371,10 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                         state.locals = ctx.locals;
                         return Err(e);
                     }
+                    if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
+                        state.locals = ctx.locals;
+                        return Err(e);
+                    }
                 }
                 let _ = ctx.locals.advance_all();
                 state.stage_idx += 1;
@@ -235,6 +384,10 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                     state.total_rounds += 1;
                     for &pi in seeds {
                         if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                            state.locals = ctx.locals;
+                            return Err(e);
+                        }
+                        if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
                             state.locals = ctx.locals;
                             return Err(e);
                         }
@@ -269,6 +422,10 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                                 continue;
                             }
                             if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                                state.locals = ctx.locals;
+                                return Err(e);
+                            }
+                            if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
                                 state.locals = ctx.locals;
                                 return Err(e);
                             }
@@ -354,7 +511,7 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
         }
     }
 
-    let res = finish_exits(&mut ctx, state.total_rounds, t0);
+    let res = if publish { finish_exits(&mut ctx, state.total_rounds, t0) } else { Ok(()) };
     state.locals = ctx.locals;
     res?;
     Ok(Ran::Done)
@@ -522,8 +679,9 @@ fn scan_held_rel<R: RunAt + ?Sized>(
     if n == 0 {
         return Ok(());
     }
-    // Check if ranged scan can narrow to a slice on a single recorded `lying` run.
+    // Check if ranged scan can narrow to a slice on a single recorded `lying` run, then clamp by `scan_window`.
     let (start_id, end_id) = ranged_scan_bounds(rel, range);
+    let (start_id, end_id) = ctx.scan_window.clamp(start_id, end_id);
     if start_id >= end_id {
         return Ok(());
     }
@@ -647,7 +805,8 @@ fn scan_held_view<R: RunAt + ?Sized>(
 
     let ids_opt = view.ids();
     let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
-    for idx in 0..count {
+    let (start_idx, end_idx) = ctx.scan_window.clamp(0, count as u32);
+    for idx in (start_idx as usize)..(end_idx as usize) {
         if is_dead(rel, idx as u32) {
             continue;
         }
@@ -695,6 +854,7 @@ fn scan_local_range<R: RunAt + ?Sized>(
     buf: &mut ChunkBuf,
     mut on_chunk: impl FnMut(&mut ConeRuntimeCtx<'_, R>, &mut FlatChunk) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    let (lo, hi) = ctx.scan_window.clamp(lo, hi);
     if lo >= hi {
         return Ok(());
     }
@@ -1823,6 +1983,7 @@ unsafe extern "C" fn jit_scan_next<R: RunAt + ?Sized>(
         ScanSrc::Input(i) => {
             let rel = &ctx.inputs[i];
             let (start_id, end_id) = ranged_scan_bounds(rel, *range);
+            let (start_id, end_id) = ctx.scan_window.clamp(start_id, end_id);
             let mut id = if *cur == 0 { start_id } else { (*cur as u32).max(start_id) };
             if id >= end_id {
                 return 0;
@@ -1856,8 +2017,8 @@ unsafe extern "C" fn jit_scan_next<R: RunAt + ?Sized>(
         }
         ScanSrc::HeadFull(h) => {
             let Some(loc) = ctx.locals.get(h) else { return 0 };
-            let end_id = loc.n;
-            let mut id = *cur as u32;
+            let (start_id, end_id) = ctx.scan_window.clamp(0, loc.n);
+            let mut id = if *cur == 0 { start_id } else { (*cur as u32).max(start_id) };
             if id >= end_id {
                 return 0;
             }

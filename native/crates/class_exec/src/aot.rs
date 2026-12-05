@@ -462,6 +462,11 @@ pub fn try_run_built<R: RunAt + ?Sized>(
         _ => return Ok(false),
     };
 
+    let (scan_lo, scan_hi) = ctx.scan_window.clamp(scan_lo, scan_hi);
+    if scan_hi <= scan_lo {
+        return Ok(true);
+    }
+
     // Step 2: Validate every subsequent op and prepare/sync any `LocalOrder`s BEFORE taking immutable borrows of `ctx`.
     let mut probe_plans: Vec<Option<ProbePlanKind>> = Vec::with_capacity(p.ops.len());
     probe_plans.push(None); // op 0 is Scan
@@ -610,7 +615,8 @@ pub fn try_run_built<R: RunAt + ?Sized>(
 
     if let Some((head, part, head_terms)) = direct_head {
         let mut seen = Seen::default();
-        let (ran_ok, written) = {
+        let room = ctx.locals.get(head).map_or(usize::MAX, |l| l.row_cap as usize);
+        let (ran_ok, written, was_full) = {
             let parts = build_parts(ctx, pi, scan_src, scan_lo, scan_hi, &probe_plans, &in_blocks, &group_seen)?;
             debug_assert_eq!(names(&parts), expected_names.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
             let counts: [Cell<u64>; STEPS_MOST] = Default::default();
@@ -623,11 +629,11 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                 None,
                 HeadDedup::Tabled,
                 false,
-                usize::MAX,
+                room,
             );
             let emit_setup = EmitSetup::<ToHead> { slots: emit_slots, out: &head_out };
             let ok = run_site(&parts, &counts, &(), &emit_setup);
-            (ok, head_out.len())
+            (ok, head_out.len(), head_out.full())
         };
         if !ran_ok {
             return Ok(false);
@@ -637,6 +643,11 @@ pub fn try_run_built<R: RunAt + ?Sized>(
             unsafe { part.written_more(written) };
             if let Some(loc) = ctx.locals.get_mut(head) {
                 loc.append_fresh_part(part, written);
+            }
+        }
+        if was_full {
+            if let Some(loc) = ctx.locals.get_mut(head) {
+                loc.capped = true;
             }
         }
         if let SinkPlan::Head { emit, .. } = &p.sink {

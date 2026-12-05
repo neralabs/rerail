@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 
 use rerail_blocks::order::{Laid, Order};
 use rerail_blocks::vector::Vector;
-use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Part, Rows};
+use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Part, Rows, vector_in};
 
 use crate::plan_at::held::HeldRel;
 use crate::{HeadInfo, HeadRole, Lattice};
@@ -175,24 +175,39 @@ pub fn key_hash32(vals: &[i64]) -> u32 {
     (h ^ (h >> 32)) as u32
 }
 
+/// C-ABI / GPU-compatible view over a shared-block `LocalOrder`, exposing raw pointers into `rerail_blocks` regions
+/// (`Facts` block memory) so both CPU Cranelift JIT and GPU UKL kernels probe the exact same order without copying.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LocalOrderView {
+    pub ids_ptr: *const u32,
+    pub hashes_ptr: *const u32,
+    pub fences_ptr: *const i64,
+    pub prints_ptr: *const u8,
+    pub len: u32,
+    pub fences_len: u32,
+    pub printed: u32,
+    pub hashed: u32,
+}
+
 /// A consumer-demanded or first order maintained over a `LocalRel`'s rows.
 ///
-/// Flat `Vec<u32>` of row ids (plus optional 32-bit key hashes when `hashed > 0`), suitable for both direct Rust
-/// probes and C-ABI flat pointer access from JIT-compiled step/cone kernels.
+/// Backed by `rerail_blocks::vector::Vector` allocated in the relation's shared `Facts` block (`rows.home()`), so
+/// CPU SIMD JIT kernels, pre-compiled cones, and GPU UKL kernels read the exact same memory blocks zero-copy.
 #[derive(Clone, Debug)]
 pub struct LocalOrder {
     /// Columns in order (for hash-led orders, the first `hashed` columns are hashed).
     pub cols: Vec<usize>,
     /// Number of leading key columns hashed (`0` = pure key-led sorted order).
     pub hashed: usize,
-    /// Row ids sorted by `(hash32(cols[..hashed]), cols...)`.
-    pub ids: Vec<u32>,
-    /// Parallel 32-bit hashes when `hashed > 0` (same length as `ids`).
-    pub hashes: Vec<u32>,
-    /// Fence keys (leading column value every `rerail_blocks::order::FENCE` rows) for key-led orders.
-    pub fences: Vec<i64>,
-    /// 8-bit key prints (1 byte per row) over the leading `printed` columns for key-led orders.
-    pub prints: Vec<u8>,
+    /// Row ids sorted by `(hash32(cols[..hashed]), cols...)`, stored in `Facts` block memory.
+    pub ids: Vector<u32>,
+    /// Parallel 32-bit hashes when `hashed > 0` (same length as `ids`), stored in `Facts` block memory.
+    pub hashes: Vector<u32>,
+    /// Fence keys (leading column value every `rerail_blocks::order::FENCE` rows), stored in `Facts` block memory.
+    pub fences: Vector<i64>,
+    /// 8-bit key prints (1 byte per row) over the leading `printed` columns, stored in `Facts` block memory.
+    pub prints: Vector<u8>,
     /// Number of leading key columns included in `prints`.
     pub printed: usize,
     /// Number of rows from `LocalRel` currently indexed in `ids`.
@@ -205,10 +220,10 @@ impl LocalOrder {
         LocalOrder {
             cols,
             hashed: 0,
-            ids: Vec::new(),
-            hashes: Vec::new(),
-            fences: Vec::new(),
-            prints: Vec::new(),
+            ids: Vector::new(),
+            hashes: Vector::new(),
+            fences: Vector::new(),
+            prints: Vector::new(),
             printed,
             upto: 0,
         }
@@ -219,10 +234,10 @@ impl LocalOrder {
         LocalOrder {
             cols,
             hashed: 0,
-            ids: Vec::new(),
-            hashes: Vec::new(),
-            fences: Vec::new(),
-            prints: Vec::new(),
+            ids: Vector::new(),
+            hashes: Vector::new(),
+            fences: Vector::new(),
+            prints: Vector::new(),
             printed,
             upto: 0,
         }
@@ -232,12 +247,27 @@ impl LocalOrder {
         LocalOrder {
             cols,
             hashed,
-            ids: Vec::new(),
-            hashes: Vec::new(),
-            fences: Vec::new(),
-            prints: Vec::new(),
+            ids: Vector::new(),
+            hashes: Vector::new(),
+            fences: Vector::new(),
+            prints: Vector::new(),
             printed: 0,
             upto: 0,
+        }
+    }
+
+    /// Returns a C-ABI / GPU-compatible pointer view over this shared-block order.
+    #[inline]
+    pub fn view(&self) -> LocalOrderView {
+        LocalOrderView {
+            ids_ptr: self.ids.as_ptr(),
+            hashes_ptr: self.hashes.as_ptr(),
+            fences_ptr: self.fences.as_ptr(),
+            prints_ptr: self.prints.as_ptr(),
+            len: self.ids.len() as u32,
+            fences_len: self.fences.len() as u32,
+            printed: self.printed as u32,
+            hashed: self.hashed as u32,
         }
     }
 
@@ -259,6 +289,7 @@ impl LocalOrder {
         let cols = &self.cols;
         let hashed = self.hashed;
         let total = n as usize;
+        let home = rows.home();
         if hashed > 0 {
             let mut key_cols: Vec<Vec<i64>> = cols[..hashed]
                 .iter()
@@ -289,10 +320,8 @@ impl LocalOrder {
                     a.cmp(&b)
                 })
             });
-            self.ids.clear();
-            self.hashes.clear();
-            self.ids.reserve(pairs.len());
-            self.hashes.reserve(pairs.len());
+            self.ids = vector_in(home.as_ref(), pairs.len());
+            self.hashes = vector_in(home.as_ref(), pairs.len());
             for (h32, id) in pairs {
                 self.hashes.push(h32);
                 self.ids.push(id);
@@ -301,15 +330,10 @@ impl LocalOrder {
             // Bulk-read leading columns once so comparisons stay in registers/L1 cache and fences/prints avoid random `rows.get`.
             let mut col0 = vec![0i64; total];
             rows.read_range(cols[0], 0, &mut col0);
-            self.ids.clear();
-            self.fences.clear();
-            self.prints.clear();
-            self.ids.reserve(total);
-            self.fences.reserve(total.div_ceil(rerail_blocks::order::FENCE));
+            self.ids = vector_in(home.as_ref(), total);
+            self.fences = vector_in(home.as_ref(), total.div_ceil(rerail_blocks::order::FENCE));
             let p = self.printed.min(cols.len());
-            if p > 0 {
-                self.prints.reserve(total);
-            }
+            self.prints = if p > 0 { vector_in(home.as_ref(), total) } else { Vector::new() };
             if cols.len() == 1 {
                 let mut pairs: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, i as u32)).collect();
                 pairs.sort_unstable();
@@ -489,6 +513,10 @@ pub struct LocalRel {
     /// True when rows `0..n` were written directly into a `Part` (e.g. via `Emit<ToHead>`) without populating `dedup`;
     /// rebuilt lazily on the next `push_unique` / `push_chunk_unique` / `push_dense_unique` call.
     dedup_stale: bool,
+    /// Maximum rows allowed before stopping/cutting (decision 0462, `u32::MAX` = uncapped).
+    pub row_cap: u32,
+    /// Set once an insert was rejected because `n >= row_cap`.
+    pub capped: bool,
     lattice: Option<LatticeState>,
     /// Scratch row buffer reused by batched unique inserts.
     scratch: Vec<i64>,
@@ -530,9 +558,61 @@ impl LocalRel {
             orders,
             dedup: Dedup::default(),
             dedup_stale: false,
+            row_cap: u32::MAX,
+            capped: false,
             lattice,
             scratch: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub fn set_row_cap(&mut self, cap: usize) {
+        self.row_cap = cap.min(u32::MAX as usize) as u32;
+    }
+
+    /// Merges all live rows from a morsel/worker `other` into `self`, preserving uniqueness and width caps.
+    /// Used by both multi-window CPU morsels and hybrid CPU+GPU execution over shared `Facts` blocks.
+    pub fn merge_from(&mut self, other: &LocalRel) -> u32 {
+        debug_assert_eq!(self.k, other.k);
+        if other.n == 0 {
+            return 0;
+        }
+        if self.k == 0 {
+            return if self.push_unique(&[]).is_some() { 1 } else { 0 };
+        }
+        let k = self.k;
+        let total = other.n as usize;
+        let mut added = 0u32;
+        if other.ndead == 0 {
+            const B: usize = 256;
+            let mut bufs: Vec<[i64; B]> = vec![[0i64; B]; k];
+            let mut at = 0usize;
+            while at < total && !self.capped {
+                let len = (total - at).min(B);
+                for c in 0..k {
+                    other.rows.read_range(c, at as u32, &mut bufs[c][..len]);
+                }
+                let slices: Vec<&[i64]> = bufs.iter().map(|b| &b[..len]).collect();
+                added += self.push_dense_unique(&slices, len);
+                at += len;
+            }
+        } else {
+            let mut row = vec![0i64; k];
+            for id in 0..other.n {
+                if self.capped {
+                    break;
+                }
+                if !other.is_dead(id) {
+                    for (c, slot) in row.iter_mut().enumerate() {
+                        *slot = other.rows.get(id, c);
+                    }
+                    if self.push_unique(&row).is_some() {
+                        added += 1;
+                    }
+                }
+            }
+        }
+        added
     }
 
     #[inline]
@@ -580,6 +660,10 @@ impl LocalRel {
         });
         match existing {
             None => {
+                if self.n >= self.row_cap {
+                    self.capped = true;
+                    return None;
+                }
                 let id = self.n;
                 self.rows.extend_from_slice(row);
                 self.n += 1;
@@ -695,6 +779,10 @@ impl LocalRel {
     #[inline]
     pub fn push_unique(&mut self, row: &[i64]) -> Option<u32> {
         debug_assert_eq!(row.len(), self.k);
+        if self.n >= self.row_cap {
+            self.capped = true;
+            return None;
+        }
         if self.k == 0 {
             if self.n > 0 {
                 return None;
@@ -746,16 +834,21 @@ impl LocalRel {
         if len == 0 {
             return 0;
         }
+        if self.n >= self.row_cap {
+            self.capped = true;
+            return 0;
+        }
         if self.k == 0 {
             return if self.push_unique(&[]).is_some() { 1 } else { 0 };
         }
         self.ensure_dedup_synced();
-        self.dedup.reserve(len);
+        let cap_room = (self.row_cap - self.n) as usize;
+        self.dedup.reserve(len.min(cap_room));
         let k = self.k;
         let base_n = self.n;
         let mut batch = std::mem::take(&mut self.scratch);
         batch.clear();
-        batch.reserve(len * k);
+        batch.reserve(len.min(cap_room) * k);
         let mut added = 0u32;
         let rows = &self.rows;
         match k {
@@ -765,6 +858,10 @@ impl LocalRel {
                     let v0 = c0[r];
                     let h = rerail_blocks::mix(rerail_blocks::SEED, v0);
                     let id = base_n + added;
+                    if id >= self.row_cap {
+                        self.capped = true;
+                        break;
+                    }
                     let dup = self
                         .dedup
                         .find_or_insert(h, id, |q| {
@@ -783,6 +880,10 @@ impl LocalRel {
                     let (v0, v1) = (c0[r], c1[r]);
                     let h = rerail_blocks::mix(rerail_blocks::mix(rerail_blocks::SEED, v0), v1);
                     let id = base_n + added;
+                    if id >= self.row_cap {
+                        self.capped = true;
+                        break;
+                    }
                     let dup = self
                         .dedup
                         .find_or_insert(h, id, |q| {
@@ -810,6 +911,10 @@ impl LocalRel {
                         v2,
                     );
                     let id = base_n + added;
+                    if id >= self.row_cap {
+                        self.capped = true;
+                        break;
+                    }
                     let dup = self
                         .dedup
                         .find_or_insert(h, id, |q| {
@@ -841,6 +946,10 @@ impl LocalRel {
                         v3,
                     );
                     let id = base_n + added;
+                    if id >= self.row_cap {
+                        self.capped = true;
+                        break;
+                    }
                     let dup = self
                         .dedup
                         .find_or_insert(h, id, |q| {
@@ -874,6 +983,10 @@ impl LocalRel {
                         h = rerail_blocks::mix(h, col[r]);
                     }
                     let id = base_n + added;
+                    if id >= self.row_cap {
+                        self.capped = true;
+                        break;
+                    }
                     let dup = self
                         .dedup
                         .find_or_insert(h, id, |q| {
@@ -906,6 +1019,10 @@ impl LocalRel {
     /// Returns the number of new distinct rows added.
     pub fn push_chunk_unique(&mut self, cols: &[&[i64]], live: &[u64]) -> u32 {
         debug_assert_eq!(cols.len(), self.k);
+        if self.n >= self.row_cap {
+            self.capped = true;
+            return 0;
+        }
         if self.k == 0 {
             if live.iter().any(|&w| w != 0) && self.push_unique(&[]).is_some() {
                 return 1;
@@ -917,15 +1034,16 @@ impl LocalRel {
             return 0;
         }
         self.ensure_dedup_synced();
-        self.dedup.reserve(nlive);
+        let cap_room = (self.row_cap - self.n) as usize;
+        self.dedup.reserve(nlive.min(cap_room));
         let k = self.k;
         let base_n = self.n;
         let mut batch = std::mem::take(&mut self.scratch);
         batch.clear();
-        batch.reserve(nlive * k);
+        batch.reserve(nlive.min(cap_room) * k);
         let mut added = 0u32;
         let rows = &self.rows;
-        for (wi, &word) in live.iter().enumerate() {
+        'outer: for (wi, &word) in live.iter().enumerate() {
             let mut m = word;
             let base = wi * 64;
             while m != 0 {
@@ -933,6 +1051,10 @@ impl LocalRel {
                 m &= m - 1;
                 let r = base + b;
                 let id = base_n + added;
+                if id >= self.row_cap {
+                    self.capped = true;
+                    break 'outer;
+                }
                 match k {
                     1 => {
                         let v0 = cols[0][r];
@@ -1182,6 +1304,18 @@ impl LocalRels {
 
     pub fn get_mut(&mut self, i: usize) -> Option<&mut LocalRel> {
         self.rels.get_mut(i)?.as_mut()
+    }
+
+    /// Sets the width cap on all materialized heads (decision 0462).
+    pub fn set_row_cap_all(&mut self, cap: usize) {
+        for r in self.rels.iter_mut().flatten() {
+            r.set_row_cap(cap);
+        }
+    }
+
+    /// Returns names of any heads that hit `row_cap`.
+    pub fn capped_heads(&self) -> Vec<String> {
+        self.rels.iter().flatten().filter(|r| r.capped).map(|r| r.name.clone()).collect()
     }
 
     /// Advances the semi-naive round across all materialized relations; returns `true` if any relation grew.
