@@ -456,6 +456,64 @@ fn in_frame(f: &Func, y: V) -> bool {
     }
 }
 
+/// Each block of `f` whether it is in a loop: in a cycle of the control flow (a strongly connected component of more
+/// than one block, or one that jumps to itself).
+fn loop_blocks(f: &Func) -> Vec<bool> {
+    let n = f.blocks.len();
+    let succ: Vec<Vec<u32>> = (0..n).map(|b| if f.blocks[b].insts.is_empty() { Vec::new() } else { f.succs(b) }).collect();
+    // Tarjan's, without recursion.
+    let (mut index, mut low, mut on) = (vec![usize::MAX; n], vec![0usize; n], vec![false; n]);
+    let (mut stack, mut next, mut out) = (Vec::new(), 0usize, vec![false; n]);
+    for root in 0..n {
+        if index[root] != usize::MAX {
+            continue;
+        }
+        let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on[root] = true;
+        while let Some(&mut (v, ref mut k)) = work.last_mut() {
+            if let Some(&w) = succ[v].get(*k) {
+                *k += 1;
+                let w = w as usize;
+                if index[w] == usize::MAX {
+                    index[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    stack.push(w);
+                    on[w] = true;
+                    work.push((w, 0));
+                } else if on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(p, _)) = work.last() {
+                low[p] = low[p].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut comp = Vec::new();
+                loop {
+                    let w = stack.pop().expect("a component");
+                    on[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                let cyclic = comp.len() > 1 || succ[v].contains(&(v as u32));
+                for w in comp {
+                    out[w] = cyclic;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Each argument of version `at` whether its being uniform may change more than values it stores: a pointer or a
 /// structure, or a value in lanes that reaches (through arithmetic, conversions, selections' values and its blocks'
 /// parameters) anything but a store's value to memory (not the frame's: `in_frame`) or a callee's argument that does
@@ -780,14 +838,38 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
     };
     // A call's structure result's variable (`Func::temps`): read under the lanes that wrote it alone.
     let temp = |o: Of| matches!(o, Of::Var(off, size) if f.temps.contains(&(off, size)));
-    for blk in &f.blocks {
+    // A variable written once, by an instruction in no loop (`in_loop`), of a uniform value: every lane that reads it
+    // after ran that write, under whatever mask (`once`, checked against `writes_n` at the end).
+    let in_loop = loop_blocks(f);
+    let mut writes_n: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut once: Vec<(u32, u32)> = Vec::new();
+    for (bi, blk) in f.blocks.iter().enumerate() {
         for &x in &blk.insts {
             let i = &f.insts[x as usize];
             let uniform = |y: V| f.insts.get(y as usize).is_some_and(|j| j.shape == Shape::Uniform);
+            if matches!(i.op, O::Store | O::Copy | O::Zero)
+                && let Of::Var(o, n) = get(i.a)
+            {
+                *writes_n.entry((o, n)).or_default() += 1;
+            }
+            // Its mask whole for the running lanes, or a write `once` may take.
+            let whole = |m: V, o: Of, once: &mut Vec<(u32, u32)>| {
+                if entry.contains(&m) || temp(o) {
+                    return true;
+                }
+                match o {
+                    Of::Var(a, b) if !in_loop[bi] => {
+                        once.push((a, b));
+                        true
+                    }
+                    _ => false,
+                }
+            };
             match i.op {
                 O::Load => writes(get(i.b), false, &mut bad),
                 O::Store => {
-                    writes(get(i.a), uniform(i.b) && (entry.contains(&i.c) || temp(get(i.a))), &mut bad);
+                    let ok = uniform(i.b) && whole(i.c, get(i.a), &mut once);
+                    writes(get(i.a), ok, &mut bad);
                     writes(get(i.b), false, &mut bad);
                     writes(get(i.c), false, &mut bad);
                 }
@@ -795,16 +877,18 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                     // From another variable, at a place uniform but for its address: one if that one is (`from_var`).
                     let src = var_place(i.b);
                     if let (Of::Var(d, ds), Some(s)) = (get(i.a), src)
-                        && (entry.contains(&i.c) || temp(get(i.a)))
+                        && whole(i.c, get(i.a), &mut once)
                     {
                         from_var.push(((d, ds), s));
                     } else {
-                        writes(get(i.a), uniform(i.b) && (entry.contains(&i.c) || temp(get(i.a))), &mut bad);
+                        let ok = uniform(i.b) && whole(i.c, get(i.a), &mut once);
+                        writes(get(i.a), ok, &mut bad);
                     }
                     writes(get(i.c), false, &mut bad);
                 }
                 O::Zero => {
-                    writes(get(i.a), entry.contains(&i.b), &mut bad);
+                    let ok = whole(i.b, get(i.a), &mut once);
+                    writes(get(i.a), ok, &mut bad);
                     writes(get(i.b), false, &mut bad);
                 }
                 O::Bin if i.m == M::PTR && matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub) => {}
@@ -840,6 +924,11 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
     for (a, b) in clash {
         writes(a, false, &mut bad);
         writes(b, false, &mut bad);
+    }
+    for v in once {
+        if writes_n.get(&v).copied().unwrap_or(0) != 1 {
+            bad.insert(v);
+        }
     }
     // A pointer to its own variable returned: its caller's uses of it are not this frame's.
     let from = match ret {
@@ -4566,6 +4655,12 @@ impl<'a, 't> Fb<'a, 't> {
                 self.bytes_at.insert((at + off, pm.bytes()), x);
                 aliased.push((at + off, pm.bytes()));
             } else {
+                // Written at its call alone (nothing at its place written otherwise): read by the call's body, under
+                // the call's lanes, as a call's result is (`Func::temps`).
+                let key = (at + off, pm.bytes());
+                if !self.result_temps.contains(&key) && !self.written.iter().any(|&(o, s, _)| (o, s) == key) {
+                    self.result_temps.push(key);
+                }
                 let to = self.frame_var(at + off, 0, pm.bytes());
                 let c = self.cur();
                 if pm.is_agg() {
