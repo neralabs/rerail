@@ -25,8 +25,200 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log]... [--unfit-min N] [--unfit-min-ms MS] [--walked dumpdir [--walked-min-ms X]] -o classes.rs (and classes.uglykl beside it)\n       join-lab walked <dumpdir> [--work work.tsv] [--top N] [--chains]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log]... [--unfit-min N] [--unfit-min-ms MS] [--walked dumpdir [--walked-min-ms X]] -o classes.rs --crates jc_dir (and classes.uglykl beside it)\n       join-lab walked <dumpdir> [--work work.tsv] [--top N] [--chains]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
+}
+
+/// `join-lab cones <capture> [--program N] [--cone N|exit,exit | --all] [--engines sqlite,pg,pg-spike] [--repeat N]
+/// [--pg SOCKETDIR:PORT] [--sql] [--counts] [--keep FILE] [--corpus DIR] [--engine-cpu PROFILE]`: without `--cone`, the program's cones; with it, the cone
+/// run by each engine, its rows checked against the run's, best of `--repeat`; with `--all`, every cone of the
+/// program so, a line each (what the lab cannot run, why). Its SQL, plans and results under `<capture>/lab/`.
+fn cones_main(args: &[String]) -> Result<(), String> {
+    use rerail_join_lab::cones::Capture;
+    let dir = std::path::PathBuf::from(args.first().ok_or("a capture's directory")?);
+    let mut cap = Capture::read(&dir)?;
+    // Each node's text from the corpus the run read, where the run's reads hold none (`Capture::with_corpus`).
+    if let Some(corpus) = flag(args, "--corpus") {
+        let added = cap.with_corpus(std::path::Path::new(corpus))?;
+        eprintln!("{added} node texts from the corpus's sources");
+    }
+    let program = flag(args, "--program").map(|s| s.parse::<usize>().map_err(|e| e.to_string())).transpose()?;
+    if args.iter().any(|a| a == "--all") {
+        let p = program.unwrap_or(0);
+        let mut all = String::from("cone\tfound\trelations\texits\trerail_ms\tengine\tcpu_ms\twall_ms\trows\tcheck\n");
+        let rerail = flag(args, "--engine-cpu").map(engine_cpu).transpose()?.unwrap_or_default();
+        let cones: Vec<(usize, String, Vec<String>, Vec<String>)> = cap.programs.get(p).ok_or("no such program")?.cones.clone();
+        for (n, found, exits, rels) in cones {
+            // The engine's CPU making the cone's relations (`--engine-cpu`), its joins' by head.
+            let mine: f64 = rels.iter().filter_map(|r| rerail.get(r.as_str())).sum();
+            let ms = if rerail.is_empty() { "-".to_owned() } else { format!("{:.2}", mine * 1e3) };
+            let head = format!("{n}\t{found}\t{}\t{}\t{ms}", rels.len(), exits.join(" "));
+            match one_cone(args, &cap, &dir, p, &n.to_string(), false) {
+                Ok(lines) => {
+                    for l in lines {
+                        all.push_str(&format!("{head}\t{l}\n"));
+                    }
+                }
+                Err(e) => all.push_str(&format!("{head}\t-\t-\t-\t-\tnot run: {}\n", e.chars().take(200).collect::<String>())),
+            }
+        }
+        print!("{all}");
+        return std::fs::write(dir.join("lab").join(format!("all-{p}.tsv")), &all).map_err(|e| e.to_string());
+    }
+    let Some(cone) = flag(args, "--cone") else {
+        for (i, p) in cap.programs.iter().enumerate() {
+            println!("program {i}: {} cones; outputs {}", p.cones.len(), p.outputs.chars().take(120).collect::<String>());
+            if program == Some(i) {
+                for (n, found, exits, rels) in &p.cones {
+                    println!("  cone {n} {found}: {} relations, exits {}", rels.len(), exits.join(" "));
+                }
+            }
+        }
+        return Ok(());
+    };
+    // The program: the one named, else the first holding the cone.
+    let p = match program {
+        Some(p) => p,
+        None => (0..cap.programs.len()).find(|&p| cap.plan(p, cone).is_ok()).ok_or_else(|| format!("no program holds cone {cone}"))?,
+    };
+    let lines = one_cone(args, &cap, &dir, p, cone, true)?;
+    println!("engine\tcpu_ms\twall_ms\trows\tcheck");
+    for l in lines {
+        println!("{l}");
+    }
+    Ok(())
+}
+
+/// The engine's join CPU by head relation (seconds), from a profile's `heads.tsv` (`RERAIL_PROFILE`):
+/// a doc-keyed head (`_rr_dk`) as its relation.
+fn engine_cpu(dir: &str) -> Result<std::collections::HashMap<String, f64>, String> {
+    let dir = std::path::Path::new(dir);
+    // The run's table holds its phases' runs' heads too (`joins: phase …`).
+    let files = [dir.join("heads.tsv")];
+    let mut out = std::collections::HashMap::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        for l in text.lines().skip(1) {
+            let c: Vec<&str> = l.split('\t').collect();
+            if let [_, head, cpu, ..] = c.as_slice()
+                && let Ok(cpu) = cpu.parse::<f64>()
+            {
+                *out.entry(head.strip_suffix("_rr_dk").unwrap_or(head).to_owned()).or_insert(0.0) += cpu;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Cone `cone` of program `p` run by each engine: a line each (engine, CPU, wall, rows, check); `say` prints the plan's
+/// parts and the counts.
+fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::path::Path, p: usize, cone: &str, say: bool) -> Result<Vec<String>, String> {
+    use rerail_join_lab::cones::{self, Dialect};
+    let plan = cap.plan(p, cone)?;
+    let repeat: usize = flag(args, "--repeat").map_or(Ok(5), str::parse::<usize>).map_err(|e| e.to_string())?;
+    let engines: Vec<&str> = flag(args, "--engines").unwrap_or("sqlite,pg,pg-spike").split(',').collect();
+    let work = dir.join("lab").join(plan.exits.join(",").chars().take(80).collect::<String>());
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let mut bases = cones::base_tables(cap, p, &plan);
+    // `cat`'s splits, where a rule splits (`cat_split`): their parts' symbols with the capture's.
+    let (split_syms, splits) = cones::cat_splits(&cap.sym_texts);
+    let splitting = plan.sql(Dialect::Sqlite, false).is_ok_and(|s| s.statement.contains("cat_split") || s.before.iter().any(|b| format!("{b:?}").contains("cat_split")));
+    // The node reads a rule calls (`b_fn_NAME`): the run's reads, loaded as their tables.
+    if let Ok(s) = plan.sql(Dialect::Sqlite, false) {
+        let text = format!("{} {:?}", s.statement, s.before);
+        for (at, _) in text.match_indices("b_fn_") {
+            let name: String = text[at + 5..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if let Some((k, rows)) = cap.file(&format!("fn.{name}")) {
+                bases.entry(format!("b_fn_{name}")).or_insert((k, rows));
+            }
+        }
+    }
+    let mut syms = if splitting {
+        bases.insert("cat_split".into(), (3, splits));
+        split_syms
+    } else {
+        cap.sym_texts.clone()
+    };
+    // The facts' globs as regexes, where a rule globs on Postgres (`glob_rx`).
+    if plan.sql(Dialect::Postgres, false).is_ok_and(|s| s.statement.contains("glob_rx") || format!("{:?}", s.before).contains("glob_rx")) {
+        let rows = cones::glob_regexes(cap, p, &mut syms);
+        bases.insert("glob_rx".into(), (2, rows));
+    }
+    let syms = &syms;
+    if say {
+        let comps: Vec<String> = plan.comps.iter().map(|c| format!("{}{:?}{}", c.rels.join("+"), c.kind, if c.before { " (before)" } else { "" })).collect();
+        println!("program {p}, cone {cone}: {} relations (+{} pulled in), exits {}", plan.relations.len(), plan.rules.len() - plan.relations.len(), plan.exits.join(" "));
+        println!("  bases: {}", plan.sources.iter().filter(|(_, s)| !matches!(s, cones::Source::Cone)).map(|(r, s)| format!("{r}={s:?}")).collect::<Vec<_>>().join(" "));
+        println!("  components: {}", comps.join(", "));
+    }
+    let mut lines = Vec::new();
+    let mut table = String::from("engine\tcpu_ms\twall_ms\trows\tcheck\n");
+    for e in engines {
+        let d = if e == "sqlite" { Dialect::Sqlite } else { Dialect::Postgres };
+        let counting = args.iter().any(|a| a == "--counts") && e == "sqlite";
+        let mut unchecked = Vec::new();
+        let mut steps = counting;
+        let mut ran = Err(String::new());
+        for _ in 0..2 {
+        ran = (|| -> Result<cones::Ran, String> {
+            let sql = plan.sql(d, steps)?;
+            let mut text = String::new();
+            for s in &sql.before {
+                match s {
+                    cones::Step::Exec(x) => text.push_str(&format!("{x};\n")),
+                    cones::Step::Rounds { body, until_empty } => text.push_str(&format!("-- rounds until {} hold no row:\n{};\n", until_empty.join(", "), body.join(";\n"))),
+                }
+            }
+            text.push_str(&format!("{};\n", sql.statement));
+            std::fs::write(work.join(format!("{e}.sql")), &text).map_err(|x| x.to_string())?;
+            if say && args.iter().any(|a| a == "--sql") {
+                println!("{text}");
+            }
+            let want = cones::expected(cap, &plan, sql.width)?;
+            unchecked.clone_from(&want.unchecked);
+            if e == "sqlite" {
+                let tables: Vec<String> = if counting { plan.rules.keys().map(|r| cones::table(&plan, r)).collect() } else { Vec::new() };
+                cones::run_sqlite(&sql, &bases, syms, &want, repeat, &tables, flag(args, "--keep").map(std::path::Path::new))
+            } else {
+                let (host, port) = flag(args, "--pg").ok_or("--pg SOCKETDIR:PORT")?.rsplit_once(':').ok_or("--pg SOCKETDIR:PORT")?;
+                let pg = cones::Pg { host: host.into(), port: port.into(), db: "postgres".into(), work: work.join("pg") };
+                pg.load(&bases, syms)?;
+                let settings = if e == "pg-spike" { "SET enable_nestloop = off; SET enable_mergejoin = off;" } else { "" };
+                pg.run(e, settings, &sql, &want, repeat)
+            }
+        })();
+        // SQLite expands each reference to a CTE in place: a cone whose expansion passes its compile-time bounds (1000
+        // levels deep, 65535 references to a table; past them, a CTE is lost: "no such table") runs as steps, each
+        // component a table, made in order.
+        let too_big = |x: &str| x.contains("nested too deep") || x.contains("too many references") || x.contains("no such table: r_");
+        if steps || !matches!(&ran, Err(x) if e == "sqlite" && too_big(x)) {
+            break;
+        }
+        steps = true;
+        }
+        let line = match ran {
+            Ok(r) => {
+                if say {
+                    for ((t, n), rel) in r.counts.iter().zip(plan.rules.keys()) {
+                        let run = cap.rows(rel, plan.arity[rel]).map_or("-".to_owned(), |(f, rows)| format!("{} ({f})", rows.len()));
+                        println!("  {t}: {n} rows; the run's {run}");
+                    }
+                }
+                std::fs::write(work.join(format!("{e}.plan")), &r.plan).map_err(|x| x.to_string())?;
+                let mut not = if unchecked.is_empty() { String::new() } else { format!(" (unchecked, never held: {})", unchecked.join(" ")) };
+                if steps && !counting {
+                    not.push_str(" (as steps: too deep for one statement)");
+                }
+                format!("{e}\t{:.2}\t{:.2}\t{}\t{}{not}", r.cpu * 1e3, r.wall * 1e3, r.rows, r.wrong.as_deref().unwrap_or("ok"))
+            }
+            Err(x) => format!("{e}\t-\t-\t-\tfailed: {}", x.chars().take(300).collect::<String>()),
+        };
+        table.push_str(&line);
+        table.push('\n');
+        lines.push(line);
+    }
+    std::fs::write(work.join("results.tsv"), &table).map_err(|x| x.to_string())?;
+    Ok(lines)
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -107,6 +299,13 @@ fn main() {
     // engines call (the device's pipelines) read their values from it.
     let _run = rerail_context::within(rerail_context::Shared::on(&rerail_context::Machine::new()));
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("cones") {
+        if let Err(e) = cones_main(&args[1..]) {
+            eprintln!("join-lab cones: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let Some(cmd) = args.first().map(String::as_str) else { usage() };
     let Some(target) = args.get(1) else { usage() };
     let only = flag(&args, "--only");
@@ -214,38 +413,48 @@ fn main() {
             }
         }
         "gen-classes" => {
-            // The classes of the catalogue's first `--top N` shapes by their rows (100 by default), and of each
-            // `--also a,b,..` chain: the file `-o` (`join_classes/src/classes.rs`), and each shape's chain or why it has
-            // none, listed.
+            // The classes of the catalogue's first `--top N` shapes by their rows (100 by default), each in the forms its
+            // parts were read in before forms were named (`rerail_join_gen::in_forms`), and of each `--also` chain (in
+            // forms: `Scan<OneRun>,Probe<Search<KeyLed>>`), made by the generator (`rerail_join_gen`): the file `-o`
+            // (`join_classes/src/classes.rs`), its kernels beside it, its crates under `--crates`; each shape's chain or
+            // why it has none, listed.
             let text = std::fs::read_to_string(target).unwrap_or_else(|e| panic!("{target}: {e}"));
             let cat = rerail_join_lab::catalogue::parse(&text);
             let mut entries: Vec<&rerail_join_lab::catalogue::Entry> = cat.values().collect();
             entries.sort_by_key(|e| e.at);
             let top = flag(&args, "--top").and_then(|k| k.parse().ok()).unwrap_or(100usize);
-            let mut also: Vec<Vec<String>> = args.windows(2).filter(|w| w[0] == "--also").map(|w| w[1].split(',').map(str::to_owned).collect()).collect();
-            // And each chain a generated file builds (`--keep classes.rs`), first: a file made again drops none.
+            // Each chain a generated file builds (`--keep classes.rs`), first, and its kernels' chains in their places.
+            let mut chains: Vec<Vec<String>> = Vec::new();
+            let mut kernels: Vec<Vec<String>> = Vec::new();
             if let Some(keep) = flag(&args, "--keep") {
                 let text = std::fs::read_to_string(keep).unwrap_or_else(|e| panic!("{keep}: {e}"));
-                for chain in rerail_join_lab::generate::built(&text) {
-                    if !also.contains(&chain) {
-                        also.push(chain);
-                    }
-                }
+                chains = rerail_join_gen::built(&text);
+                kernels = rerail_join_gen::kernel_chains(&text);
             }
+            let add = |chains: &mut Vec<Vec<String>>, c: Vec<String>| {
+                if !chains.contains(&c) {
+                    chains.push(c);
+                }
+            };
+            for w in args.windows(2).filter(|w| w[0] == "--also") {
+                add(&mut chains, w[1].split(',').map(str::to_owned).collect());
+            }
+            let mut why = String::from("From the shape catalogue's first shapes by their rows (`join-lab gen-classes`).");
             // And each chain a run of the engine found no class of (`--unfit LOG`, a `RERAIL_PROF` run's report), the
             // dearest first, those run at least `--unfit-min N` times (1 by default) whose walks took at least
-            // `--unfit-min-ms MS` of CPU (0 by default; a profiled run's report gives it, `JoinRule::unbuilt`). Each
-            // `--unfit` report is read, their counts summed.
+            // `--unfit-min-ms MS` of CPU (0 by default). Each `--unfit` report is read, their counts summed.
             let logs: Vec<&String> = args.windows(2).filter(|w| w[0] == "--unfit").map(|w| &w[1]).collect();
             if !logs.is_empty() {
+                why.push_str("\nAnd the chains a run of the engine found no class of (`--unfit`: a `RERAIL_PROF` run's report).");
                 let min = flag(&args, "--unfit-min").and_then(|k| k.parse().ok()).unwrap_or(1usize);
                 let min_ms = flag(&args, "--unfit-min-ms").and_then(|k| k.parse().ok()).unwrap_or(0.0f64);
                 let text: String = logs.iter().map(|log| std::fs::read_to_string(log).unwrap_or_else(|e| panic!("{log}: {e}"))).collect::<Vec<_>>().join("\n");
-                for (chain, runs, ms) in rerail_join_lab::generate::unbuilt(&text) {
-                    let take = runs >= min && ms >= min_ms && !also.contains(&chain);
-                    println!("unfit: {} ({runs} runs, {ms:.1} ms){}", chain.join(","), if take { "" } else { ": not taken" });
+                for (chain, runs, ms) in rerail_join_gen::unbuilt(&text) {
+                    let ok = chain.iter().all(|n| rerail_join_gen::check(n).is_ok());
+                    let take = ok && runs >= min && ms >= min_ms && !chains.contains(&chain);
+                    println!("unfit: {} ({runs} runs, {ms:.1} ms){}", chain.join(","), if take { "" } else if ok { ": not taken" } else { ": no part's form" });
                     if take {
-                        also.push(chain);
+                        chains.push(chain);
                     }
                 }
             }
@@ -255,25 +464,36 @@ fn main() {
                 let min = flag(&args, "--walked-min-ms").and_then(|k| k.parse().ok()).unwrap_or(0.0f64);
                 let rules = rerail_join_lab::walked::load(std::path::Path::new(dir)).unwrap_or_else(|e| panic!("{e}"));
                 for (chain, ms) in rerail_join_lab::walked::chains(&rules) {
-                    if ms >= min && !also.contains(&chain) {
+                    let chain = if chain.iter().all(|n| rerail_join_gen::check(n).is_ok()) { Some(chain) } else { rerail_join_gen::in_forms(&chain) };
+                    if let Some(chain) = chain.filter(|c| ms >= min && !chains.contains(c)) {
                         println!("walked: {} ({ms:.1} ms)", chain.join(","));
-                        also.push(chain);
+                        chains.push(chain);
                     }
                 }
             }
+            let mut report = Vec::new();
+            for e in entries.iter().take(top) {
+                let p = rerail_join_lab::generate::parts_of(e);
+                if let Ok(names) = &p {
+                    let kinds: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+                    if let Some(c) = rerail_join_gen::in_forms(&kinds) {
+                        add(&mut chains, c);
+                    }
+                }
+                report.push((e.name.clone(), p));
+            }
             // Its arguments as the file records them: the catalogue by its name alone (no machine's path).
-            // `-o` and its path are left out whatever the path, and every other path is its file's name: a path may be a
-            // machine's.
+            // `-o` and `--crates` and their paths are left out, and every other path is its file's name.
             let out_at = args.iter().position(|a| a == "-o");
+            let crates_at = args.iter().position(|a| a == "--crates");
             let shown: Vec<String> = args[1..]
                 .iter()
                 .enumerate()
-                .filter(|&(i, _)| out_at.is_none_or(|o| i + 1 != o && i + 1 != o + 1))
-                // A path (the catalogue, `--keep`'s, `--unfit`'s) by its file's name alone.
+                .filter(|&(i, _)| [out_at, crates_at].iter().all(|at| at.is_none_or(|o| i + 1 != o && i + 1 != o + 1)))
                 .map(|(i, a)| if i == 0 || matches!(args[i].as_str(), "--keep" | "--unfit" | "--walked") { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() })
                 .collect();
-            let (file, kernels, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
-            let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+            let made = rerail_join_gen::classes(&chains, &kernels, &why, &format!("(join-lab gen-classes) {}", shown.join(" "))).unwrap_or_else(|e| panic!("{e}"));
+            let mut whys: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
             let mut with = 0;
             for (name, p) in &report {
                 match p {
@@ -284,21 +504,21 @@ fn main() {
                     Err(e) => {
                         println!("{name}: none: {e}");
                         let key = e.split(": ").last().unwrap_or(e).split(" (").next().unwrap_or(e).to_owned();
-                        *why.entry(key).or_default() += 1;
+                        *whys.entry(key).or_default() += 1;
                     }
                 }
             }
             println!("{with} of {} shapes with a class; the rest by why:", report.len());
-            let mut why: Vec<_> = why.into_iter().collect();
-            why.sort_by(|a, b| b.1.cmp(&a.1));
-            for (w, n) in why {
+            let mut whys: Vec<_> = whys.into_iter().collect();
+            whys.sort_by(|a, b| b.1.cmp(&a.1));
+            for (w, n) in whys {
                 println!("  {n:4} {w}");
             }
             if let Some(out) = flag(&args, "-o") {
-                std::fs::write(&out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
-                // The device's kernels of the same chains, beside it (`classes.uglykl`).
-                let k = std::path::Path::new(&out).with_file_name("classes.uglykl");
-                std::fs::write(&k, kernels).unwrap_or_else(|e| panic!("{}: {e}", k.display()));
+                let dir = std::path::PathBuf::from(flag(&args, "--crates").unwrap_or_else(|| panic!("-o needs --crates DIR, where the class crates go")));
+                let trash = std::env::temp_dir().join("join-gen-removed");
+                rerail_join_gen::write(&made, std::path::Path::new(&out), &dir, &trash).unwrap_or_else(|e| panic!("{out}: {e}"));
+                println!("{} class crates in {}", made.crates.len() - 1, dir.display());
             }
         }
         "sealed" => {

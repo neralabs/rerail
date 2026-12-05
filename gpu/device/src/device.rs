@@ -98,6 +98,36 @@ pub fn max_barrier_width() -> u32 {
     crate::shared::get().map_or(256, |s| s.device.max_barrier_width())
 }
 
+/// Whether the process's device shares plain data between groups within a dispatch (`<ukl/msg.h>`'s `UKL_SHARE`):
+/// where it has a fence of device scope. Metal, CUDA, the CPU and OpenCL C 3.0's devices do; WebGPU and OpenCL C
+/// 1.2's devices (`ClDevice::fences_device`) do not, and there the system runs the protocols' steps between
+/// dispatches (a work queue's launches again, `Launch::queue`; the rolling caches' turns). `RERAIL_UKL_SHARE=0`, a
+/// test's, runs those on a device that shares: every program compiled with `UKL_SHARE_OFF` (`rerail_gpu::kernels`),
+/// on OpenCL or CUDA, whose kernels have their invocation (`ukl_invocation`).
+pub fn shares_within_dispatch() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| {
+        if let Some(Device::OpenCl(d)) = crate::shared::get().map(|s| &s.device)
+            && !d.fences_device()
+        {
+            return true;
+        }
+        let off = std::env::var("RERAIL_UKL_SHARE").is_ok_and(|v| v == "0");
+        assert!(!off || matches!(backend(), "OpenCL" | "CUDA"), "RERAIL_UKL_SHARE=0 on {}: it runs on OpenCL or CUDA", backend());
+        off
+    })
+}
+
+/// The words of `n` values of messages (`<ukl/msg.h>`'s `UKL_MSG_WORDS`) on the process's device: a word a value where
+/// it has a fence of device scope, two (each a half under its tag) on OpenCL C 1.2's devices, which have none
+/// (`ClDevice::fences_device`), as on WebGPU.
+pub fn msg_words(n: usize) -> usize {
+    match crate::shared::get().map(|s| &s.device) {
+        Some(Device::OpenCl(d)) if !d.fences_device() => 2 * n,
+        _ => n,
+    }
+}
+
 /// The most threads a threadgroup of the process's device can have.
 pub fn max_threadgroup() -> u32 {
     crate::shared::get().map_or(1024, |s| s.device.max_threadgroup())
@@ -1213,13 +1243,13 @@ impl Reserved {
     }
 
     /// Whether `map` grows it at its address: Metal's sparse buffer, the CPU backend's pages, CUDA's host memory at
-    /// the host's address, OpenCL's where its kernels follow the host's addresses. A wrapped reservation on Metal or
-    /// another OpenCL device grows at another address (each `map` a new wrap, whose address its own: OpenCL's read by a
-    /// kernel), so what holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
+    /// the host's address. A wrapped reservation on Metal or an OpenCL device grows at another address (each `map` a
+    /// new wrap, whose address its own: OpenCL's read by a kernel), so what holds its address must be re-pointed (a
+    /// program's arena is, `Kit::rebase`).
     pub fn grows_in_place(&self) -> bool {
         match &self.kind {
             ReservedKind::Fixed(_) => false,
-            ReservedKind::Wrapped(_, Device::OpenCl(d), _) => d.host_addresses(),
+            ReservedKind::Wrapped(_, Device::OpenCl(_), _) => false,
             ReservedKind::Wrapped(..) => !cfg!(target_os = "macos"),
             _ => true,
         }

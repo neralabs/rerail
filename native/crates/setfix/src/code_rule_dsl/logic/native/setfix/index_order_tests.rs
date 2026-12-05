@@ -67,8 +67,12 @@ fn a_probe_leads_with_a_column_only_where_its_values_hold_few_rows_each() {
     let even: Vec<[i64; 2]> = (0..4000).map(|i| [i / 4, i % 4]).collect();
     let (skewed, even) = (derived(&db, "lead_skewed", &skewed), derived(&db, "lead_even", &even));
     assert!(!skewed.chains.is_empty() && !even.chains.is_empty(), "the waves kept their chains");
-    assert_eq!(skewed.chain_lead(&[0, 1]).map(|(_, j)| j), None, "the skewed column does not lead");
-    assert_eq!(even.chain_lead(&[0, 1]).map(|(_, j)| j), Some(0), "the even column leads");
+    // The chain a reader's open would lead with (`plan_at::kept_lead`, over the relation's chains and sketches): the
+    // key column it is on. (These chains include the first order on both columns, which a probe of both reads.)
+    let me = spec::Source::Native(String::new());
+    let lead = |rel: &InRel| rerail_exec::plan_at::kept_lead(&OverInputs::of(vec![(me.clone(), rel)]), &me, &[0, 1]).map(|(_, j)| j);
+    assert_eq!(lead(&skewed), None, "the skewed column does not lead");
+    assert_eq!(lead(&even), Some(0), "the even column leads");
 }
 
 /// A derived relation whose first order no probe of its run read is frozen with that order all the same (AD-015: no

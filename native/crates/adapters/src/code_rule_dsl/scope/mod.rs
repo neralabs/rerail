@@ -10,6 +10,9 @@
 
 // cratify: `ecma` is rerail-lang-ecma's (it mounts it)
 pub mod lookup;
+/// A table's bindings, flat: names numbered once per file, chains by (scope, name).
+pub mod flat;
+pub mod sweep;
 pub mod options;
 // cratify: `php` is rerail-lang-php's (it mounts it)
 // cratify: `php_names` is rerail-lang-php's (it mounts it)
@@ -341,7 +344,6 @@ pub struct Scope {
     #[allow(dead_code)]
     pub range: Range<usize>,
     pub parent: Option<u32>,
-    pub bindings: HashMap<Box<str>, Chain>,
     /// Python `nonlocal` declarations of this scope.
     pub nonlocals: BTreeSet<Box<str>>,
     /// Python: where each `from m import *` of this scope takes effect, in order. Rust: where each
@@ -431,7 +433,13 @@ pub struct Reference {
     /// mutating array method (`x.a = 1`, `x[0]++`, `x.push(1)`).
     pub mutates: bool,
     pub access: Access,
+    /// Python: the name's id in the file's names (`flat::FileNames`), interned when the reference was recorded;
+    /// `NO_NAME` where the language records none (its readers read the name's text).
+    pub name: u32,
 }
+
+/// A reference whose name was not recorded (`Reference::name`).
+pub const NO_NAME: u32 = u32::MAX;
 
 /// Names in string type definitions have ranges of their own: this bit, then the annotation's
 /// index (`ScopeTable::annotations`) above the low 24 bits, which hold the offset into its text.
@@ -503,6 +511,8 @@ pub struct ScopeTable {
     /// The family of `language`, whose `ScopeRules` read the table.
     pub family: Family,
     pub scopes: Vec<Scope>,
+    /// The scopes' bindings, by (scope, name) (`flat::Bindings`).
+    pub bindings: flat::Bindings,
     /// Sorted by start byte; at most one reference starts at a byte.
     pub references: Vec<Reference>,
     pub directives: Directives,
@@ -630,12 +640,12 @@ impl ScopeTable {
 
     /// The binding a `usage::BindingId` names.
     pub fn binding_of(&self, id: usage::BindingId<'_>) -> &Binding {
-        &self.scopes[id.scope as usize].bindings[id.name][id.index]
+        &self.chain(id)[id.index]
     }
 
     /// The bindings of `id`'s name in its scope, in Ruff's order.
     pub fn chain(&self, id: usage::BindingId<'_>) -> &[Binding] {
-        &self.scopes[id.scope as usize].bindings[id.name]
+        self.bindings.of(id.scope, id.name).expect("a binding id names a bound name")
     }
 
     /// Builds the table of `root`'s file under `reading`, visiting at most `cap` nodes.
@@ -675,13 +685,43 @@ impl ScopeTable {
         module: Option<&ModulePath>,
         php_names: Option<NameTable>,
     ) -> Result<Self, BuildError> {
+        Self::build_from(root, language, cap, deadline, reading, module, php_names, None)
+    }
+
+    /// `build_in`, the language's visit `visit` (a pack's that runs other handlers on its sweep: Python's summary,
+    /// `CallRules::summarize`). A program a file embeds is still read as its embedder says, `visit` not run.
+    pub fn build_by<D: Doc>(
+        root: Node<'_, D>,
+        language: GrammarDialect,
+        cap: usize,
+        deadline: &dyn Fn() -> bool,
+        reading: Reading,
+        module: Option<&ModulePath>,
+        visit: &mut dyn FnMut(&mut Builder<'_>) -> Result<(), BuildError>,
+    ) -> Result<Self, BuildError> {
+        Self::build_from(root, language, cap, deadline, reading, module, None, Some(visit))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_from<D: Doc>(
+        root: Node<'_, D>,
+        language: GrammarDialect,
+        cap: usize,
+        deadline: &dyn Fn() -> bool,
+        reading: Reading,
+        module: Option<&ModulePath>,
+        php_names: Option<NameTable>,
+        visit: Option<&mut dyn FnMut(&mut Builder<'_>) -> Result<(), BuildError>>,
+    ) -> Result<Self, BuildError> {
         let family = Family::of(language);
+        let source_len = root.range().len();
         let mut builder = Builder {
             module: module.cloned(),
             table: ScopeTable {
                 language,
                 family,
                 scopes: Vec::new(),
+                bindings: flat::Bindings::with_source_len(source_len),
                 references: Vec::new(),
                 directives: Directives::default(),
                 cost: 0,
@@ -727,9 +767,12 @@ impl ScopeTable {
                 };
                 scope(&mut builder, root)?
             }
-            None => {
-                let pack = language_pack::pack(family);
-                language_pack::scope_visit(pack, &mut builder, &root, reading)
+            None => match visit {
+                Some(visit) => visit(&mut builder),
+                None => {
+                    let pack = language_pack::pack(family);
+                    language_pack::scope_visit(pack, &mut builder, &root, reading)
+                }
             }?,
         }
         let mut table = builder.table;
@@ -757,9 +800,9 @@ impl ScopeTable {
             }
         }
         for (scope, name, index) in rebound {
-            if let Some(binding) = self.scopes[scope as usize]
+            if let Some(binding) = self
                 .bindings
-                .get_mut(name.as_str())
+                .of_mut(scope, name.as_str())
                 .and_then(|bindings| bindings.get_mut(index))
             {
                 binding.rebound = true;
@@ -772,18 +815,23 @@ impl ScopeTable {
     pub fn sort_references(&mut self) {
         let n = self.references.len() as u64;
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeSortReferences, n * u64::from(64 - n.leading_zeros()), n);
-        self.references.sort_by_key(|reference| reference.start);
-        let mut references: Vec<Reference> = Vec::with_capacity(self.references.len());
-        for reference in std::mem::take(&mut self.references) {
-            match references.last_mut() {
-                Some(last) if last.start == reference.start => {
-                    last.write |= reference.write;
-                    last.mutates |= reference.mutates;
-                }
-                _ => references.push(reference),
-            }
+        // Mostly already in order (a sort after each round of string type definitions): left in place. Else the keys
+        // sorted, (start, position), so a start's first reference leads, and the references moved once.
+        if !self.references.is_sorted_by_key(|reference| reference.start) {
+            let mut order: Vec<(usize, u32)> =
+                self.references.iter().enumerate().map(|(i, reference)| (reference.start, i as u32)).collect();
+            order.sort_unstable();
+            let mut taken: Vec<Option<Reference>> = std::mem::take(&mut self.references).into_iter().map(Some).collect();
+            self.references = order.iter().map(|&(_, i)| taken[i as usize].take().expect("each once")).collect();
         }
-        self.references = references;
+        self.references.dedup_by(|later, kept| {
+            let same = later.start == kept.start;
+            if same {
+                kept.write |= later.write;
+                kept.mutates |= later.mutates;
+            }
+            same
+        });
     }
 
     /// The string type definition whose literal spans exactly `range`.
@@ -865,9 +913,9 @@ impl ScopeTable {
             }
         }
         for (scope, name, index, write, mutates) in charges {
-            if let Some(binding) = self.scopes[scope as usize]
+            if let Some(binding) = self
                 .bindings
-                .get_mut(name.as_str())
+                .of_mut(scope, name.as_str())
                 .and_then(|bindings| bindings.get_mut(index))
             {
                 binding.writes += u32::from(write);
@@ -878,13 +926,18 @@ impl ScopeTable {
 
     /// The reference whose identifier spans exactly `range`, if that node is in a reference position.
     pub fn reference(&self, range: &Range<usize>) -> Option<&Reference> {
+        self.reference_index(range).map(|index| &self.references[index])
+    }
+
+    /// `reference`'s index in `references`.
+    pub fn reference_index(&self, range: &Range<usize>) -> Option<usize> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ReferenceSearch, u64::from(64 - (self.references.len() as u64).leading_zeros()), 1);
         let index = self
             .references
             .binary_search_by_key(&range.start, |reference| reference.start)
             .ok()?;
         let reference = &self.references[index];
-        (reference.end == range.end && reference.access != Access::Nonlocal).then_some(reference)
+        (reference.end == range.end && reference.access != Access::Nonlocal).then_some(index)
     }
 
     /// The binding `name` resolves to at `reference`, or `None` for a global or builtin. A Python
@@ -1030,7 +1083,7 @@ impl ScopeTable {
         if reference.access == Access::Del {
             let scope = &self.scopes[reference.scope as usize];
             if !scope.nonlocals.contains(name) {
-                return Self::visible(scope, name, reference.deferred, reference.at)
+                return Self::visible(self.bindings.of(reference.scope, name), reference.deferred, reference.at)
                     .map(|index| (reference.scope, index));
             }
         }
@@ -1038,7 +1091,30 @@ impl ScopeTable {
     }
 
     pub fn binding_at(&self, (scope, index): (u32, usize), name: &str) -> &Binding {
-        &self.scopes[scope as usize].bindings[name][index]
+        &self.bindings.of(scope, name).expect("a bound name")[index]
+    }
+
+    /// `binding_at`, the name by its id.
+    pub fn binding_at_id(&self, (scope, index): (u32, usize), name: u32) -> &Binding {
+        &self.bindings.of_id(scope, name).expect("a bound name")[index]
+    }
+
+    /// `resolve_python_index` of a reference by the name it recorded (`Reference::name`): integer probes only.
+    /// `None` where it recorded none.
+    pub fn resolve_python_named(&self, reference: &Reference) -> Option<Option<(u32, usize)>> {
+        if reference.name == NO_NAME {
+            return None;
+        }
+        let name = self.bindings.names.text(reference.name);
+        let id = Some(reference.name);
+        if reference.access == Access::Del {
+            let scope = &self.scopes[reference.scope as usize];
+            if !scope.nonlocals.contains(name) {
+                let chain = self.bindings.of_id(reference.scope, reference.name);
+                return Some(Self::visible(chain, reference.deferred, reference.at).map(|index| (reference.scope, index)));
+            }
+        }
+        Some(self.walk_named(reference, name, id, false).found.map(|(found, module)| module.unwrap_or(found)))
     }
 
     /// Ruff's `resolve_del`: the binding of the reference's own scope so far. A `nonlocal` name
@@ -1094,9 +1170,15 @@ impl ScopeTable {
     /// reads such a name as an unbound local), otherwise it is passed over too (`lookup_symbol`).
     /// A `nonlocal` statement finds a bare annotation.
     pub fn walk(&self, reference: &Reference, name: &str, load: bool) -> Walk {
+        // The name's number, hashed once: each scope is then an integer probe.
+        self.walk_named(reference, name, self.bindings.names.id(name), load)
+    }
+
+    /// `walk`, the name's id given (`None`: no binding of the file has the name).
+    fn walk_named(&self, reference: &Reference, name: &str, id: Option<u32>, load: bool) -> Walk {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveWalk, 1, 0);
         let mut walk = Walk::default();
-        if let Some(found) = self.forward_module(reference, name) {
+        if let Some(found) = self.forward_module_id(reference, id) {
             walk.found = Some(((0, found), None));
             return walk;
         }
@@ -1106,23 +1188,25 @@ impl ScopeTable {
         let mut first = true;
         while let Some(index) = current {
             let scope = &self.scopes[index as usize];
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveProbe, 1, u64::from(scope.bindings.contains_key(name)));
+            let chain = id.and_then(|id| self.bindings.of_id(index, id));
+            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveProbe, 1, u64::from(chain.is_some()));
             let hidden =
                 scope.kind == ScopeKind::Class && !first && previous != Some(ScopeKind::TypeParams);
             let function = matches!(scope.kind, ScopeKind::Function | ScopeKind::Lambda);
             // Ruff binds a nested `nonlocal` name in the nested scope, so the statement reads the
             // enclosing function's own bindings only.
             let found = if reference.access == Access::Nonlocal {
-                Self::own(scope, name)
+                Self::own(chain)
             } else {
-                Self::visible(scope, name, crossed, reference.at)
+                Self::visible(chain, crossed, reference.at)
             };
             if !hidden
                 && !scope.nonlocals.contains(name)
                 && let Some(found) = found
             {
                 let mut found = found;
-                let mut binding = &scope.bindings[name][found];
+                let chain = chain.expect("a binding was found");
+                let mut binding = &chain[found];
                 // A stub hides a name from re-export with `del` yet reads it before: a read
                 // written before the `del` resolves to the binding it removed (Ruff's stub rule).
                 if self.reading.stub
@@ -1132,7 +1216,7 @@ impl ScopeTable {
                         .name
                         .is_some_and(|node| self.source_start(reference) < node.start as usize)
                 {
-                    let previous = &scope.bindings[name][found - 1];
+                    let previous = &chain[found - 1];
                     if !previous.is_annotation()
                         && !previous.is_deletion()
                         && previous.until.is_none()
@@ -1156,10 +1240,11 @@ impl ScopeTable {
                 } else {
                     // Ruff's `Global(Some(id))` reads resolve to the module's binding, but the
                     // placeholder or no binding leaves the `global` binding, which is no builtin.
+                    let module_chain = id.and_then(|id| self.bindings.of_id(0, id));
                     let module =
-                        Self::visible(&self.scopes[0], name, crossed || function, reference.at)
+                        Self::visible(module_chain, crossed || function, reference.at)
                             .filter(|module| {
-                                let binding = &self.scopes[0].bindings[name][*module];
+                                let binding = &module_chain.expect("found")[*module];
                                 binding.shadows() && !binding.is_annotation()
                             })
                             .map(|module| (0, module));
@@ -1179,10 +1264,14 @@ impl ScopeTable {
     /// one unbinds it (a bare annotation, a deletion, an `except` name). Ruff then reads it from
     /// the module scope. The binding's index.
     pub(crate) fn forward_module(&self, reference: &Reference, name: &str) -> Option<usize> {
+        self.forward_module_id(reference, self.bindings.names.id(name))
+    }
+
+    fn forward_module_id(&self, reference: &Reference, id: Option<u32>) -> Option<usize> {
         if !reference.forward || reference.access != Access::Load {
             return None;
         }
-        let bindings = self.scopes[0].bindings.get(name)?;
+        let bindings = self.bindings.of_id(0, id?)?;
         let last = bindings.last()?;
         (!last.is_annotation() && !last.is_deletion() && last.until.is_none())
             .then(|| bindings.len() - 1)
@@ -1203,7 +1292,7 @@ impl ScopeTable {
                 scope.kind == ScopeKind::Class && !first && previous != Some(ScopeKind::TypeParams);
             if !hidden
                 && !scope.nonlocals.contains(name)
-                && scope.bindings.get(name).is_some_and(|bindings| {
+                && self.bindings.of(index, name).is_some_and(|bindings| {
                     bindings.iter().any(|binding| {
                         binding.until.is_some_and(|until| {
                             crossed || (!binding.deferred && until <= reference.at)
@@ -1222,15 +1311,15 @@ impl ScopeTable {
     }
 
     /// The latest binding of `name` that `scope`'s own body makes (none redirected into it).
-    fn own(scope: &Scope, name: &str) -> Option<usize> {
-        latest(scope.bindings.get(name)?, |binding| {
+    fn own(chain: Option<&[Binding]>) -> Option<usize> {
+        latest(chain?, |binding| {
             !binding.deferred && binding.until.is_none()
         })
     }
 
     /// The latest binding of `name` in `scope` a read at `at` sees.
-    fn visible(scope: &Scope, name: &str, crossed: bool, at: usize) -> Option<usize> {
-        latest(scope.bindings.get(name)?, |binding| {
+    pub(crate) fn visible(chain: Option<&[Binding]>, crossed: bool, at: usize) -> Option<usize> {
+        latest(chain?, |binding| {
             if crossed {
                 binding.until.is_none()
             } else {
@@ -1254,7 +1343,7 @@ impl ScopeTable {
         name: &str,
     ) -> Option<(u32, &Binding)> {
         let (scope, index) = self.resolve_lexical_index(reference, name)?;
-        Some((scope, &self.scopes[scope as usize].bindings[name][index]))
+        Some((scope, &self.bindings.of(scope, name).expect("a bound name")[index]))
     }
 
     /// The scope holding the binding `name` resolves to at a TypeScript `reference`, and the
@@ -1263,7 +1352,7 @@ impl ScopeTable {
         let mut current = Some(reference.scope);
         while let Some(index) = current {
             let scope = &self.scopes[index as usize];
-            if let Some(found) = scope.bindings.get(name).and_then(|bindings| {
+            if let Some(found) = self.bindings.of(index, name).and_then(|bindings| {
                 bindings
                     .iter()
                     .position(|binding| binding.spaces & reference.spaces != 0)
@@ -1401,6 +1490,12 @@ impl<T: Copy + Default> Grammar<T> {
             .unwrap_or_default()
     }
 
+    /// The tag of kind symbol `kind`.
+    #[inline]
+    pub fn tag_of(&self, kind: u16) -> T {
+        self.tags.get(usize::from(kind)).copied().unwrap_or_default()
+    }
+
     pub fn field(&self, name: &str) -> u16 {
         self.ts.field_id_for_name(name).map_or(0, |id| id.get())
     }
@@ -1437,7 +1532,7 @@ pub struct Builder<'d> {
     pub php_names: Option<NameTable>,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     /// Accounts for one visited node and one level of recursion; `leave` undoes the level.
     pub fn enter(&mut self) -> Result<(), BuildError> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeVisit, 1, 0);
@@ -1467,6 +1562,7 @@ impl Builder<'_> {
         self.depth -= 1;
     }
 
+
     pub fn push(&mut self, kind: ScopeKind, range: Range<usize>) -> u32 {
         let parent = (!self.table.scopes.is_empty()).then_some(self.current);
         let index = self.table.scopes.len() as u32;
@@ -1474,7 +1570,6 @@ impl Builder<'_> {
             kind,
             range,
             parent,
-            bindings: HashMap::new(),
             nonlocals: BTreeSet::new(),
             stars: Vec::new(),
         });
@@ -1491,16 +1586,9 @@ impl Builder<'_> {
     }
 
     pub fn bind(&mut self, scope: u32, name: &str, binding: Binding) {
-        let bindings = &mut self.table.scopes[scope as usize].bindings;
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeBind, 1, 1);
-        // Most names are bound once: a chain starts with room for one binding, and a name already
-        // bound allocates no key.
-        match bindings.get_mut(name) {
-            Some(chain) => chain.push(binding),
-            None => {
-                bindings.insert(name.into(), Chain::One(binding));
-            }
-        }
+        // Most names are bound once: a chain starts with room for one binding, and a name is held once a file.
+        self.table.bindings.push(scope, name, binding);
     }
 
     pub fn reference(&mut self, range: Range<usize>, spaces: u8) {
@@ -1520,6 +1608,24 @@ impl Builder<'_> {
         mutates: bool,
         access: Access,
     ) {
+        self.access_reference_named(range, spaces, write, mutates, access, NO_NAME);
+    }
+
+    /// The id of `text` among the file's names (interned).
+    pub fn name_id(&mut self, text: &str) -> u32 {
+        self.table.bindings.names.intern(text)
+    }
+
+    /// `access_reference`, the name's id recorded (`Reference::name`).
+    pub fn access_reference_named(
+        &mut self,
+        range: Range<usize>,
+        spaces: u8,
+        write: bool,
+        mutates: bool,
+        access: Access,
+        name: u32,
+    ) {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeReference, 1, 1);
         self.table.references.push(Reference {
             start: range.start,
@@ -1533,6 +1639,7 @@ impl Builder<'_> {
             write,
             mutates,
             access,
+            name,
         });
     }
 }

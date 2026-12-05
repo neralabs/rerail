@@ -433,7 +433,7 @@ impl Resolves {
         };
         // Ruff's `global_binding` materializes a builtin of the version, so it counts as bound.
         let module = &table.scopes[0];
-        !module.bindings.contains_key(name)
+        table.bindings.of(0, name).is_none()
             && !self.python_options().declares(name)
             && module.stars.is_empty() == (mode == Unresolved::Unbound)
     }

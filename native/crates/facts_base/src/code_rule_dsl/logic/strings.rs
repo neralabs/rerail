@@ -502,3 +502,8 @@ pub mod functions;
 pub mod git;
 
 // cratify: `tests` is rerail-logic's (it mounts it)
+
+/// Whether path `p` matches glob `g` as a rule's `glob(g, p)` tests it (`text::source::path_glob_matches`).
+pub fn path_glob(g: &str, p: &str) -> bool {
+    crate::code_rule_dsl::text::source::path_glob_matches(g, p)
+}

@@ -537,7 +537,7 @@ pub(super) fn candidate_after(input: &std::sync::Arc<Version>, prev: &Candidate,
     let v = b.finish_overlay()?;
     assert!(!cfg!(debug_assertions) || v.rules().count() == round.rules.len(), "a round's program written as an edit of the last's holds {} rules, the round {}", v.rules().count(), round.rules.len());
     let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(&prev.v, &v)?;
-    if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+    if crate::code_rule_dsl::logic::profile::var_os("RERAIL_SPLIT_CHECK").is_some() {
         let fresh = candidate(input, round)?;
         let shown = |v: &Version| {
             let mut r: Vec<String> = v.rules().map(|r| v.show_rule(r)).collect();

@@ -368,3 +368,37 @@ fn a_target_runs_its_own_and_its_compatible_targets_code() {
         assert!(Target::named(n).is_some_and(|t| t.form().is_some()), "{n} ships");
     }
 }
+
+/// Hand-offs between groups go through `<ukl/msg.h>` only (the WebGPU design page, "Hand-offs"): its messages, or its
+/// share of plain data where the backend orders it. No other UKL source in the tree names the device fence, which is
+/// `ukl/backend.h`'s for msg.h alone: a fence elsewhere would order nothing on WebGPU, so none compiles anywhere.
+#[test]
+fn only_msg_h_names_the_device_fence() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut found = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(d) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if !name.starts_with('.') && !["target", "node_modules", "tmp", "vendor"].contains(&name.as_str()) {
+                    dirs.push(p);
+                }
+                continue;
+            }
+            if !(name.ends_with(".uglykl") || name.ends_with(".h") || name.ends_with(".metal")) || name == "msg.h" {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            for (k, line) in text.lines().enumerate() {
+                let defines = name == "backend.h" && line.starts_with("UKL_INLINE void ukl_msg_fence_device()");
+                if (line.contains("ukl_msg_fence_device") && !defines) || line.contains("ukl_fence_device") {
+                    found.push(format!("{}:{}: {}", p.strip_prefix(&root).unwrap_or(&p).display(), k + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "the device fence named outside ukl/msg.h (a hand-off is a message, or msg.h's share):\n{}", found.join("\n"));
+}

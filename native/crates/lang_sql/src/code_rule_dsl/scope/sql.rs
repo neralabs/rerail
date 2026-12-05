@@ -161,9 +161,9 @@ pub(crate) fn visit<D: Doc>(
     for binding in &scopes.bindings {
         let scope = binding.block as u32 + 1;
         let index = builder
-            .scope(scope)
+            .table
             .bindings
-            .get(binding.folded.as_str())
+            .of(scope, binding.folded.as_str())
             .map_or(0, |c| c.len());
         let mut bound = TableBinding::new(
             binding.name.start as usize,

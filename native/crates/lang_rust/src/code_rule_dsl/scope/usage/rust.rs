@@ -31,21 +31,22 @@ pub(super) fn build<D: Doc>(
     let mut facts: Vec<HashMap<Box<str>, Vec<Facts>>> = table
         .scopes
         .iter()
-        .map(|scope| {
-            scope
+        .enumerate()
+        .map(|(scope, _)| {
+            table
                 .bindings
-                .iter()
-                .map(|(name, chain)| (name.clone(), vec![Facts::default(); chain.len()]))
+                .in_scope(scope as u32)
+                .map(|(name, chain)| (name.into(), vec![Facts::default(); chain.len()]))
                 .collect()
         })
         .collect();
     let mut occurrences: HashMap<(u32, Box<str>), Vec<NodeRef>> = HashMap::default();
-    for (scope, bindings) in table.scopes.iter().enumerate() {
-        for (name, chain) in &bindings.bindings {
+    for scope in 0..table.scopes.len() {
+        for (name, chain) in table.bindings.in_scope(scope as u32) {
             for binding in chain {
                 if let Some(node) = binding.name {
                     occurrences
-                        .entry((scope as u32, name.clone()))
+                        .entry((scope as u32, name.into()))
                         .or_default()
                         .push(node);
                 }
@@ -77,7 +78,7 @@ pub(super) fn build<D: Doc>(
         fact.references += 1;
         referenced[scope as usize]
             .entry(name.into())
-            .or_insert_with(|| vec![false; table.scopes[scope as usize].bindings[name].len()])
+            .or_insert_with(|| vec![false; table.bindings.of(scope, name).map_or(0, <[_]>::len)])
             [index] = true;
         if !reference.write {
             fact.reads += 1;
@@ -94,8 +95,8 @@ pub(super) fn build<D: Doc>(
     }
     // `use super::x`, `use self::m::y` and `use crate::z` read the module binding they start
     // from: the item `x` of the parent module, `m` of this one, `z` of the crate root.
-    for (scope, bindings) in table.scopes.iter().enumerate() {
-        for chain in bindings.bindings.values() {
+    for scope in 0..table.scopes.len() {
+        for (_, chain) in table.bindings.in_scope(scope as u32) {
             for binding in chain {
                 let Some(Import::Qualified(path)) = &binding.import else {
                     continue;
@@ -129,7 +130,7 @@ pub(super) fn build<D: Doc>(
                     referenced[target as usize]
                         .entry(first.into())
                         .or_insert_with(|| {
-                            vec![false; table.scopes[target as usize].bindings[first].len()]
+                            vec![false; table.bindings.of(target, first).map_or(0, <[_]>::len)]
                         })[0] = true;
                 }
             }
@@ -155,10 +156,11 @@ pub(super) fn build<D: Doc>(
             write: false,
             mutates: false,
             access: Access::Load,
+            name: crate::code_rule_dsl::scope::NO_NAME,
         };
         if let Some((scope, index)) = resolve_index(table, &probe, name) {
             maybe[scope as usize].entry(name.into()).or_insert_with(|| {
-                vec![false; table.scopes[scope as usize].bindings[name].len()]
+                vec![false; table.bindings.of(scope, name).map_or(0, <[_]>::len)]
             })[index] = true;
         }
     }

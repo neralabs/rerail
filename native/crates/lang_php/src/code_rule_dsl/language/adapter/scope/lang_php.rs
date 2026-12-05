@@ -121,7 +121,7 @@ impl ScopeRules for Php {
         name: &str,
     ) -> Option<&'t Binding> {
         let (scope, index) = table.php_index(reference)?;
-        Some(&table.scopes[scope as usize].bindings.get(name)?[index])
+        Some(&table.bindings.of(scope, name)?[index])
     }
 
     /// A value where one binding reaches the read on every path, it assigns a value, and the
@@ -144,9 +144,9 @@ impl ScopeRules for Php {
         lookup: Lookup,
     ) -> Option<(&'t Binding, Option<NodeRef>)> {
         let (scope, _) = table.php_index(reference)?;
-        let single = table.scopes[scope as usize]
+        let single = table
             .bindings
-            .get(name)
+            .of(scope, name)
             .is_some_and(|bindings| bindings.len() == 1);
         Self::binding(table, reference, name).filter(|_| !lookup.only || single)
     }

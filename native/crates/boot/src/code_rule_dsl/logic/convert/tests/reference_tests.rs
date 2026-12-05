@@ -386,6 +386,41 @@ fn the_rules_and_ws_rust_make_one_graph_by_symbol() {
     }
 }
 
+/// The program's `.references` setting reaches the rules' graph as it reaches W's Rust: a sibling link (a method
+/// decorated `legacy_sync` refers to its class's `_lazy` method) and constructor fields (`self._conn` is `__init__`'s
+/// `conn`, so `self._conn.commit()` is `Conn.commit`). The setting's relations are declared by a module of the library
+/// (`python/references-defs.rerail`), lowered with no setting: the run states them on its whole program
+/// (`constants::state_references`). Before, the rules made neither kind of edge (2,401 edges of W's alone on the data
+/// layer's `all`, and 69 dead-code findings of the rules' alone).
+#[test]
+fn the_references_setting_reaches_the_rules_graph_as_ws() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/a.py",
+            "def legacy_sync(f):\n    return f\n\n\nclass Conn:\n    def commit(self):\n        return 1\n\n\nclass Store:\n    def __init__(self, conn: Conn):\n        self._conn = conn\n\n    def save(self):\n        return self._conn.commit()\n\n    @legacy_sync\n    def fetch(self):\n        return 1\n\n    def fetch_lazy(self):\n        return 2\n",
+        ),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let head = concat!(
+        ".language python\n.scope include \"**/*.py\"\n",
+        ".references {\"siblingLinks\": [{\"decorator\": \"legacy_sync$\", \"name\": {\"replace\": \"$\", \"by\": \"_lazy\"}}], ",
+        "\"constructorFields\": {\"fieldToParameter\": {\"replace\": \"^_\", \"by\": \"\"}}}",
+    );
+    let outs = tempfile::tempdir().unwrap();
+    let (rules_edges, rules_open) = bare_graph(head, "python/references.rerail", dir.path(), &outs.path().join("rules"));
+    let (rust_edges, rust_open) = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("rust"));
+    assert!(rust_edges.iter().any(|(_, _, via)| via == "sibling"), "W's graph has no sibling edge to compare: {rust_edges:?}");
+    assert_eq!(rules_edges, rust_edges);
+    assert_eq!(rules_open, rust_open);
+}
+
+
 /// The two graphs under a `.references` setting (W's `siblingLinks` and `constructorFields`): a decorated method's
 /// sibling, and a call through a field its constructor sets from a typed parameter. On `all` (2026-12-03) the rules'
 /// graph made no `sibling` edge and 977 `field` edges against W's 1,041 and 2,336: 69 functions more were dead.
@@ -475,4 +510,416 @@ fn reference_graph_by_rules_against_ws_rust_on_a_corpus() {
     let only = |a: &BTreeSet<(At, At, String)>, b: &BTreeSet<(At, At, String)>| a.difference(b).take(5).cloned().collect::<Vec<_>>();
     assert!(rules_edges == rust_edges, "edges: rules only {:?}, Rust only {:?}", only(&rules_edges, &rust_edges), only(&rust_edges, &rules_edges));
     assert!(rules_open == rust_open, "open: rules only {:?}, Rust only {:?}", rules_open.difference(&rust_open).take(5).collect::<Vec<_>>(), rust_open.difference(&rules_open).take(5).collect::<Vec<_>>());
+}
+
+/// The reference graph's cones (decision 0766), as a run reports them (`RERAIL_CONES_REPORT`) on a small package: scopes.rerail is a module cone whose exits are what the rest reads of it (`look`,
+/// `binding`, `asg`, ...), its other relations read only inside it. `RERAIL_CONES_KEEP` names a file the report is
+/// copied to, for a report's attribution of samples.
+#[test]
+fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [("pkg/__init__.py", ""), ("pkg/a.py", "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return helper()\n")] {
+        let at = dir.path().join("src").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    // The reference graph alone, under `internal_dead_code`'s policy (`bare_graph`'s program): the program whose cones
+    // these are, scopes, names and references.
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
+    let idc = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
+    let policy = idc.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
+    let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
+    let report = dir.path().join("cones.tsv");
+    let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
+    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
+    crate::code_rule_dsl::logic::plan::corpus::run(&text, &dir.path().join("src"), None, &dir.path().join("out"), "program", Binding::Cpu, 1 << 18).unwrap();
+    let table = std::fs::read_to_string(&report).unwrap();
+    if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
+        std::fs::write(&to, &table).unwrap();
+    }
+    // The run's own program: the first table whose outputs are the graph.
+    let own = table.split("# program: ").find(|t| t.starts_with("reference_edge reference_open\n")).unwrap_or_else(|| panic!("no table of the run's program:\n{table}"));
+    let scopes: Vec<&str> = own
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|c| c.len() >= 10 && c[1] == "Module" && c[8].split(' ').any(|e| e == "look"))
+        .map(|c| c[8])
+        .collect();
+    let [exits] = scopes[..] else { panic!("one module cone exits by `look`, not {scopes:?}:\n{own}") };
+    for e in ["look", "binding", "asg"] {
+        assert!(exits.split(' ').any(|x| x == e), "scopes' exits: {exits}");
+    }
+    eprintln!("scopes' exits: {exits}");
+}
+
+/// The cone baseline lab's capture (`RERAIL_CONE_CAPTURE`) of the reference graph's run, its rules' path: the
+/// program's cones, rules, facts and names, the rows of `look` (scopes' exit) as the run made them, and each node text
+/// a join read as the text it read. A text no later step reads (`UNREAD_OUT`) or one held as text alone (`TEXT_OUT`)
+/// has no atom for its value: it was captured as "", so the lab's rules matched an identifier of no name.
+#[test]
+fn a_cone_capture_holds_the_runs_exits_and_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [("pkg/__init__.py", ""), ("pkg/a.py", "def helper(n):\n    return [x for x in range(n)]\n\n\nclass Base:\n    def run(self, item: Item):\n        return helper(item.count)\n")] {
+        // Under `internal_dead_code`'s scope (`data_layer/`).
+        let at = dir.path().join("src/data_layer").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
+    let idc = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
+    let policy = idc.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
+    let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
+    let capture = dir.path().join("capture");
+    let _switches = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONE_CAPTURE", capture.to_str().unwrap()), ("RERAIL_CONES", "rules")]);
+    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
+    crate::code_rule_dsl::logic::plan::corpus::run(&text, &dir.path().join("src"), None, &dir.path().join("out"), "program", Binding::Cpu, 1 << 18).unwrap();
+    // The run that made `look`: a phase's, with a folder of its own.
+    let runs: Vec<std::path::PathBuf> = std::fs::read_dir(&capture).unwrap().map(|e| e.unwrap().path()).collect();
+    let run = runs.iter().find(|r| r.join("rows/look_rr_dk.tsv").exists()).unwrap_or_else(|| {
+        let held: Vec<String> = runs
+            .iter()
+            .map(|r| {
+                let files: Vec<String> = std::fs::read_dir(r.join("rows")).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|f| f.contains("look") || f.starts_with("rf_")).take(8).collect()).unwrap_or_default();
+                format!("{}: {files:?}", r.display())
+            })
+            .collect();
+        panic!("no run holds look:\n{}", held.join("\n"))
+    });
+    for file in ["cones.tsv", "rules.tsv", "facts.tsv", "names.tsv"] {
+        let t = std::fs::read_to_string(run.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(t.starts_with("# program: "), "{file} names its program first: {}", t.lines().next().unwrap_or(""));
+    }
+    let look = std::fs::read_to_string(run.join("rows/look_rr_dk.tsv")).unwrap();
+    assert!(look.lines().count() > 1, "look's rows: {look}");
+    // Each node text read, by the text it read.
+    let symbols: std::collections::HashMap<i64, String> = std::fs::read_to_string(run.join("symbols.tsv"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(id, t)| Some((id.parse().ok()?, t.to_owned())))
+        .collect();
+    let reads = std::fs::read_to_string(run.join("rows/fn.rr_node_text_any.tsv")).unwrap();
+    let texts: Vec<(i64, i64)> = reads.lines().skip(1).filter_map(|l| l.split_once('\t')).map(|(n, v)| (n.parse().unwrap(), v.parse().unwrap())).collect();
+    // An identifier's text is never empty (a module's may be: `__init__.py`'s).
+    let identifier: std::collections::HashSet<String> = std::fs::read_to_string(run.join("names.tsv"))
+        .unwrap()
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|c| c.len() >= 3 && c[0] == "identifier" && c[2] != "-")
+        .map(|c| c[2].to_owned())
+        .collect();
+    let nodes = std::fs::read_to_string(run.join("rows/main.node.tsv")).unwrap();
+    let identifiers: std::collections::HashSet<i64> = nodes.lines().skip(1).map(|l| l.split('\t').collect::<Vec<_>>()).filter(|c| identifier.contains(c[2])).map(|c| c[1].parse().unwrap()).collect();
+    let read: Vec<&(i64, i64)> = texts.iter().filter(|(n, _)| identifiers.contains(n)).collect();
+    assert!(!read.is_empty(), "no identifier's text read");
+    let empty: Vec<&&(i64, i64)> = read.iter().filter(|(_, v)| symbols.get(v).is_none_or(String::is_empty)).collect();
+    assert!(empty.is_empty(), "identifiers' texts read as no text (node, value), of {}: {empty:?}", read.len());
+}
+
+/// A cone made by its executor (decision 0766): `fn_name` over `fn_node`, made by a toy executor (the tape's field
+/// text) whose key is the cone's. The run reads `fn_name` as its form's rows, `fn_node` (and the core's `kind`, read
+/// by it alone) is not made, no rule of it left, and the outputs are the rules' run's (`RERAIL_CONES=rules`).
+#[test]
+fn a_cone_of_an_executors_relations_is_made_by_the_executor() {
+    use crate::code_rule_dsl::facts::vtab::syntax::{cones as exec, forms};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct FnNames {
+        relations: &'static [(&'static str, u64)],
+        runs: AtomicUsize,
+    }
+    impl exec::Executor for FnNames {
+        fn name(&self) -> &'static str {
+            "test.fn_names"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn relations(&self) -> &'static [(&'static str, u64)] {
+            self.relations
+        }
+        fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
+            &[("fn_name", &["node", "sym"])]
+        }
+        fn reads(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn run(&self, call: &exec::ExecCall<'_>) -> Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, String> {
+            self.runs.fetch_add(1, Ordering::Relaxed);
+            let field_text = forms::form("tape.field_text").ok_or("no tape.field_text")?;
+            let args = ["function_definition", "/", "name"];
+            let sub = forms::FormCall { batch: call.batch(), keys: None, reads: &[], args: &args, texts: call.call.texts };
+            let mut rows = forms::FormRows::new(2);
+            field_text.rows(&sub, 0, &mut rows)?;
+            Ok(std::sync::Arc::new(std::sync::Mutex::new(Some(rows))))
+        }
+        fn rows(&self, _batch: &crate::code_rule_dsl::facts::vtab::syntax::Batch, value: &(dyn std::any::Any + Send + Sync), _exit: usize, out: &mut forms::FormRows) -> Result<(), String> {
+            let made = value.downcast_ref::<std::sync::Mutex<Option<forms::FormRows>>>().ok_or("a value of another executor")?;
+            let rows = made.lock().unwrap().take().ok_or("fn_name read twice")?;
+            *out = rows;
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/pkg")).unwrap();
+    std::fs::write(dir.path().join("src/pkg/a.py"), "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return helper()\n").unwrap();
+    let program = concat!(
+        ".language python\n.scope include \"**/*.py\"\n",
+        ".decl fn_node(n: node)\nfn_node(n) :- kind(n, \"function_definition\").\n",
+        ".decl fn_name(n: node, s: symbol)\nfn_name(n, s) :- fn_node(n), field(n, \"name\", c), text(c, s).\n",
+        ".decl named(s: symbol)\n.output named\nnamed(s) :- fn_name(_, s).\n",
+    );
+    // The cone's relations and their digests, as the program holds them.
+    let v = crate::code_rule_dsl::logic::plan::corpus::combine_texts(&[program]).unwrap();
+    let about = crate::code_rule_dsl::logic::program_image::About::of(&v);
+    let g = crate::code_rule_dsl::logic::program_image::cones::Graph::of(&v, &about, &|_| false, &|_| None).unwrap();
+    let cone = g.cone_of(&[g.rel("fn_name").unwrap()]).unwrap();
+    // fn_node, fn_name, and what only they read of the core (its `kind`, derived from `node`).
+    let held: BTreeSet<String> = cone.relations.iter().map(|r| g.name(*r).to_owned()).collect();
+    assert!(held.contains("fn_node") && held.contains("fn_name"), "{held:?}");
+    let relations: Vec<(&'static str, u64)> = cone.relations.iter().map(|r| (&*Box::leak(g.name(*r).to_owned().into_boxed_str()), g.digest(*r))).collect();
+    let e: &'static FnNames = Box::leak(Box::new(FnNames { relations: Box::leak(relations.into_boxed_slice()), runs: AtomicUsize::new(0) }));
+    exec::register(e);
+    let (swapped, what) = crate::code_rule_dsl::logic::plan::corpus::swap_cones(&v).unwrap().expect("the cone is swapped");
+    assert_eq!(what[0].rows, ["fn_name"]);
+    assert_eq!(what[0].dropped.iter().cloned().collect::<BTreeSet<_>>(), held.iter().filter(|r| *r != "fn_name").cloned().collect::<BTreeSet<_>>());
+    assert!(swapped.rules().all(|r| swapped.rel_name(r.head().rel()) != "fn_node"), "fn_node keeps no rule");
+    let named = |out: &std::path::Path| {
+        crate::code_rule_dsl::logic::plan::corpus::run(program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 1 << 18).unwrap();
+        let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
+        outputs.rows("named").iter().map(|r| r.get(0).to_string()).collect::<BTreeSet<_>>()
+    };
+    let by_executor = named(&dir.path().join("out-exec"));
+    assert!(e.runs.load(Ordering::Relaxed) > 0, "the executor ran");
+    let by_rules = {
+        let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
+        named(&dir.path().join("out-rules"))
+    };
+    assert_eq!(by_executor, by_rules);
+    assert_eq!(by_rules, ["helper".to_owned(), "run".to_owned()].into_iter().collect());
+}
+
+/// `python.scopes` (decision 0766, P1) makes python/scopes' cone in the reference graph's program: under
+/// `internal_dead_code`'s policy (its scope's `data_layer/`), with the cone's exits output too (they are its exits
+/// already, so the cone and its key are the program's), on files with each case the rules tell apart, every exit's rows
+/// and the reference graph by the executor equal the rules' (`RERAIL_CONES=rules`), and the executor's cone has its key
+/// (no report of it).
+#[test]
+fn the_scopes_executor_makes_its_cones_exits_and_the_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/a.py",
+            r#"import os
+import os.path
+import numpy as np
+from typing import Optional
+from . import sibling
+from .sub import thing as other
+from .. import up
+counter = 0
+def bump():
+    global counter
+    print(counter)
+    counter = counter + 1
+    return counter
+def later():
+    print(total)
+    global total
+    total = 1
+def outer():
+    x = 1
+    def inner():
+        nonlocal x
+        x = x + 1
+        return x
+    return inner
+class C:
+    f = len
+    f = f
+    name = __qualname__
+    def m(self, a, b: int = 1, *args, c, **kw):
+        return f, C, self.f, a, b, args, c, kw
+    g = m
+def comp(xs):
+    ys = [y for y in xs if y]
+    zs = [[a for a in y] for y in ys]
+    w = [(t := v) for v in xs]
+    d = {k: v for k, v in xs}
+    return ys, zs, w, t, d
+lam = lambda q, r=os.sep: q + r
+def tp[T](v: T) -> T:
+    return v
+class K[U]:
+    def get(self, u: U) -> U:
+        return u
+type Alias[V: int = int] = list[V]
+def imp():
+    import json
+    from os import path as p
+    return json, p
+def ann(v: "Optional[C]", *, k: int = 0) -> "K[int]":
+    return v
+def typed(*xs: int, **kw: str):
+    return xs, kw
+try:
+    pass
+except ValueError as e:
+    print(e)
+for i, j in []:
+    print(i, j)
+with open("x") as fh:
+    print(fh)
+match counter:
+    case [first, *rest]:
+        print(first, rest)
+    case {"k": val, **others}:
+        print(val, others)
+    case C(f=fv) as whole:
+        print(fv, whole)
+    case os.sep:
+        pass
+    case aa | bb:
+        pass
+a1, (b1, c1) = 1, (2, 3)
+counter += 1
+del lam
+if counter:
+    del a1
+def later_del():
+    z = 1
+    del z
+"#,
+        ),
+        ("pkg/b.py", "from pkg.a import C, bump\n\n\nclass D(C):\n    def m(self):\n        return super().m()\n\n\ndef main():\n    return bump() + D().m()\n"),
+        (
+            "pkg/e.py",
+            r#"from pkg.b import D
+from pkg import a as amod
+class E(D, metaclass=type):
+    size: int = 0
+    label: "list[str]"
+    def __init__(self, a, /, b: int = 1, *, c: str = "", **kw):
+        self.size = a
+        self.size.bit_length()
+    def use(self, other: D):
+        other.m()
+        return missing(self.size), amod.bump()
+def top():
+    return E(1).use(D())
+"#,
+        ),
+        ("pkg/broken.py", "def fine():\n    return 1\ndef broken(:\n    pass\n"),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join("src/data_layer").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let idc = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail")).unwrap();
+    let policy = idc.lines().find(|l| l.starts_with(".policy")).unwrap();
+    let exits: &[(&str, &[&str])] = &[
+        ("nameref", &["node", "symbol"]),
+        ("param", &["node", "symbol", "number"]),
+        ("param_list", &["node", "node"]),
+        ("defn", &["node", "symbol", "node"]),
+        ("asg", &["node", "symbol", "node", "node"]),
+        ("tp_ref", &["node", "symbol"]),
+        ("bind_only", &["node"]),
+        ("look", &["node", "symbol", "node"]),
+        ("binding", &["node", "symbol", "node", "symbol"]),
+        ("del_site", &["node", "node", "node"]),
+        ("del_unbinds", &["node", "node"]),
+        // python/imports', made by python.scopes.
+        ("impmod", &["node", "symbol"]),
+        ("import_alias", &["node", "node", "symbol", "symbol", "symbol"]),
+        ("reference_def", &["node", "symbol"]),
+        // python.refs' (P3).
+        ("rf_ref_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),
+        ("rf_unq_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),
+        ("rf_sib_sym", &["doc", "symbol", "symbol"]),
+        ("rf_named_sym", &["doc", "symbol", "symbol"]),
+        ("rf_named_fn", &["doc", "symbol", "symbol"]),
+        ("rf_named_class", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_class_own", &["doc", "symbol", "symbol"]),
+        ("rf_class_name", &["doc", "symbol"]),
+        ("rf_nonclass_name", &["doc", "symbol"]),
+        ("rf_class_named", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_imported", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_base", &["doc", "symbol", "number", "symbol", "symbol"]),
+        ("rf_any_named", &["doc", "symbol"]),
+        ("rf_member_import", &["doc", "symbol", "symbol"]),
+        ("rf_member_key", &["doc", "symbol"]),
+        ("rf_alias_target", &["doc", "symbol", "symbol"]),
+        ("rf_aliased", &["doc", "symbol"]),
+        ("rf_binder", &["doc", "symbol"]),
+        ("rf_module_name", &["doc", "symbol"]),
+        ("rf_field_key", &["doc", "symbol"]),
+        ("rf_field_decl", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_init_param", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_init_named", &["doc", "symbol", "symbol"]),
+        ("rf_declared", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_bare_declared", &["doc", "symbol", "symbol"]),
+        ("rf_doc_name", &["doc", "symbol"]),
+        ("rf_opaque", &["doc", "symbol"]),
+        ("rf_sym_open", &["doc", "symbol"]),
+        ("rf_file_open", &["doc"]),
+        // Made by rules from python.refs' exits, across files, and read by it (staged).
+        ("rf_module_alias", &["doc", "symbol"]),
+        ("reference_edge", &["symbol", "symbol", "symbol"]),
+        ("reference_open", &["symbol"]),
+    ];
+    // Each exit copied to a relation of the test's own (`o_look(…) :- look(…)`), output: a reader more of a relation the
+    // cone's exit already, so the cone is the dead-code program's (an output named as the annotation context exports,
+    // `look`, would make its instance live).
+    let mut program = format!("{policy}\n#include \"python/references.rerail\"\n");
+    for &(n, types) in exits {
+        let vars: Vec<String> = (0..types.len()).map(|i| format!("v{i}")).collect();
+        let cols: Vec<String> = types.iter().enumerate().map(|(i, t)| format!("v{i}: {t}")).collect();
+        program.push_str(&format!(".decl o_{n}({})\no_{n}({}) :- {n}({}).\n.output o_{n}\n", cols.join(", "), vars.join(", "), vars.join(", ")));
+    }
+    let run = |out: &std::path::Path| -> BTreeMap<&str, BTreeSet<Vec<String>>> {
+        let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
+        // Chunks of a file or so each: an exit across files made in each chunk, over its files alone, differs.
+        crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 64).unwrap();
+        let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
+        exits.iter().map(|&(n, t)| (n, outputs.rows(&format!("o_{n}")).iter().map(|r| (0..t.len()).map(|c| r.get(c).to_string()).collect()).collect())).collect()
+    };
+    let report = dir.path().join("cones.tsv");
+    let runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::SCOPES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let before = runs();
+    let refs_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::REFS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let refs_before = refs_runs();
+    let aliases_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::ALIASES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let aliases_before = aliases_runs();
+    let links_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_links::LINKS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let links_before = links_runs();
+    let by_executor = {
+        let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
+        run(&dir.path().join("out-exec"))
+    };
+    let reported = std::fs::read_to_string(&report).unwrap_or_default();
+    if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
+        std::fs::write(&to, &reported).unwrap();
+    }
+    assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
+    assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
+    assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
+    assert!(aliases_runs() > aliases_before, "python.aliases did not run: the swap did not take its cone");
+    assert!(links_runs() > links_before, "python.links did not run: the swap did not take the cross part's cone");
+    let by_rules = {
+        let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
+        run(&dir.path().join("out-rules"))
+    };
+    let mut wrong = String::new();
+    for &(n, _) in exits {
+        let (e, r) = (&by_executor[n], &by_rules[n]);
+        if r.is_empty() && !matches!(n, "tp_ref" | "reference_open" | "rf_sib_sym" | "rf_init_param" | "rf_init_named") {
+            wrong.push_str(&format!("{n}: no rows by the rules\n"));
+        }
+        if e != r {
+            wrong.push_str(&format!("{n}: executor only {:?}\n  rules only {:?}\n", e.difference(r).take(12).collect::<Vec<_>>(), r.difference(e).take(12).collect::<Vec<_>>()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }

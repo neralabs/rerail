@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 71
+VERSION = 74
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1318,6 +1318,42 @@ ARRIVAL = ("s=$(echo $SSH_CONNECTION | cut -d' ' -f3); ifconfig | awk -v s=\"$s\
            "'/^[a-z]/ {i=$1; sub(\":$\", \"\", i)} $2==s || index($2, s \"%\")==1 {print i; exit}'")
 
 
+# A link of less than this through ssh (MB/s, the best of the last hour) is slow: this Mac's compiles stay
+# off it (each sends its crate's sources and the `.rmeta`s it reads, and waits on the round trip), a
+# test command goes there after the hosts on fast links, and a checkout new to the host comes from
+# GitHub there (mirror.py, `from_git`), not over the link.
+FAST_MBPS = 20
+
+
+def link_path(name):
+    """How ssh reached `name` last (`connect`'s record): {"path": "bridge" | "lan" | "tailnet" | "via HOST"
+    | "direct", "address", "interface", "at"}; {} for a host whose ssh entry does not use `connect`."""
+    return read_json(state("paths", name), {})
+
+
+def link_mbps(h):
+    """The health record `h`'s throughput (the best of the last hour's, MB/s through ssh): 0 when the
+    probe could not measure it in its 10 s, None when not measured."""
+    return h.get("mbps_best") if h.get("mbps_best") is not None else h.get("mbps")
+
+
+def slow_link(h):
+    """Whether the health record `h` says its link is slow (under FAST_MBPS); unknown is not slow."""
+    mbps = link_mbps(h)
+    return mbps is not None and mbps < FAST_MBPS
+
+
+def link_text(h):
+    """The way to a host and its speed, for `status` and test-remote: "over the tailnet, 10.9 MB/s: a slow link"."""
+    path = (h.get("path") or {}).get("path")
+    way = {"bridge": "over the Thunderbolt bridge", "lan": "over the LAN" + (f" ({h['path'].get('interface')})" if (h.get("path") or {}).get("interface") else ""),
+           "tailnet": "over the tailnet", "direct": "direct"}.get(path, f"through {path[4:]}" if path and path.startswith("via ") else None)
+    mbps = link_mbps(h)
+    speed = None if mbps is None else f"{mbps} MB/s" if mbps else "under 1 MB/s (not measurable in 10 s)"
+    out = ", ".join(x for x in (way, speed) if x)
+    return out + (": a slow link" if slow_link(h) else "")
+
+
 def link_of(host):
     """The interface of `host` its farm traffic must arrive on (`link`; `link_match`, with a leading
     `%`, in older configurations), or None: any."""
@@ -1409,6 +1445,11 @@ def probe(host, cfg, fell_back=False, recovered=False):
         h["why"] = "its answer could not be read"
         return h
     arrival = h["arrival"] = lines[3].strip()
+    # The way ssh took (`connect`: the bridge, the LAN, the tailnet, through another host): another way
+    # than the last probe's is another link, whose throughput is measured now, not taken from the last hour.
+    h["path"] = link_path(name)
+    if h["path"].get("path") != (previous.get("path") or {}).get("path"):
+        h["mbps"], h["mbps_at"], h["mbps_seen"] = None, 0, []
     try:
         h["load"] = float(lines[4].strip("{} ").split()[0])
     except (ValueError, IndexError):
@@ -1455,14 +1496,26 @@ def probe(host, cfg, fell_back=False, recovered=False):
     # ever lowers a measurement (a PC's 10 MB/s link read 4.6 to 10.5 in one afternoon), so one low
     # sample put a host behind every other until the next probe.
     h["mbps_best"] = max([s[1] for s in h["mbps_seen"]] + [h["mbps"] or 0])
-    if link and arrival != link and not recovered and recover(host, arrival):
-        return probe(host, cfg, fell_back=fell_back, recovered=True)
+    # Over a tunnel (Tailscale's utun, tailscale0): this Mac is away from the hosts' network, where
+    # their own link cannot be had; the host is used as any remote one, its throughput ordering it.
+    if tunnel(arrival):
+        link = None
+    # Off its link (its fast one is down, or not reached first): back onto it when it answers there, tried
+    # each OFF_LINK_SECONDS, not at every probe (each try costs seconds when the link is down).
+    h["recover_tried"] = previous.get("recover_tried", 0)
+    if link and arrival != link and not recovered and time.time() - h["recover_tried"] > OFF_LINK_SECONDS:
+        h["recover_tried"] = time.time()
+        if recover(host, arrival):
+            return probe(host, cfg, fell_back=fell_back, recovered=True)
     h["route"] = route(name)
+    # Still off it: usable over the way it answers (farm 73; until then it was refused, and a host
+    # whose cable was out sat unused while it answered at 40 MB/s). Its throughput orders it, and a
+    # slow link keeps this Mac's compiles off it (`slow_link`).
+    if link and arrival != link:
+        h["off_link"] = f"off its link: reached over its {arrival or '?'}, not {link}"
     if fleet_jobs:
         h["why"] = (f"running {fleet_jobs} fleet job{'s' * (fleet_jobs > 1)}: the farm and the fleet are equals there, "
                     "and the farm starts nothing more until they end")
-    elif link and arrival != link:
-        h["why"] = f"not on its link: reached over its {arrival or '?'}, not {link}"
     elif h["free_gb"] < cfg["floor_free_gb"]:
         h["why"] = f"{h['free_gb']} GB free, under {cfg['floor_free_gb']}: {short_of_disk(host, h, cfg)}"
     # The round trip and throughput are never a refusal, only an order (test-remote puts the
@@ -1530,9 +1583,9 @@ def free_host(name):
     if text:
         job["cleaner"] = text
     try:
-        out = subprocess.run(ssh(name, on_host("farm-agent") + " free " + shlex.quote(json.dumps(job)), "free"),
-                             capture_output=True, text=True, timeout=3600)
-        result = json.loads(out.stdout.strip().splitlines()[-1])
+        out = subprocess.run(ssh(name, on_host("farm-agent") + " free", "free"), input=on_host_input("farm-agent", job),
+                             capture_output=True, timeout=3600)
+        result = json.loads(out.stdout.decode(errors="replace").strip().splitlines()[-1])
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
         return
     result["at"] = time.time()
@@ -1594,9 +1647,7 @@ def health(host, fresh=False):
         return h or {"ok": False, "why": "not probed yet"}
     try:
         h = probe(host, config())
-        if not h["ok"] and h["why"].startswith("not on its link"):
-            h["down_until"] = now + OFF_LINK_SECONDS
-        elif not h["ok"] and ("Local Network privacy" in h["why"] or h.get("fleet_jobs")):
+        if not h["ok"] and ("Local Network privacy" in h["why"] or h.get("fleet_jobs")):
             # (or the fleet's jobs: asked again each minute, the moment they may have ended)
             # Not the host: it is back the moment the permission is given, so no growing back-off.
             h["down_until"] = now + DOWN_SECONDS[0]
@@ -1950,6 +2001,10 @@ def ssh_alias(host):
     return g.get("hostkeyalias") or g.get("hostname") or host
 
 
+# The longest command sent over a shared connection (`ssh`).
+SHARED_COMMAND_MOST = 16 << 10
+
+
 def ssh(host, command, channel=None, address=None, alias=None):
     """The ssh command running `command` on `host`, over the channel's shared connection: to its
     route when it has one (or to `address`, unshared, to try one; its key checked as `alias`'s)."""
@@ -1957,7 +2012,10 @@ def ssh(host, command, channel=None, address=None, alias=None):
     via = []
     if r.get("address"):
         via = ["-o", "HostName=" + r["address"].replace("%", "%%"), "-o", f"HostKeyAlias={r.get('alias') or ssh_alias(host)}"]
-    if address is not None:
+    if address is not None or len(command) > SHARED_COMMAND_MOST:
+        # A long command (a job's, farm-agent `exec`) goes over a connection of its own: on macOS a shared one's
+        # client sends it, then its stdin, stdout and stderr, down the master's socket, and while the command still
+        # fills that socket passing them fails ("mm_send_fd: sendmsg(2): Message too long"), the run never started.
         shared = ["-o", "ControlPath=none"]
     else:
         # Each route has its own masters: one made over another link is never reused.
@@ -1970,6 +2028,13 @@ def ssh(host, command, channel=None, address=None, alias=None):
         command = f"export RERAIL_FARM_WINDIR={shlex.quote(windows_dir)}; {command}"
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=3"] + via + shared + [host, command]
+
+
+def tunnel(interface):
+    """Whether `interface` (a host's, the one an ssh connection arrived on) is a tunnel's: the tailnet's
+    (Tailscale: `utun*` on macOS, `tailscale0` on Linux). ssh takes one only when the host's own
+    network is out of reach (~/.ssh's ProxyCommand falls back to it away from home)."""
+    return bool(interface) and (interface.startswith("utun") or interface.startswith("tailscale"))
 
 
 def recover(host, arrival):
@@ -2010,15 +2075,31 @@ def recover(host, arrival):
 
 
 def on_host(script):
-    """The command that runs this farm's `script` (remote-rustc, farm-agent) on a host: its text goes
-    with the command, so a host needs nothing installed and a cleaned one still works."""
-    here = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
-    # Compressed (farm 68): a host's shell takes the command as one argument, at most 128 KB on
-    # Linux, and the agent with a command's job came to 117 KB.
-    import base64, zlib
-    z = base64.b64encode(zlib.compress(open(here, "rb").read(), 9)).decode()
-    boot = f"import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('{z}')),{script!r},'exec'))"
+    """The command that runs this farm's `script` (farm-agent) on a host. Its text goes with the
+    command, so a host needs nothing installed and a cleaned one still works: on the command's input,
+    as its first line (`on_host_input`), which the caller writes before anything else.
+
+    Never on the command line (farm 74): ssh hands a multiplexed command's request to the shared
+    master over a Unix socket and then passes it its stdin, stdout and stderr. macOS shrinks that
+    socket's send limit by what the master has not read yet (8 KB at most, `net.local.stream`), and
+    refuses the descriptors outright when they no longer fit: `mm_send_fd: sendmsg(N): Message too
+    long`, `send fds failed`, ssh exits 255. With the agent's 35 KB of text in the request (72 KB
+    with test-remote's job), that happened whenever the master was slow to read: on a busy Mac,
+    on every host."""
+    boot = (f"import base64,sys,zlib;_i=sys.stdin.buffer;"
+            f"exec(compile(zlib.decompress(base64.b64decode(_i.readline())),{script!r},'exec'))")
     return "exec /usr/bin/python3 -u -c " + shlex.quote(boot)
+
+
+def on_host_input(script, job=None):
+    """What a command of `on_host(script)` reads first: the script's text, compressed, on one line,
+    then `job` (`exec`, `free`) as a line of JSON."""
+    import base64, zlib
+    here = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
+    data = base64.b64encode(zlib.compress(open(here, "rb").read(), 9)) + b"\n"
+    if job is not None:
+        data += json.dumps(job).encode() + b"\n"
+    return data
 
 
 # ---- A host's own shared cache (farm 68; README, "A host's compile cache")
@@ -2129,8 +2210,9 @@ def host_tool_text():
 
 def agent_exec(job):
     """The command that runs `job` with farm-agent on a host (test-remote, live-test-remote,
-    quiet-run). The cleaner's text goes with it: once the command ends, the agent cleans the job's
-    target directory with it (farm-agent, `clean`)."""
+    quiet-run), and what the caller writes first to its input (`on_host`): the agent, then the job.
+    The cleaner's text goes with it: once the command ends, the agent cleans the job's target
+    directory with it (farm-agent, `clean`)."""
     text = cleaner()
     if text:
         job = dict(job, cleaner=text)
@@ -2142,7 +2224,7 @@ def agent_exec(job):
     import base64, zlib
     job = {k: "z:" + base64.b64encode(zlib.compress(v.encode(), 9)).decode()
            if k in ("cleaner", "gpu_guard", "host_tool") and isinstance(v, str) else v for k, v in job.items()}
-    return on_host("farm-agent") + " exec " + shlex.quote(json.dumps(job))
+    return on_host("farm-agent") + " exec", on_host_input("farm-agent", job)
 
 
 def cleaner():
@@ -2167,6 +2249,10 @@ def remote_slot(args=(), rustc=""):
     tiers = [[], []]
     for h in hosts():
         if not h.get("enabled", True) or (only and h["name"] != only):
+            continue
+        # Not over a slow link (farm 73): from elsewhere (the tailnet, through another host) a compile
+        # there costs more than it saves. The health record as it is: no probe here.
+        if not only and slow_link(read_json(state("health", h["name"]), {})):
             continue
         if host_os(h) == "macos":
             tiers[0].append((h, capacity(h)))

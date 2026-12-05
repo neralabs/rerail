@@ -1130,6 +1130,8 @@ UKL_ONCE uint32_t pp_step(RWBUFFER(uint8_t) arena, PpData data, ROBUFFER(uint32_
         PX_UA(DR);
         EACH(s, nt) lp_queue(xa, AT(const uint32_t, XFLAG), toks, s);
     AFTER
+        // Where plain data is not shared within a launch, the run's takes reach the pieces pushed (`LPQ_REACH`).
+        if (!UKL_SHARE) ONE(x) AT(uint32_t, LPQ)[LPQ_REACH] = AT(const uint32_t, LPQ)[1];
         NEXT(PH_LP_RUN);
     PHASE_END
     // A piece a SIMD group at a time, claimed from the list (`lp_run`): its lanes look ahead for it (`lp_piece`). Each
@@ -1137,6 +1139,13 @@ UKL_ONCE uint32_t pp_step(RWBUFFER(uint8_t) arena, PpData data, ROBUFFER(uint32_
     PHASE(PH_LP_RUN, nt)
         EACH(s, g.tiles * g.lsz) lp_loop_run(arena, data, lay, tg, g, is_if __UKL_ARGS);
     AFTER
+        // Where plain data is not shared within a launch, a take reaches only what earlier launches pushed: the phase
+        // again (a later launch: the grid queue takes a phase's tiles only after its pushes) while items are left,
+        // its takes reaching the tail. Each run takes one at least, and the queue's capacity bounds them.
+        if (!UKL_SHARE && AT(const uint32_t, LPQ)[2] != 0u && AT(const uint32_t, LPQ)[3] == 0u) {
+            ONE(x) AT(uint32_t, LPQ)[LPQ_REACH] = AT(const uint32_t, LPQ)[1];
+            NEXT(PH_LP_RUN);
+        }
         // Items left or the queue past its room: refused.
         ONE(x) if (AT(const uint32_t, LPQ)[2] != 0u || AT(const uint32_t, LPQ)[3] != 0u) px_refuse(AT(uint32_t, CTL), X_ROOM);
         st[PR_PASS] = st[PR_PASS] + 1u;
@@ -1262,6 +1271,8 @@ UKL_ONCE uint32_t pp_step(RWBUFFER(uint8_t) arena, PpData data, ROBUFFER(uint32_
 #define PQ_CTL 4u
 #define PQ_BUDGET 9u
 #define PQ_LAYS 16u
+// The takes' reach (`<ukl/workqueue.h>`'s `limit`), the host's before each launch.
+#define PQ_REACH 15u
 // An item: a unit's tile (a tile below `PP_TILE_MAX`).
 #define PP_TILE_BITS 12u
 #define PP_TILE_MAX (1u << PP_TILE_BITS)
@@ -1276,6 +1287,7 @@ UKL_INLINE UklWorkQueue pp_queue(UKL_GLOBAL uint32_t* queue)
     q.capacity = queue[PQ_CAP];
     q.ring = 1u;
     q.budget = 0u;
+    q.limit = queue + PQ_REACH;
     return q;
 }
 
@@ -1336,8 +1348,8 @@ UKL_DEFINE_KERNEL(pp, pp_run,
         if (lid == 0u) {
             uint32_t got = 0u, item = 0u;
             if (ukl_atomic_poll(&queue[PQ_PUSHED]) < ukl_atomic_poll(&queue[PQ_END]) && ukl_wq_take(q, &item)) got = 1u;
-            // What the phase before wrote, seen after the take (the finisher's fence before its push).
-            ukl_fence_device();
+            // What the phase before wrote, seen after the take (the finisher's release before its push).
+            ukl_wq_acquire();
             tg->take[0] = got;
             tg->take[1] = item;
         }
@@ -1354,12 +1366,12 @@ UKL_DEFINE_KERNEL(pp, pp_run,
         // The tile's writes, then it counted: the one that brings the phase's count to its tiles goes on.
         ukl_tg_barrier_device();
         if (lid == 0u) {
-            ukl_fence_device();
+            ukl_wq_release();
             uint32_t tiles = g.tiles;
             uint32_t next = ukl_atomic_add(&st[PR_DONE], 1u) + 1u == tiles ? pp_advance(arena, data, lay, tg, g __UKL_ARGS) : 0u;
             if (next != 0u) ukl_atomic_add(&queue[PQ_PUSHED], next);
             tg->take[2] = next;
-            ukl_fence_device();
+            ukl_wq_fence();
         }
         ukl_tg_barrier();
         uint32_t next = tg->take[2];
@@ -1385,5 +1397,8 @@ UKL_DEFINE_KERNEL(pp, pp_rebase,
     if (lid == 0u) {
         ukl_wq_rebase(q);
         ukl_atomic_store(&queue[PQ_END], ukl_atomic_poll(&queue[PQ_PUSHED]) + queue[PQ_BUDGET]);
+        // The next launch's takes reach what the launches before pushed (read only where plain data is not shared
+        // within a launch).
+        ukl_atomic_store(q.limit, ukl_atomic_poll(&q.control[1]));
     }
 }

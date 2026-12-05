@@ -102,6 +102,14 @@
 #define CLIF_T_C_CARRIED 64u
 #define CLIF_T_C_BYTES 68u
 #define CLIF_T_C_FIRST 76u
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0): a lookup found the head full, and the dispatch's
+// turn (`clif_tc_turn`) turns it.
+#define CLIF_T_C_TURN 80u
+// Not 0 where the cache holds text tests' verdicts (the store's kept cache): its turn merges an invocation's own
+// verdict entries into their keys' (`clif_tc_turn`). A verdict entry's masks: the symbols known to pass, then to fail.
+#define CLIF_T_C_VERDICTS 84u
+#define CLIF_T_V_YES 16u
+#define CLIF_T_V_NO 24u
 #define CLIF_T_C_SAMPLE 15u
 #define CLIF_T_C_HEAD 128u
 // A generation's words, then its index (u32 slots) and its entries' offsets (u32s) from INDEX.

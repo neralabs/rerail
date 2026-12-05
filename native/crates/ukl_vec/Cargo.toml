@@ -34,6 +34,8 @@ rerail-ukl-vec = { path = ".", features = ["test-hooks"] }
 rerail-clif = { path = "../clif", default-features = false, features = ["test-hooks"] }
 # The engine's kernels as Rust: the digest of the source a kernel there was written from (`digest`).
 rerail-ukl-rust = { path = "../ukl_rust" }
+# The WGSL the printer writes (`wgsl`), parsed and validated by wgpu's compiler, and written as Metal as wgpu writes it.
+naga = { version = "=30.0.2", features = ["wgsl-in", "msl-out"] }
 
 # The explorer's data shows the JIT's machine code (`cl::compile_listed`, a test hook).
 [[example]]

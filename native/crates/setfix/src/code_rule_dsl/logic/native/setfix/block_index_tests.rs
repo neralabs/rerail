@@ -36,7 +36,7 @@ fn a_cpu_probe_builds_its_index_in_the_relations_block() {
     assert_eq!(probed(&rel, 3), (0..n as i64).filter(|id| id % 7 == 3).collect::<Vec<_>>());
     let ib = rel.in_block().unwrap();
     assert!(ib.relation().find_index(&[0], n as u32).is_some(), "the index is in the block, for the device");
-    assert!(rel.index(&[0]).block.is_some(), "the CPU probes the block's index");
+    assert!(rel.index(&[0]).block_of(&rel).is_some(), "the CPU probes the block's index");
     assert_eq!(built(&rel), 1);
 }
 
@@ -85,7 +85,7 @@ fn a_relations_index_holds_no_table_of_its_own() {
     let rel = InRel::from_flat_in_order(rows(n), n, vec![b'i'; 2], &[1]);
     let _ = probed(&rel, 1);
     let ix = rel.index(&[0]);
-    assert!(ix.block.is_some() && ix.order.get().is_none(), "its block's index; no order");
+    assert!(ix.block_of(&rel).is_some() && ix.order.get().is_none(), "its block's index; no order");
 }
 
 /// A relation `Rel` derived of `n` rows `(id % 7, id)`, asked for an order on column 1 too, frozen into an input.
@@ -163,6 +163,22 @@ fn a_frozen_relations_known_sorted_ranges_are_in_its_block() {
     assert_eq!(rel.sorted.within(&cols, 100, 200), vec![(100, 200)], "read from the block");
 }
 
+/// Rows loaded in order, their record stated into their block (`stated_sorted`), then noted sorted whole (as
+/// `holds_sorted` notes a result): each range is recorded once, and a reader of the record or the block finds one run.
+#[test]
+fn rows_noted_again_as_their_block_records_them_are_recorded_once() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 64;
+    let flat: Vector<i64> = (0..n as i64).flat_map(|id| [id / 8, id]).collect();
+    let mut rel = InRel::of_cells(flat, n, b"ii".to_vec());
+    let r = std::sync::Arc::get_mut(&mut rel).expect("a new relation");
+    assert!(r.sorted.in_block(), "stated into its block");
+    let cols: Vector<usize> = (0..2).collect();
+    r.sorted.note(&r.rows, 2, &cols, 0, n as u32);
+    assert_eq!(rel.runs(), vec![(0, n as u32, vec![0, 1])]);
+    assert!(rel.sorted.in_block(), "nothing of its own");
+}
+
 /// Decision 0478 step 5d: a frozen relation's dead rows are its block relation's (`own_dead`), read there by the CPU,
 /// and its kills delta, the device's dead rows, reads the same words: none copied.
 #[test]
@@ -191,22 +207,41 @@ fn a_frozen_relations_dead_rows_are_its_blocks_and_the_devices() {
     assert_eq!(probed(&rel, 0), (0..n as i64).filter(|id| id % 7 == 0 && id % 5 != 0).collect::<Vec<_>>());
 }
 
+/// `rows(n)` in two parts: half frozen, the rest another relation's appended after them (`append_part`). A tail
+/// written after a frozen segment continues it and reads as one relation (decision 0384 steps 7 and 8); these do not.
+fn two_parts(n: usize) -> std::sync::Arc<InRel> {
+    let k = 2;
+    let mut rows_ = crate::code_rule_dsl::facts::rows::Rows::frozen(k, rows(n / 2), n / 2);
+    let mut rest = crate::code_rule_dsl::facts::rows::Rows::new(k);
+    rest.extend_from_slice(&rows(n)[n..]);
+    rows_.append_part(rest.parts().last().expect("its rows' part").clone());
+    InRel::held(rows_.freeze(n), n, vec![b'i'; 2], rerail_blocks::vector::Vector::new())
+}
+
+/// The Class Executor plan, S3 (the same facts give the same plan): a read's form is chosen by how its rows lie, not
+/// by whether a reader linked their parts already (the device's binding, a build ahead's `in_block`). Rows in two
+/// parts are read through an order (decision 0478 step 5e) both where none linked them and where one did, so the
+/// order planner states their probes alike in two runs whose readers came in another order.
+#[test]
+fn a_reads_form_is_the_same_whichever_reader_linked_its_parts_first() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let unlinked = two_parts(3000);
+    let linked = two_parts(3000);
+    assert!(linked.rows.in_block().is_some() && linked.rows.in_one_block().is_some(), "its parts linked by a reader");
+    assert!(unlinked.rows.in_one_block().is_none(), "its parts not linked");
+    for (rel, what) in [(&unlinked, "unlinked"), (&linked, "linked")] {
+        let ix = rel.index(&[0]);
+        assert!(ix.ordered.is_some() && !ix.blocked(), "{what}: read through an order, not a block hash index");
+    }
+}
+
 /// Decision 0478 step 5e: a derived input's order made at its first probe (one with no block index: its rows in
 /// several parts) is in its last part's block directory, as a frozen relation's are; the probe reads it there.
 #[test]
 fn an_order_made_at_a_probe_is_in_the_blocks_directory() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let n = 3000;
-    let k = 2;
-    // Half the rows frozen, the rest another relation's appended after them (`append_part`): two parts. A tail
-    // written after a frozen segment continues it and reads as one relation (decision 0384 steps 7 and 8).
-    let mut rows_ = crate::code_rule_dsl::facts::rows::Rows::frozen(k, rows(n / 2), n / 2);
-    let mut rest = crate::code_rule_dsl::facts::rows::Rows::new(k);
-    rest.extend_from_slice(&rows(n)[n..]);
-    rows_.append_part(rest.parts().last().expect("its rows' part").clone());
-    let rows_ = rows_.freeze(n);
-    let rel = InRel::held(rows_, n, vec![b'i'; 2], rerail_blocks::vector::Vector::new());
+    let rel = two_parts(3000);
     assert!(rel.rows.in_one_block().is_none(), "two parts");
     let before = rel.rows.last_in_block().unwrap().relation().orders().count();
     let mut got = Vec::new();
@@ -239,6 +274,39 @@ fn an_order_built_ahead_is_the_one_its_probe_reads() {
     rel.probe_each(&[1], &[2000], &mut |row| got.push((row(0), row(1))));
     assert_eq!(got, vec![(2000 % 7, 2000)]);
     assert_eq!(rel.rows.last_in_block().unwrap().relation().orders().count(), before + 1, "the probe made no order: it read the one built ahead");
+}
+
+/// S3 (the Class Executor plan): whether a probe reads by value is its component's open's decision
+/// (`Csr::decide_by_value`), not whether another component's build ahead has run. A probe holding an order reads by
+/// value where its index was built for it (`access::by_value_ahead` builds it first); a probe of any other kind never
+/// does, though one is built after; a probe no open decided finds one at its first probe, as before.
+#[test]
+fn a_probes_read_by_value_is_its_opens_decision() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 700;
+    let index_by_value = |rel: &InRel| rel.in_block().expect("its rows in a block").own_node_rows(0).expect("room");
+    // Its index built, then decided: by value.
+    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let ix = rel.index(&[0]);
+    assert!(ix.ordered.is_some() && ix.by_value_kind(), "a one-column key's held order");
+    index_by_value(&rel);
+    ix.decide_by_value(&rel);
+    assert!(ix.by_value_found(&rel));
+    assert_eq!(ix.by_value(&rel, 3, &mut 0).map(<[u32]>::len), Some(probed(&rel, 3).len()), "its rows by value");
+    // Decided with none built: not by value, though one is built after (another component's build ahead).
+    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let ix = rel.index(&[0]);
+    ix.decide_by_value(&rel);
+    index_by_value(&rel);
+    assert!(!ix.by_value_found(&rel), "as its open decided");
+    assert!(ix.by_value(&rel, 3, &mut 0).is_none(), "and its probe reads otherwise");
+    // A probe holding no order: never by value, its index there or not.
+    let bare = super::Csr::bare(&[0]);
+    bare.decide_by_value(&rel);
+    assert!(!bare.by_value_found(&rel) && bare.by_value(&rel, 3, &mut 0).is_none());
+    // Undecided (a replanned rule's probe): found at its first probe.
+    let fresh = super::Csr::bare(&[0]);
+    assert!(fresh.by_value_found(&rel) && fresh.by_value(&rel, 3, &mut 0).is_some());
 }
 
 /// Decision 0478 step 6: a derived input's value counts and measured statistics are written once in a block, and
@@ -344,20 +412,25 @@ fn a_test_by_two_columns_reads_the_filter_built_ahead() {
     assert!(super::access::items(&reads, |name| (name == "hit").then(|| other.clone()), |_| None).is_empty(), "nothing offered");
 }
 
-/// The design "The Order Planner", P4: a read of `p` by its columns 1 and 2, which its first order (0, 1, 2) does not
-/// lead with. The run's first chunk has no record of it: its reader's open makes today's shape, a block hash index. Its
-/// read recorded (`serving::note`: half as many probes as rows), the next chunk's producer of `p` writes an order led by
-/// the key's columns with its rows, the read's cheapest form (`serving::written`); readers in two strata read it
-/// (`Csr::chain`), every row of a key found. A read probing more than its rows (by columns 2 and 0) is the reader's,
-/// an order made from the frozen rows (`Form::Order`); the producer writes nothing for it.
+/// The design "The Order Planner", P4: reads of `p` by its columns 1 and 2, and by 2 and 0, neither led by its first
+/// order (0, 1, 2). The run's first chunk has no record of them: its reader's open makes today's shape, a block hash
+/// index. Their reads recorded (`serving::note`), the next chunk plans each by its price, the producer writing none
+/// (`serving::written`): at the run's prices the read probing few of its rows (1%) has an order made from the frozen
+/// rows ahead of the walk (`Form::Order`), the one probing ten a row keeps a block hash index (today's shape, its
+/// probe the cheaper). An order the producer does write (`Rel::want_order`, as `written` asks where a producer's
+/// form is cheapest) is kept with its rows, led by the key's columns, and readers in two strata read it
+/// (`Csr::chain`), every row of a key found.
 #[test]
 fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer() {
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 3000usize;
     let all: Vector<i64> = (0..n as i64).flat_map(|id| [id % 7, id, id % 5]).collect();
-    let produced = || {
+    let produced = |asked: Option<&[usize]>| {
         let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
         super::serving::written(&mut rels);
+        if let Some(key) = asked {
+            rels[0].want_order(key, false);
+        }
         let mut rel = rels.pop().expect("p");
         for r in all.as_chunks::<3>().0 {
             rel.push(r);
@@ -367,35 +440,39 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
         std::sync::Arc::new(rel)
     };
     // The first chunk: no record, no order of `p` on the key; its reader's open makes today's shape.
-    let first = produced();
+    let first = produced(None);
     let ix = first.index(&[1, 2]);
-    assert!(ix.chain.is_none() && ix.block.is_some(), "the first chunk's reader: a block hash index, as before the planner");
-    super::serving::note("p", 3, &[2, 1], n as u64 / 2, n as u64 / 2, n as u64);
-    super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, n as u64);
-    // The next chunk: its producer writes the order; two readers (two strata) each read it, making none.
-    let next = produced();
+    assert!(ix.chain.is_none() && ix.blocked(), "the first chunk's reader: a block hash index, as before the planner");
+    super::serving::note("p", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
+    super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
+    // The next chunk: the few probes' read an order made ahead of its walk, the many's a block hash index; the
+    // producer writes none.
+    let next = produced(None);
+    assert_eq!(next.chains.len(), 1, "its first order alone");
+    let ix = next.index(&[1, 2]);
+    assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by [1, 2]: an order made ahead of its walk");
+    let ix = next.index(&[2, 0]);
+    assert!(ix.chain.is_none() && ix.blocked(), "the read by [2, 0]: a block hash index (made at its first probe: no freeze built it)");
+    // A producer's order: kept with its rows, read by two strata, making none.
+    let written = produced(Some(&[2, 1]));
     for _stratum in 0..2 {
-        let ix = next.index(&[1, 2]);
+        let ix = written.index(&[1, 2]);
         let i = ix.chain.expect("the producer's order, kept with its rows");
-        let order = &next.chains[i];
+        let order = &written.chains[i];
         assert!(order.answers(&[1, 2]) && !order.is_hashed(), "an order led by the key's columns");
         assert_eq!(order.rows(), n, "every row in it");
         for (a, b) in [(0i64, 0i64), (7, 2), (23, 3), (24, 0)] {
-            let mut got: Vec<u32> = order.find(&next.rows, 3, &[a, b], None).ids().collect();
+            let mut got: Vec<u32> = order.find(&written.rows, 3, &[a, b], None).ids().collect();
             got.sort_unstable();
             let want: Vec<u32> = (0..n as u32).filter(|&id| all[id as usize * 3 + 1] == a && all[id as usize * 3 + 2] == b).collect();
             assert_eq!(got, want, "the rows of key ({a}, {b})");
         }
     }
-    assert_eq!(next.chains.len(), 2, "its first order and the read by (1, 2)'s");
-    assert!(!next.chains.iter().any(|c| c.answers(&[0, 2])), "no order written for the read by (0, 2)");
-    let ix = next.index(&[2, 0]);
-    assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by (0, 2): an order made ahead of its walk");
+    assert_eq!(written.chains.len(), 2, "its first order and the producer's");
 }
 
-/// Pass 2 of the design "Planned Row Orders": a keyed read of a derived relation files the order its rows lie in, the
-/// order its producer wrote (its first, 0, 1, 2), which the search reads as in place for a key it leads. A relation
-/// none has read has no record.
+/// AD-018 P5 (`serving::Shapes` via `InRel::lying_lead`): freezing a derived relation files the order its rows lie in
+/// (its first, 0, 1, 2), which the search reads as in place for a key it leads. A relation not yet frozen has no shape.
 #[test]
 fn a_keyed_read_files_the_order_its_relations_rows_lie_in() {
     let _run = crate::code_rule_dsl::logic::profile::test_run();
@@ -406,10 +483,11 @@ fn a_keyed_read_files_the_order_its_relations_rows_lie_in() {
         rel.push(&[id % 7, id, id % 5]);
     }
     let rel = InRel::moved(rel);
-    assert_eq!(rel.lying_order().map(|o| o.to_vec()), Some(vec![0, 1, 2]), "its rows lie in its first order");
-    assert_eq!(super::access::lying_of("p"), None, "no read yet");
-    super::access::note_lying("p", &rel);
-    assert_eq!(super::access::lying_of("p"), Some(vec![0, 1, 2]), "the read filed its order");
+    let _ = rel.name.set("p".to_owned());
+    assert_eq!(rel.lying_lead(), vec![0, 1, 2], "its rows lie in its first order");
+    assert!(!rerail_exec::orders::has_shape("p"), "no freeze yet");
+    super::serving::build_at_freeze(&[std::sync::Arc::new(rel)]);
+    assert!(rerail_exec::orders::has_shape("p"), "freeze filed its shape");
 }
 
 /// An order's readers over the record's layers (`access::readers_of`): the plans that probed it in any layer, each
@@ -433,38 +511,122 @@ fn an_orders_readers_are_counted_once_across_the_records_layers() {
     assert!(super::access::readers_of("q").is_empty(), "another relation's none");
 }
 
-/// `serving::written` over a record in layers (decision 0742 §2: the run's as filed, then a stratum's layer of the
-/// writes it reads from), each relation's reads read where they lie: a key read only in the later layer is written,
-/// and a key whose layers each hold part (no probes in the first, the probes in the second) is folded across them as
-/// `Filed::absorb` folds it, its probes found. A key read only by another relation writes nothing here.
+/// The design "The Order Planner", P4: a read's form is built ahead of its readers, never at a reader's open. The
+/// first chunk has no record: its reader's open builds today's shape, counted and named as built at its open. Its reads
+/// recorded, the next chunk's freeze builds each read's planned form (`serving::build_at_freeze`, a job a read): an
+/// order made from the frozen rows for the read probing few of its rows, a block hash index for the one probing many.
+/// The readers' opens (two strata's) find them made: none built at an open, none in a walk, each form read. A read
+/// made in some of the chunks that froze its relation is not built at freeze: its form is made at its first probe.
+#[test]
+fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000usize;
+    let all: Vector<i64> = (0..n as i64).flat_map(|id| [id % 7, id, id % 5]).collect();
+    let produced = || {
+        let mut rels = vec![super::Rel::new("q", b"iii", &[0, 1, 2])];
+        super::serving::written(&mut rels);
+        let mut rel = rels.pop().expect("q");
+        for r in all.as_chunks::<3>().0 {
+            rel.push(r);
+        }
+        let rel = InRel::moved(rel);
+        let _ = rel.name.set("q".to_owned());
+        std::sync::Arc::new(rel)
+    };
+    let counts = |since: [usize; 3]| {
+        let now = super::access::forms_for_tests();
+        [now[0] - since[0], now[1] - since[1], now[2] - since[2]]
+    };
+    // A chunk, as the run's: its reads of the records as filed when it began, its writes filed when it ends.
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let chunk = |f: &mut dyn FnMut()| {
+        let c = filed::ChunkFiled::new(filed::snapshot());
+        {
+            let _bound = filed::bind(&c);
+            f();
+        }
+        c.file();
+    };
+    let probe = |rel: &InRel, cols: &[usize]| {
+        let key: Vec<i64> = cols.iter().map(|&c| all[3 * 17 + c]).collect();
+        let mut found = false;
+        rel.probe_ids(cols, &key, &mut |id| {
+            found |= id == 17;
+            true
+        });
+        assert!(found, "{cols:?}: the row of its key found");
+        rel.index(cols)
+    };
+    // The first chunk: no record; the reader's open builds today's shape.
+    chunk(&mut || {
+        let first = produced();
+        let since = super::access::forms_for_tests();
+        assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&first)), 0, "no read recorded: nothing built at its freeze");
+        probe(&first, &[1, 2]);
+        assert_eq!(counts(since), [0, 0, 1], "the first chunk's read: its form built at its open");
+        super::serving::note("q", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
+        super::serving::note("q", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
+    });
+    // The next chunk: its freeze builds both reads' forms; two strata's readers open them, building none.
+    chunk(&mut || {
+        let next = produced();
+        let since = super::access::forms_for_tests();
+        let made_by_readers = super::access::orders_made_by_readers_for_tests();
+        assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&next)), 2, "both forms built at its freeze");
+        for _stratum in 0..2 {
+            let ix = probe(&next, &[1, 2]);
+            assert!(ix.ordered.is_some() && ix.order.get().is_some(), "the read by [1, 2]: its order, made ahead");
+            let ix = probe(&next, &[2, 0]);
+            assert!(ix.block.is_some(), "the read by [2, 0]: its block hash index, made ahead");
+        }
+        assert_eq!(counts(since), [2, 2, 0], "two forms built ahead, both read, none built at an open");
+        assert_eq!(super::access::orders_made_by_readers_for_tests(), made_by_readers, "no order made in a walk");
+    });
+    // That chunk recorded no read of it: its reads were made in one of the two chunks that froze it, so a third
+    // chunk's freeze builds neither; the block hash index is made at its first probe, where a chunk reads it.
+    chunk(&mut || {
+        let third = produced();
+        assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&third)), 0, "read in one of two chunks: none built at its freeze");
+        let ix = probe(&third, &[2, 0]);
+        assert!(ix.lazy && ix.block_of(&third).is_some(), "the read by [2, 0]: a block hash index, made at its first probe");
+    });
+}
+
+/// `serving::read_form` over the run's filed reads (AD-018, `Reads::LAYERED = false`: chunks are absorbed into the
+/// run's single record on `file()`, never read across stratum layers): a key whose earlier chunk recorded no probes
+/// and whose later chunk recorded probes is folded by `Filed::absorb` into one record, so `read_form` plans its form
+/// from the folded counts (`Form::Order` for few probes, `Form::Block` for many), while another relation's reads do
+/// not affect `p`.
 #[test]
 fn written_reads_a_record_in_layers_as_one() {
+    use crate::code_rule_dsl::logic::access::Form;
     use rerail_prof::code_rule_dsl::logic::profile::filed;
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 3000u64;
     // The run's record: `p` by (1, 2) with no probes yet, and `q` (another relation) by (1, 2).
-    super::serving::note("p", 3, &[2, 1], 0, 0, n);
-    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, n);
-    // A chunk's writes, filed over it as a stratum's layer: `p` by (1, 2) probed, and by (0, 1), its first order's lead.
+    super::serving::note("p", 3, &[2, 1], 0, 0, false, false, n);
+    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, false, false, n);
+    // A chunk's writes, filed into the run: `p` by (1, 2) probed few times (planned as Order), and by (2, 0) many times (planned as Block).
     let chunk = filed::ChunkFiled::new(filed::snapshot());
     {
         let _bound = filed::bind(&chunk);
-        super::serving::note("p", 3, &[1, 2], n / 2, n / 2, n);
-        super::serving::note("p", 3, &[2, 0], n / 4, n / 4, n);
+        super::serving::note("p", 3, &[1, 2], n / 100, n / 100, false, false, n);
+        super::serving::note("p", 3, &[2, 0], 10 * n, 10 * n, false, false, n);
     }
-    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
-    let _bound = filed::bind(&layered);
-    let layers = filed::read_filed(|layers: &[&super::serving::Reads]| layers.len());
-    assert_eq!(layers, 2, "the run's record and the chunk's layer");
-    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
-    super::serving::written(&mut rels);
-    let mut rel = rels.pop().expect("p");
+    chunk.file();
+    let next = filed::ChunkFiled::new(filed::snapshot());
+    let _bound = filed::bind(&next);
+    let layers = filed::read_parts(|base: &[&rerail_exec::orders::Reads], _own: Option<&rerail_exec::orders::Reads>| base.len());
+    assert_eq!(layers, 1, "Reads::LAYERED = false: the run's single absorbed record");
+    let mut rel = super::Rel::new("p", b"iii", &[0, 1, 2]);
     for id in 0..n as i64 {
         rel.push(&[id % 7, id, id % 5]);
     }
     let rel = InRel::moved(rel);
-    assert!(rel.chains.iter().any(|c| c.answers(&[1, 2])), "the read by (1, 2), its probes in the later layer: an order written for it");
-    assert_eq!(rel.chains.iter().filter(|c| c.answers(&[1, 2])).count(), 1, "one order for the key, its layers folded");
+    let _ = rel.name.set("p".to_owned());
+    assert_eq!(rel.planned_form(&[1, 2]).map(|(f, _)| f), Some(Form::Order), "the read by (1, 2), its probes in the filed chunk: folded and planned as Order");
+    assert_eq!(rel.planned_form(&[2, 0]).map(|(f, _)| f), Some(Form::Block), "the read by (2, 0), many probes: planned as Block");
+    assert_eq!(rel.planned_form(&[1]), None, "a key never read by p has no record on p");
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
@@ -472,7 +634,8 @@ fn written_reads_a_record_in_layers_as_one() {
 /// an id; written in 64 waves, each sorted in the first order), in CPU ns: its make a row, and a probe of keys in its key order and at random (as many keys as find about
 /// 3 M rows). Forms made from the frozen rows (ahead of a reader), and orders its producer writes each wave as
 /// `Rel::set_delta` does (64 waves: each wave's run settled and added, merged at close), then read as its chain.
-/// Run in the profiling profile.
+/// Run in the profiling profile. Not the run's shapes: no relation the all corpus reads is 1.1 M rows, and its probes
+/// run warm; the prices come from `every_forms_walk_probe_at_the_runs_shapes`, which agrees with the run.
 #[test]
 #[ignore]
 fn every_forms_make_and_probe_costs() {
@@ -548,9 +711,50 @@ fn every_forms_make_and_probe_costs() {
         let bits = rel.index_by_bitmaps(&cols, &cols);
         let made = cpu() - t0;
         assert_eq!(report("value bitmaps, every key column", made, &rel, &bits), want);
+        // A class's test of the whole key (`class_site`'s `Form::Hashed` and `Form::Group`), 64 keys at a time: an
+        // order-based read's sorted hash, made from the rows at its first test, or the block hash index's groups; each
+        // candidate's row checked.
+        {
+            let rel = fresh();
+            let ordered = super::Csr { ordered: Some(true), ..super::Csr::bare(&cols) };
+            let t0 = cpu();
+            let h = ordered.hashed(&rel);
+            let made = cpu() - t0;
+            let test = |keys: &[Vector<i64>]| {
+                let (t0, mut hit) = (cpu(), 0u64);
+                let (mut hs, mut out) = ([0u64; 64], [(0u32, 0u32); 64]);
+                for batch in keys.chunks(64) {
+                    for (t, key) in batch.iter().enumerate() {
+                        hs[t] = super::sorted_hash::hash_key(key.iter().copied());
+                    }
+                    let live = if batch.len() == 64 { u64::MAX } else { (1u64 << batch.len()) - 1 };
+                    h.candidates_word(&hs, live, &mut out);
+                    for (t, key) in batch.iter().enumerate() {
+                        hit += u64::from(h.ids(out[t]).iter().any(|&id| cols.iter().zip(key.iter()).all(|(&c, &v)| rel.at(id as usize).at(c) == v)));
+                    }
+                }
+                ((cpu() - t0) / keys.len() as f64, hit)
+            };
+            let ((s, hs), (r, hr)) = (test(&sorted), test(&random));
+            assert_eq!(hs, hr);
+            println!("{cols:?} {:<46} make {:>6.1} ns a row   test in key order {s:>8.0} ns   at random {r:>8.0} ns   ({hr} hits)", "a class's test: sorted hash", made / n as f64);
+            let (ib, i) = rel.block_index(&cols, true).expect("its block's index");
+            let test = |keys: &[Vector<i64>]| {
+                let (t0, mut hit) = (cpu(), 0u64);
+                for key in keys {
+                    let g = ib.relation().group(i, key.iter().fold(rerail_blocks::SEED, |h, &v| rerail_blocks::mix(h, v)));
+                    hit += u64::from(g.iter().any(|&id| cols.iter().zip(key.iter()).all(|(&c, &v)| rel.at(id as usize).at(c) == v)));
+                }
+                ((cpu() - t0) / keys.len() as f64, hit)
+            };
+            let ((s, gs), (r, gr)) = (test(&sorted), test(&random));
+            assert_eq!((gs, gr), (hs, hr), "both find every key");
+            println!("{cols:?} {:<46} make (above)          test in key order {s:>8.0} ns   at random {r:>8.0} ns   ({gr} hits)", "a class's test: block hash index's groups");
+        }
         // Written by the producer, a wave at a time, then read as the frozen relation's chain.
         let rest: Vec<usize> = (0..k).filter(|c| !cols.contains(c)).collect();
-        for (name, mut ix) in [("order led by the key's columns, each wave", Index::led(cols.iter().copied().chain(rest.iter().copied()).collect())), ("order led by the key's hash, each wave", Index::hashed(&cols, rest.clone()))] {
+        let led: Vector<usize> = cols.iter().copied().chain(rest.iter().copied()).collect();
+        for (name, mut ix) in [("order led by the key's columns, each wave", Index::led(led.clone())), ("the same, printed on the whole key", Index::printed_on(led, cols.len())), ("order led by the key's hash, each wave", Index::hashed(&cols, rest.clone()))] {
             let t0 = cpu();
             for w in 0..waves {
                 ix.settle(&flat, k, w as u32 + 1);
@@ -561,6 +765,122 @@ fn every_forms_make_and_probe_costs() {
             let mut rel = std::sync::Arc::try_unwrap(fresh()).ok().expect("a new relation");
             rel.chains.push(ix);
             assert_eq!(report(name, made, &rel, &super::Csr { chain: Some(0), ..super::Csr::bare(&cols) }), want);
+        }
+    }
+}
+
+/// Rows shaped as the run's reads of derived inputs (the all corpus's planner records: by probes, half of them read
+/// relations under 6,500 to 9,600 rows, nine in ten under 18,000, about 2 rows found a probe): `n` rows of a node
+/// (two rows each), a kind of 40, a node near it (one a node), an id; written in 8 waves, each sorted in its first
+/// order, as a derived relation lies. Keys: (0, 2) and (0, 2, 1) of about 2 and 1 rows, (2, 1) of 1, and (1) alone of
+/// `n / 40`.
+pub(super) fn runs_shaped_rows(n: usize) -> (Vector<i64>, Vec<Vec<usize>>) {
+    let mut x = 0x2545_F491_4F6C_DD1Du64 ^ n as u64;
+    let mut rand = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let nodes: Vec<i64> = (0..n as i64 / 2).map(|_| ((rand() % 64) << 32 | rand() % 1_000_000) as i64).collect();
+    let mut rows: Vec<[i64; 4]> = (0..n).map(|i| {
+        let node = nodes[(i / 2) % nodes.len()];
+        [node, (rand() % 40) as i64, node + 7, i as i64]
+    }).collect();
+    for w in 0..8 {
+        rows[n * w / 8..n * (w + 1) / 8].sort_unstable();
+    }
+    (rows.iter().flatten().copied().collect(), vec![vec![0, 2], vec![0, 2, 1], vec![2, 1], vec![1]])
+}
+
+/// Measurement aid (the design "The Order Planner", P1, its prices): each form's make and the walk's probe of it at
+/// the run's shapes (`runs_shaped_rows`, 8,000, 30,000 and 100,000 rows: the all corpus's searches read relations of
+/// 25,000 to 29,000 rows, weighted by searches), as the walk's probe reads it (`cands::candidates`): an order made from
+/// the frozen rows (printed on its key), a relation's first order (`Index::led`, printed on its lead alone, as a kept
+/// chain is), a producer's order (printed on its key), each searched from the hints the probe before left
+/// (`find_at`); a block hash index (`Csr::get`, its bucket); value bitmaps (`bitmaps::holding`). Apart, in CPU ns: the
+/// probe (what the run's `O125 walk probes` times), its candidates, and each candidate's check after (its row read, its
+/// key compared: the step's, which the run does not time). Warm (probes back to back) and cold (2 MB of other memory
+/// read between two probes, as a join's later steps do, each probe timed alone). Keys at random among the rows', four
+/// a row. Run in the profiling profile, pinned to one core.
+#[test]
+#[ignore]
+fn every_forms_walk_probe_at_the_runs_shapes() {
+    use super::runs::Index;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let k = 4usize;
+    // Other memory a join reads between two probes of a step: 2 MB, a line at a time.
+    let other: Vec<u64> = (0..(2 << 20) / 8).map(|i| i as u64).collect();
+    let evict = || { let mut s = 0u64; for i in (0..other.len()).step_by(8) { s = s.wrapping_add(other[i]); } std::hint::black_box(s); };
+    // A timer read's own cost, taken off each probe timed alone.
+    let timer = { let t0 = std::time::Instant::now(); for _ in 0..100_000 { std::hint::black_box(std::time::Instant::now()); } t0.elapsed().as_nanos() as f64 / 100_000.0 };
+    for n in [8_000usize, 30_000, 100_000] {
+        let (flat, keysets) = runs_shaped_rows(n);
+        let fresh = || InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
+        for cols in keysets {
+            let mut x = 0x9E37_79B9_7F4A_7C15u64;
+            let probes = (4 * n).min(100_000);
+            let keys: Vec<Vector<i64>> = (0..probes).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; let r = (x % n as u64) as usize; cols.iter().map(|&c| flat[r * k + c]).collect() }).collect();
+            let check = |rel: &InRel, id: u32, key: &[i64]| u64::from(cols.iter().zip(key).all(|(&c, &v)| rel.at(id as usize).at(c) == v));
+            let mut rows_out = Vec::new();
+            let mut time = |name: &str, made: f64, rel: &InRel, probe: &mut dyn FnMut(&[i64], &mut dyn FnMut(u32))| {
+                let (t0, mut cands) = (cpu(), 0u64);
+                for key in &keys { probe(key, &mut |_| cands += 1); }
+                let probed = cpu() - t0;
+                let (t0, mut found) = (cpu(), 0u64);
+                for key in &keys { probe(key, &mut |id| found += check(rel, id, key)); }
+                let checked = cpu() - t0;
+                let cold = keys.iter().take(2_000).map(|key| { evict(); let t0 = std::time::Instant::now(); probe(key, &mut |_| {}); t0.elapsed().as_nanos() as f64 - timer }).sum::<f64>() / keys.len().min(2_000) as f64;
+                rows_out.push(found);
+                let c = cands as f64 / probes as f64;
+                println!("{n:>7} rows {cols:?} {name:<34} make {:>6.1} ns a row   probe warm {:>5.0} ns, cold {cold:>5.0} ns   {c:>6.2} candidates   check {:>5.1} ns a candidate   in all (warm) {:>6.0} ns a probe",
+                    made / n as f64, probed / probes as f64, (checked - probed) / cands.max(1) as f64, checked / probes as f64);
+            };
+            let search = |order: &Index, rel: &InRel, hints: &mut [u32; super::runs::HINTS], key: &[i64], f: &mut dyn FnMut(u32)| {
+                let mut buf = [0i64; super::MAX_KEY];
+                let m = order.served(|c| cols.contains(c));
+                let at = |c: usize| key[cols.iter().position(|&x| x == c).expect("a key column")];
+                super::Cands::Runs(order.find_at(&rel.rows, k, super::permuted(&order.key_cols()[..m], at, &mut buf), None, hints)).any(|id| { f(id); false });
+            };
+            // A block hash index.
+            let rel = fresh();
+            let t0 = cpu();
+            let b = rel.block_index(&cols, true).expect("its block's index");
+            let made = cpu() - t0;
+            let ix = super::Csr { block: Some(b), ..super::Csr::bare(&cols) };
+            time("block hash index", made, &rel, &mut |key, f| for &id in ix.get(&rel, key) { f(id) });
+            // An order made from the frozen rows, printed on its key.
+            let rel = fresh();
+            let ix = super::Csr { ordered: Some(true), ..super::Csr::bare(&cols) };
+            let t0 = cpu();
+            assert!(ix.runs(&rel).is_some());
+            let made = cpu() - t0;
+            let order = ix.runs(&rel).expect("its order");
+            let mut hints = [0u32; super::runs::HINTS];
+            time("order made from the frozen rows", made, &rel, &mut |key, f| search(order, &rel, &mut hints, key, f));
+            // Orders written a wave at a time (8) and kept with the rows, read as the relation's chain: a first order
+            // (printed on its lead) and a producer's order (printed on its key).
+            let rest: Vec<usize> = (0..k).filter(|c| !cols.contains(c)).collect();
+            let led: Vector<usize> = cols.iter().copied().chain(rest).collect();
+            for (name, mut ix) in [("first order (a chain, its lead printed)", Index::led(led.clone())), ("producer's order (a chain)", Index::printed_on(led.clone(), cols.len()))] {
+                let t0 = cpu();
+                for w in 0..8 {
+                    ix.settle(&flat, k, w as u32 + 1);
+                    ix.add_run(&flat, k, n * w / 8, n * (w + 1) / 8, w as u32 + 1);
+                }
+                ix.tier(&flat, k, 1);
+                let made = cpu() - t0;
+                let mut rel = std::sync::Arc::try_unwrap(fresh()).ok().expect("a new relation");
+                rel.chains.push(ix);
+                let mut hints = [0u32; super::runs::HINTS];
+                time(name, made, &rel, &mut |key, f| search(&rel.chains[0], &rel, &mut hints, key, f));
+            }
+            // Value bitmaps of every key column.
+            let rel = fresh();
+            let t0 = cpu();
+            let bits = rel.index_by_bitmaps(&cols, &cols);
+            let made = cpu() - t0;
+            time("value bitmaps", made, &rel, &mut |key, f| {
+                let keyed: Vec<(&super::bitmaps::ValueBitmaps, i64)> = bits.value_bits.iter().map(|(at, b)| (&**b, key[*at])).collect();
+                super::bitmaps::holding(&keyed).any(|id| { f(id); false });
+            });
+            assert!(rows_out.windows(2).all(|w| w[0] == w[1]), "{n} {cols:?}: every form finds the same rows: {rows_out:?}");
         }
     }
 }

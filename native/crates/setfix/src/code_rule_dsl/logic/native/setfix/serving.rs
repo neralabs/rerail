@@ -1,183 +1,108 @@
-//! The order planner's choice (the design "The Order Planner"): each keyed read of a derived input is served by the
-//! form its price over the run's earlier chunks makes cheapest (`access::cheapest`), today's shape among the options.
-//!
-//! The run's reads are a filed record (`Reads`, decision 0742): a chunk plans by the chunks filed when it began. Two
-//! places act on the choice, both reading the same record:
-//!
-//! - the relation's producer, at its component's open (`written`): the orders its readers' reads chose it to write
-//!   with its rows (`Form::WaveOrder`, `Form::WaveHashOrder`), never its first order;
-//! - the reader's open (`InRel::made_index`): the form made from the frozen rows (`planned`), built ahead of its walk.
-//!
-//! A read the record does not hold yet (the run's first chunks) takes today's shape, counted as unplanned.
-//!
-//! ```text
-//! chunk 1:  p's producer writes p          reader opens p by (1): no record, today's shape    observe: (p, [1]) read
-//! chunk 2:  producer: (p, [1]) cheapest a wave's order? writes it      reader: the order answers (1), read as written
-//!           else the reader's open makes the cheapest of the rest
-//! ```
+//! A reader's and a producer's side of the order planner's choices (the design "The Order Planner"): the planner
+//! is below setfix (`rerail_exec::orders`: the run's record of its reads, each read's form, the orders a producer
+//! writes for its later readers, the reads built at freeze). Setfix hands it a relation's facts and makes what it
+//! planned: a reader's open the form its caller hands `InRel::made_index` (`InRel::planned_form`), a producer's open
+//! the orders `written` names, a freeze the reads `build_at_freeze` names. It counts what each read was served by
+//! (`served`).
 use super::{InRel, Rel};
-use crate::code_rule_dsl::logic::access::{self, Form, Read};
-use std::collections::BTreeMap;
+use crate::code_rule_dsl::logic::access::Form;
+pub(super) use rerail_exec::orders::{note, orders_arm, planner_on, waves_unshared, why_unbuilt};
+/// The join search's price of a keyed read, by the form its open would make (P5, `orders::read_price`), and whether a
+/// relation has the shape it is priced by.
+pub use rerail_exec::orders::{has_shape, read_price};
 
-/// A relation's reads by one key set over the run's chunks: their probes and the rows they found, the rows it held
-/// when read, and the chunks they were in.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-pub(super) struct Seen {
-    pub(super) probes: u64,
-    pub(super) found: u64,
-    pub(super) rows: u64,
-    pub(super) chunks: u32,
-}
-
-/// The run's keyed reads of derived inputs, by relation (name, width) and key set (sorted): filed in the chunks'
-/// order, a chunk's own read as one chunk.
-#[derive(Clone, Default)]
-pub(super) struct Reads(BTreeMap<(String, usize, Vec<usize>), Seen>);
-
-impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
-    fn absorb(&mut self, later: &Self) {
-        for (key, s) in &later.0 {
-            let e = self.0.entry(key.clone()).or_default();
-            e.probes += s.probes;
-            e.found += s.found;
-            e.rows += s.rows;
-            e.chunks += s.chunks;
-        }
-    }
-}
-
-/// A key set as the record keys it: its columns sorted.
-fn set_of(cols: &[usize]) -> Vec<usize> {
-    let mut set = cols.to_vec();
-    set.sort_unstable();
-    set.dedup();
-    set
-}
-
-/// A read of `name` (`k` columns) by `cols` ran: `probes` probes, `found` rows found, of `rows` it held. Several
-/// readers of one key in a chunk are one read; the rows it held are the chunk's.
-pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64, rows: u64) {
-    rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Reads| {
-        let e = r.0.entry((name.to_owned(), k, set_of(cols))).or_default();
-        e.probes += probes;
-        e.found += found;
-        e.rows = rows;
-        e.chunks = 1;
-    });
-}
-
-/// The read of `name` (`k` columns) by `cols` over the chunks filed when this one began, a chunk's average: `None` where
-/// none read it so.
-fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
-    let key = (name.to_owned(), k, set_of(cols));
-    rerail_prof::code_rule_dsl::logic::profile::filed::read_filed(|layers: &[&Reads]| {
-        layers.iter().filter_map(|r| r.0.get(&key)).fold(None, |all: Option<Seen>, s| {
-            let mut all = all.unwrap_or_default();
-            all.probes += s.probes;
-            all.found += s.found;
-            all.rows += s.rows;
-            all.chunks += s.chunks;
-            Some(all)
-        })
-    })
-    .filter(|s| s.chunks > 0 && s.probes > 0)
-}
-
-/// `seen` as the planner prices it: a chunk's probes and finds, over the rows the relation held a chunk, with the
-/// key's columns' distinct values (`distinct`), whether its rows lie in an order the key leads, and whether a
-/// producer of the run writes it.
-fn read_of(seen: Seen, cols: usize, distinct: f64, lies: bool, produced: bool) -> Read {
-    let chunks = f64::from(seen.chunks.max(1));
-    Read {
-        rows: seen.rows as f64 / chunks,
-        cols: cols as u32,
-        probes: seen.probes as f64 / chunks,
-        found: seen.found as f64 / chunks,
-        distinct,
-        lies,
-        produced,
-    }
-}
-
-/// `RERAIL_FORMS=today` (a measurement aid): no read is planned, every one served as before the planner.
-pub(super) fn planner_on() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| !matches!(std::env::var("RERAIL_FORMS").as_deref(), Ok("today")))
+/// Records `name`'s shape as a freeze would (`orders::shape`): `rows` rows lying in order on `lead`, a producer's or not.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn shape_for_tests(name: &str, k: usize, rows: u64, lead: &[usize], produced: bool) {
+    rerail_exec::orders::shape(name, k, rows, lead, produced);
 }
 
 /// Counts a read's form as served, by name (the run's profile).
 fn count(what: &str) {
-    crate::code_rule_dsl::prof::count_named_args(format_args!("a derived input's read served: {what}"), 1);
+    rerail_exec::orders::count(what);
 }
 
-/// The form planned for the read of frozen relation `rel` by `cols` at its reader's open, and its price: `None` where
-/// the run's earlier chunks did not read it so, or the planner is off.
-pub(super) fn planned(rel: &InRel, cols: &[usize]) -> Option<(Form, f64)> {
-    if !planner_on() {
-        return None;
-    }
-    let name = rel.name.get()?;
-    let Some(seen) = recorded(name, rel.k, cols) else {
-        count("no read recorded (today's shape)");
-        return None;
+/// Whether a reader's open passes over the order its relation's producer wrote it for this chunk
+/// (`RERAIL_FORMS=waves-unread`, `orders::unread`).
+pub(super) fn unread(rel: &InRel, cols: &[usize]) -> bool {
+    rel.name.get().is_some_and(|name| rerail_exec::orders::unread(name, rel.k, cols))
+}
+
+/// The orders each of `rels` writes with its rows for its later readers, as the order planner plans them
+/// (`orders::writes`): each written from now (`Rel::want_order`), an order past its first. The planned writes.
+pub(super) fn written(rels: &mut [Rel]) -> Vec<rerail_exec::ProducerWrite> {
+    let writes = {
+        let facts: Vec<rerail_exec::orders::Produced<'_>> = rels.iter().map(|r| rerail_exec::orders::Produced {
+            name: r.table.as_str(),
+            k: r.k,
+            distinct: (0..r.k).map(|c| r.sketches.get(c).map(|s| s.ndv() as u64)).collect(),
+            first: r.idx.first().map_or(&[][..], |ix| ix.key_cols()),
+            hash: r.idx.first().map_or(&[][..], |ix| ix.hash_key()),
+        }).collect();
+        rerail_exec::orders::writes(&facts)
     };
-    let distinct = cols.iter().map(|&c| rel.sketches.get(c).map_or(rel.len() as f64, |s| s.ndv() as f64)).sum();
-    let read = read_of(seen, cols.len(), distinct, rel.lies_on(cols).is_some(), !rel.base);
-    let (form, ns) = access::cheapest(&read);
-    if crate::code_rule_dsl::logic::profile::on() {
-        crate::code_rule_dsl::logic::profile::decision("a derived input's read: its form (relation: k, key, form, its price and today's, a chunk)", || {
-            let today = access::form_ns(if read.lies { Form::InPlace } else { Form::Block }, &read).unwrap_or(f64::NAN);
-            format!("{name}: k {}, key {cols:?}, {form:?}, {:.2} ms against {:.2} ms ({:.0} probes, {:.0} found, {:.0} rows)", rel.k, ns / 1e6, today / 1e6, read.probes, read.found, read.rows)
-        });
+    for w in &writes {
+        rels[w.rel].want_order(&w.cols, w.form == Form::WaveHashOrder);
     }
-    Some((form, ns))
+    writes
 }
 
-/// The orders each of `rels` writes with its rows for its later readers: those reads of it the run's earlier chunks
-/// made whose cheapest form is one its producer writes (`Form::written_by_producer`). Each an order past its first
-/// (`Rel::want_order`): its first order is its writers' and same-stratum readers' (`plan_orders`).
-pub(super) fn written(rels: &mut [Rel]) {
-    if !planner_on() {
-        return;
+/// The design "The Order Planner", P4: freeze builds the planned forms. Each of `rels`, frozen at its producer's close
+/// (`close`) before any reader opens it, has each read every earlier chunk recorded of it opened as its reader's open
+/// would (`InRel::index`, the planner's form handed it: `InRel::planned_form`) and kept, and what that open left to the walk
+/// made (an order's runs); every reader's open then finds it made. In parallel, a read a job. A read some chunks made
+/// and others not keeps its planned form, made at its first probe: built at freeze it was made in every chunk and read
+/// in some (844 forms of 3.5 M rows on the all corpus); made at its probe it costs the same where it is read and
+/// nothing where it is not. A read whose form is free (its rows in place, a kept order) costs its job nothing. The
+/// number of forms made.
+pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
+    if !planner_on() || !super::access::on() {
+        return 0;
     }
-    let wanted: Vec<(usize, Vec<usize>, bool)> = rerail_prof::code_rule_dsl::logic::profile::filed::read_filed(|layers: &[&Reads]| {
-        let mut out = Vec::new();
-        for (i, rel) in rels.iter().enumerate().filter(|(_, r)| r.k > 0) {
-            // Its reads in every layer, read where they lie and folded by key set as `Filed::absorb` folds them: the
-            // layers merged into one record at each component's build cost the record's size (2.1 s of the rules'
-            // reference graph over all, 2026-12-03), for a relation's few entries.
-            let mut reads: BTreeMap<&[usize], Seen> = BTreeMap::new();
-            let from = (rel.table.clone(), rel.k, Vec::new());
-            for layer in layers {
-                for ((_, _, cols), s) in layer.0.range(&from..).take_while(|((n, k, _), _)| *n == rel.table && *k == rel.k) {
-                    let e = reads.entry(cols.as_slice()).or_default();
-                    e.probes += s.probes;
-                    e.found += s.found;
-                    e.rows += s.rows;
-                    e.chunks += s.chunks;
-                }
-            }
-            for (cols, seen) in reads {
-                if seen.probes == 0 {
-                    continue;
-                }
-                // Its rows not written yet, a column's distinct values unknown: as many as the rows it held.
-                let distinct = cols.iter().map(|&c| rel.sketches.get(c).map(|s| s.ndv()).filter(|&d| d > 0).map_or(seen.rows as f64, |d| d as f64)).sum();
-                let lies = rel.idx.first().is_some_and(|ix| ix.answers(cols));
-                let (form, _) = access::cheapest(&read_of(seen, cols.len(), distinct, lies, true));
-                if form.written_by_producer() {
-                    out.push((i, cols.to_vec(), form == Form::WaveHashOrder));
-                }
-            }
+    let frozen: Vec<&std::sync::Arc<InRel>> = rels.iter().filter(|r| r.view.is_none() && !r.base && r.k > 0 && r.name.get().is_some()).collect();
+    if frozen.is_empty() {
+        return 0;
+    }
+    // What the next chunks' join search prices each one's reads by (`orders::read_price`, P5).
+    for r in &frozen {
+        rerail_exec::orders::shape(r.name.get().expect("named"), r.k, r.len() as u64, &r.lying_lead(), !r.base);
+    }
+    // The reads the order planner builds at this freeze (`orders::freeze_builds`).
+    let names: Vec<(&str, usize)> = frozen.iter().map(|r| (r.name.get().expect("named").as_str(), r.k)).collect();
+    let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = rerail_exec::orders::freeze_builds(&names).into_iter().map(|(i, cols)| (frozen[i], cols)).collect();
+    static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+    if *SPIKE {
+        for rel in rels {
+            let cols: Vec<&Vec<usize>> = jobs.iter().filter(|(r, _)| std::sync::Arc::ptr_eq(r, rel)).map(|(_, c)| c).collect();
+            eprintln!("O125 freeze {} k {} at {:p}: builds {cols:?}", rel.name.get().map_or("?", String::as_str), rel.k, std::sync::Arc::as_ptr(rel));
         }
-        out
-    });
-    for (i, cols, hashed) in wanted {
-        count(if hashed { "an order led by its hash, its producer's" } else { "an order led by its columns, its producer's" });
-        rels[i].want_order(&cols, hashed);
     }
+    if jobs.is_empty() {
+        return 0;
+    }
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "freeze: the reads' planned forms built (P4)".into());
+    use rayon::prelude::*;
+    use rerail_context::CarriedExt;
+    let made: Vec<std::sync::Arc<super::Csr>> = rerail_context::on_cores(|| jobs.par_iter().carried().filter_map(|(rel, cols)| super::access::as_ahead(|| {
+        let ix = rel.index(cols);
+        if ix.ordered.is_some() {
+            let _ = ix.runs(rel);
+        }
+        (ix.block.is_some() || ix.ordered.is_some() || !ix.value_bits.is_empty()).then_some(ix)
+    })).collect());
+    for ix in &made {
+        super::access::form_built_ahead(ix);
+    }
+    if *SPIKE {
+        for ix in &made {
+            let rel = jobs.iter().find(|(r, c)| r.idx.lock().unwrap().get(&c.iter().fold(0u64, |m, &x| m | 1 << x)).and_then(|k| k.get()).is_some_and(|k| std::sync::Arc::ptr_eq(k, ix))).map(|(r, _)| r);
+            eprintln!("O125 form built {} rows {} by {:?} block {} order {} at {:p}", rel.and_then(|r| r.name.get()).map_or("?", String::as_str), rel.map_or(0, |r| r.len()), ix.cols, ix.block.is_some(), ix.ordered.is_some(), std::sync::Arc::as_ptr(ix));
+        }
+    }
+    made.len()
 }
 
-/// Counts the form a reader's open served a read by (`made_index`), against the form planned for it (`planned`: none
+/// Counts the form a reader's open served a read by (`made_index`), against the form planned for it (`InRel::planned_form`: none
 /// where it was not asked, or had no record). A producer's order read where it was written was planned at its open.
 pub(super) fn served(form: Option<Form>, planned: Option<Form>) {
     match (form, planned) {

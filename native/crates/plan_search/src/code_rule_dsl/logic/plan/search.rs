@@ -316,6 +316,24 @@ impl Fielded {
     }
 }
 
+/// A keyed read's work in the search's units (`access::PROBE_NS` a unit, as `plan_inner`'s `order_cost`), the design
+/// "The Order Planner", P5: a derived relation's probes priced by the form its open would make for their key, past what
+/// the search takes every probe to cost (`serving::read_price`: a block hash index's probe, nothing made). Nothing where
+/// the planner is off or has no price.
+///
+/// Its caller prices a body's probes only where every derived relation the body reads has a shape (`has_shape`):
+/// priced where they were known and free where not (a relation its own stratum derives), probes moved onto the free
+/// ones. `flowd(o, n) :- flow0(n), dead_traits(n, _, _, _, "method", _, _), ...` was ordered to scan `dead_traits` and
+/// probe `flow0`, its stratum's own, to save a block's make on `dead_traits` (6 ms): `flow0`'s stratum ran 0.17 s
+/// slower.
+fn read_work(rel: &str, k: usize, cols: &[usize], probes: f64, out: f64, derived: bool) -> f64 {
+    use rerail_logic_core::code_rule_dsl::logic::access::PROBE_NS;
+    if !derived || cols.is_empty() || probes <= 0.0 {
+        return 0.0;
+    }
+    super::super::native::setfix::serving::read_price(rel, k, cols, probes, out).map_or(0.0, |ns| ns / PROBE_NS)
+}
+
 /// The column `Stats::lookup` keeps a relation's scan cost under (`Source::scan_cost`): no column's name.
 const SCAN: &str = "";
 
@@ -4170,6 +4188,9 @@ impl Model {
         cx: &mut joins::SearchCx,
     ) -> Result<(Plan, Option<super::super::profile::RulePlan>)> {
         let (mut plan, explained) = self.plan_inner_searched(pf, b, first, fixed, explain, cx)?;
+        // A step's priced probes may come below the search's (`read_work`: a form's tests cheaper than a block's
+        // probes): its callers read the total as work, 0 or more.
+        plan.1 = plan.1.max(0.0);
         let ordered = tests_ordered(b, &mut plan.0);
         let lifted = fixed.is_none() && self.joins_lifted(pf, b, first, &mut plan);
         if !ordered && !lifted {
@@ -5126,6 +5147,24 @@ impl Model {
                 _ => 0.0,
             }
         };
+        // A keyed read's probes, priced by the form serving its key (`serving::read_price`, the design "The Order
+        // Planner", P5): the search priced every probe as free, so an order whose probes are in place weighed the same
+        // as one whose probes need a form made.
+        // Every derived relation the body reads has its shape, or no probe of it is priced (`read_work`).
+        let all_shaped = (0..b.len()).all(|l| match b.view(l) {
+            Lit::Atom(a) if self.derived.contains(b.rel(a)) => super::super::native::setfix::serving::has_shape(b.rel(a), b.args(l).len()),
+            _ => true,
+        });
+        let probe_work = |l: usize, probes: f64, out: f64, bound: &VarSet| -> f64 {
+            let Lit::Atom(a) = b.view(l) else { return 0.0 };
+            if !all_shaped {
+                return 0.0;
+            }
+            let args = b.args(l);
+            let cols: Vec<usize> = args.iter().enumerate().filter(|&(_, &t)| b.constant(t).is_some() || matches!(t, TermRef::Var(v) if bound.contains(v))).map(|(c, _)| c).collect();
+            let rel = b.rel(a);
+            read_work(rel, args.len(), &cols, probes, out, self.derived.contains(rel))
+        };
         let step_all = |l: usize, rows: f64, bound: &VarSet| -> Option<(f64, f64, Option<Mode>)> {
             // In a long body's greedy order, a step that reads with no bound variable (a scan, a cross product) is
             // priced from at least one binding (Postgres's `clamp_row_est`): an estimate near 0 would make every next
@@ -5143,7 +5182,7 @@ impl Model {
                         let out = rows * r;
                         return Some((out, out, Some(Mode::Range)));
                     }
-                    Some((out * scan_cost(l, bound) + index_made(l, bound), out, None))
+                    Some((out * scan_cost(l, bound) + index_made(l, bound) + probe_work(l, rows, out, bound), out, None))
                 }
                 Lit::Nearest { n, a, kindset } => {
                     if !b.ready(l, bound) {
@@ -5617,45 +5656,23 @@ impl Model {
         // available of that relation, by their columns as a mask, with their prices (found once a search).
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
-        // Pass 2 of the design "Planned Row Orders": a derived input whose rows the run holds is priced so too, by the form that
-        // would serve its probe. A key its rows' order leads (the order its keyed readers found, `access::lying_of`;
-        // else its default first order, every column in turn) is read in place, for nothing; a key its readers have
-        // probed shares its make among them; any other costs the least make of the forms a reader's open makes over its
-        // rows (AD-018's, `access::make_ns`). Unpriced, `look_rr_dk` was led by `bound_in`, probing `swalk_rr_dk` and
-        // `rpair_rr_dk` on keys neither lay in: two keyed copies, 2.04 s, where led by `rpair` both read in place (0.63 s).
+        // Derived inputs' probes are priced separately by AD-018 P5 (`probe_cost` / `read_work`, below), never here,
+        // so derived probes are not double-priced.
         let priced_orders = super::super::native::setfix::access::order_prices();
-        enum Orders<'a> {
-            /// A held input (0706 §3): its absent order's build, and its orders available by mask with a reader's share.
-            Held(f64, Vec<(u64, f64)>),
-            /// A derived input: its name and arity, the masks its lying order leads and its orders probed (mask,
-            /// readers, rows), each read from its record the first time a probe needs it (most probes are of a key
-            /// its order leads, and never read the second; read for every join of every search up front, the two
-            /// records cost +1.2% of `all`'s CPU), its rows, and each column's distinct values.
-            Derived { rel: &'a str, k: usize, lies: std::sync::OnceLock<Vec<u64>>, probed: std::sync::OnceLock<Vec<(u64, usize, u64)>>, rows: f64, ndv: Vec<f64> },
-        }
-        let orders: Vec<Option<Orders>> = joins
+        let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
             .iter()
             .map(|&j| {
                 let Lit::Atom(a) = b.view(j) else { return None };
                 let rel = b.rel(a);
-                if !priced_orders || a.neg() || self.view_src.contains_key(rel) || self.stats.solving.contains(rel) {
+                if !priced_orders || a.neg() || !self.stats.held.contains(rel) || self.derived.contains(rel) || self.view_src.contains_key(rel) || self.stats.solving.contains(rel) {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let k = b.args(j).len();
-                // A derived input whose rows the run holds: an earlier stratum's, its sketch's counts read (`held`
-                // lists the run's inputs, never a derived relation). Before (the inline decision's estimates), none.
-                if self.derived.contains(rel) && (0..k).any(|c| self.stats.counts.at(rel, c).is_some()) {
-                    return Some(Orders::Derived { rel, k, lies: Default::default(), probed: Default::default(), rows: self.card(rel), ndv: (0..k).map(|c| self.ndv_or_default(rel, c)).collect() });
-                }
-                if !self.stats.held.contains(rel) || self.derived.contains(rel) {
-                    return None;
-                }
-                Some(Orders::Held(build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), super::super::native::setfix::access::orders_of(rel)))
+                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), super::super::native::setfix::access::orders_of(rel)))
             })
             .collect();
         let order_cost = |i: usize, bound: u128| -> f64 {
-            let Some(priced) = &orders[i] else { return 0.0 };
+            let Some((absent, of)) = &orders[i] else { return 0.0 };
             if jmask[i] & bound == 0 {
                 return 0.0;
             }
@@ -5666,25 +5683,19 @@ impl Model {
             if cols == 0 || cols == all {
                 return 0.0;
             }
-            use rerail_logic_core::code_rule_dsl::logic::access::{PROBE_NS, make_ns};
-            match priced {
-                Orders::Held(absent, of) => of.iter().find(|&&(m, _)| m == cols).map_or(*absent, |&(_, c)| c) / PROBE_NS,
-                Orders::Derived { rel, k, lies, probed, rows, ndv } => {
-                    let lies = lies.get_or_init(|| {
-                        let lying = super::super::native::setfix::access::lying_of(rel).unwrap_or_else(|| (0..*k as u16).collect());
-                        lying.iter().scan(0u64, |m, &c| { *m |= 1 << c.min(63); Some(*m) }).collect()
-                    });
-                    if lies.contains(&cols) {
-                        return 0.0;
-                    }
-                    let distinct: f64 = ndv.iter().enumerate().filter(|&(c, _)| cols >> c.min(63) & 1 == 1).map(|(_, d)| d).sum();
-                    let n = cols.count_ones();
-                    match probed.get_or_init(|| super::super::native::setfix::access::readers_of(rel)).iter().find(|p| p.0 == cols) {
-                        Some(&(_, readers, held)) => make_ns(held as f64, n, distinct) / f64::from((readers as u32).max(1)) / PROBE_NS,
-                        None => make_ns(*rows, n, distinct) / PROBE_NS,
-                    }
-                }
+            of.iter().find(|&&(m, _)| m == cols).map_or(*absent, |&(_, c)| c) / rerail_logic_core::code_rule_dsl::logic::access::PROBE_NS
+        };
+        // A join's probes priced by the form serving its key (`read_work`, P5), as `step_all` prices them.
+        let probe_cost = |i: usize, bound: u128, probes: f64, out: f64| -> f64 {
+            let j = joins[i];
+            let Lit::Atom(a) = b.view(j) else { return 0.0 };
+            if !all_shaped {
+                return 0.0;
             }
+            let args = b.args(j);
+            let cols: Vec<usize> = args.iter().enumerate().filter(|&(_, &t)| b.constant(t).is_some() || matches!(t, TermRef::Var(v) if pinned.contains(v) || var_ids[v.index()].is_some_and(|k| k < 128 && bound >> k & 1 == 1))).map(|(c, _)| c).collect();
+            let rel = b.rel(a);
+            read_work(rel, args.len(), &cols, probes, out, self.derived.contains(rel))
         };
         // By subset mask (at most `GREEDY` joins, so 4,096 subsets).
         let mut cells: Vec<Option<Cell>> = (0..1usize << joins.len()).map(|_| None).collect();
@@ -5751,7 +5762,7 @@ impl Model {
                     let p = price(i, *bound);
                     let by = match p { Price::Atom(_, _, by, _) => by, _ => "" };
                     let Some((w, mut out, mode)) = priced(p, left) else { continue };
-                    let w = w * range_pass(i, *bound) + order_cost(i, *bound);
+                    let w = w * range_pass(i, *bound) + order_cost(i, *bound) + probe_cost(i, *bound, left, out);
                     let fan = if left > 0.0 { out / left } else { 0.0 };
                     let unfounded = (prev == 0 || from.unfounded) && no_rows_when_priced(i);
                     candidates += 1;

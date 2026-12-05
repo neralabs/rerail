@@ -16,6 +16,8 @@ pub mod phases;
 /// The tape's reads in Rust, written directly (decision 0534): this crate's readers'.
 // The reads (decision 0534), in the crate below every reader of a tape (`rerail_reads::tape`), where they were.
 pub use rerail_reads::tape as reads;
+/// The reads' vector helpers (`rerail_reads::bytes`).
+pub use rerail_reads::bytes as reads_bytes;
 /// The views' reads in Rust, written directly (decision 0353 step 3 on the CPU): the reads of a document's views' rows,
 /// through its entry in its batch's views' directory; the host executor's and the CPU's join program's
 /// (`rerail_reads::view_reads`).

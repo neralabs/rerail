@@ -993,10 +993,11 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     (Some(_), Step::Atom { binds, .. }) => {
                         // Only an input's atom carries its lookups' blocks (`Kind::Atom::looks`): an own relation's
                         // stage (`Kind::Own`) leaves its tests to their own stages.
-                        let looking = own.is_none().then(|| rowcode::fused_looking(binds, after, j.lookups.get(i + 1..).unwrap_or(&[]), &calls, mj::WITNESS_PROBES)
+                        let plain = &j.plain.steps[i + 1..];
+                        let looking = own.is_none().then(|| rowcode::fused_looking(binds, plain, j.lookups.get(i + 1..).unwrap_or(&[]), &|at| calls(&after[at]), mj::WITNESS_PROBES)
                             .filter(|f| !f.tests.is_empty())
                             .and_then(|f| Some((look_blocks(j, &f, after)?, f)))).flatten();
-                        looking.or_else(|| rowcode::fused_calling(binds, after, &calls).filter(|f| !f.calls.is_empty()).map(|f| (Vec::new(), f)))
+                        looking.or_else(|| rowcode::fused_calling(binds, plain, &|at| calls(&after[at])).filter(|f| !f.calls.is_empty()).map(|f| (Vec::new(), f)))
                     }
                     _ => None,
                 };
@@ -1383,7 +1384,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     .find(|&k| deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
                     .unwrap_or(j.steps.len());
                 // With the calls after them the stage computes (`device_call`): its rows are bindings, no view's.
-                let fused = rowcode::fused_calling(&slots, &j.steps[i..stop], &|s| device_call(j, s, false, nodes.as_ref(), &deferred, false));
+                let fused = rowcode::fused_calling(&slots, &j.plain.steps[i..stop], &|at| device_call(j, &j.steps[i + at], false, nodes.as_ref(), &deferred, false));
                 let Some(f) = fused else { return Err(format!("{} has no device form", step_name(step))) };
                 let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
                 program(&mut d, &f, mj::LEFT, &j.steps[i..stop])?;

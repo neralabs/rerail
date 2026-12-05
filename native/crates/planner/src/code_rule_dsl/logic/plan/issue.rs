@@ -27,7 +27,7 @@ use rerail_accel::stream::{Handle, Stream};
 use std::time::Instant;
 
 /// What a component's job gives back: its strand, how many members ran natively, and what stopped the next.
-pub(super) type Out<'a> = (Strand<'a>, usize, Option<Result<(Option<String>, Option<String>)>>, Vec<super::MemberTime>, crate::content_store::atoms::Reserved, Parked);
+pub(super) type Out<'a> = (Strand<'a>, usize, Option<Result<(Option<String>, Option<String>)>>, Vec<super::MemberTime>, crate::content_store::atoms::Reserved, Parked<'a>);
 
 /// Whether the components issued together share one device wave (decision 0123 §6). `RERAIL_LEVEL_WAVE=off` flushes
 /// one a component, as before (a measurement aid).
@@ -40,8 +40,8 @@ type Members = Vec<(crate::code_rule_dsl::logic::front::CompAt, Vec<RuleKey>)>;
 
 /// What a component's job leaves waiting on the run's wave (decision 0123 §6): its members still waiting on their
 /// device wave, the launches they queued on the job's thread, and its members' rules (to resume them).
-pub(super) struct Parked {
-    waiting: Vec<(usize, Box<Driving>)>,
+pub(super) struct Parked<'a> {
+    waiting: Vec<(usize, super::Paused<super::Run<'a, 'static>>)>,
     queued: super::super::lanes::wave::Queued,
     data: Members,
     /// When its job planned and built what its members wait for (decision 0730).
@@ -50,7 +50,7 @@ pub(super) struct Parked {
 
 // SAFETY: as its strand (`Strand`): the drivers are the strand's state, made on the job's thread and resumed on one
 // thread at a time, only after the job that made them ended; the kernels hold shared, immutable buffers.
-unsafe impl Send for Parked {}
+unsafe impl Send for Parked<'_> {}
 
 /// A component whose members wait on the run's wave: its job ended, it is not absorbed yet.
 struct Waiting<'a> {
@@ -62,7 +62,7 @@ struct Waiting<'a> {
     times: Vec<super::MemberTime>,
     reserved: crate::content_store::atoms::Reserved,
     inline: bool,
-    waiting: Vec<(usize, Box<Driving>)>,
+    waiting: Vec<(usize, super::Paused<super::Run<'a, 'static>>)>,
     data: Members,
 }
 

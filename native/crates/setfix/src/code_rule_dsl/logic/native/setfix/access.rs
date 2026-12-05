@@ -19,16 +19,7 @@ use crate::code_rule_dsl::logic::access::{self, Access, Kind, Use};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-/// What a run's membership steps did, by the index they would read (decision 0706 §7): summed over its chunks, read
-/// by each level's build ahead. The run's own (decision 0442).
-#[derive(Default)]
-pub(super) struct Observed(Mutex<BTreeMap<Access, Use>>);
-impl Observed {
-    /// What the run's readers of `a` have done so far.
-    pub(super) fn use_of(&self, a: &Access) -> Option<Use> {
-        self.0.lock().unwrap().get(a).copied()
-    }
-}
+pub(super) use crate::code_rule_dsl::logic::access::Observed;
 
 /// What the build batches made in the run: indexes built, by kind (node bits, filters), the rows they read,
 /// views' value indexes, and orders (E5).
@@ -84,15 +75,16 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
             continue;
         }
         // A keyed read of a derived input (the order planner's record, `serving::note`): its probes and the rows they
-        // found, by the key's columns, whatever form served it.
+        // found, by the key's columns, whatever form served it. A membership step's too (`needs`): its open opens the
+        // read's index as any step's does, so its form is planned and built at freeze (P4).
         if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
             && !keys.is_empty()
-            && needs(j, i).is_none()
         {
             let (rel, _) = j.src_in(rel, ix);
             if rel.view.is_none() && !rel.base && let Some(name) = rel.name.get() {
                 let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-                super::serving::note(name, rel.k, &cols, tests, out, rel.len() as u64);
+                let test = matches!(&j.steps[i], Step::Atom { binds, .. } if binds.is_empty());
+                super::serving::note(name, rel.k, &cols, tests, out, test, j.classed.get() > 0, rel.len() as u64);
             }
         }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
@@ -115,7 +107,6 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
                     e.0.insert(j.spec);
                     e.1 = rel.len() as u64;
                 });
-                note_lying(name, rel);
                 let a = Access { rel: name.clone(), kind: Kind::Order(cols) };
                 seen.push((a, Use { tests, found: 0 }));
                 continue;
@@ -225,57 +216,6 @@ fn union_len(sets: &[&BTreeSet<u64>]) -> usize {
     }
     n
 }
-
-/// The order each derived relation's rows lie in, by name, as its keyed readers found it (the design "Planned Row
-/// Orders", pass 2): its columns in turn, as far as every row lies in them (`InRel::lying_order`). A filed record
-/// (decision 0742): a later layer's order is the relation's.
-#[derive(Clone, Default)]
-struct Lying(std::collections::HashMap<String, Vec<u16>>);
-
-impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Lying {
-    fn absorb(&mut self, later: &Self) {
-        for (rel, cols) in &later.0 {
-            self.0.insert(rel.clone(), cols.clone());
-        }
-    }
-}
-
-/// A keyed read of `rel`, named `name`: a derived relation's order as its rows lie, filed (pass 2 of "Planned Row
-/// Orders"): the search reads a probe its order leads as in place.
-pub(super) fn note_lying(name: &str, rel: &InRel) {
-    if rel.base {
-        return;
-    }
-    if let Some(lying) = rel.lying_order() {
-        rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Lying| {
-            r.0.insert(name.to_owned(), lying.iter().map(|&c| c as u16).collect());
-        });
-    }
-}
-
-/// The order derived relation `rel`'s rows lie in, as the run's keyed readers of it found it (`Lying`): `None` where
-/// none has read it yet.
-pub fn lying_of(rel: &str) -> Option<Vec<u16>> {
-    let mut out = None;
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Lying]| {
-        out = layers.iter().rev().find_map(|l| l.0.get(rel).cloned());
-    });
-    out
-}
-
-/// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).
-#[derive(Default)]
-struct Walked(Mutex<std::collections::HashSet<(Access, usize)>>);
-
-/// Decision 0706 E4: a scan of view `of` walked its source's column `col` (no index of it): a walk, and a chunk the
-/// first time this source is walked.
-pub(super) fn observe_walk(of: &str, col: usize, src: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) {
-    let a = Access { rel: of.to_owned(), kind: Kind::Value(col as u16) };
-    let new = crate::code_rule_dsl::logic::run::local::<Walked>().0.lock().unwrap().insert((a.clone(), Arc::as_ptr(src) as *const u8 as usize));
-    let o = crate::code_rule_dsl::logic::run::local::<Observed>();
-    o.0.lock().unwrap().entry(a).or_default().add(Use { tests: 1, found: u64::from(new) });
-}
-
 /// The level's build ahead (decision 0706 §4, §5), as items (decision 0730): of the indexes its strata's membership
 /// steps have needed so far in the run, those on a relation it reads (`reads`) that the run holds complete, whose
 /// use pays for their build, each built into its relation's block by whoever takes it, beside the others. A build
@@ -432,7 +372,7 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
     }
     let mut jobs: Vec<(&InRel, &super::Csr)> = Vec::new();
     for p in plans {
-        for (i, step) in p.steps.iter().enumerate() {
+        for step in p.steps.iter() {
             // An atom's probe, or a scalar step's (an aggregate's candidates by its key).
             let (Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. }) = step else { continue };
             if keys.is_empty() {
@@ -440,18 +380,6 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
             }
             let (rel, ix) = p.src_in(rel, ix);
             let ix: &super::Csr = ix;
-            // An atom's probe by every column of the index, no range: read by the input's sorted hash, the walk's
-            // (`cands::ask_derived_chunk`) and a class's (`Form::Hashed`, `Form::HashedRows`); its order only where
-            // one falls back, made then. Built ahead, `public_route`'s was 94 M no probe read.
-            if matches!(step, Step::Atom { .. })
-                && rel.view.is_none()
-                && keys.len() == ix.cols.len()
-                && ix.cols.iter().all(|c| keys.iter().any(|&(k, _)| k == *c))
-                && super::cands::sorted_hash_on()
-                && p.ranges.get(i).copied().flatten().is_none()
-            {
-                continue;
-            }
             if ix.ordered.is_none() || ix.order.get().is_some() || jobs.iter().any(|(_, c)| std::ptr::eq(*c, ix)) {
                 continue;
             }
@@ -459,6 +387,42 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
         }
     }
     build_orders(&jobs)
+}
+
+/// A component's by-value reads, at its open, before its order plan states them: the index of each probe that holds
+/// an order by a one-column key (`Csr::ordered`) built, in parallel, as the run's build ahead builds it (`build_orders`:
+/// its input's rows one block's own), and each one-column probe's read decided (`Csr::decide_by_value`): by value where
+/// its index is there, otherwise not, whatever another component builds after. The run's build ahead finds them built
+/// and counts them, as before.
+pub(super) fn by_value_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) {
+    let mut probes: Vec<(&InRel, &super::Csr)> = Vec::new();
+    for p in plans {
+        for step in p.steps.iter() {
+            let (Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. }) = step else { continue };
+            if keys.is_empty() {
+                continue;
+            }
+            let (rel, ix) = p.src_in(rel, ix);
+            let ix: &super::Csr = ix;
+            if !ix.by_value_kind() || probes.iter().any(|(_, c)| std::ptr::eq(*c, ix)) {
+                continue;
+            }
+            probes.push((rel, ix));
+        }
+    }
+    let build: Vec<(&InRel, u16)> = probes.iter().filter(|(_, ix)| on() && super::cands::by_value_on() && ix.ordered.is_some()).map(|&(rel, ix)| (rel, ix.cols[0] as u16)).collect();
+    if !build.is_empty() {
+        use rayon::prelude::*;
+        use rerail_context::CarriedExt;
+        rerail_context::on_cores(|| build.par_iter().carried().for_each(|&(rel, c)| {
+            if let Some(ib) = rel.in_block() {
+                let _ = ib.own_node_rows(c);
+            }
+        }));
+    }
+    for (rel, ix) in probes {
+        ix.decide_by_value(rel);
+    }
 }
 
 /// Each of `jobs`' orders (a derived input and the index a probe of it reads) made, in parallel, as its first reader
@@ -505,12 +469,104 @@ pub(super) fn count_order_made() -> bool {
     }
     reader
 }
+
+/// A reader made `name`'s order by `cols` in its walk (`count_order_made`): its form built at its open (P4).
+pub(super) fn order_made_by_reader(name: &str, cols: &[usize], why: &str) {
+    built_at_open(name, cols, &format!("an order, {why}"))
+}
+/// Runs `f` as a build ahead of its readers (the level's, `serving::ahead_items`): what it makes is not a reader's.
+pub(super) fn as_ahead<R>(f: impl FnOnce() -> R) -> R {
+    let was = AHEAD.with(|a| a.replace(true));
+    let r = f();
+    AHEAD.with(|a| a.set(was));
+    r
+}
+
+/// Whether this thread builds ahead of its readers (`as_ahead`).
+pub(super) fn is_ahead() -> bool {
+    AHEAD.with(std::cell::Cell::get)
+}
+
+/// The design "The Order Planner", P4: the forms built ahead of their readers that no reader has opened yet (by
+/// address), and the run's counts: forms built ahead, those a reader opened, and reads whose open built their form.
+#[derive(Default)]
+struct Forms(Mutex<(std::collections::HashSet<usize>, [u64; 3])>);
+
+/// `ix`, built ahead of its readers (`serving::ahead_items`): its first open is counted as its read.
+pub(super) fn form_built_ahead(ix: &Arc<super::Csr>) {
+    let f = crate::code_rule_dsl::logic::run::local::<Forms>();
+    let mut f = f.0.lock().unwrap();
+    if f.0.insert(Arc::as_ptr(ix) as usize) {
+        f.1[0] += 1;
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    FORMS_AHEAD.with(|c| c.set(c.get() + 1));
+}
+
+/// A reader opened `ix` where its relation kept it (`InRel::index`): the read of a form built ahead, the first time.
+pub(super) fn form_opened(ix: &Arc<super::Csr>) {
+    let Some(f) = crate::code_rule_dsl::logic::run::local_if_any::<Forms>() else { return };
+    let mut f = f.0.lock().unwrap();
+    if f.0.remove(&(Arc::as_ptr(ix) as usize)) {
+        f.1[1] += 1;
+        static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+        if *SPIKE {
+            eprintln!("O125 form read at {:p}", Arc::as_ptr(ix));
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        FORMS_READ.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// A reader's open of `name` by `cols` built its form (`what`): a read the level did not build ahead, a planning
+/// failure (P4). Counted; named in the profile and on stderr under `RERAIL_SPIKE_INDEX`. A build ahead is not one.
+pub(super) fn built_at_open(name: &str, cols: &[usize], what: &str) {
+    if AHEAD.with(std::cell::Cell::get) {
+        return;
+    }
+    let n = {
+        let f = crate::code_rule_dsl::logic::run::local::<Forms>();
+        let mut f = f.0.lock().unwrap();
+        f.1[2] += 1;
+        f.1
+    };
+    #[cfg(any(test, feature = "test-hooks"))]
+    BUILT_AT_OPEN.with(|c| c.set(c.get() + 1));
+    if crate::code_rule_dsl::prof::on() {
+        crate::code_rule_dsl::prof::count_named_args(format_args!("a read's form built at its open (P4): {name} by {cols:?}, {what}"), 1);
+    }
+    static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+    if *SPIKE {
+        eprintln!("O125 built at open: {name} by {cols:?}, {what} (forms built ahead {}, read {}, built at open {})", n[0], n[1], n[2]);
+        // `RERAIL_SPIKE_OPEN_BT=name`: where an open of `name` builds (the first 6). Read at each such open (under
+        // the spike alone), not kept.
+        static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if std::env::var("RERAIL_SPIKE_OPEN_BT").is_ok_and(|bt| bt == name) && SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+            eprintln!("O125 open bt {name} {cols:?}\n{}", std::backtrace::Backtrace::force_capture());
+        }
+    }
+}
+
+/// The run's forms built ahead of their readers, those read, and the reads whose open built their form (P4).
+pub fn forms_ahead() -> [u64; 3] {
+    crate::code_rule_dsl::logic::run::local_if_any::<Forms>().map(|f| f.0.lock().unwrap().1).unwrap_or_default()
+}
+
 // Counted on the thread that made the order (a reader's) or asked for the build (`build_orders`): a test's own,
 // not those of tests running beside it.
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     static READERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static AHEAD_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FORMS_AHEAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FORMS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUILT_AT_OPEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Tests: this thread's forms built ahead of their readers, those its readers opened, and its reads whose open built
+/// their form (P4).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn forms_for_tests() -> [usize; 3] {
+    [FORMS_AHEAD.with(std::cell::Cell::get), FORMS_READ.with(std::cell::Cell::get), BUILT_AT_OPEN.with(std::cell::Cell::get)]
 }
 /// Tests: the orders this thread built ahead of their readers.
 #[cfg(any(test, feature = "test-hooks"))]

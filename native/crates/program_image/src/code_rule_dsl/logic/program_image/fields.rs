@@ -592,6 +592,9 @@ impl FieldsW<'_, '_> {
     pub fn retain_settings(&mut self, keep: &dyn Fn(&str) -> bool) {
         self.0.retain_settings(keep)
     }
+    pub fn retain_settings_with(&mut self, keep: &dyn Fn(&str, &str) -> bool) {
+        self.0.retain_settings_with(keep)
+    }
     pub fn add_nullary<S: AsRef<str>>(&mut self, rels: &[S]) {
         self.0.add_nullary(rels)
     }

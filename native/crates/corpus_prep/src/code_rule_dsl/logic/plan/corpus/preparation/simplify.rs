@@ -2951,8 +2951,14 @@ fn columns_read(v: &Version) -> HashMap<String, Option<BTreeSet<usize>>> {
 /// aggregate other than an existence count reads it whole; an atom's or an existence count's columns not `_` otherwise.
 /// A stage asks it of the program it runs for (`phases::stage`, `STAGE_KEEPS`).
 pub fn rules_read(v: &Version) -> HashMap<String, Option<BTreeSet<usize>>> {
+    rules_read_of(v, v.rules())
+}
+
+/// `rules_read` of `rules` alone, rules of `v`: a relation's entry is its readers' among them, so whole where they are
+/// every rule that reads it.
+pub fn rules_read_of<'a>(v: &'a Version, rules: impl Iterator<Item = crate::code_rule_dsl::logic::program_image::RuleRef<'a>>) -> HashMap<String, Option<BTreeSet<usize>>> {
     let mut read: HashMap<String, Option<BTreeSet<usize>>> = HashMap::new();
-    for r in v.rules() {
+    for r in rules {
         let exists: BTreeSet<Slot> = existence_counts(v, r).into_iter().collect();
         for l in r.body() {
             match l.view() {

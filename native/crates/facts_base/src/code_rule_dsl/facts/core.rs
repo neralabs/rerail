@@ -803,17 +803,17 @@ macro_rules! watched {
 }
 
 /// `$body` over the facts' tape `$t`, monomorphised per format.
-/// `$body` with `$t` a reference to the document's tape: the reader it holds, borrowed (`DocTape::held_reader`), else a 16z tape's
-/// read through the batch's cache.
+/// `$body` with `$t` the node's tape, lent (`DocTape::tape_ref`, a 16z tape in its batch's cache `z_in`): a reader
+/// is not copied a read.
 macro_rules! on_tape {
     ($f:expr, |$t:ident| $body:expr) => {{
-        let doc_tape = $f.facts.doc_tape();
-        match doc_tape.held_reader($f.cache) {
-            Some(reader) => rerail_tape_format::with_tape!(reader, |$t| $body),
-            None => {
-                let tape = doc_tape.tape_with($f.cache);
-                rerail_tape_format::with_tape!(&tape, |$t| $body)
+        let d = $f.facts.doc_tape();
+        match d.z_in($f.cache) {
+            Some(z) => {
+                let $t = &z;
+                $body
             }
+            None => rerail_tape_format::with_tape!(d.tape_ref(), |$t| $body),
         }
     }};
 }
@@ -1009,6 +1009,21 @@ impl<'a> FactsIn<'a> {
     pub fn each_child_code(&self, id: u32, mut f: impl FnMut(u32, u32)) {
         on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, t.code(c))))
     }
+    /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
+    /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
+    pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(0, pass) {
+                visit(r.id, r.code, r.end, r.start, r.stop);
+            }
+        });
+    }
     /// Whether `id` has no children.
     pub fn is_leaf(&self, id: u32) -> bool {
         on_tape!(self, |t| t.subtree_end(id as usize) == id as usize + 1)
@@ -1051,6 +1066,26 @@ impl<'a> FactsIn<'a> {
     pub fn place(&self, id: u32) -> u32 {
         let index = self.index();
         on_tape!(self, |t| index.place(t, id))
+    }
+    /// `Tape::held_e` (TS-001).
+    #[inline]
+    pub fn held_e(&self, id: u32) -> Option<Option<u32>> {
+        on_tape!(self, |t| t.held_e(id as usize))
+    }
+    /// `Tape::held_e_escaped` (TS-001).
+    #[inline]
+    pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
+        on_tape!(self, |t| t.held_e_escaped(id as usize))
+    }
+    /// `Tape::held_g_len` (TS-002).
+    #[inline]
+    pub fn held_g_len(&self) -> Option<usize> {
+        on_tape!(self, |t| t.held_g_len())
+    }
+    /// `Tape::held_g` (TS-002).
+    #[inline]
+    pub fn held_g(&self, k: usize) -> (u32, u32) {
+        on_tape!(self, |t| t.held_g(k))
     }
     /// The nodes whose code is in the set `codes` makes of the tape's table, by id. The set is a kind's or a class's
     /// numbers from the table's index (`CodeTable::of_kind`), not a test of every entry: on format 16 the table is the

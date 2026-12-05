@@ -328,6 +328,8 @@ impl JoinFilter {
 mod tests {
     use super::*;
 
+    /// The walk's screened probe (and a class's, the rule having one) finds every match a bloom positive holds:
+    /// run on each path (`with_join_classes`), as a rule with a class is not walked.
     #[test]
     fn native_walk_probes_each_bloom_positive_exactly() {
         use super::super::{InRel, Interner, parse_join, run_join_collect, symbols};
@@ -351,14 +353,17 @@ mod tests {
             *src = super::super::steps::Src::In(rerail_section::Bound(rel.clone()), rerail_section::Bound(rel.index(cols)));
         });
         assert!(JoinFilter::choose(&j, &store).is_some());
-        let mut answers = rerail_blocks::vector::Vector::new();
-        run_join_collect(&j, &store, &mut syms, &[], &mut answers).unwrap();
-        answers.sort_unstable();
-        assert_eq!(answers, (0..1659).collect::<Vec<_>>());
+        for class in [false, true] {
+            let mut answers = rerail_blocks::vector::Vector::new();
+            super::super::with_join_classes(class, || run_join_collect(&j, &store, &mut syms, &[], &mut answers)).unwrap();
+            answers.sort_unstable();
+            assert_eq!(answers, (0..1659).collect::<Vec<_>>(), "classes {class}");
+        }
     }
 
     /// `spec`'s walk over a scan of 0..16,384 (`c0`) and a probe side of 0..1,659 (`c1`): the screen it chooses
-    /// (its step and whether negated) and the head's answers, sorted.
+    /// (its step and whether negated) and the head's answers, sorted. Walked (`with_join_classes(false)`: a rule with
+    /// a class is not), and its class's answers, where it has one, the same.
     fn walk(spec: &str) -> (Option<(usize, bool)>, Vector<i64>) {
         use super::super::{InRel, Interner, parse_join, run_join_collect, symbols};
         let path = crate::code_rule_dsl::fixtures::temp();
@@ -376,10 +381,14 @@ mod tests {
             }
         });
         let chosen = JoinFilter::choose(&j, &store).map(|f| (f.step, f.neg));
-        let mut answers = rerail_blocks::vector::Vector::new();
-        run_join_collect(&j, &store, &mut syms, &[], &mut answers).unwrap();
-        answers.sort_unstable();
-        (chosen, answers)
+        let [walked, classed] = [false, true].map(|class| {
+            let mut answers = rerail_blocks::vector::Vector::new();
+            super::super::with_join_classes(class, || run_join_collect(&j, &store, &mut syms, &[], &mut answers)).unwrap();
+            answers.sort_unstable();
+            answers
+        });
+        assert_eq!(walked, classed, "the walk's answers and the class's");
+        (chosen, walked)
     }
 
     /// A scan under `MIN_SCAN` rows is never screened, and its probe side is not measured for it: a source's length
@@ -432,10 +441,13 @@ mod tests {
         let before = counted.0.load(Relaxed);
         assert!(JoinFilter::choose(&j, &store).is_none(), "10 scan rows: no screen");
         assert_eq!(counted.0.load(Relaxed), before, "the probe side is not measured for a walk under 256 rows");
-        let mut answers = rerail_blocks::vector::Vector::new();
-        run_join_collect(&j, &store, &mut syms, &[], &mut answers).unwrap();
-        answers.sort_unstable();
-        assert_eq!(answers, vec![0, 2, 4, 6, 8]);
+        // Walked and by its class (`with_join_classes`: a rule with a class is not walked).
+        for class in [false, true] {
+            let mut answers = rerail_blocks::vector::Vector::new();
+            super::super::with_join_classes(class, || run_join_collect(&j, &store, &mut syms, &[], &mut answers)).unwrap();
+            answers.sort_unstable();
+            assert_eq!(answers, vec![0, 2, 4, 6, 8], "classes {class}");
+        }
     }
 
     /// A test between the scan and the probe: the probe, step 2, is screened, every match kept.

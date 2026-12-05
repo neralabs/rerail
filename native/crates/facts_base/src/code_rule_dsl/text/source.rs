@@ -89,6 +89,14 @@ impl Source {
     }
 }
 
+/// Whether `text` matches path glob `glob` as a rule's `glob(glob, p)` tests it (`Spelling::PathGlob`: nested braces
+/// flattened, `*` within one part of the path).
+pub fn path_glob_matches(glob: &str, text: &str) -> bool {
+    let flat = flatten_braces(glob);
+    let glob = flat.as_deref().unwrap_or(glob);
+    globset::GlobBuilder::new(glob).literal_separator(true).build().is_ok_and(|g| g.compile_matcher().is_match(text))
+}
+
 /// A glob with nested `{…}` as one level of alternatives: `{{a,}b,c}d` is `{abd,bd,cd}`. `None` when no braces
 /// nest (or they do not balance), so the glob is used as written. `[…]` and `\x` are copied as they are.
 fn flatten_braces(glob: &str) -> Option<String> {

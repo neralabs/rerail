@@ -1139,13 +1139,6 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
                 }
             }
             S::Setting { key: "layout", text } => layouts.push((text.to_owned(), line)),
-            // `.references`: its facts the program's own, as a fact it states (`findings::reference_setting_rows`).
-            S::Setting { key: "references", text } => {
-                for (rel, row) in findings::reference_setting_rows(text).map_err(at)? {
-                    own_facts.entry(rel.to_owned()).or_default().push(row.into());
-                }
-                l.prog.push_setting("references".to_owned(), text.to_owned());
-            }
             S::Setting { key, text } => l.prog.push_setting(key.to_owned(), text.to_owned()),
             S::Violation(_) => {
                 l.violation(&t, node).map_err(at)?

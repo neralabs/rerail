@@ -181,6 +181,9 @@ pub struct Docs {
 struct Slot {
     input: Input,
     made: OnceLock<MadeDoc>,
+    /// The document projected whole (`Docs::whole`), where a batch narrowed it: made the first time its node paths
+    /// are asked, held with it as its other projections are.
+    whole: OnceLock<Option<Projected>>,
 }
 
 /// Whether two batches' inputs are one document as it is: key, digest, path and tag (decisions 0616, 0683).
@@ -311,7 +314,7 @@ impl Docs {
     pub(super) fn new(documents: Vec<Input>, context: Context, given: &HashMap<u32, ViewCounts>) -> Self {
         let numbered: Vec<Arc<Numbered>> = documents.iter().map(|d| context.ids.numbered(d.key())).collect();
         let (dir, given) = directory(&context.block, documents.iter().map(|d| (d.key(), given.get(&d.key()).copied())), documents.len(), &context.ids, &numbered);
-        let slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new() })).collect();
+        let slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new(), whole: OnceLock::new() })).collect();
         let layer = reads::Layer::new(slots.len());
         Self { slots, dir, given, context, made: AtomicUsize::new(0), layer, numbered }
     }
@@ -319,7 +322,7 @@ impl Docs {
     /// made there (decision 0431 §6), `documents` unmade, with the views' counts `given` of some. Each one's index here
     /// is returned for `prior`'s, in its order.
     pub(super) fn grown(prior: &Docs, documents: Vec<Input>, context: Context, given: &HashMap<u32, ViewCounts>) -> (Self, Vector<usize>) {
-        let new_slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new() })).collect();
+        let new_slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new(), whole: OnceLock::new() })).collect();
         let n = prior.slots.len() + new_slots.len();
         let (mut slots, mut counts, mut at) = (Vec::with_capacity(n), Vec::with_capacity(n), Vector::with_capacity(prior.slots.len()));
         let (mut i, mut j) = (0, 0);
@@ -523,8 +526,11 @@ impl Docs {
     }
     /// Document `i` projected again in core.rerail's shape over its whole tree, no anchors, its guest placed as the
     /// batch places it: the granules node paths are cut over (decision 0722), where the batch's projection is narrowed
-    /// or in T's shape. `None` for a text with no grammar.
-    pub fn whole(&self, i: usize) -> Option<Projected> {
+    /// or in T's shape. `None` for a text with no grammar. Made once, held in its slot.
+    pub fn whole(&self, i: usize) -> Option<&Projected> {
+        self.slots[i].whole.get_or_init(|| self.whole_made(i)).as_ref()
+    }
+    fn whole_made(&self, i: usize) -> Option<Projected> {
         let d = self.input(i);
         let tag = crate::code_rule_dsl::facts::core::facts_tag(&d.facts);
         let dialect = if tag == TEXT { None } else { self.context.dialects.get(tag) }?;
@@ -2756,7 +2762,9 @@ impl Source for MadeRows {
             None => self.template().range_upper_compatible(_lower, _upper),
         }
     }
-    fn range_indexed(&self, _column: usize) -> bool {
+    /// The made relation's, or before it is made, its template's: a document's range (`range_lookup`) lists its rows
+    /// as they do.
+    fn range_indexed(&self, _column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         match self.done() {
             Some(t) => t.range_indexed(_column),
             None => self.template().range_indexed(_column),
@@ -2782,7 +2790,11 @@ impl Source for MadeRows {
             for g in groups {
                 rows.extend(g.ranges[self.rel].clone().filter(|&row| within(Source::value(r.as_ref(), row, _column))));
             }
-            rows.sort_unstable();
+            // Listed as the relation's range lookup lists them (`range_indexed`): by value where its index does.
+            match self.range_indexed(_column) {
+                Some(crate::code_rule_dsl::facts::vtab::RangeListing::Value) => rows.sort_unstable_by_key(|&row| (Source::value(r.as_ref(), row, _column), row)),
+                _ => rows.sort_unstable(),
+            }
             return Some(rows);
         }
         self.target().range_lookup(_column, _lower, _upper)

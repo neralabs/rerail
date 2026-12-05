@@ -1232,6 +1232,28 @@ impl Writer {
             out[at..at + bytes.len()].copy_from_slice(&bytes);
             home = at + bytes.len();
         }
+        // The E list after them (TS-001), its start in the header (`g17::e_list`): node paths' steps read from it.
+        {
+            let tag = self.state.tag as u8;
+            if let Some(lang) = super::lang(tag) {
+                let at = home.next_multiple_of(8);
+                let written: &[u8] = match self.region.as_mut() {
+                    Some(r) => r.free(),
+                    None => &self.parts[part::OUT as usize][..],
+                };
+                if let Some(bytes) = super::g17::e_list(&written[..home], lang, at)? {
+                    self.reserve(part::OUT, at + bytes.len());
+                    let out: &mut [u8] = match self.region.as_mut() {
+                        Some(r) => r.free(),
+                        None => &mut self.parts[part::OUT as usize][..],
+                    };
+                    out[home..at].fill(0);
+                    out[at..at + bytes.len()].copy_from_slice(&bytes);
+                    out[super::g17::E_AT..super::g17::E_AT + 4].copy_from_slice(&(at as u32).to_le_bytes());
+                    home = at + bytes.len();
+                }
+            }
+        }
         // In a region: given out there, where its readers read it (decision 0353 step 4a, row 17).
         if let Some(region) = self.region.as_mut() {
             let room = region.give(home);

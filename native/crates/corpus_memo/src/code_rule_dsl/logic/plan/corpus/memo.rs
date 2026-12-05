@@ -268,14 +268,20 @@ impl Strata {
     /// from the run's tests, so its relation's name says nothing of them: `strtest_0` is `contains("o")` in one program
     /// and `contains("a")` in its edit, whose rules are otherwise the same.
     pub fn identities(&self, options: &serde_json::Value, phased: &BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>>, base: &[u8; 32], patterns: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, [u8; 32]> {
+        let options_str = self.by_rel.values().any(|(_, reached)| reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r))).then(|| options.to_string());
+        // Precompute each phased relation's row-set digest at most once instead of re-formatting and re-hashing
+        // every phased table for every local relation that reaches it.
+        let mut rel_digests: HashMap<&str, [u8; 32]> = HashMap::new();
         let mut out = BTreeMap::new();
         for (rel, (id, reached)) in &self.by_rel {
             let mut hash = Sha256::new();
             hash.update(b"rerail.corpus-local-identity/v2\0");
             hash.update(id);
             hash.update(base);
-            if reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r)) {
-                hash.update(options.to_string().as_bytes());
+            if let Some(opts) = &options_str
+                && reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r))
+            {
+                hash.update(opts.as_bytes());
             }
             for (r, pattern) in reached.iter().filter_map(|r| Some((r, patterns(r)?))) {
                 hash.update(b"pattern\0");
@@ -292,7 +298,16 @@ impl Strata {
                 .map(String::as_str)
                 .filter(|r| phased.contains_key(*r) && !crate::code_rule_dsl::typing::file_local::setting_input(r) && !crate::code_rule_dsl::logic::plan::phased::is_probed(r))
                 .collect();
-            out.insert(rel.clone(), with_rows(hash.finalize().into(), by_rows.iter().map(|r| (*r, &phased[*r]))));
+            let digest: [u8; 32] = hash.finalize().into();
+            let final_digest = if by_rows.is_empty() {
+                with_row_digests(digest, std::iter::empty())
+            } else {
+                for &r in &by_rows {
+                    rel_digests.entry(r).or_insert_with(|| rel_rows_digest(&phased[r]));
+                }
+                with_row_digests(digest, by_rows.iter().map(|&r| (r, rel_digests[r])))
+            };
+            out.insert(rel.clone(), final_digest);
         }
         out
     }
@@ -606,6 +621,7 @@ impl StageDigests {
         atoms: &dyn Fn(&[&str]) -> Option<Vec<i64>>,
     ) -> Self {
         use crate::code_rule_dsl::logic::front::Value;
+        use rayon::prelude::*;
         let row_key = |row: &[Value], cols: &[usize]| {
             let mut k = Vec::new();
             for &c in cols {
@@ -620,7 +636,25 @@ impl StageDigests {
         };
         let digest = |row: &[Value]| -> [u8; 32] {
             let mut h = Sha256::new();
-            h.update(row_key(row, &(0..row.len()).collect::<Vec<_>>()));
+            for v in row {
+                match v {
+                    Value::Str(t) => {
+                        h.update([b's']);
+                        h.update((t.len() as u64).to_le_bytes());
+                        h.update(t.as_bytes());
+                    }
+                    Value::Int(i) => {
+                        h.update([b'i']);
+                        h.update(i.to_le_bytes());
+                    }
+                    other => {
+                        let s = format!("{other:?}");
+                        h.update([b's']);
+                        h.update((s.len() as u64).to_le_bytes());
+                        h.update(s.as_bytes());
+                    }
+                }
+            }
             h.finalize().into()
         };
         let mut out = StageDigests::default();
@@ -662,8 +696,13 @@ impl StageDigests {
                     whole.insert(export.clone());
                     continue;
                 };
+                let digests: Vec<[u8; 32]> = if rows.len() >= 1024 {
+                    crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter().carried().map(|r| digest(r)).collect())
+                } else {
+                    rows.iter().map(|r| digest(r)).collect()
+                };
                 let mut ids = ids.into_iter();
-                for row in rows {
+                for (row, d) in rows.iter().zip(digests) {
                     let mut k = Vec::new();
                     for &c in cols {
                         match row.get(c) {
@@ -673,9 +712,15 @@ impl StageDigests {
                             None => {}
                         }
                     }
-                    by.entry(k).or_default().push(digest(row));
+                    by.entry(k).or_default().push(d);
                 }
                 out.twins.insert(probe.clone());
+            } else if rows.len() >= 1024 {
+                let pairs: Vec<(Vec<u8>, [u8; 32])> = crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter().carried().map(|row| (row_key(row, cols), digest(row))).collect());
+                by.reserve(pairs.len());
+                for (k, d) in pairs {
+                    by.entry(k).or_default().push(d);
+                }
             } else {
                 for row in rows {
                     by.entry(row_key(row, cols)).or_default().push(digest(row));
@@ -687,8 +732,18 @@ impl StageDigests {
             out.probes.insert(probe.clone(), (export.clone(), by));
         }
         for export in &whole {
-            let mut rows: Vec<[u8; 32]> = phased.get(export).into_iter().flatten().map(|r| digest(r)).collect();
-            rows.sort_unstable();
+            let slice = phased.get(export).map(Vec::as_slice).unwrap_or_default();
+            let rows: Vec<[u8; 32]> = if slice.len() >= 1024 {
+                crate::code_rule_dsl::logic::profile::on_cores(|| {
+                    let mut hashed: Vec<[u8; 32]> = slice.par_iter().carried().map(|r| digest(r)).collect();
+                    hashed.par_sort_unstable();
+                    hashed
+                })
+            } else {
+                let mut hashed: Vec<[u8; 32]> = slice.iter().map(|r| digest(r)).collect();
+                hashed.sort_unstable();
+                hashed
+            };
             let mut h = Sha256::new();
             rows.iter().for_each(|r| h.update(r));
             out.whole.insert(export.clone(), h.finalize().into());
@@ -995,21 +1050,65 @@ pub fn with_options(digest: [u8; 32], options: &serde_json::Value) -> [u8; 32] {
 
 /// `digest` with rows folded in, by relation: the key of a file-local part that reads relations whose rows are not in
 /// its text (a phase's exports). The rows' order is not part of it.
-pub fn with_rows<'a>(digest: [u8; 32], rels: impl Iterator<Item = (&'a str, &'a Vec<Vec<crate::code_rule_dsl::logic::front::Value>>)>) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"rerail.corpus-local-rows/v1\0");
-    hash.update(digest);
-    for (rel, rows) in rels {
-        let mut lines: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
-        lines.sort_unstable();
-        hash.update(rel.as_bytes());
-        hash.update([0]);
-        for l in &lines {
-            hash.update(l.as_bytes());
-            hash.update([0]);
+/// Order-independent digest of one relation's rows, streaming values directly into SHA-256 without `format!("{r:?}")`
+/// string allocations (parallelized for large relations).
+fn rel_rows_digest(rows: &[Vec<crate::code_rule_dsl::logic::front::Value>]) -> [u8; 32] {
+    use crate::code_rule_dsl::logic::front::Value;
+    let hash_row = |row: &Vec<Value>| -> [u8; 32] {
+        let mut h = Sha256::new();
+        for v in row {
+            match v {
+                Value::Str(s) => {
+                    h.update([b's']);
+                    h.update((s.len() as u64).to_le_bytes());
+                    h.update(s.as_bytes());
+                }
+                Value::Int(i) => {
+                    h.update([b'i']);
+                    h.update(i.to_le_bytes());
+                }
+                Value::Branded(a) => {
+                    h.update([b'b']);
+                    h.update(a.value().to_le_bytes());
+                }
+            }
         }
+        h.finalize().into()
+    };
+    let mut row_hashes: Vec<[u8; 32]> = if rows.len() >= 1024 {
+        use rayon::prelude::*;
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            let mut v: Vec<[u8; 32]> = rows.par_iter().carried().map(hash_row).collect();
+            v.sort_unstable();
+            v
+        })
+    } else {
+        let mut v: Vec<[u8; 32]> = rows.iter().map(hash_row).collect();
+        v.sort_unstable();
+        v
+    };
+    let mut hash = Sha256::new();
+    hash.update((row_hashes.len() as u64).to_le_bytes());
+    for h in row_hashes.drain(..) {
+        hash.update(h);
     }
     hash.finalize().into()
+}
+
+fn with_row_digests<'a>(digest: [u8; 32], rels: impl Iterator<Item = (&'a str, [u8; 32])>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"rerail.corpus-local-rows/v2\0");
+    hash.update(digest);
+    for (rel, rd) in rels {
+        hash.update(rel.as_bytes());
+        hash.update([0]);
+        hash.update(rd);
+    }
+    hash.finalize().into()
+}
+
+pub fn with_rows<'a>(digest: [u8; 32], rels: impl Iterator<Item = (&'a str, &'a Vec<Vec<crate::code_rule_dsl::logic::front::Value>>)>) -> [u8; 32] {
+    with_row_digests(digest, rels.map(|(rel, rows)| (rel, rel_rows_digest(rows))))
 }
 
 /// The stored source of `text`, stored if it is not.

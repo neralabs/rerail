@@ -53,6 +53,8 @@ pub mod validated;
 /// A document's tape through one API, in the run's format (decision 0293).
 pub mod formats;
 pub mod placed;
+/// A tape read directly: a node its number and code, through its own format (`TNode`, `Syntax`).
+pub mod direct;
 pub mod token_census;
 // The lean parsers' adapters (`tape::<language>_lean`) are rerail-lean-tapes', above this crate: the engine reads a
 // dialect through the parser it registers in the router (`install_parsers`), a file (`TreeParser::parse`), a fragment
@@ -1734,6 +1736,15 @@ impl TapeImage {
             Held::F16(t) => AnyTape::F16(t.reader(lang(t.tag())).expect("checked when held")),
             Held::F16Z(t) => AnyTape::F16Z(t.reader(lang(t.tag()), cache).expect("checked when held")),
             Held::F17(t) => AnyTape::F17(t.reader(lang(t.tag())).expect("checked when held")),
+        }
+    }
+
+    /// `tape_in`'s 16z reader, alone (`DocTape::z_in`): `None` for a tape of another format.
+    pub fn z_in<'a>(&'a self, cache: Option<&'a rerail_tape_format::f16::ZCache>) -> Option<rerail_tape_format::f16::F16Z<'a>> {
+        let lang = |tag: u8| rerail_tape_format::f16::lang(tag).expect("a format 16 tape is held with its language's table");
+        match &self.held {
+            Held::F16Z(t) => Some(t.reader(lang(t.tag()), cache).expect("checked when held")),
+            _ => None,
         }
     }
 

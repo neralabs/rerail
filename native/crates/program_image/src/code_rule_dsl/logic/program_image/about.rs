@@ -805,9 +805,21 @@ impl Builder<'_> {
     /// Keeps the settings whose key `keep` takes, in their order, numbered again from 0: a stage cut from a phase drops
     /// the phase's own `phase`, `export` and `rounds` (decision 0709).
     pub(in crate::code_rule_dsl::logic::program_image) fn retain_settings(&mut self, keep: &dyn Fn(&str) -> bool) {
+        self.retain_settings_with(&|key, _| keep(key))
+    }
+    /// Keeps the settings whose key and text `keep` takes, as `retain_settings`: the cone swap drops the `.form` of a
+    /// relation its executor makes (decision 0766).
+    pub(in crate::code_rule_dsl::logic::program_image) fn retain_settings_with(&mut self, keep: &dyn Fn(&str, &str) -> bool) {
         let rows = self.about_rows("setting");
         let n = rows.len();
-        let mut kept: super::encoder::Rows = rows.iter().filter(|r| !matches!(r.get(2), Some(&Cell::Str(a)) if !keep(self.text(a)))).collect();
+        let mut kept: super::encoder::Rows = rows
+            .iter()
+            .filter(|r| match (r.get(2), r.get(3)) {
+                (Some(&Cell::Str(k)), Some(&Cell::Str(t))) => keep(self.text(k), self.text(t)),
+                (Some(&Cell::Str(k)), _) => keep(self.text(k), ""),
+                _ => true,
+            })
+            .collect();
         if kept.len() != n {
             for (k, r) in kept.iter_mut().enumerate() {
                 r[1] = Cell::Int(k as i64);

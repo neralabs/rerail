@@ -250,9 +250,9 @@ fn vue_view_scope_oracle() {
             *checked.entry(category.to_string()).or_default() += 1;
         }
         let bound: HashSet<Range<usize>> = table
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.bindings.values().flatten())
+            .bindings
+            .every()
+            .flat_map(|(_, _, chain)| chain)
             .filter_map(&declared)
             .collect();
         for declaration in file["declarations"].as_array().expect("declarations") {

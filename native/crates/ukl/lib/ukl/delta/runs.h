@@ -7,6 +7,8 @@
 // `runs_set_in` and `RunsW::push` do.
 #pragma once
 #include <ukl/delta/op.h>
+// The fence between groups (`ukl_share_fence`): `<ukl/msg.h>`'s alone.
+#include <ukl/msg.h>
 #include <ukl/reads/relation.h>
 
 // Claims `n` places at once: the first, or NONE when they do not all fit (the claims past the capacity counted).
@@ -69,7 +71,7 @@ UKL_INLINE bool runs_same(CBlk r, uint32_t a, uint32_t b) {
 // digest's move into the block's, the low word's carry into the high one (`RunsW::index`).
 UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     uint64_t h = runs_row_digest(r, k);
-    ukl_fence_device();
+    ukl_share_fence();
     UKL_GLOBAL uint32_t* keys = runs_keys(r);
     uint32_t mask = U32(r, RUNS_MASK_AT), s = (uint32_t)h & mask;
     bool first = false;
@@ -84,7 +86,7 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
             // A weak exchange that failed spuriously throughout (`~0`): the slot tried again.
             if (cur == 0xFFFFFFFFu) continue;
         }
-        ukl_fence_device();
+        ukl_share_fence();
         if (runs_same(r, cur - 1u, k)) break;
         s = (s + 1u) & mask;
     }

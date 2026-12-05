@@ -6,6 +6,7 @@
 
 #pragma once
 #include <ukl/bits.h>
+#include <ukl/msg.h>
 
 // The width is the backend's (`UKL_SIMD_WIDTH`: 32 on Metal, CUDA and the CPU; an OpenCL device's own, or 32
 // emulated). A ballot or match is a 32-bit mask, so a wider group (AMD's 64) needs a wider mask type first.
@@ -138,6 +139,7 @@ UKL_INLINE uint32_t ukl_sg_ticket(UKL_GLOBAL uint32_t* counter, uint32_t gid, ui
 // is finished. A range it waits for was taken by a group that is running and waits for nothing until it has filled
 // it (decision 0540, point 1), and the wait is bounded: `false` after `UKL_FILL_SPINS` turns, when the caller must
 // not read the words (its own answer, computed without them, is still right). both counts are 0 before the launch.
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0: WebGPU), it fills nothing and says `false`.
 // Where the groups run in their ids' order (the CPU's), each thread takes ranges alone, and the first ones fill all.
 #ifndef UKL_FILL_RANGE
 #define UKL_FILL_RANGE 4096u
@@ -159,7 +161,7 @@ UKL_INLINE bool ukl_sg_fill(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t v, UK
         uint32_t end = r * UKL_FILL_RANGE + UKL_FILL_RANGE < n ? r * UKL_FILL_RANGE + UKL_FILL_RANGE : n;
         for (uint32_t w = r * UKL_FILL_RANGE; w < end; w++)
             out[w] = v;
-        ukl_fence_device();
+        ukl_share_release();
         ukl_atomic_add(&counts[UKL_FILL_APART], 1u);
     }
     for (uint32_t t = 0u; t < UKL_FILL_SPINS; t++)
@@ -168,6 +170,16 @@ UKL_INLINE bool ukl_sg_fill(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t v, UK
     return false;
 }
 #define ukl_sg_fill_lanes(out, n, v, counts, lane) ukl_sg_fill(out, n, v, counts)
+#elif !UKL_SHARE
+UKL_INLINE bool ukl_sg_fill_lanes(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t v, UKL_GLOBAL uint32_t* counts, uint32_t lane __UKL_PARAMS)
+{
+    (void)out;
+    (void)n;
+    (void)v;
+    (void)counts;
+    (void)lane;
+    return false;
+}
 #else
 UKL_INLINE bool ukl_sg_fill_lanes(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t v, UKL_GLOBAL uint32_t* counts, uint32_t lane __UKL_PARAMS)
 {
@@ -175,7 +187,7 @@ UKL_INLINE bool ukl_sg_fill_lanes(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t
     // Done already, by a plain read: the count only grows, so a cached value that says so is right, and the groups
     // that start after the fill (most) read no atomic. One that does not say so goes on to the atomics.
     if (counts[UKL_FILL_APART] >= ranges) {
-        ukl_fence_device();
+        ukl_share_acquire();
         return true;
     }
     for (;;) {
@@ -188,14 +200,14 @@ UKL_INLINE bool ukl_sg_fill_lanes(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t
         uint32_t end = r * UKL_FILL_RANGE + UKL_FILL_RANGE < n ? r * UKL_FILL_RANGE + UKL_FILL_RANGE : n;
         for (uint32_t w = r * UKL_FILL_RANGE + lane; w < end; w += UKL_SIMD_WIDTH)
             out[w] = v;
-        ukl_fence_device();
+        ukl_share_release();
         ukl_sg_barrier();
         if (lane == 0u)
             ukl_atomic_add(&counts[UKL_FILL_APART], 1u);
     }
     for (uint32_t t = 0u; t < UKL_FILL_SPINS; t++)
         if (ukl_atomic_load(&counts[UKL_FILL_APART]) >= ranges) {
-            ukl_fence_device();
+            ukl_share_acquire();
             return true;
         }
     return false;
@@ -205,7 +217,8 @@ UKL_INLINE bool ukl_sg_fill_lanes(UKL_GLOBAL uint32_t* out, uint32_t n, uint32_t
 // A SIMD group's places published: its bit in `seen` (a bit a group of `UKL_SIMD_WIDTH` places), set once its lanes'
 // stores are done (a fence, the group's barrier, then lane 0's or), and read by `ukl_sg_published`. Every lane calls
 // it. Where a group's chunks run in turn (the CPU's), its last lane sets it, after the others' stores; a place of the
-// reader's own launch group (from `first`) is written already, so only earlier groups' bits are read.
+// reader's own launch group (from `first`) is written already, so only earlier groups' bits are read. Where plain data
+// is not shared within a dispatch (`UKL_SHARE` 0), nothing is published: a reader's fill said `false`.
 #if defined(UKL_VEC) || defined(UKL_CPU)
 UKL_INLINE void ukl_sg_publish(UKL_GLOBAL uint32_t* seen, uint32_t place, uint32_t lane)
 {
@@ -217,10 +230,24 @@ UKL_INLINE bool ukl_sg_published(UKL_GLOBAL uint32_t* seen, uint32_t place, uint
     uint32_t w = ukl_atomic_load(&seen[place >> 10]);
     return place >= first || ((w >> ((place >> 5) & 31u)) & 1u) != 0u;
 }
+#elif !UKL_SHARE
+UKL_INLINE void ukl_sg_publish(UKL_GLOBAL uint32_t* seen, uint32_t place, uint32_t lane __UKL_PARAMS)
+{
+    (void)seen;
+    (void)place;
+    (void)lane;
+}
+UKL_INLINE bool ukl_sg_published(UKL_GLOBAL uint32_t* seen, uint32_t place, uint32_t first)
+{
+    (void)seen;
+    (void)place;
+    (void)first;
+    return false;
+}
 #else
 UKL_INLINE void ukl_sg_publish(UKL_GLOBAL uint32_t* seen, uint32_t place, uint32_t lane __UKL_PARAMS)
 {
-    ukl_fence_device();
+    ukl_share_release();
     ukl_sg_barrier();
     if (lane == 0u)
         ukl_atomic_or(&seen[place >> 10], 1u << ((place >> 5) & 31u));
@@ -229,7 +256,7 @@ UKL_INLINE bool ukl_sg_published(UKL_GLOBAL uint32_t* seen, uint32_t place, uint
 {
     (void)first;
     bool on = ((ukl_atomic_load(&seen[place >> 10]) >> ((place >> 5) & 31u)) & 1u) != 0u;
-    ukl_fence_device();
+    ukl_share_acquire();
     return on;
 }
 #endif

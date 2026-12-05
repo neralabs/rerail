@@ -1,0 +1,1266 @@
+//! JIT-compatible chunk pipeline and cone execution IR (`ConePlan`, `PipelinePlan`, `OpPlan`, `SinkPlan`, `FlatChunk`,
+//! `JitRegistry`).
+//!
+//! One plain, hashable IR serves three execution tiers over the same `RunAt` and `LocalRels` runtime:
+//! 1. Monomorphic AOT `BUILT` classes (`rerail-join-classes`) for single rules whose shape is pre-compiled;
+//! 2. Generic chunk-at-a-time pipeline runner (runs any single rule or multi-rule cone—chains, streamed edges,
+//!    diamonds, internal recursion—with per-chunk dispatch and optional step-level JIT kernels `StepJitFn`);
+//! 3. Whole-cone JIT (`ConeJitFn`, keyed by `ConePlan::digest`) over the exact same `#[repr(C)] FlatChunk` and
+//!    `LocalRels` block/order pointers.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use rerail_join_forms::{Emit, Form};
+use rerail_logic_core::code_rule_dsl::logic::analysis::scalars::Kind as ScalarKind;
+
+use crate::rule::{Key, Of, Src, Step, Term};
+use crate::spec::Source;
+use crate::{CompPlan, Gate, HeadInfo, HeadRole, ProducerWrite, Request, Unfit};
+
+/// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.
+pub const CHUNK: usize = 256;
+/// Number of `u64` live-mask words per chunk (`256 / 64 = 4`).
+pub const LIVE_WORDS: usize = CHUNK / 64;
+
+/// C-ABI flat columnar chunk buffer shared between Rust step kernels, step-level JIT (`StepJitFn`), and whole-cone
+/// JIT (`ConeJitFn`).
+///
+/// Column `s`, lane `r` lives at `cols[s * CHUNK + r]`. Lane `r` is active iff `(live[r >> 6] >> (r & 63)) & 1 != 0`.
+#[repr(C)]
+pub struct FlatChunk {
+    pub cols: *mut i64,
+    pub live: [u64; LIVE_WORDS],
+    pub len: u32,
+    pub nslots: u32,
+}
+
+impl FlatChunk {
+    #[inline]
+    pub fn clear(&mut self) {
+        self.live = [0; LIVE_WORDS];
+        self.len = 0;
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.live == [0; LIVE_WORDS]
+    }
+
+    #[inline]
+    pub fn is_full(&self) -> bool {
+        self.len as usize >= CHUNK
+    }
+
+    #[inline]
+    pub fn live_count(&self) -> usize {
+        self.live.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    #[inline]
+    pub fn set_live_prefix(&mut self, n: usize) {
+        debug_assert!(n <= CHUNK);
+        self.len = n as u32;
+        for wi in 0..LIVE_WORDS {
+            let base = wi * 64;
+            self.live[wi] = if base >= n {
+                0
+            } else if base + 64 <= n {
+                u64::MAX
+            } else {
+                (1u64 << (n - base)) - 1
+            };
+        }
+    }
+
+    #[inline]
+    pub fn set_live(&mut self, lane: usize) {
+        debug_assert!(lane < CHUNK);
+        self.live[lane >> 6] |= 1u64 << (lane & 63);
+        if lane as u32 >= self.len {
+            self.len = lane as u32 + 1;
+        }
+    }
+
+    #[inline]
+    pub fn clear_live(&mut self, lane: usize) {
+        debug_assert!(lane < CHUNK);
+        self.live[lane >> 6] &= !(1u64 << (lane & 63));
+    }
+
+    #[inline]
+    pub fn get(&self, slot: usize, lane: usize) -> i64 {
+        debug_assert!(slot < self.nslots as usize && lane < CHUNK);
+        // SAFETY: `ChunkBuf` backs `cols` with `nslots * CHUNK` initialized `i64`s.
+        unsafe { *self.cols.add(slot * CHUNK + lane) }
+    }
+
+    #[inline]
+    pub fn set(&mut self, slot: usize, lane: usize, val: i64) {
+        debug_assert!(slot < self.nslots as usize && lane < CHUNK);
+        // SAFETY: `ChunkBuf` backs `cols` with `nslots * CHUNK` initialized `i64`s.
+        unsafe { *self.cols.add(slot * CHUNK + lane) = val };
+    }
+
+    #[inline]
+    pub fn col(&self, slot: usize) -> &[i64] {
+        debug_assert!(slot < self.nslots as usize);
+        // SAFETY: `ChunkBuf` backs `cols` with `nslots * CHUNK` initialized `i64`s.
+        unsafe { std::slice::from_raw_parts(self.cols.add(slot * CHUNK), CHUNK) }
+    }
+
+    #[inline]
+    pub fn col_mut(&mut self, slot: usize) -> &mut [i64] {
+        debug_assert!(slot < self.nslots as usize);
+        // SAFETY: `ChunkBuf` backs `cols` with `nslots * CHUNK` initialized `i64`s.
+        unsafe { std::slice::from_raw_parts_mut(self.cols.add(slot * CHUNK), CHUNK) }
+    }
+
+    #[inline]
+    pub fn copy_lane_from(&mut self, dst_lane: usize, src: &FlatChunk, src_lane: usize, slots: usize) {
+        debug_assert!(dst_lane < CHUNK && src_lane < CHUNK && slots <= self.nslots as usize && slots <= src.nslots as usize);
+        for s in 0..slots {
+            self.set(s, dst_lane, src.get(s, src_lane));
+        }
+        self.set_live(dst_lane);
+    }
+
+    #[inline]
+    pub fn for_each_live(&self, mut f: impl FnMut(usize)) {
+        for (wi, &word) in self.live.iter().enumerate() {
+            let mut m = word;
+            let base = wi * 64;
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                f(base + b);
+            }
+        }
+    }
+}
+
+/// Safe RAII owner of a `FlatChunk`'s columnar backing storage.
+pub struct ChunkBuf {
+    data: Vec<i64>,
+    chunk: FlatChunk,
+}
+
+impl ChunkBuf {
+    pub fn new(nslots: usize) -> Self {
+        let slots = nslots.max(1);
+        let mut data = vec![0i64; slots * CHUNK];
+        let chunk = FlatChunk {
+            cols: data.as_mut_ptr(),
+            live: [0; LIVE_WORDS],
+            len: 0,
+            nslots: slots as u32,
+        };
+        ChunkBuf { data, chunk }
+    }
+
+    #[inline]
+    pub fn as_chunk(&self) -> &FlatChunk {
+        &self.chunk
+    }
+
+    #[inline]
+    pub fn as_chunk_mut(&mut self) -> &mut FlatChunk {
+        self.chunk.cols = self.data.as_mut_ptr();
+        &mut self.chunk
+    }
+}
+
+/// Step-level JIT kernel C ABI: transforms `chunk` in place (filters, maps, fused row programs) and returns the
+/// remaining live lane count (`0` means skip downstream steps).
+pub type StepJitFn = unsafe extern "C" fn(step_ctx: *mut u8, chunk: *mut FlatChunk) -> u32;
+
+/// Whole-cone JIT kernel C ABI: executes a compiled `ConePlan` over `cone_ctx` and returns `0` on success.
+pub type ConeJitFn = unsafe extern "C" fn(cone_ctx: *mut u8) -> i32;
+
+/// Optional JIT kernel provider consulted by the generic runner for both individual steps (`step_kernel`, keyed by
+/// `OpPlan` digest) and whole cones (`cone_kernel`, keyed by `ConePlan::digest`).
+pub trait JitRegistry: Send + Sync {
+    fn step_kernel(&self, _step_digest: u64) -> Option<(StepJitFn, *mut u8)> {
+        None
+    }
+    fn cone_kernel(&self, _cone_digest: u64) -> Option<(ConeJitFn, *mut u8)> {
+        None
+    }
+}
+
+/// Default registry with no compiled JIT images (pure chunk-at-a-time runner).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoJit;
+
+impl JitRegistry for NoJit {}
+
+/// Hashable key wrapper (mirrors `rule::Key`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyPlan {
+    Slot(usize),
+    Const(i64),
+}
+
+impl From<Key> for KeyPlan {
+    fn from(k: Key) -> Self {
+        match k {
+            Key::Slot(s) => KeyPlan::Slot(s),
+            Key::Const(c) => KeyPlan::Const(c),
+        }
+    }
+}
+
+/// Hashable head term wrapper (mirrors `rule::Term`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TermPlan {
+    Slot(usize),
+    Const(i64),
+    Cat(usize, usize),
+}
+
+impl From<Term> for TermPlan {
+    fn from(t: Term) -> Self {
+        match t {
+            Term::Slot(s) => TermPlan::Slot(s),
+            Term::Const(c) => TermPlan::Const(c),
+            Term::Cat(a, b) => TermPlan::Cat(a, b),
+        }
+    }
+}
+
+/// Hashable argument kind wrapper (mirrors `rule::Of`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OfPlan {
+    Text,
+    Number,
+}
+
+impl From<Of> for OfPlan {
+    fn from(o: Of) -> Self {
+        match o {
+            Of::Text => OfPlan::Text,
+            Of::Number => OfPlan::Number,
+        }
+    }
+}
+
+/// Hashable aggregate kind (mirrors `ScalarKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AggKind {
+    Count,
+    Sum,
+    Min,
+    Max,
+    Product,
+    OrderedJoin,
+    Exists,
+}
+
+impl From<ScalarKind> for AggKind {
+    fn from(k: ScalarKind) -> Self {
+        match k {
+            ScalarKind::Count => AggKind::Count,
+            ScalarKind::Sum => AggKind::Sum,
+            ScalarKind::Min => AggKind::Min,
+            ScalarKind::Max => AggKind::Max,
+            ScalarKind::Product => AggKind::Product,
+            ScalarKind::OrderedJoin => AggKind::OrderedJoin,
+            ScalarKind::Exists => AggKind::Exists,
+        }
+    }
+}
+
+/// Range constraint on an atom column (low and/or high bound, each inclusive or strict).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RangePlan {
+    pub col: usize,
+    pub lo: Option<(KeyPlan, bool)>,
+    pub hi: Option<(KeyPlan, bool)>,
+}
+
+/// Where a scan reads rows from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScanSrc {
+    /// External input index in `ConePlan::inputs`.
+    Input(usize),
+    /// Cone/component head relation `h` read whole (`0..n`).
+    HeadFull(usize),
+    /// Cone/component head relation `h` read over its semi-naive round delta (`lo..hi`).
+    HeadDelta(usize),
+    /// Streamed directly chunk-by-chunk from an upstream producer's `SinkPlan::Stream`.
+    Streamed,
+}
+
+/// Where a probe/aggregate reads rows from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProbeSrc {
+    /// External input index in `ConePlan::inputs`.
+    Input(usize),
+    /// Cone/component head relation `h` read whole.
+    HeadFull(usize),
+    /// Cone/component head relation `h` read over its semi-naive round delta (`lo..hi`).
+    HeadDelta(usize),
+}
+
+/// One physical operator in a `PipelinePlan` (plain, hashable, JIT-lowerable data — zero closures).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OpPlan {
+    Scan {
+        src: ScanSrc,
+        form: Form,
+        /// `(source_col, dst_slot)` columns bound from each scanned row.
+        binds: Vec<(usize, usize)>,
+        /// `(source_col, expected_value)` constant filters on the scanned row.
+        consts: Vec<(usize, i64)>,
+        /// `(col_a, col_b)` intra-row column equalities.
+        tests: Vec<(usize, usize)>,
+        range: Option<RangePlan>,
+    },
+    Probe {
+        src: ProbeSrc,
+        form: Form,
+        /// `(probe_col, key_value)` lookup keys.
+        keys: Vec<(usize, KeyPlan)>,
+        /// `(source_col, dst_slot)` columns bound on match.
+        binds: Vec<(usize, usize)>,
+        /// `(col_a, col_b)` intra-row column equalities on the probed row.
+        tests: Vec<(usize, usize)>,
+        range: Option<RangePlan>,
+        neg: bool,
+        semi: bool,
+    },
+    Eq { a: KeyPlan, b: KeyPlan },
+    Ne { a: KeyPlan, b: KeyPlan },
+    Lt { a: KeyPlan, b: KeyPlan, or_eq: bool },
+    Doc { a: KeyPlan, b: KeyPlan, eq: bool },
+    InSet { a: KeyPlan, set: Vec<i64>, want: bool },
+    Let { out: usize, src: KeyPlan },
+    DocOf { out: usize, n: KeyPlan, bind: bool },
+    Cat { out: usize, a: KeyPlan, b: KeyPlan, bind: bool },
+    Split { whole: KeyPlan, a: Option<usize>, b: Option<usize>, ka: KeyPlan, kb: KeyPlan, last: bool },
+    Func { name: String, kinds: Vec<OfPlan>, args: Vec<KeyPlan>, out: usize, bind: bool, texts: bool },
+    TextTest { op: String, s: KeyPlan, p: KeyPlan, want: bool },
+    Agg {
+        src: ProbeSrc,
+        form: Form,
+        keys: Vec<(usize, KeyPlan)>,
+        tests: Vec<(usize, usize)>,
+        col: Option<usize>,
+        kind: AggKind,
+        out: usize,
+        bind: bool,
+        bound: Option<(KeyPlan, bool)>,
+    },
+    StrJoin {
+        src: ProbeSrc,
+        keys: Vec<(usize, KeyPlan)>,
+        tests: Vec<(usize, usize)>,
+        x: (usize, bool),
+        by: Vec<(usize, bool)>,
+        sep: i64,
+        out: usize,
+        bind: bool,
+    },
+}
+
+impl OpPlan {
+    /// Content digest for step-level JIT cache lookup (`JitRegistry::step_kernel`).
+    pub fn digest(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.hash(&mut h);
+        h.finish()
+    }
+
+    /// Whether this operator is a pure lane-preserving in-place filter/map (eligible for `StepJitFn`).
+    pub fn is_in_place(&self) -> bool {
+        matches!(
+            self,
+            OpPlan::Eq { .. }
+                | OpPlan::Ne { .. }
+                | OpPlan::Lt { .. }
+                | OpPlan::Doc { .. }
+                | OpPlan::InSet { .. }
+                | OpPlan::Let { .. }
+                | OpPlan::DocOf { .. }
+        )
+    }
+}
+
+/// Where a pipeline's output rows go.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SinkPlan {
+    /// Write distinct rows into `LocalRels[head]` (`HeadRole::Exit` or `HeadRole::Local`).
+    Head {
+        head: usize,
+        out: Vec<TermPlan>,
+        emit: Emit,
+    },
+    /// Stream output chunks directly into downstream pipeline `consumer` (for `HeadRole::Streamed` internal cone
+    /// relations): maps each head term `out[col]` into `consumer`'s scan `binds` / `consts` / `tests` with zero
+    /// intermediate materialization.
+    Stream {
+        consumer: usize,
+        out: Vec<TermPlan>,
+        target_binds: Vec<(usize, usize)>,
+        target_consts: Vec<(usize, i64)>,
+        target_tests: Vec<(usize, usize)>,
+    },
+}
+
+/// One executable pipeline (either a root rule or a streamed consumer stage inside a cone).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelinePlan {
+    pub id: usize,
+    pub rule: usize,
+    pub head: usize,
+    pub delta: Option<usize>,
+    pub nslots: usize,
+    pub ops: Vec<OpPlan>,
+    pub step_digests: Vec<u64>,
+    pub sink: SinkPlan,
+    pub digest: u64,
+}
+
+impl PipelinePlan {
+    fn finalize(mut self) -> Self {
+        self.step_digests = self.ops.iter().map(OpPlan::digest).collect();
+        let mut h = DefaultHasher::new();
+        self.nslots.hash(&mut h);
+        self.ops.hash(&mut h);
+        self.sink.hash(&mut h);
+        self.digest = h.finish();
+        self
+    }
+}
+
+/// One topological execution stage inside a `ConePlan`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ConeStage {
+    /// Non-recursive stage: execute each root pipeline once (streamed consumers fire inline chunk-by-chunk).
+    Acyclic { roots: Vec<usize> },
+    /// Recursive SCC: execute `seeds` once, advance rounds (`lo..hi`), then iterate `steps` until fixpoint.
+    Recursive { heads: Vec<usize>, seeds: Vec<usize>, steps: Vec<usize> },
+}
+
+/// Plain, hashable execution plan for a single stratum OR a multi-stratum cone, shared by the generic chunk runner,
+/// AOT `BUILT` fast-path, step-level JIT, and whole-cone JIT.
+#[derive(Clone, Debug)]
+pub struct ConePlan {
+    pub name: String,
+    pub heads: Vec<HeadInfo>,
+    pub inputs: Vec<Source>,
+    pub first_orders: Vec<Vec<usize>>,
+    pub producer_writes: Vec<ProducerWrite>,
+    pub gates: Vec<Gate>,
+    pub requests: Vec<Request>,
+    pub pipelines: Vec<PipelinePlan>,
+    pub stages: Vec<ConeStage>,
+    pub digest: u64,
+}
+
+impl ConePlan {
+    /// Lowers a `CompPlan` into a `ConePlan`:
+    /// - deduplicates external input `Source`s across all rules,
+    /// - lowers every `RulePlan` into a `PipelinePlan` using its planned `WriterPlan::layouts`,
+    /// - rewires eligible `HeadRole::Streamed` heads into `SinkPlan::Stream` (upgrading multi-reader or keyed
+    ///   streamed heads automatically to `HeadRole::Local` so execution is always exact),
+    /// - builds topological `ConeStage`s (`Acyclic` / `Recursive`) and computes the stable `digest`.
+    pub fn from_comp_plan(name: impl Into<String>, cp: &CompPlan<'_>) -> Result<ConePlan, Unfit> {
+        let mut heads = cp.heads.to_vec();
+        let mut inputs: Vec<Source> = Vec::new();
+        let mut intern_input = |s: &Source| -> usize {
+            if let Some(i) = inputs.iter().position(|x| x == s) {
+                i
+            } else {
+                inputs.push(s.clone());
+                inputs.len() - 1
+            }
+        };
+
+        let mut pipelines: Vec<PipelinePlan> = Vec::new();
+        for rp in cp.planned {
+            // Skip `is_whole` paired plans (the semi-naive loop uses delta steps on `HeadDelta` directly).
+            if rp.is_whole {
+                continue;
+            }
+            let Some(wp) = cp.orders.writers.get(rp.writer) else {
+                return Err(Unfit::Unbuilt { rule: rp.rule, names: "missing writer plan".into() });
+            };
+            let layout_of = |step_idx: usize| -> Option<&crate::StepRead> {
+                wp.layouts.iter().find(|(s, _)| *s == step_idx).map(|(_, l)| l)
+            };
+            let tail = crate::rule::tail(&rp.analysed.steps, &rp.compiled.out);
+            let mut ops: Vec<OpPlan> = Vec::new();
+            let mut first_atom = true;
+
+            for (i, st) in rp.analysed.steps.iter().enumerate() {
+                match st {
+                    Step::Unused { .. } => {}
+                    Step::Atom { src, neg, keys, binds, tests } => {
+                        let range = rp.analysed.ranges.get(i).copied().flatten().map(|r| RangePlan {
+                            col: r.col,
+                            lo: r.lo.map(|(k, inc)| (KeyPlan::from(k), inc)),
+                            hi: r.hi.map(|(k, inc)| (KeyPlan::from(k), inc)),
+                        });
+                        let is_scan = first_atom && !*neg && keys.iter().all(|(_, k)| matches!(k, Key::Const(_)));
+                        if is_scan {
+                            first_atom = false;
+                            let scan_src = match src {
+                                Src::In(n) => {
+                                    let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                        rule: rp.rule,
+                                        unfit: rerail_join_forms::Unfit { step: i, part: "Scan", why: "missing input source" },
+                                    })?;
+                                    ScanSrc::Input(intern_input(s))
+                                }
+                                Src::Full(h) | Src::FullMulti(h, _) => ScanSrc::HeadFull(*h),
+                                Src::Delta(h) => ScanSrc::HeadDelta(*h),
+                            };
+                            let form = match layout_of(i) {
+                                Some(sr) if sr.ranged => Form::RangedScan,
+                                _ => Form::OneRun,
+                            };
+                            let consts: Vec<(usize, i64)> = keys
+                                .iter()
+                                .filter_map(|&(c, k)| match k {
+                                    Key::Const(v) => Some((c, v)),
+                                    Key::Slot(_) => None,
+                                })
+                                .collect();
+                            ops.push(OpPlan::Scan {
+                                src: scan_src,
+                                form,
+                                binds: binds.clone(),
+                                consts,
+                                tests: tests.clone(),
+                                range,
+                            });
+                        } else {
+                            first_atom = false;
+                            let probe_src = match src {
+                                Src::In(n) => {
+                                    let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                        rule: rp.rule,
+                                        unfit: rerail_join_forms::Unfit { step: i, part: "Probe", why: "missing input source" },
+                                    })?;
+                                    ProbeSrc::Input(intern_input(s))
+                                }
+                                Src::Full(h) | Src::FullMulti(h, _) => ProbeSrc::HeadFull(*h),
+                                Src::Delta(h) => ProbeSrc::HeadDelta(*h),
+                            };
+                            let form = match layout_of(i) {
+                                Some(sr) => match sr.form {
+                                    Ok(Form::SearchKeyLed) if sr.merge => Form::MergeKeyLed,
+                                    Ok(f) => f,
+                                    Err(_) if sr.rows.is_err() => Form::ViewSource,
+                                    Err(_) => Form::All,
+                                },
+                                None => Form::All,
+                            };
+                            let semi = !*neg && binds.is_empty() && i >= tail;
+                            ops.push(OpPlan::Probe {
+                                src: probe_src,
+                                form,
+                                keys: keys.iter().map(|&(c, k)| (c, KeyPlan::from(k))).collect(),
+                                binds: binds.clone(),
+                                tests: tests.clone(),
+                                range,
+                                neg: *neg,
+                                semi,
+                            });
+                        }
+                    }
+                    Step::Eq { a, b } => ops.push(OpPlan::Eq { a: (*a).into(), b: (*b).into() }),
+                    Step::Ne { a, b } => ops.push(OpPlan::Ne { a: (*a).into(), b: (*b).into() }),
+                    Step::Lt { a, b, or_eq } => ops.push(OpPlan::Lt { a: (*a).into(), b: (*b).into(), or_eq: *or_eq }),
+                    Step::Doc { a, b, eq } => ops.push(OpPlan::Doc { a: (*a).into(), b: (*b).into(), eq: *eq }),
+                    Step::In { a, set, want } => ops.push(OpPlan::InSet { a: (*a).into(), set: set.clone(), want: *want }),
+                    Step::Let { a, b } => ops.push(OpPlan::Let { out: *a, src: (*b).into() }),
+                    Step::DocOf { out, n, bind } => ops.push(OpPlan::DocOf { out: *out, n: (*n).into(), bind: *bind }),
+                    Step::Cat { out, a, b, bind } => ops.push(OpPlan::Cat { out: *out, a: (*a).into(), b: (*b).into(), bind: *bind }),
+                    Step::Split { whole, a, b, ka, kb, last } => ops.push(OpPlan::Split {
+                        whole: (*whole).into(),
+                        a: *a,
+                        b: *b,
+                        ka: (*ka).into(),
+                        kb: (*kb).into(),
+                        last: *last,
+                    }),
+                    Step::Func { name, kinds, args, out, bind, texts, .. } => ops.push(OpPlan::Func {
+                        name: name.clone(),
+                        kinds: kinds.iter().copied().map(OfPlan::from).collect(),
+                        args: args.iter().copied().map(KeyPlan::from).collect(),
+                        out: *out,
+                        bind: *bind,
+                        texts: *texts,
+                    }),
+                    Step::Test { op, s, p, want, .. } => ops.push(OpPlan::TextTest {
+                        op: op.clone(),
+                        s: (*s).into(),
+                        p: (*p).into(),
+                        want: *want,
+                    }),
+                    Step::Scalar { src, keys, tests, col, kind, out, bind, bound, .. } => {
+                        let probe_src = match src {
+                            Src::In(n) => {
+                                let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                    rule: rp.rule,
+                                    unfit: rerail_join_forms::Unfit { step: i, part: "Agg", why: "missing input source" },
+                                })?;
+                                ProbeSrc::Input(intern_input(s))
+                            }
+                            Src::Full(h) | Src::FullMulti(h, _) => ProbeSrc::HeadFull(*h),
+                            Src::Delta(h) => ProbeSrc::HeadDelta(*h),
+                        };
+                        let form = layout_of(i).and_then(|sr| sr.form.ok()).unwrap_or(Form::All);
+                        ops.push(OpPlan::Agg {
+                            src: probe_src,
+                            form,
+                            keys: keys.iter().map(|&(c, k)| (c, KeyPlan::from(k))).collect(),
+                            tests: tests.clone(),
+                            col: *col,
+                            kind: (*kind).into(),
+                            out: *out,
+                            bind: *bind,
+                            bound: bound.map(|(k, inc)| (KeyPlan::from(k), inc)),
+                        });
+                    }
+                    Step::StrJoin { src, keys, tests, x, by, sep, out, bind } => {
+                        let probe_src = match src {
+                            Src::In(n) => {
+                                let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                    rule: rp.rule,
+                                    unfit: rerail_join_forms::Unfit { step: i, part: "StrJoin", why: "missing input source" },
+                                })?;
+                                ProbeSrc::Input(intern_input(s))
+                            }
+                            Src::Full(h) | Src::FullMulti(h, _) => ProbeSrc::HeadFull(*h),
+                            Src::Delta(h) => ProbeSrc::HeadDelta(*h),
+                        };
+                        ops.push(OpPlan::StrJoin {
+                            src: probe_src,
+                            keys: keys.iter().map(|&(c, k)| (c, KeyPlan::from(k))).collect(),
+                            tests: tests.clone(),
+                            x: *x,
+                            by: by.clone(),
+                            sep: *sep,
+                            out: *out,
+                            bind: *bind,
+                        });
+                    }
+                }
+            }
+
+            let out: Vec<TermPlan> = rp.compiled.out.iter().copied().map(TermPlan::from).collect();
+            let id = pipelines.len();
+            pipelines.push(
+                PipelinePlan {
+                    id,
+                    rule: rp.rule,
+                    head: rp.head,
+                    delta: rp.delta,
+                    nslots: rp.compiled.nslots,
+                    ops,
+                    step_digests: Vec::new(),
+                    sink: SinkPlan::Head { head: rp.head, out, emit: wp.emit },
+                    digest: 0,
+                }
+                .finalize(),
+            );
+        }
+
+        // Wire `HeadRole::Streamed` internal heads: eligible iff non-recursive, has exactly one consumer pipeline
+        // whose first op is an unkeyed `Scan` of `HeadFull(h)` with no range, and no other probe/agg reads `h`.
+        let mut streamed_consumers: Vec<bool> = vec![false; pipelines.len()];
+        for h in 0..heads.len() {
+            if heads[h].role != HeadRole::Streamed {
+                continue;
+            }
+            if cp.recursive.get(h).copied().unwrap_or(false) {
+                heads[h].role = HeadRole::Local;
+                continue;
+            }
+            let mut scan_consumers: Vec<usize> = Vec::new();
+            let mut other_reads = false;
+            for (pi, p) in pipelines.iter().enumerate() {
+                for (oi, op) in p.ops.iter().enumerate() {
+                    match op {
+                        OpPlan::Scan { src: ScanSrc::HeadFull(r), range, .. } if *r == h => {
+                            if oi == 0 && range.is_none() {
+                                scan_consumers.push(pi);
+                            } else {
+                                other_reads = true;
+                            }
+                        }
+                        OpPlan::Scan { src: ScanSrc::HeadDelta(r), .. } if *r == h => other_reads = true,
+                        OpPlan::Probe { src: ProbeSrc::HeadFull(r) | ProbeSrc::HeadDelta(r), .. }
+                        | OpPlan::Agg { src: ProbeSrc::HeadFull(r) | ProbeSrc::HeadDelta(r), .. }
+                        | OpPlan::StrJoin { src: ProbeSrc::HeadFull(r) | ProbeSrc::HeadDelta(r), .. }
+                            if *r == h =>
+                        {
+                            other_reads = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if scan_consumers.len() == 1 && !other_reads {
+                let consumer = scan_consumers[0];
+                let (target_binds, target_consts, target_tests) = match &mut pipelines[consumer].ops[0] {
+                    OpPlan::Scan { src, binds, consts, tests, .. } => {
+                        *src = ScanSrc::Streamed;
+                        (binds.clone(), consts.clone(), tests.clone())
+                    }
+                    _ => unreachable!(),
+                };
+                pipelines[consumer] = pipelines[consumer].clone().finalize();
+                streamed_consumers[consumer] = true;
+                for p in &mut pipelines {
+                    if let SinkPlan::Head { head, out, .. } = &p.sink
+                        && *head == h
+                    {
+                        p.sink = SinkPlan::Stream {
+                            consumer,
+                            out: out.clone(),
+                            target_binds: target_binds.clone(),
+                            target_consts: target_consts.clone(),
+                            target_tests: target_tests.clone(),
+                        };
+                        *p = p.clone().finalize();
+                    }
+                }
+            } else {
+                heads[h].role = HeadRole::Local;
+            }
+        }
+
+        // Collapse single-producer `SinkPlan::Stream` chains directly into ONE flat `PipelinePlan` via slot remapping:
+        // turns multi-stratum streamed cones (e.g. `s0 -> s1 -> s2 -> s3`) into a single pipeline with zero
+        // inter-pipeline `ChunkBuf` re-packing, making the entire fused chain eligible for monomorphic AOT `BUILT`
+        // dispatch and whole-chain JIT!
+        loop {
+            let mut merged_any = false;
+            let mut direct_refs = vec![0usize; pipelines.len()];
+            for p in &pipelines {
+                if let SinkPlan::Stream { consumer, .. } = p.sink {
+                    direct_refs[consumer] += 1;
+                }
+            }
+            for pi in 0..pipelines.len() {
+                let (consumer, out, target_binds, target_consts, target_tests) = match &pipelines[pi].sink {
+                    SinkPlan::Stream { consumer, out, target_binds, target_consts, target_tests }
+                        if direct_refs[*consumer] == 1 && *consumer != pi =>
+                    {
+                        (*consumer, out.clone(), target_binds.clone(), target_consts.clone(), target_tests.clone())
+                    }
+                    _ => continue,
+                };
+                if pipelines[pi].delta.is_some() || pipelines[consumer].delta.is_some() {
+                    continue;
+                }
+                if !out.iter().all(|t| matches!(t, TermPlan::Slot(_))) {
+                    continue;
+                }
+                if let Some(inlined) = inline_stream_consumer(
+                    &pipelines[pi],
+                    &pipelines[consumer],
+                    &out,
+                    &target_binds,
+                    &target_consts,
+                    &target_tests,
+                ) {
+                    pipelines[pi] = inlined;
+                    // Clear the now-dead consumer's sink so it holds no dangling Stream refs.
+                    pipelines[consumer].ops.clear();
+                    pipelines[consumer].step_digests.clear();
+                    pipelines[consumer].sink = SinkPlan::Head {
+                        head: pipelines[consumer].head,
+                        out: Vec::new(),
+                        emit: Emit::Collect,
+                    };
+                    streamed_consumers[consumer] = true;
+                    merged_any = true;
+                    break;
+                }
+            }
+            if !merged_any {
+                break;
+            }
+        }
+
+        // Helper: collect all head indices read along a root pipeline's `SinkPlan::Stream` chain, and its final head.
+        let chain_deps_and_head = |root: usize| -> (Vec<usize>, usize) {
+            let mut deps = Vec::new();
+            let mut cur = root;
+            let mut guard = 0usize;
+            loop {
+                let p = &pipelines[cur];
+                for op in &p.ops {
+                    match op {
+                        OpPlan::Scan { src: ScanSrc::HeadFull(h) | ScanSrc::HeadDelta(h), .. } => deps.push(*h),
+                        OpPlan::Probe { src: ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h), .. }
+                        | OpPlan::Agg { src: ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h), .. }
+                        | OpPlan::StrJoin { src: ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h), .. } => deps.push(*h),
+                        _ => {}
+                    }
+                }
+                match p.sink {
+                    SinkPlan::Stream { consumer, .. } if guard < pipelines.len() => {
+                        cur = consumer;
+                        guard += 1;
+                    }
+                    SinkPlan::Head { head, .. } => return (deps, head),
+                    _ => return (deps, p.head),
+                }
+            }
+        };
+
+        // Topologically orders a list of acyclic root pipelines so any producer of a materialized head runs before any
+        // root whose own ops OR downstream `SinkPlan::Stream` chain reads that head.
+        let topo_order_roots = |roots: Vec<usize>| -> Vec<usize> {
+            if roots.len() <= 1 {
+                return roots;
+            }
+            let n = roots.len();
+            let info: Vec<(Vec<usize>, usize)> = roots.iter().map(|&r| chain_deps_and_head(r)).collect();
+            let mut indeg = vec![0usize; n];
+            let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for i in 0..n {
+                let produced = info[i].1;
+                for j in 0..n {
+                    if i != j && info[j].0.contains(&produced) {
+                        adj[i].push(j);
+                        indeg[j] += 1;
+                    }
+                }
+            }
+            let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> =
+                (0..n).filter(|&i| indeg[i] == 0).map(std::cmp::Reverse).collect();
+            let mut ordered = Vec::with_capacity(n);
+            while let Some(std::cmp::Reverse(u)) = ready.pop() {
+                ordered.push(roots[u]);
+                for &v in &adj[u] {
+                    indeg[v] -= 1;
+                    if indeg[v] == 0 {
+                        ready.push(std::cmp::Reverse(v));
+                    }
+                }
+            }
+            if ordered.len() < n {
+                // Fallback if a cycle slipped into acyclic list: preserve remaining in original order.
+                for r in roots {
+                    if !ordered.contains(&r) {
+                        ordered.push(r);
+                    }
+                }
+            }
+            ordered
+        };
+
+        // Partition pipelines into `Acyclic` vs `Recursive` stages. Components with gates or requests also run in the
+        // multi-wave recursive driver so gates fire when `quiet` converges and requests can suspend/resume.
+        let mut rec_heads: Vec<usize> = (0..heads.len()).filter(|&h| cp.recursive.get(h).copied().unwrap_or(false)).collect();
+        let has_control = !cp.gates.is_empty() || !cp.requests.is_empty();
+        if has_control && rec_heads.is_empty() {
+            rec_heads = (0..heads.len()).collect();
+        }
+        let mut stages: Vec<ConeStage> = Vec::new();
+        if rec_heads.is_empty() {
+            let roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
+            let roots = topo_order_roots(roots);
+            if !roots.is_empty() {
+                stages.push(ConeStage::Acyclic { roots });
+            }
+        } else {
+            // Split non-recursive pipelines into:
+            // - `pre_roots`: run BEFORE the recursive SCC (do not depend on `rec_heads` or downstream post heads)
+            // - `Recursive { heads, seeds, steps }`
+            // - `post_roots`: run AFTER the recursive SCC (depend directly or transitively on `rec_heads`)
+            let mut seeds = Vec::new();
+            let mut steps = Vec::new();
+            let mut non_rec = Vec::new();
+            for (i, p) in pipelines.iter().enumerate() {
+                if streamed_consumers[i] {
+                    continue;
+                }
+                let (_, terminal_head) = chain_deps_and_head(i);
+                let gated_after = cp.gates.iter().any(|g| g.after.contains(&p.head) || g.after.contains(&terminal_head));
+                if gated_after {
+                    steps.push(i);
+                } else if rec_heads.contains(&terminal_head) {
+                    if p.delta.is_some() {
+                        steps.push(i);
+                    } else {
+                        seeds.push(i);
+                    }
+                } else if p.delta.is_none() {
+                    non_rec.push(i);
+                } else {
+                    steps.push(i);
+                }
+            }
+            let non_rec = topo_order_roots(non_rec);
+            let mut post_heads: Vec<usize> = rec_heads.clone();
+            let mut pre_roots = Vec::new();
+            let mut post_roots = Vec::new();
+            for r in non_rec {
+                let (deps, terminal_head) = chain_deps_and_head(r);
+                if deps.iter().any(|h| post_heads.contains(h)) {
+                    post_roots.push(r);
+                    if !post_heads.contains(&terminal_head) {
+                        post_heads.push(terminal_head);
+                    }
+                } else {
+                    pre_roots.push(r);
+                }
+            }
+            if !pre_roots.is_empty() {
+                stages.push(ConeStage::Acyclic { roots: pre_roots });
+            }
+            stages.push(ConeStage::Recursive { heads: rec_heads, seeds, steps });
+            if !post_roots.is_empty() {
+                stages.push(ConeStage::Acyclic { roots: post_roots });
+            }
+        }
+
+        let mut h = DefaultHasher::new();
+        for p in &pipelines {
+            p.digest.hash(&mut h);
+        }
+        stages.hash(&mut h);
+        let digest = h.finish();
+
+        Ok(ConePlan {
+            name: name.into(),
+            heads,
+            inputs,
+            first_orders: cp.orders.heads.clone(),
+            producer_writes: cp.orders.writes.clone(),
+            gates: cp.gates.to_vec(),
+            requests: cp.requests.to_vec(),
+            pipelines,
+            stages,
+            digest,
+        })
+    }
+}
+
+/// Inlines a single-producer streamed `consumer` pipeline directly onto the tail of `producer` by remapping
+/// `consumer`'s slots onto `producer`'s output slots (plus fresh slots for consumer-bound variables).
+fn inline_stream_consumer(
+    producer: &PipelinePlan,
+    consumer: &PipelinePlan,
+    out: &[TermPlan],
+    target_binds: &[(usize, usize)],
+    target_consts: &[(usize, i64)],
+    target_tests: &[(usize, usize)],
+) -> Option<PipelinePlan> {
+    // Build slot mapping for every consumer slot `0..consumer.nslots`.
+    let mut slot_map: Vec<Option<usize>> = vec![None; consumer.nslots];
+    for &(col, c_slot) in target_binds {
+        let TermPlan::Slot(p_slot) = *out.get(col)? else {
+            return None;
+        };
+        if let Some(prev) = slot_map.get(c_slot).copied().flatten() {
+            if prev != p_slot {
+                return None;
+            }
+        }
+        if c_slot >= slot_map.len() {
+            return None;
+        }
+        slot_map[c_slot] = Some(p_slot);
+    }
+    let mut next_slot = producer.nslots;
+    for entry in &mut slot_map {
+        if entry.is_none() {
+            *entry = Some(next_slot);
+            next_slot += 1;
+        }
+    }
+    let map_slot = |s: usize| -> usize { slot_map[s].expect("mapped") };
+    let map_key = |k: KeyPlan| -> KeyPlan {
+        match k {
+            KeyPlan::Slot(s) => KeyPlan::Slot(map_slot(s)),
+            KeyPlan::Const(v) => KeyPlan::Const(v),
+        }
+    };
+    let map_range = |r: RangePlan| -> RangePlan {
+        RangePlan {
+            col: r.col,
+            lo: r.lo.map(|(k, inc)| (map_key(k), inc)),
+            hi: r.hi.map(|(k, inc)| (map_key(k), inc)),
+        }
+    };
+    let out_slot = |col: usize| -> Option<KeyPlan> {
+        match *out.get(col)? {
+            TermPlan::Slot(s) => Some(KeyPlan::Slot(s)),
+            TermPlan::Const(v) => Some(KeyPlan::Const(v)),
+            TermPlan::Cat(..) => None,
+        }
+    };
+
+    let mut ops = producer.ops.clone();
+    // Emit any constant/equality checks that `consumer`'s leading Scan had.
+    for &(col, val) in target_consts {
+        ops.push(OpPlan::Eq { a: out_slot(col)?, b: KeyPlan::Const(val) });
+    }
+    for &(a, b) in target_tests {
+        ops.push(OpPlan::Eq { a: out_slot(a)?, b: out_slot(b)? });
+    }
+
+    // Append consumer's ops[1..] with all slots remapped.
+    for op in consumer.ops.iter().skip(1) {
+        let mapped = match op {
+            OpPlan::Scan { .. } => return None,
+            OpPlan::Probe { src, form, keys, binds, tests, range, neg, semi } => OpPlan::Probe {
+                src: *src,
+                form: *form,
+                keys: keys.iter().map(|&(c, k)| (c, map_key(k))).collect(),
+                binds: binds.iter().map(|&(c, s)| (c, map_slot(s))).collect(),
+                tests: tests.clone(),
+                range: range.map(map_range),
+                neg: *neg,
+                semi: *semi,
+            },
+            OpPlan::Eq { a, b } => OpPlan::Eq { a: map_key(*a), b: map_key(*b) },
+            OpPlan::Ne { a, b } => OpPlan::Ne { a: map_key(*a), b: map_key(*b) },
+            OpPlan::Lt { a, b, or_eq } => OpPlan::Lt { a: map_key(*a), b: map_key(*b), or_eq: *or_eq },
+            OpPlan::Doc { a, b, eq } => OpPlan::Doc { a: map_key(*a), b: map_key(*b), eq: *eq },
+            OpPlan::InSet { a, set, want } => OpPlan::InSet { a: map_key(*a), set: set.clone(), want: *want },
+            OpPlan::Let { out, src } => OpPlan::Let { out: map_slot(*out), src: map_key(*src) },
+            OpPlan::DocOf { out, n, bind } => OpPlan::DocOf { out: map_slot(*out), n: map_key(*n), bind: *bind },
+            OpPlan::Cat { out, a, b, bind } => {
+                OpPlan::Cat { out: map_slot(*out), a: map_key(*a), b: map_key(*b), bind: *bind }
+            }
+            OpPlan::Split { whole, a, b, ka, kb, last } => OpPlan::Split {
+                whole: map_key(*whole),
+                a: a.map(map_slot),
+                b: b.map(map_slot),
+                ka: map_key(*ka),
+                kb: map_key(*kb),
+                last: *last,
+            },
+            OpPlan::Func { name, args, kinds, texts, out, bind } => OpPlan::Func {
+                name: name.clone(),
+                args: args.iter().map(|&k| map_key(k)).collect(),
+                kinds: kinds.clone(),
+                texts: *texts,
+                out: map_slot(*out),
+                bind: *bind,
+            },
+            OpPlan::TextTest { op, s, p, want } => {
+                OpPlan::TextTest { op: op.clone(), s: map_key(*s), p: map_key(*p), want: *want }
+            }
+            OpPlan::Agg { src, form, keys, tests, col, kind, out, bind, bound } => OpPlan::Agg {
+                src: *src,
+                form: *form,
+                keys: keys.iter().map(|&(c, k)| (c, map_key(k))).collect(),
+                tests: tests.clone(),
+                col: *col,
+                kind: *kind,
+                out: map_slot(*out),
+                bind: *bind,
+                bound: bound.map(|(k, inc)| (map_key(k), inc)),
+            },
+            OpPlan::StrJoin { src, keys, tests, x, by, sep, out, bind } => OpPlan::StrJoin {
+                src: *src,
+                keys: keys.iter().map(|&(c, k)| (c, map_key(k))).collect(),
+                tests: tests.clone(),
+                x: *x,
+                by: by.clone(),
+                sep: *sep,
+                out: map_slot(*out),
+                bind: *bind,
+            },
+        };
+        ops.push(mapped);
+    }
+
+    let map_term = |t: TermPlan| -> TermPlan {
+        match t {
+            TermPlan::Slot(s) => TermPlan::Slot(map_slot(s)),
+            TermPlan::Const(v) => TermPlan::Const(v),
+            TermPlan::Cat(a, b) => TermPlan::Cat(map_slot(a), map_slot(b)),
+        }
+    };
+    let sink = match &consumer.sink {
+        SinkPlan::Head { head, out, emit } => SinkPlan::Head {
+            head: *head,
+            out: out.iter().copied().map(map_term).collect(),
+            emit: *emit,
+        },
+        SinkPlan::Stream { consumer: next_c, out, target_binds, target_consts, target_tests } => SinkPlan::Stream {
+            consumer: *next_c,
+            out: out.iter().copied().map(map_term).collect(),
+            target_binds: target_binds.clone(),
+            target_consts: target_consts.clone(),
+            target_tests: target_tests.clone(),
+        },
+    };
+
+    Some(
+        PipelinePlan {
+            id: producer.id,
+            rule: producer.rule,
+            head: consumer.head,
+            delta: None,
+            nslots: next_slot,
+            ops,
+            step_digests: Vec::new(),
+            sink,
+            digest: 0,
+        }
+        .finalize(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan_at::{ColumnSketch, InputAt, KeptOrder, Limits, Part, PlanAt, ReadFacts, Switches, ViewAt, lying_of, plan_component_with_roles};
+    use crate::spec::{Arg, ComponentSpec, Est, HeadTok, JoinItem, Line as SLine, Source as SSource, Start as SStart, Tok};
+    use rerail_blocks::block::{Block, kind};
+    use rerail_blocks::relation::{Relation, RelationW, Spec as RelSpec};
+    use rerail_blocks::rows::RowsW;
+    use std::collections::HashMap;
+
+    #[test]
+    fn flat_chunk_round_trip_and_jit_abi() {
+        let mut buf = ChunkBuf::new(3);
+        let c = buf.as_chunk_mut();
+        c.set(0, 0, 10);
+        c.set(1, 0, 20);
+        c.set_live(0);
+        c.set(0, 5, 100);
+        c.set(1, 5, 200);
+        c.set_live(5);
+        assert_eq!(c.live_count(), 2);
+
+        // Simulate a step-level JIT kernel filtering slot 0 >= 50 via C ABI.
+        unsafe extern "C" fn filter_ge_50(_ctx: *mut u8, chunk: *mut FlatChunk) -> u32 {
+            let c = unsafe { &mut *chunk };
+            let mut kept = 0u32;
+            for wi in 0..LIVE_WORDS {
+                let mut m = c.live[wi];
+                let mut out = 0u64;
+                let base = wi * 64;
+                while m != 0 {
+                    let b = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    if c.get(0, base + b) >= 50 {
+                        out |= 1u64 << b;
+                        kept += 1;
+                    }
+                }
+                c.live[wi] = out;
+            }
+            kept
+        }
+
+        let k: StepJitFn = filter_ge_50;
+        let kept = unsafe { k(std::ptr::null_mut(), buf.as_chunk_mut()) };
+        assert_eq!(kept, 1);
+        assert_eq!(buf.as_chunk().live_count(), 1);
+        assert_eq!(buf.as_chunk().get(1, 5), 200);
+    }
+
+    #[test]
+    fn cone_plan_rewires_streamed_internal_head_and_computes_stable_digest() {
+        struct MemPlan<'b> {
+            block: &'b Block,
+            rels: HashMap<String, &'b Relation>,
+        }
+        impl<'b> MemPlan<'b> {
+            fn add_rel(&mut self, name: &str, rows: &[[i64; 2]]) {
+                let spec = RelSpec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+                let r = Relation::try_create(self.block, &spec, None).expect("rel");
+                let n = rows.len() as u32;
+                assert!(r.rows.try_reserve(self.block, u64::from(n)));
+                unsafe {
+                    r.rows.claim_reserved(n);
+                    for (i, row) in rows.iter().enumerate() {
+                        r.rows.put(i as u32, 0, row[0]);
+                        r.rows.put(i as u32, 1, row[1]);
+                    }
+                    assert!(r.try_set_known(self.block, &[(0, n, &[0, 1])]));
+                }
+                self.rels.insert(name.to_owned(), r);
+            }
+        }
+        impl PlanAt for MemPlan<'_> {
+            fn relation(&self, s: &Source) -> Option<Vec<Part<'_>>> {
+                let Source::Native(n) = s else { return None };
+                Some(vec![Part::whole(self.rels.get(n)?)])
+            }
+            fn view(&self, _: &Source) -> Option<ViewAt> { None }
+            fn lying(&self, s: &Source) -> Option<crate::orders::Lying> { Some(lying_of(&self.relation(s)?)) }
+            fn dead(&self, _: &Source) -> bool { false }
+            fn sketch(&self, _: &Source, _: usize) -> Option<ColumnSketch> { None }
+            fn atom(&mut self, _: &str) -> i64 { 0 }
+            fn text(&self, _: i64) -> String { String::new() }
+            fn is_text(&self, _: i64, _: &str) -> bool { false }
+            fn one_row(&self, _: &Source, _: &[usize]) -> bool { false }
+            fn input(&self, s: &Source) -> Option<InputAt> {
+                let Source::Native(n) = s else { return None };
+                let _ = self.rels.get(n)?;
+                Some(InputAt { name: Some(n.clone()), k: 2, base: true })
+            }
+            fn read_facts(&self, s: &Source, _: &[usize]) -> Option<ReadFacts> {
+                let Source::Native(n) = s else { return None };
+                let r = self.rels.get(n)?;
+                Some(ReadFacts { distinct: r.rows.len().max(1) as f64, produced: false })
+            }
+            fn kept(&self, _: &Source) -> Vec<KeptOrder> { Vec::new() }
+            fn recorded(&self, _: &str, _: usize, _: &[usize]) -> Option<crate::orders::Seen> { None }
+            fn device_fn(&self, _: &str) -> Option<crate::rule::DeviceFn> { None }
+            fn device_text(&self, _: &str) -> bool { false }
+            fn switches(&self) -> Switches {
+                Switches { row_programs: true, view_tests: true, keyed: true, latest: true, by_value: false }
+            }
+        }
+
+        let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
+        let mut at = MemPlan { block: &block, rels: HashMap::new() };
+        at.add_rel("a", &[[1, 10], [2, 20]]);
+        at.add_rel("b", &[[10, 100], [20, 200]]);
+        // mid(x, y) :- a(x, y).    [HeadRole::Streamed]
+        // out(x, z) :- mid(x, y), b(y, z). [HeadRole::Exit]
+        let r0 = crate::spec::JoinSpec {
+            items: vec![
+                JoinItem::Atom { neg: false, src: SSource::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+            ],
+            from: rerail_blocks::vector::Vector::new(),
+            plan_steps: 0,
+        };
+        let r1 = crate::spec::JoinSpec {
+            items: vec![
+                JoinItem::Atom { neg: false, src: SSource::Full(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                JoinItem::Atom { neg: false, src: SSource::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+            ],
+            from: rerail_blocks::vector::Vector::new(),
+            plan_steps: 0,
+        };
+        let cs = ComponentSpec {
+            name: "cone_stream".into(),
+            lines: vec![
+                SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed { head: 0, join: r0.encode(), est: Est(rerail_blocks::vector![2.0]) },
+                SLine::Seed { head: 1, join: r1.encode(), est: Est(rerail_blocks::vector![2.0]) },
+            ],
+        };
+        let limits = Limits { slots: 24, steps: 32, witness_probes: 3, stage_keys: 8, stage_tests: 8 };
+        let planned = plan_component_with_roles(&cs.encode(), &mut at, limits, Some(&[HeadRole::Streamed, HeadRole::Exit])).expect("plan");
+        let cone = ConePlan::from_comp_plan("cone_stream", &planned.as_comp_plan()).expect("cone plan");
+        assert_eq!(cone.heads[0].role, HeadRole::Streamed);
+        // Single-producer streamed head `mid` is inlined directly into pipeline 0: `[Scan(a), Probe(b)] -> Head(out)`!
+        assert_eq!(cone.pipelines[0].ops.len(), 2, "inlined stream chain has Scan + Probe");
+        assert!(matches!(cone.pipelines[0].sink, SinkPlan::Head { head: 1, .. }), "inlined producer emits directly to exit head 1");
+        assert_eq!(cone.stages, vec![ConeStage::Acyclic { roots: vec![0] }]);
+        assert_ne!(cone.digest, 0);
+        assert_eq!(cone.pipelines[0].step_digests.len(), cone.pipelines[0].ops.len());
+    }
+}

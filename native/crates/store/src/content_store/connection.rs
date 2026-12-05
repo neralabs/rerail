@@ -913,7 +913,22 @@ impl ContentStore {
 /// The kept-facts spaces a thread's open write scopes have written: each by its store's path and its key.
 type WrittenSpaces = std::collections::HashSet<(std::path::PathBuf, [u8; 32])>;
 
+/// Runs `f` once what this thread wrote is committed: in the writer's batch, after the batch's commit (dropped where
+/// the batch rolls back), since a job's own transaction there is a savepoint, committed with the batch or not at all;
+/// otherwise now. A kept write's replaced files (`remove_replaced`) are removed so: removed as its savepoint was
+/// released, a reader of the store's last commit, which still named them, found them gone ("corrupt content store:
+/// a space's kept facts: … No such file or directory", one run in twelve of four data-layer runs at once).
+pub(super) fn after_commit(f: Box<dyn FnOnce()>) {
+    if BATCH.with(std::cell::Cell::get) {
+        AFTER_COMMIT.with(|a| a.borrow_mut().push(f));
+    } else {
+        f();
+    }
+}
+
 thread_local! {
+    /// What runs once the writer's batch commits (`after_commit`).
+    static AFTER_COMMIT: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether this thread runs the store writer's batch (`ContentStore::in_one_transaction`).
     static BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The write scopes open on this thread (a transaction of `begin`'s, the writer's batch), and the kept-facts spaces
@@ -1076,12 +1091,16 @@ impl ContentStore {
         // Forked before the jobs make their rows, or not at all: a fork first met by a job (one that writes atoms in
         // its own savepoint) comes after rows the jobs before it made with this process's ids (decision 0170).
         let forked_before = self.atoms.forked();
+        // Whatever a batch before this one left (none: each takes its own) is not this batch's.
+        drop(AFTER_COMMIT.with(|a| std::mem::take(&mut *a.borrow_mut())));
         BATCH.with(|b| b.set(true));
         // Before the batch's `BATCH` guard, so dropped after it: no job writes outside the scope.
         let _scope = WriteScope::open();
         let batch = Batch;
         let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
         drop(batch);
+        // Run once committed, dropped otherwise.
+        let after = AFTER_COMMIT.with(|a| std::mem::take(&mut *a.borrow_mut()));
         let connection = self.connection.lock().map_err(StoreError::Invalid)?;
         let value = match value {
             Ok(value) => value,
@@ -1107,6 +1126,8 @@ impl ContentStore {
             Ok(upto) => {
                 let _held = super::hazards::span("the batch's atoms, held as stored");
                 self.atoms.committed(upto);
+                drop(connection);
+                after.into_iter().for_each(|f| f());
                 Ok(value)
             }
             Err(error) => {

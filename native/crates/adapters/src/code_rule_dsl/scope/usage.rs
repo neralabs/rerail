@@ -270,8 +270,8 @@ pub enum Shadowed {
 /// Every binding's name node, sorted by position.
 pub fn name_sites(table: &ScopeTable, steps: &mut Steps<'_>) -> Result<Vec<NameSite>, BuildError> {
     let mut sites = Vec::new();
-    for (scope_index, scope) in table.scopes.iter().enumerate() {
-        for (name, bindings) in &scope.bindings {
+    for scope_index in 0..table.scopes.len() {
+        for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
             for (index, binding) in bindings.iter().enumerate() {
                 if let Some(node) = binding.name {
                     steps.take()?;
@@ -280,7 +280,7 @@ pub fn name_sites(table: &ScopeTable, steps: &mut Steps<'_>) -> Result<Vec<NameS
                         end: node.end,
                         kind: node.kind,
                         scope: scope_index as u32,
-                        name: name.clone(),
+                        name: name.into(),
                         index,
                     });
                 }
@@ -359,7 +359,7 @@ impl ScopeTable {
             if matches!(
                 ancestor.kind,
                 super::ScopeKind::Function | super::ScopeKind::Module
-            ) && let Some(found) = Self::visible(ancestor, id.name, crossed, binding.offset)
+            ) && let Some(found) = Self::visible(self.bindings.of(index, id.name), crossed, binding.offset)
             {
                 return Some((
                     BindingId {
@@ -411,9 +411,9 @@ impl ScopeTable {
         if scope.kind != ScopeKind::Function || scope.nonlocals.contains(name) {
             return None;
         }
-        let mut own = scope
+        let mut own = self
             .bindings
-            .get(name)?
+            .of(reference.scope, name)?
             .iter()
             .enumerate()
             .filter(|(_, binding)| !binding.deferred);
@@ -482,7 +482,7 @@ impl ScopeTable {
         name: &str,
     ) -> Option<(u32, &'t str, usize)> {
         let (scope, index) = self.resolve_python_index(reference, name)?;
-        let binding = &self.scopes[scope as usize].bindings[name][index];
+        let binding = &self.bindings.of(scope, name)?[index];
         if binding.import_kind != Some(ImportKind::Module) {
             return None;
         }
@@ -493,9 +493,8 @@ impl ScopeTable {
         if segment == name {
             return None;
         }
-        let (key, bindings) = self.scopes[scope as usize]
-            .bindings
-            .get_key_value(segment)?;
+        let id = self.bindings.names.id(segment)?;
+        let (key, bindings) = (self.bindings.names.text(id), self.bindings.of_id(scope, id)?);
         let crossed = reference.deferred || reference.scope != scope;
         let found = super::latest(bindings, |candidate| {
             if crossed {
@@ -508,7 +507,7 @@ impl ScopeTable {
         let module = |qualified: &str| qualified.split('.').next().map(str::to_owned);
         (submodule.import_kind == Some(ImportKind::Submodule)
             && submodule.submodule.as_deref().and_then(module) == module(qualified))
-        .then_some((scope, key.as_ref(), found))
+        .then_some((scope, key, found))
     }
 }
 

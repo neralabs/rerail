@@ -287,3 +287,901 @@ index 96ce1e0..cce7a75 100644
 +        self.as_slice()
 +    }
 +}
+diff --git a/libs/relax/compiler/std/core/arch/x86_64.rs b/libs/relax/compiler/std/core/arch/x86_64.rs
+index 97080cb..63868c2 100644
+--- a/libs/relax/compiler/std/core/arch/x86_64.rs
++++ b/libs/relax/compiler/std/core/arch/x86_64.rs
+@@ -6078,3 +6078,893 @@ pub fn _mm_cmpestrm<const IMM8: i32>(a: __m128i, la: i32, b: __m128i, lb: i32) -
+     }
+     unsafe { from128_u8(r) }
+ }
++
++// Integer intrinsics the engine's x86 kernels use (rerail: scripts/dev/relax/std.patch), as stdarch declares them and
++// Intel's pseudocode defines them: scalar loops over the lanes.
++#[inline(always)]
++unsafe fn xl<V: Copy, L: Copy>(v: V) -> L {
++    crate::mem::transmute_copy::<V, L>(&v)
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "sse2"))]
++pub fn _mm_sll_epi16(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let c = count.0[0] as u64;
++        let a: [u16; 8] = xl(a);
++        let mut r: [u16; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            r[i] = if c > 15 { 0 } else { a[i] << (c as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "sse2"))]
++pub fn _mm_sll_epi64(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let c = count.0[0] as u64;
++        let a: [u64; 2] = xl(a);
++        let mut r: [u64; 2] = a;
++        let mut i = 0;
++        while i < 2 {
++            r[i] = if c > 63 { 0 } else { a[i] << (c as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "sse2"))]
++pub fn _mm_srl_epi64(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let c = count.0[0] as u64;
++        let a: [u64; 2] = xl(a);
++        let mut r: [u64; 2] = a;
++        let mut i = 0;
++        while i < 2 {
++            r[i] = if c > 63 { 0 } else { a[i] >> (c as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "sse2"))]
++pub fn _mm_sra_epi32(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let c = count.0[0] as u64;
++        let a: [i32; 4] = xl(a);
++        let mut r: [i32; 4] = a;
++        let mut i = 0;
++        while i < 4 {
++            r[i] = a[i] >> (if c > 31 { 31 } else { c as u32 });
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "sse4.2"))]
++pub fn _mm_cmpgt_epi64(a: __m128i, b: __m128i) -> __m128i {
++    unsafe {
++        let a: [i64; 2] = xl(a);
++        let b: [i64; 2] = xl(b);
++        let mut r: [i64; 2] = a;
++        let mut i = 0;
++        while i < 2 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x > y { -1 } else { 0 };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm_sllv_epi64(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let a: [u64; 2] = xl(a);
++        let c: [u64; 2] = xl(count);
++        let mut r: [u64; 2] = a;
++        let mut i = 0;
++        while i < 2 {
++            r[i] = if c[i] > 63 { 0 } else { a[i] << (c[i] as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm_srlv_epi64(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let a: [u64; 2] = xl(a);
++        let c: [u64; 2] = xl(count);
++        let mut r: [u64; 2] = a;
++        let mut i = 0;
++        while i < 2 {
++            r[i] = if c[i] > 63 { 0 } else { a[i] >> (c[i] as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm_srlv_epi32(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let a: [u32; 4] = xl(a);
++        let c: [u32; 4] = xl(count);
++        let mut r: [u32; 4] = a;
++        let mut i = 0;
++        while i < 4 {
++            r[i] = if c[i] > 31 { 0 } else { a[i] >> (c[i] as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm_srav_epi32(a: __m128i, count: __m128i) -> __m128i {
++    unsafe {
++        let a: [i32; 4] = xl(a);
++        let c: [u32; 4] = xl(count);
++        let mut r: [i32; 4] = a;
++        let mut i = 0;
++        while i < 4 {
++            r[i] = a[i] >> (if c[i] > 31 { 31 } else { c[i] as u32 });
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_cmpeq_epi64(a: __m256i, b: __m256i) -> __m256i {
++    unsafe {
++        let a: [i64; 4] = xl(a);
++        let b: [i64; 4] = xl(b);
++        let mut r: [i64; 4] = a;
++        let mut i = 0;
++        while i < 4 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x == y { -1 } else { 0 };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_cmpgt_epi64(a: __m256i, b: __m256i) -> __m256i {
++    unsafe {
++        let a: [i64; 4] = xl(a);
++        let b: [i64; 4] = xl(b);
++        let mut r: [i64; 4] = a;
++        let mut i = 0;
++        while i < 4 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x > y { -1 } else { 0 };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_max_epi32(a: __m256i, b: __m256i) -> __m256i {
++    unsafe {
++        let a: [i32; 8] = xl(a);
++        let b: [i32; 8] = xl(b);
++        let mut r: [i32; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x > y { x } else { y };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_min_epi32(a: __m256i, b: __m256i) -> __m256i {
++    unsafe {
++        let a: [i32; 8] = xl(a);
++        let b: [i32; 8] = xl(b);
++        let mut r: [i32; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x < y { x } else { y };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_max_epi8(a: __m256i, b: __m256i) -> __m256i {
++    unsafe {
++        let a: [i8; 32] = xl(a);
++        let b: [i8; 32] = xl(b);
++        let mut r: [i8; 32] = a;
++        let mut i = 0;
++        while i < 32 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x > y { x } else { y };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_min_epi8(a: __m256i, b: __m256i) -> __m256i {
++    unsafe {
++        let a: [i8; 32] = xl(a);
++        let b: [i8; 32] = xl(b);
++        let mut r: [i8; 32] = a;
++        let mut i = 0;
++        while i < 32 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x < y { x } else { y };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_sll_epi16(a: __m256i, count: __m128i) -> __m256i {
++    unsafe {
++        let c = count.0[0] as u64;
++        let a: [u16; 16] = xl(a);
++        let mut r: [u16; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            r[i] = if c > 15 { 0 } else { a[i] << (c as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_sllv_epi64(a: __m256i, count: __m256i) -> __m256i {
++    unsafe {
++        let a: [u64; 4] = xl(a);
++        let c: [u64; 4] = xl(count);
++        let mut r: [u64; 4] = a;
++        let mut i = 0;
++        while i < 4 {
++            r[i] = if c[i] > 63 { 0 } else { a[i] << (c[i] as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_srav_epi32(a: __m256i, count: __m256i) -> __m256i {
++    unsafe {
++        let a: [i32; 8] = xl(a);
++        let c: [u32; 8] = xl(count);
++        let mut r: [i32; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            r[i] = a[i] >> (if c[i] > 31 { 31 } else { c[i] as u32 });
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_cvtepi16_epi32(a: __m128i) -> __m256i {
++    unsafe {
++        let a: [i16; 8] = xl(a);
++        let mut r = [0i32; 8];
++        let mut i = 0;
++        while i < 8 {
++            r[i] = a[i] as i32;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx2"))]
++pub fn _mm256_cvtepu16_epi32(a: __m128i) -> __m256i {
++    unsafe {
++        let a: [u16; 8] = xl(a);
++        let mut r = [0i32; 8];
++        let mut i = 0;
++        while i < 8 {
++            r[i] = a[i] as i32;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx"))]
++pub fn _mm256_cvtsi256_si32(a: __m256i) -> i32 {
++    unsafe {
++        let a: [i32; 8] = xl(a);
++        a[0]
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512bw"))]
++pub fn _mm512_add_epi8(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i8; 64] = xl(a);
++        let b: [i8; 64] = xl(b);
++        let mut r: [i8; 64] = a;
++        let mut i = 0;
++        while i < 64 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = x.wrapping_add(y);
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512bw"))]
++pub fn _mm512_add_epi16(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i16; 32] = xl(a);
++        let b: [i16; 32] = xl(b);
++        let mut r: [i16; 32] = a;
++        let mut i = 0;
++        while i < 32 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = x.wrapping_add(y);
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_sub_epi32(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut r: [i32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = x.wrapping_sub(y);
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_mullo_epi32(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut r: [i32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = x.wrapping_mul(y);
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_and_si512(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i64; 8] = xl(a);
++        let b: [i64; 8] = xl(b);
++        let mut r: [i64; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = x & y;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_or_si512(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i64; 8] = xl(a);
++        let b: [i64; 8] = xl(b);
++        let mut r: [i64; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = x | y;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_andnot_si512(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i64; 8] = xl(a);
++        let b: [i64; 8] = xl(b);
++        let mut r: [i64; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = !x & y;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_max_epu32(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut r: [u32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x > y { x } else { y };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_min_epu32(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut r: [u32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = if x < y { x } else { y };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_mul_epu32(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [u64; 8] = xl(a);
++        let b: [u64; 8] = xl(b);
++        let mut r: [u64; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            let (x, y) = (a[i], b[i]);
++            r[i] = (x & 0xffff_ffff).wrapping_mul(y & 0xffff_ffff);
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmpeq_epu32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] == b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmpge_epi32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] >= b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmpge_epu32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] >= b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmpgt_epi32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] > b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmpgt_epu32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] > b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmple_epi32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] <= b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmple_epu32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] <= b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmplt_epi32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] < b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cmplt_epu32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let mut k: __mmask16 = 0;
++        let mut i = 0;
++        while i < 16 {
++            if a[i] < b[i] {
++                k |= 1 << i;
++            }
++            i += 1;
++        }
++        k
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_test_epi32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        _mm512_cmpneq_zero(_mm512_and_si512(a, b), false)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_testn_epi32_mask(a: __m512i, b: __m512i) -> __mmask16 {
++    unsafe {
++        _mm512_cmpneq_zero(_mm512_and_si512(a, b), true)
++    }
++}
++#[inline(always)]
++unsafe fn _mm512_cmpneq_zero(v: __m512i, zero: bool) -> __mmask16 {
++    let v: [u32; 16] = xl(v);
++    let mut k: __mmask16 = 0;
++    let mut i = 0;
++    while i < 16 {
++        if (v[i] == 0) == zero {
++            k |= 1 << i;
++        }
++        i += 1;
++    }
++    k
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cvtepi16_epi32(a: __m256i) -> __m512i {
++    unsafe {
++        let a: [i16; 16] = xl(a);
++        let mut r = [0i32; 16];
++        let mut i = 0;
++        while i < 16 {
++            r[i] = a[i] as i32;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cvtepu16_epi32(a: __m256i) -> __m512i {
++    unsafe {
++        let a: [u16; 16] = xl(a);
++        let mut r = [0i32; 16];
++        let mut i = 0;
++        while i < 16 {
++            r[i] = a[i] as i32;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_cvtepi32_epi16(a: __m512i) -> __m256i {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let mut r = [0i16; 16];
++        let mut i = 0;
++        while i < 16 {
++            r[i] = a[i] as i16;
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_mask_blend_epi32(k: __mmask16, a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let b: [i32; 16] = xl(b);
++        let mut r = a;
++        let mut i = 0;
++        while i < 16 {
++            if k & (1 << i) != 0 {
++                r[i] = b[i];
++            }
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512dq"))]
++pub fn _mm512_movepi32_mask(a: __m512i) -> __mmask16 {
++    unsafe {
++        _mm512_cmplt_epi32_mask(a, _mm512_set1_epi32(0))
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512dq"))]
++pub fn _mm512_movm_epi32(k: __mmask16) -> __m512i {
++    unsafe {
++        _mm512_mask_blend_epi32(k, _mm512_set1_epi32(0), _mm512_set1_epi32(-1))
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_set1_epi8(a: i8) -> __m512i {
++    unsafe {
++        xl([a; 64])
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_set1_epi32(a: i32) -> __m512i {
++    unsafe {
++        xl([a; 16])
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_set1_epi64(a: i64) -> __m512i {
++    unsafe {
++        __m512i([a; 8])
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_set4_epi32(d: i32, c: i32, b: i32, a: i32) -> __m512i {
++    unsafe {
++        xl([a, b, c, d, a, b, c, d, a, b, c, d, a, b, c, d])
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512bw"))]
++pub fn _mm512_shuffle_epi8(a: __m512i, b: __m512i) -> __m512i {
++    unsafe {
++        let a: [u8; 64] = xl(a);
++        let b: [u8; 64] = xl(b);
++        let mut r = [0u8; 64];
++        let mut i = 0;
++        while i < 64 {
++            if b[i] & 0x80 == 0 {
++                r[i] = a[(i & !15) + (b[i] & 15) as usize];
++            }
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_sllv_epi32(a: __m512i, count: __m512i) -> __m512i {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let c: [u32; 16] = xl(count);
++        let mut r: [u32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            r[i] = if c[i] > 31 { 0 } else { a[i] << (c[i] as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_srlv_epi32(a: __m512i, count: __m512i) -> __m512i {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let c: [u32; 16] = xl(count);
++        let mut r: [u32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            r[i] = if c[i] > 31 { 0 } else { a[i] >> (c[i] as u32) };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_srav_epi32(a: __m512i, count: __m512i) -> __m512i {
++    unsafe {
++        let a: [i32; 16] = xl(a);
++        let c: [u32; 16] = xl(count);
++        let mut r: [i32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            r[i] = a[i] >> (if c[i] > 31 { 31 } else { c[i] as u32 });
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512bw"))]
++pub fn _mm512_srli_epi16<const IMM8: u32>(a: __m512i) -> __m512i {
++    unsafe {
++        let a: [u16; 32] = xl(a);
++        let mut r: [u16; 32] = a;
++        let mut i = 0;
++        while i < 32 {
++            r[i] = if IMM8 > 15 { 0 } else { a[i] >> IMM8 };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_srli_epi32<const IMM8: u32>(a: __m512i) -> __m512i {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let mut r: [u32; 16] = a;
++        let mut i = 0;
++        while i < 16 {
++            r[i] = if IMM8 > 31 { 0 } else { a[i] >> IMM8 };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_srli_epi64<const IMM8: u32>(a: __m512i) -> __m512i {
++    unsafe {
++        let a: [u64; 8] = xl(a);
++        let mut r: [u64; 8] = a;
++        let mut i = 0;
++        while i < 8 {
++            r[i] = if IMM8 > 63 { 0 } else { a[i] >> IMM8 };
++            i += 1;
++        }
++        xl(r)
++    }
++}
++#[inline]
++#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "avx512f"))]
++pub fn _mm512_ternarylogic_epi32<const IMM8: i32>(a: __m512i, b: __m512i, c: __m512i) -> __m512i {
++    unsafe {
++        let a: [u32; 16] = xl(a);
++        let b: [u32; 16] = xl(b);
++        let c: [u32; 16] = xl(c);
++        let mut r = [0u32; 16];
++        let mut i = 0;
++        while i < 16 {
++            let mut j = 0;
++            while j < 8 {
++                if (IMM8 >> j) & 1 != 0 {
++                    let x = if j & 4 != 0 { a[i] } else { !a[i] };
++                    let y = if j & 2 != 0 { b[i] } else { !b[i] };
++                    let z = if j & 1 != 0 { c[i] } else { !c[i] };
++                    r[i] |= x & y & z;
++                }
++                j += 1;
++            }
++            i += 1;
++        }
++        xl(r)
++    }
++}

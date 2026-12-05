@@ -1,6 +1,12 @@
 # AD-019: The join search prices a derived input's probe by the form that would serve its key
 
-**Status:** decided, 2026-12-05: pass 2 of the design "Planned Row Orders"
+**Status:** decided, 2026-12-05; **superseded in part by AD-018 P5 (`38f5e8cf47`)** on merge with
+`benchmarks-on-integration` (`61a4a225ba`). AD-018 P5 (`serving::Shapes` + `InRel::lying_lead` + `serving::read_price`
+in greedy and subset search) replaces `Orders::Derived`, `access::Lying`, and `access::make_ns` (avoiding double-pricing
+and AD-019's +0.8% CPU regression). AD-019's relation-keyed `access::Readers` map and `union_len` merge counting remain
+kept for held inputs (0706 §3).
+
+Originally pass 2 of the design "Planned Row Orders"
 (https://claude.ai/artifact/CyqcB76Xr5hyxFYLeayWg7, section "Pass 2"), after AD-018 ("The Order Planner"), which
 chose a read's form once its plan had fixed its key. Decision 0706 §3 priced a probe's order in the join search for
 the run's inputs alone.

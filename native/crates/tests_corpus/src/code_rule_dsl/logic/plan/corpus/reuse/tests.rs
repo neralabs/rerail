@@ -275,3 +275,61 @@
         assert_eq!(run("again"), (true, two), "kept in turn");
         rerail_accel::upkeep::retire_files_under(dir.path());
     }
+
+    /// A `.scope include "**/*.py"` policy whose phase (`py_names`) reads unscoped Python files (`.pyi` stubs too)
+    /// keeps its whole-run frame on an unchanged warm run, and invalidates soundly when a `.pyi` file is edited,
+    /// added, or removed. Before, phase docs were merged into `"doc"` so `changes_of` saw a count mismatch on every
+    /// warm run and re-derived every time.
+    #[test]
+    fn a_scoped_run_with_an_unscoped_phase_keeps_its_frame_and_tracks_phase_docs() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("reuse-scoped-phase");
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.py"), "import stub\nimport extra\ndef f():\n    return (stub.helper(), stub.helper2(), extra.extra())\n").unwrap();
+        std::fs::write(src.join("stub.pyi"), "def helper() -> int: ...\n").unwrap();
+        let out = dir.join("out");
+        super::super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let text = "\
+.policy \"scoped-phase\" revision 1\n\
+.language python\n\
+.mode steer\n\
+.scope include \"**/*.py\"\n\
+#include \"core.rerail\"\n\
+.decl py_names__defined(q: symbol, m: symbol)\n\
+.decl seen(q: symbol) cross_file\n\
+seen(q) :- py_names__defined(q, _).\n\
+.output seen\n";
+        let options = serde_json::json!({ "reuse": true });
+        let run = || super::super::run_with_options(&[text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+        let kept = |r: &super::super::Report| r.phases.iter().any(|p| p.0.starts_with("the run's frame"));
+        let seen = || {
+            let mut rows = crate::code_rule_dsl::logic::plan::output::shown(&out, "seen").unwrap();
+            rows.sort();
+            rows
+        };
+        assert!(!kept(&run()), "cold run derives");
+        let initial = seen();
+        assert!(initial.iter().any(|r| r == &["stub.helper"]), "py_names saw stub.pyi: {initial:?}");
+        assert!(kept(&run()), "unchanged warm run hits the whole-run frame despite stub.pyi outside outer scope");
+        assert_eq!(seen(), initial);
+        // Editing the .pyi file invalidates the frame soundly.
+        std::fs::write(src.join("stub.pyi"), "def helper2() -> int: ...\n").unwrap();
+        assert!(!kept(&run()), "editing stub.pyi invalidates the frame");
+        let after_edit = seen();
+        assert!(after_edit.iter().any(|r| r == &["stub.helper2"]), "{after_edit:?}");
+        assert!(kept(&run()), "warm run after .pyi edit hits the frame again");
+        // Adding a new .pyi file outside outer scope also invalidates the frame soundly.
+        std::fs::write(src.join("extra.pyi"), "def extra() -> int: ...\n").unwrap();
+        assert!(!kept(&run()), "adding extra.pyi invalidates the frame");
+        let after_add = seen();
+        assert!(after_add.iter().any(|r| r == &["extra.extra"]), "{after_add:?}");
+        assert!(kept(&run()), "warm run after adding extra.pyi hits the frame again");
+        // Removing a .pyi file invalidates the frame soundly.
+        std::fs::remove_file(src.join("extra.pyi")).unwrap();
+        assert!(!kept(&run()), "removing extra.pyi invalidates the frame");
+        assert_eq!(seen(), after_edit);
+        assert!(kept(&run()), "warm run after removing extra.pyi hits the frame again");
+        super::super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }

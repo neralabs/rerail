@@ -88,12 +88,16 @@ pub enum Backend {
     /// The CPU's vector code (`rerail-ukl-vec`, decision 0567): C whose every UKL operation is one `__ukl_*` intrinsic
     /// (`ukl_vec_shim.h`, `ukl/backend.h`'s `UKL_VEC` section), which its compiler knows by name.
     Vec,
+    /// WebGPU: C that `rerail-ukl-vec`'s WGSL printer writes as WGSL (`ukl_webgpu_shim.h`, `ukl/backend.h`'s
+    /// `UKL_WEBGPU` section, whose intrinsics are WGSL's builtins). The device's subgroup size is a define
+    /// (`UKL_SIMD_WIDTH`).
+    WebGpu,
 }
 
 impl Backend {
     /// Whether the backend's language is C (OpenCL C, the vector code's): every other's is C++.
     pub fn is_c(self) -> bool {
-        matches!(self, Backend::OpenCl | Backend::Vec)
+        matches!(self, Backend::OpenCl | Backend::Vec | Backend::WebGpu)
     }
 }
 
@@ -112,6 +116,7 @@ impl Backend {
             Backend::Cpu => "cpu",
             Backend::OpenCl => "opencl",
             Backend::Vec => "vec",
+            Backend::WebGpu => "webgpu",
         }
     }
 
@@ -154,6 +159,7 @@ impl Backend {
                 d("__UKL_OPENCL_PREPROCESSING", "1".into()),
             ],
             Backend::Vec => vec![d("__UKL_VEC_PREPROCESSING", "1".into())],
+            Backend::WebGpu => vec![d("__UKL_WEBGPU_PREPROCESSING", "1".into())],
         }
     }
 }

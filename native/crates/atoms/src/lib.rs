@@ -32,7 +32,6 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, ffi};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -60,7 +59,7 @@ const READ_RUN: usize = 256;
 /// The fixed hash every string key uses: the interner's table, and the dependency keys of
 /// probes (`Engine::probe`), which must agree for strings that are not (yet) interned.
 pub fn hash_str(s: &str) -> u64 {
-    foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s)
+    rerail_blocks::atoms::text_hash(s.as_bytes())
 }
 
 /// The atoms a process holds: the store's, read where they lie in its mapped blocks (decision 0401, `Stored`), and
@@ -459,7 +458,11 @@ impl Kept {
         let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::SCRATCH, spec.bytes() + 2 * 4096);
         let at = block.alloc(spec.bytes(), 256);
         // SAFETY: the cache's bytes, in the block, which no reader has yet: zero, as a fresh mapping gives them.
-        spec.init_zeroed(unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) }).expect("a cache of its size");
+        // SAFETY: as above; nothing else holds the bytes yet.
+        let buf = unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) };
+        spec.init_zeroed(buf).expect("a cache of its size");
+        // Its verdicts merged at a turn where nothing is shared within a dispatch (`view::cache::VERDICTS`).
+        rerail_clif::view::cache::holds_verdicts(buf);
         Kept { block, at }
     }
 
@@ -922,7 +925,18 @@ impl Atoms {
     /// Every stored atom is held (`complete`), or this process maps its ids to the store's (decision 0170): forked, or
     /// over a store it does not hold whole, holding the atoms its stored rows name as they are read (`hold_named`).
     fn provisional(&self) -> bool {
-        lease_free() && self.runs.load(Ordering::Acquire) > 0 && (self.complete.load(Ordering::Acquire) || self.forked())
+        self.runs.load(Ordering::Acquire) > 0
+            && ((lease_free() && (self.complete.load(Ordering::Acquire) || self.forked())) || self.yielded_in_waves())
+    }
+
+    /// Whether this thread's run is inside its waves without the lease: its run gave the lease back to another process
+    /// waiting for it (`committed`). Taking it again reads the store's end, which no wave does (decision 0104); its new
+    /// ids are provisional as a lease-free run's (decision 0160), checked against the store's end as they are written
+    /// (`write_pending`), which forks where another process stored meanwhile (decision 0170).
+    fn yielded_in_waves(&self) -> bool {
+        !self.leased.load(Ordering::Acquire)
+            && !rerail_prof::code_rule_dsl::logic::profile::is_behind()
+            && !rerail_store_base::content_store::hazards::may_read_store()
     }
 
     /// Forks on this process's reader (outside a write): another process stored atoms past this one's pending ones.
