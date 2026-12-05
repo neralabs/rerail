@@ -141,17 +141,39 @@ fn image(bytes: &SegmentBytes) -> StoreResult<Image> {
     Image::in_block(block, at, bytes.len()).map_err(bad)
 }
 
-/// The image of `bytes`, checking only the header, metadata, and relations `keep` demands (plus outputs).
-fn image_projected(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool) -> StoreResult<Image> {
+/// The image of `bytes`, checking only the header, metadata, and relations `keep_r` / `keep_o` / `keep_meta_o` demand.
+pub(super) fn image_for_check(
+    bytes: &SegmentBytes,
+    keep_r: &dyn Fn(&str) -> bool,
+    keep_o: &dyn Fn(&str) -> bool,
+    keep_meta_o: &dyn Fn(&str) -> bool,
+) -> StoreResult<Image> {
     let (block, at) = bytes.block();
     Image::in_block_projected(block, at, bytes.len(), &|name| {
-        name == NODES || name == SYMS || name == IDS || name.starts_with("c:") || name.starts_with("n:") || name.starts_with("o:") || name.strip_prefix("r:").is_some_and(keep)
+        name == NODES
+            || name == SYMS
+            || name == IDS
+            || name.strip_prefix("c:").is_some_and(keep_meta_o)
+            || name.strip_prefix("n:").is_some_and(keep_meta_o)
+            || name.strip_prefix("o:").is_some_and(keep_o)
+            || name.strip_prefix("r:").is_some_and(keep_r)
     })
     .map_err(bad)
 }
 
+/// The image of `bytes`, checking only `r:own:covered` (for `MemoBlob::over`).
+pub(super) fn covered_in(bytes: &SegmentBytes) -> StoreResult<Image> {
+    let (block, at) = bytes.block();
+    Image::in_block_projected(block, at, bytes.len(), &|name| name == "r:own:covered").map_err(bad)
+}
+
+/// The image of `bytes`, checking only the header, metadata, and relations `keep` demands (plus outputs).
+fn image_projected(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool) -> StoreResult<Image> {
+    image_for_check(bytes, keep, &|_| true, &|_| true)
+}
+
 /// This process's atoms of the image's symbol strings: none needed, the ids it was made with (`IDS`), or each found.
-enum Ids<'i> {
+pub(super) enum Ids<'i> {
     /// No kept `r:` relation holds any symbol or path column.
     Empty,
     /// Each of the image's symbols' ids (`0..SYMS`), every one this table's atom of its string.
@@ -161,7 +183,7 @@ enum Ids<'i> {
 }
 
 impl Ids<'_> {
-    fn of(&self, v: i64) -> StoreResult<i64> {
+    pub(super) fn of(&self, v: i64) -> StoreResult<i64> {
         match self {
             Ids::Empty => None,
             Ids::Made(made) => usize::try_from(v).ok().and_then(|v| made.get(v)).copied(),
@@ -174,7 +196,7 @@ impl Ids<'_> {
 /// Each string the symbol columns of the relations `keep` takes hold (by the image's index), as this process's atom.
 /// Skips `IDS` scanning completely when no kept `r:` relation has symbol or path rows, and validates only the wanted
 /// indices against `IDS` when fewer than half of the image's symbols are needed.
-fn atoms_of<'i>(image: &'i Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<Ids<'i>> {
+pub(super) fn atoms_of<'i>(image: &'i Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<Ids<'i>> {
     let mut wanted: Vector<u32> = rerail_blocks::vector::Vector::new();
     for (name, rel) in image.relations() {
         let Some(key) = name.strip_prefix("r:") else { continue };
@@ -262,17 +284,28 @@ pub fn hold(entries: &[&SegmentBytes], atoms: &Atoms) -> StoreResult<usize> {
 /// checked with the image, not read. Its symbols are this process's atoms of their strings.
 pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreResult<Entry> {
     let image = image_projected(bytes, keep)?;
-    let ids = atoms_of(&image, keep, atoms)?;
+    decode_from_image(&image, keep, &|_| true, atoms)
+}
+
+/// Decodes an already-opened projected [`Image`], keeping only `r:` relations accepted by `keep_r` and `o:` outputs
+/// accepted by `keep_out`.
+pub(super) fn decode_from_image(
+    image: &Image,
+    keep_r: &dyn Fn(&str) -> bool,
+    keep_out: &dyn Fn(&str) -> bool,
+    atoms: &Atoms,
+) -> StoreResult<Entry> {
+    let ids = atoms_of(image, keep_r, atoms)?;
     let mut entry = Entry::default();
-    let mut columns: HashMap<&str, Vector<usize>> = HashMap::new();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut columns: Vec<(&str, Vector<usize>)> = Vec::new();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
     for (name, rel) in image.relations() {
         if name == SYMS || name == IDS {
             continue;
         } else if name == NODES {
             entry.nodes = rel.col(0).first().copied().unwrap_or(0) as u64;
         } else if let Some(key) = name.strip_prefix("r:") {
-            if !keep(key) {
+            if !keep_r(key) {
                 continue;
             }
             let types = rel.types();
@@ -290,25 +323,60 @@ pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) 
             }
             entry.rows.insert(key.to_owned(), (rel.width, values));
         } else if let Some(out) = name.strip_prefix("c:") {
-            columns.insert(out, rel.col(0).iter().map(|&c| c as usize).collect());
+            if !keep_out(out) {
+                continue;
+            }
+            let cols: Vector<usize> = rel.col(0).iter().map(|&c| c as usize).collect();
+            if let Some(slot) = columns.iter_mut().find(|(k, _)| *k == out) {
+                slot.1 = cols;
+            } else {
+                columns.push((out, cols));
+            }
         } else if let Some(out) = name.strip_prefix("n:") {
-            counts.insert(out, rel.col(0).first().copied().unwrap_or(0) as usize);
+            if !keep_out(out) {
+                continue;
+            }
+            let n = rel.col(0).first().copied().unwrap_or(0) as usize;
+            if let Some(slot) = counts.iter_mut().find(|(k, _)| *k == out) {
+                slot.1 = n;
+            } else {
+                counts.push((out, n));
+            }
         } else if let Some(out) = name.strip_prefix("o:") {
+            if !keep_out(out) {
+                continue;
+            }
             // The output's texts, each once, in the order its rows name them.
             let types = rel.types().to_vec();
-            let (mut texts, mut at): (Vec<String>, HashMap<u32, i64>) = (Vec::new(), HashMap::new());
+            let mut texts: Vec<Box<str>> = Vec::new();
+            let mut small_at: Vec<(u32, i64)> = Vec::new();
+            let mut large_at: Option<rustc_hash::FxHashMap<u32, i64>> = None;
             let mut vals = rerail_blocks::vector::Vector::with_capacity(rel.rows * rel.width);
             for i in 0..rel.rows {
                 for (c, &t) in types.iter().enumerate() {
                     let v = rel.col(c)[i];
                     vals.push(if t == col::TEXT {
-                        if let Some(&id) = at.get(&(v as u32)) {
+                        let key = v as u32;
+                        let found = if let Some(map) = large_at.as_ref() {
+                            map.get(&key).copied()
+                        } else {
+                            small_at.iter().find_map(|&(k, id)| (k == key).then_some(id))
+                        };
+                        if let Some(id) = found {
                             id
                         } else {
-                            let s = image.checked_string(v as u32).map_err(bad)?;
+                            let s = image.checked_string(key).map_err(bad)?;
                             let id = texts.len() as i64;
-                            texts.push(s.to_owned());
-                            at.insert(v as u32, id);
+                            texts.push(s.into());
+                            if let Some(map) = large_at.as_mut() {
+                                map.insert(key, id);
+                            } else if small_at.len() < 16 {
+                                small_at.push((key, id));
+                            } else {
+                                let mut map: rustc_hash::FxHashMap<u32, i64> = small_at.drain(..).collect();
+                                map.insert(key, id);
+                                large_at = Some(map);
+                            }
                             id
                         }
                     } else {
@@ -316,9 +384,10 @@ pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) 
                     });
                 }
             }
-            let count = counts.remove(out).unwrap_or(rel.rows);
-            let rows = Rows::of_parts(types, vals, texts, count).map_err(|e| bad(format!("has rows of {out} that do not hold: {e}")))?;
-            entry.outputs.insert(out.to_owned(), (columns.remove(out).ok_or_else(|| bad(format!("has rows of {out} before its columns")))?, rows));
+            let count = counts.iter().position(|(k, _)| *k == out).map(|idx| counts.swap_remove(idx).1).unwrap_or(rel.rows);
+            let rows = Rows::of_boxed_parts(types, vals, texts, count).map_err(|e| bad(format!("has rows of {out} that do not hold: {e}")))?;
+            let cols = columns.iter().position(|(k, _)| *k == out).map(|idx| columns.swap_remove(idx).1).ok_or_else(|| bad(format!("has rows of {out} before its columns")))?;
+            entry.outputs.insert(out.to_owned(), (cols, rows));
         } else {
             return Err(bad(format!("has a relation of no kind ({name})")));
         }
