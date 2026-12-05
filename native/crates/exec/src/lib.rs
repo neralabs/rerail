@@ -354,6 +354,15 @@ pub trait RunAt {
     fn post_requests(&mut self, _rel: usize, _rows: &local::LocalRel) -> anyhow::Result<Vector<u64>> {
         Ok(Vector::new())
     }
+    /// Drains any arrived request answers targeting head relation `rel` (`Ran::Asking` resume or synchronous answer).
+    fn take_answers(&mut self, _rel: &str) -> Vec<Vec<i64>> {
+        Vec::new()
+    }
+    /// Evaluates a node-reading function (`catalogue::node_read`: `node_text`, `node_line`, etc.) over
+    /// `LONG_TEXT_NODES`.
+    fn node_read(&self, _name: &str, _n: i64, _more: &[i64]) -> Option<plan_at::catalogue::EvalVal> {
+        None
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

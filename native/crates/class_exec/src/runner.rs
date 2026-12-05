@@ -151,6 +151,10 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                         state.locals = ctx.locals;
                         return Ok(Ran::Asking(tickets));
                     }
+                    let _ = drain_answers(&mut ctx, heads);
+                } else {
+                    // Resuming after `Ran::Asking`: inject any arrived answers for SCC-internal heads.
+                    let _ = drain_answers(&mut ctx, heads);
                 }
 
                 loop {
@@ -186,6 +190,9 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
                     if let Some(tickets) = check_requests(&mut ctx, &mut state.posted_upto)? {
                         state.locals = ctx.locals;
                         return Ok(Ran::Asking(tickets));
+                    }
+                    if drain_answers(&mut ctx, heads) {
+                        grew = true;
                     }
 
                     // If no delta grew, check whether any unfired gate whose `quiet` relations are quiet can fire now.
@@ -272,6 +279,25 @@ fn check_requests<R: RunAt + ?Sized>(
         }
     }
     Ok((!tickets.is_empty()).then_some(tickets))
+}
+
+fn drain_answers<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, heads: &[usize]) -> bool {
+    let mut any = false;
+    for &h in heads {
+        let name = ctx.plan.heads[h].name.clone();
+        let rows = ctx.at.take_answers(&name);
+        if !rows.is_empty() {
+            if let Some(loc) = ctx.locals.get_mut(h) {
+                for r in rows {
+                    if loc.push_unique(&r).is_some() {
+                        any = true;
+                    }
+                }
+                let _ = loc.advance_round();
+            }
+        }
+    }
+    any
 }
 
 fn finish_exits<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, rounds: u64, t0: Instant) -> anyhow::Result<()> {
@@ -1336,7 +1362,8 @@ fn exec_func<R: RunAt + ?Sized>(
     out: usize,
     bind: bool,
 ) -> anyhow::Result<()> {
-    use rerail_exec::plan_at::catalogue::{EvalVal, eval_func};
+    use rerail_exec::plan_at::catalogue::{EvalVal, eval_func, node_read};
+    let is_node_read = node_read(name);
     for wi in 0..LIVE_WORDS {
         let mut m = chunk.live[wi];
         let mut out_mask = 0u64;
@@ -1346,7 +1373,12 @@ fn exec_func<R: RunAt + ?Sized>(
             m &= m - 1;
             let l = base + bit;
             let vals: Vec<i64> = args.iter().map(|&k| eval_key(chunk, l, k)).collect();
-            let res: Option<i64> = match eval_func(name, &vals, |a| ctx.at.text(a)) {
+            let eval = if is_node_read {
+                vals.first().and_then(|&n| ctx.at.node_read(name, n, &vals[1..]))
+            } else {
+                eval_func(name, &vals, |a| ctx.at.text(a))
+            };
+            let res: Option<i64> = match eval {
                 Some(EvalVal::Int(n)) => Some(n),
                 Some(EvalVal::Text(s)) => Some(ctx.at.atom(&s)),
                 None => None,

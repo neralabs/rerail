@@ -151,15 +151,6 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         }
         let name = c.heads.first().map_or("cone", |h| h.name.as_str());
         let plan = ConePlan::from_comp_plan(name, c)?;
-        for pipe in &plan.pipelines {
-            for op in &pipe.ops {
-                if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op
-                    && rerail_exec::plan_at::catalogue::node_read(name)
-                {
-                    return Err(Unfit::Unbuilt { rule: pipe.rule, names: format!("node_read:{name}") });
-                }
-            }
-        }
         let state = runner::ConeState::new(&plan);
         Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit) }))
     }
