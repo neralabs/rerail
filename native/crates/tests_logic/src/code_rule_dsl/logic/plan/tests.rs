@@ -1448,12 +1448,16 @@ late(f, k) :- r(f, k), v = max x : { l(f, x) }, k >= v.
 #[test]
 fn a_documents_key_compared_with_a_bound_runs_natively() {
     use crate::code_rule_dsl::logic::profile;
-    // `named` reads `total`, a count over every file: a cross-file stratum, which the native set engine plans.
+    // `named` reads `total`, a count over every file: a cross-file stratum, which the native set engine plans. It
+    // counts the identifiers' texts, not `ids`: a per-file relation with a node column read by the cross-file part
+    // hands its nodes on (decision 0677), and the run refuses it.
     let program = r#"
 .decl ids(n: node)
 ids(n) :- kind(n, "identifier").
+.decl id_text(x: symbol)
+id_text(x) :- ids(n), text(n, x).
 .decl total(c: number) cross_file staged
-total(c) :- c = count : { ids(_) }.
+total(c) :- c = count : { id_text(_) }.
 .decl named(n: node, c: number)
 named(n, c) :- total(c), ids(n), d = @doc(n), d < 1342177280.
 .output named
@@ -3666,6 +3670,54 @@ fn a_probe_by_values_drawn_once_reads_the_mean_rows_a_value() {
     // Each value 100 times: past 99% of the way to the fan-out.
     let (rows, _) = priced(75_000.0);
     assert!(rows > 75_000.0 * (25.0 + 0.99 * (2_000.0 - 25.0)) * 0.99, "rows {rows}");
+}
+
+/// A per-file relation's document column bound beside one of its nodes is no second key: the node fixes its document,
+/// so the probe reads the node's rows, not a share of them by the documents. Look's `wstart_rr_dk($rr_dk, $n, $s0)`
+/// by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents (1.5 for 22 to 95 a scope), and
+/// the order from the bindings out at a 58th of what it ran. Bound by its document alone, a probe reads the
+/// document's rows as before; a relation with no document column is priced as before.
+#[test]
+fn a_document_column_bound_beside_its_node_does_not_divide_a_probe() {
+    let priced_as = |rel: &str, by: &str, scopes_measured: bool| {
+        let src = format!(".decl sc(d: number, s: node)\n.decl sd(d: number)\n.decl {rel}(d: number, n: node, s: node)\n.decl h(n: node)\nh(n) :- {by}, {rel}(d, n, s).\n.output h\n");
+        let p = parse_version(&src).unwrap();
+        let mut model = bare_model(&p);
+        // 50 documents, 1,000 scopes, 20 reads a scope; the scope column left unmeasured where asked.
+        for (r, rows, cols) in [("sc", 1_000.0, vec![(50.0, 20.0), (1_000.0, 1.0)]), ("sd", 50.0, vec![(50.0, 1.0)]), (rel, 20_000.0, vec![(50.0, 400.0), (20_000.0, 1.0), (1_000.0, 20.0)])] {
+            model.stats.card.insert(r, rows);
+            for (c, (ndv, fan)) in cols.into_iter().enumerate() {
+                if r == rel && c == 2 && !scopes_measured {
+                    continue;
+                }
+                model.ndv.insert((r, c), ndv);
+                model.stats.fan.insert((r, c), fan);
+            }
+        }
+        model.stats.nodes = 20_000.0;
+        let placed = body::Placed::whole(p.clone());
+        let pf = placed.fields().unwrap();
+        let b = body::nth(&p, 0);
+        let order: Vec<Step> = (0..2).map(|at| Step { at, mode: None }).collect();
+        let explain = explaining(true);
+        let x = model.explain_order(pf, &b, None, &order).expect("the order is priced");
+        drop(explain);
+        (x.steps[1].rows, x.steps[1].basis.clone())
+    };
+    let priced = |rel: &str, by: &str| priced_as(rel, by, true);
+    // By document and scope: the scope's 20 reads each, 20,000 in all.
+    let (rows, basis) = priced("ws_rr_dk", "sc(d, s)");
+    assert!((rows - 20_000.0).abs() < 1.0, "a scope's reads: {rows} ({basis})");
+    // No document column: the columns taken as independent, floored at a combination's row (decision 0299).
+    let (rows, basis) = priced("ws", "sc(d, s)");
+    assert!(rows < 2_000.0, "priced as before: {rows} ({basis})");
+    // By its document alone: the document's rows, as before.
+    let (rows, basis) = priced("ws_rr_dk", "sd(d)");
+    assert!((rows - 50.0 * 400.0).abs() < 1.0, "a document's rows: {rows} ({basis})");
+    // The scope column unmeasured (one value, every row a binding, by default): at most a document's rows a binding,
+    // 400 each, not all 20,000.
+    let (rows, basis) = priced_as("ws_rr_dk", "sc(d, s)", false);
+    assert!(rows <= 1_000.0 * 400.0 + 1.0, "a node's rows are among its document's: {rows} ({basis})");
 }
 
 /// Decision 0299's combination floor is for columns one reached from another: two columns bound by a cross

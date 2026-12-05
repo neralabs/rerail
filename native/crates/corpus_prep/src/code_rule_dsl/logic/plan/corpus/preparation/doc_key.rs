@@ -628,6 +628,26 @@ impl ProgramPass for DocKey {
         if relaid {
             b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Layouts(&layouts));
         }
+        // Each join shape directive (`.shape`, O-join-shape-directives) on keyed relations is on their keyed forms: its
+        // head, the literal it holds back and the literal it waits after. Its variables are the rules' own (the
+        // document's is added beside them). Left on the names, a directive named rules the keyed program no longer
+        // had, and held nothing (scopes' `.shape swalk bound s0, x` in `look`).
+        let to = |r: &str| if keyed.contains(r) && !own.contains_key(r) { keyed_name(r) } else { r.to_owned() };
+        let mut shapes = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::shapes(&**v);
+        let mut reshaped = false;
+        for s in &mut shapes {
+            let (head, lit) = (to(&s.head), to(&s.lit));
+            reshaped |= head != s.head || lit != s.lit;
+            (s.head, s.lit) = (head, lit);
+            if let crate::code_rule_dsl::logic::front::ShapeWait::After(a) = &mut s.wait {
+                let k = to(a);
+                reshaped |= k != *a;
+                *a = k;
+            }
+        }
+        if reshaped {
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Shapes(&shapes));
+        }
         // Each keyed relation's qualifiers, added at once: an addition reads and writes every qualifier row, so one a
         // relation was quadratic in the program (1,128 of the pass's 1,503 busy samples on the data layer).
         let mut qualifiers: Vec<(String, String)> = Vec::new();

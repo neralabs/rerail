@@ -11886,7 +11886,6 @@ fn sorted_into_block(mut sorted: runs::Sorted, rows: &Rows, n: usize) -> runs::S
     }
     sorted
 }
-
 /// The cone baseline lab's capture of the rows a run reads and makes (`RERAIL_CONE_CAPTURE=DIR`; the page "Where order
 /// pays", its lab): each relation once a process, the first time it is read or made, into `DIR/rows/NAME.tsv`: a line
 /// of its columns, then its live rows, a line each, its values as the run holds them (a symbol by its id). A view is
@@ -12175,6 +12174,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
         return Ok(rel);
     }
     if let Some(from) = &rec.from {
+        cone_capture::source(table.split(" WHERE ").next().unwrap_or(table), from.as_ref());
         // A held relation bound whole (an export the chunks handed on): its rows bound where they lie, as the
         // relation's own, its order record and dead rows the held relation's.
         let held = held_rel(from.as_ref(), k).ok_or_else(|| err(format!("{table}: bound over a held relation setfix does not hold")))?;

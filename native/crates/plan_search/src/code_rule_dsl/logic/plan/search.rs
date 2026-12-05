@@ -4509,8 +4509,18 @@ impl Model {
             id: Option<table::RelId>,
             /// Each column's, read when first asked: a re-price reads only the columns its order binds.
             cols: Vec<std::cell::OnceCell<Col>>,
+            /// The relation's document column and its columns of nodes (`doc_fixed`), where it has both.
+            doc: Option<(usize, Vector<usize>)>,
         }
         impl AtomCols {
+            /// The document column, where `cols` binds it and a column of a node too: every node lies in one document,
+            /// so the node's binding fixes it, and it is no second key of the binding (look's `wstart_rr_dk($rr_dk, $n,
+            /// $s0)` by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents: 1.5 rows a
+            /// binding for 22 to 95, and the order from the bindings out at a 58th of what it ran).
+            fn doc_fixed(&self, cols: &[usize]) -> Option<usize> {
+                let (d, nodes) = self.doc.as_ref()?;
+                (cols.contains(d) && nodes.iter().any(|c| cols.contains(c))).then_some(*d)
+            }
             fn col(&self, c: usize, b: &Body<'_>, i: usize, m: &Model) -> &Col {
                 self.cols[c].get_or_init(|| {
                     let rel = b.rel(b.atom(i).expect("an atom"));
@@ -4561,7 +4571,13 @@ impl Model {
                     eprintln!("column tables: {} made, {} relations, {} relations with their constants", g.0, g.1.as_ref().map_or(0, |s| s.len()), g.2.as_ref().map_or(0, |s| s.len()));
                 }
             }
-            AtomCols { card: self.card(rel), input: self.is_input(pf, rel), id: table::find(rel), cols: (0..args.len()).map(|_| std::cell::OnceCell::new()).collect() }
+            // A relation's document column (decision 0729 rule 2's keyed forms, `docof`'s, `node`'s) and its declared
+            // columns of nodes.
+            let doc = crate::code_rule_dsl::logic::front::document_column(rel).and_then(|d| {
+                let nodes: Vector<usize> = pf.columns(rel)?.iter().enumerate().filter(|&(c, (_, t))| c != d && *t == "node").map(|(c, _)| c).collect();
+                (!nodes.is_empty()).then_some((d, nodes))
+            });
+            AtomCols { card: self.card(rel), input: self.is_input(pf, rel), id: table::find(rel), cols: (0..args.len()).map(|_| std::cell::OnceCell::new()).collect(), doc }
         };
         let atom_cols: std::cell::RefCell<Vec<Option<std::rc::Rc<AtomCols>>>> = std::cell::RefCell::new(vec![None; b.len()]);
         let cols_at = |i: usize| -> std::rc::Rc<AtomCols> {
@@ -4839,18 +4855,27 @@ impl Model {
                 }
                 t.col(c, b, i, self).fan
             };
-            let mut first = cols[0];
-            for &c in &cols[1..] {
+            // The document column a bound node fixes neither leads nor divides (`doc_fixed`).
+            let fixed_doc = t.doc_fixed(&cols);
+            let keys: Vector<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc).collect();
+            let mut first = keys[0];
+            for &c in &keys[1..] {
                 if postings(c) < postings(first) {
                     first = c;
                 }
             }
+            // A node's rows are among its document's: the probe returns at most a document's rows, the fixed column's
+            // own postings, whatever the node columns' statistics say. Unmeasured, a derived relation's column has one
+            // value (`ndv_or_default`), every row a binding: `rf_top_rr_dk($rr_dk, $g, $t)` by `$g` was priced at all
+            // of its estimated 951 K rows, `rf_owner` at 35 M and `rf_bind` at 55 M against 25 K, and `rf_fn_read`
+            // was inlined on it. Taken before the lead's, so the basis shown is the lead's.
+            let doc_rows = fixed_doc.map(|d| postings(d));
             let mut rows = postings(first);
             // A constant's share of the rows where its postings are counted, else one value's share: a hot value is
             // not one of `ndv`. `pv($o, 218, $k)` by `$k`, 644 rows a value, was priced at 92 a binding (`218` one
             // of 7 values) where it holds 43% of the rows: 382 were read, and the plan probed it before `icall`.
             let card = t.card;
-            for &c in &cols {
+            for &c in &keys {
                 if c != first {
                     match t.col(c, b, i, self).counted {
                         Some(f) if card > 0.0 => rows *= (f / card).min(1.0),
@@ -4887,8 +4912,11 @@ impl Model {
                 vars.iter().all(|v| reached.contains(*v) || pinned.contains(*v))
             };
             if cols.len() >= 2 && cols.len() < args.len() && cols.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
-                let combinations = cols.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
+                let combinations = keys.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
                 rows = rows.max(card / combinations);
+            }
+            if let Some(most) = doc_rows {
+                rows = rows.min(most);
             }
             // A relation probed by a value an earlier step bound: a column's fanout
             // is the rows per value it holds (`fan`), so a probe is priced as if it always hits. Most do not where
@@ -4900,7 +4928,8 @@ impl Model {
             // by its constant filters. This also applies to restrictive inputs outside the recursive component.
             {
                 let mut hit = 1.0f64;
-                for &c in &cols {
+                // The document column a bound node fixes hits where the node does (`doc_fixed`).
+                for &c in &keys {
                     let TermRef::Var(v) = args[c] else { continue };
                     if c == first && misses_counted.get() >> c.min(63) & 1 != 0 { continue }
                     // A column holds no more distinct values than its relation's rows: where its own are not measured,
