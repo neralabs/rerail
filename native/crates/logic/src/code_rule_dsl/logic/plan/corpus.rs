@@ -1805,6 +1805,7 @@ pub fn run_handed(
         // `run_observed` waited for the observer: wait for them too, or the process ends with them queued, and the
         // next run finds no record (every warm run evaluated again).
         if !phase0::active() && runs_under_way() == 0 {
+            frame::wait_pending();
             crate::content_store::observe::written();
         }
         did
@@ -3292,7 +3293,11 @@ fn run_observed_within(
         for run in &phase_runs {
             let Some((key, kept)) = &run.frame else { continue };
             if let Some(kept) = kept {
-                frame::put(store, key, kept);
+                if let Some(arc_store) = phases::reading_store() {
+                    frame::put_async(arc_store, *key, kept.clone());
+                } else {
+                    frame::put(store, key, kept);
+                }
             }
             let (text, plan) = frame::named(key);
             memo::named_source(store, text, true, None, &late_sources);
@@ -10761,13 +10766,14 @@ fn run_observed_within(
                         .map(|rel| (rel, fields.width(rel)))
                         .filter(|(_, width)| *width > 0)
                         .map(|(rel, width)| {
-                            // An output of a stratum maintained by levels (decision 0090) is still held with its rows' levels, which its
-                            // table does not keep: taken from the engine too.
+                            // Take the native engine's held `Arc<InRel>` directly whenever this run derived it natively
+                            // (`got.kept` or `ran_native`), avoiding copying every output row out via `held_rows` and
+                            // rebuilding an identical `InRel::flat`. Only a SQL stratum's relation needs `held_rows`.
                             let held = got.kept.contains(rel.as_str()).then(|| crate::code_rule_dsl::logic::native::component::held(db, rel)).flatten()
                                 .or_else(|| {
                                     // Only one a native stratum of this run made (`Outcome::native`): any other the engine
                                     // holds may be a copy left by an earlier run (a stratum that ran in SQL this time).
-                                    ran_native.contains(rel.as_str()).then(|| crate::code_rule_dsl::logic::native::component::held(db, rel)).flatten().filter(|h| h.has_levels())
+                                    ran_native.contains(rel.as_str()).then(|| crate::code_rule_dsl::logic::native::component::held(db, rel)).flatten().filter(|h| h.k == width)
                                 });
                             if std::env::var_os("RERAIL_SHAPE_TRACE").is_some() && held.as_ref().is_some_and(|h| h.view_kind().is_some() || h.viewed) {
                                 eprintln!("RERAIL_SHAPE_TRACE {rel}: held as a view (kept by the run {}, a native stratum's {})", got.kept.contains(rel.as_str()), ran_native.contains(rel.as_str()));
@@ -11470,6 +11476,9 @@ fn run_observed_within(
             store.queue_atoms_flush();
         }
         let drain = std::time::Instant::now();
+        if !phases::in_phase() && !nested {
+            frame::wait_pending();
+        }
         let outcome = if phases::in_phase() || nested { Ok(()) } else { store.written() };
         if std::env::var_os("RERAIL_WRITES").is_some() {
             eprintln!("RERAIL_WRITES drain {:.3} s ({})", drain.elapsed().as_secs_f64(), phases::current().unwrap_or_else(|| "main".to_owned()));

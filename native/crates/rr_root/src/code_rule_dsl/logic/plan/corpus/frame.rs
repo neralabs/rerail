@@ -94,6 +94,35 @@ pub fn put(store: &ContentStore, key: &[u8; 32], frame: &Frame<'_>) {
     ENTRIES.put_with(store, Entries::part(key), holder, Some(plan()), &frame.facts(), &[(IMAGE, &words)]);
 }
 
+static PENDING_PUTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues `frame::put` on a background thread so a nested phase can hand its exports to the main run immediately
+/// without blocking the main thread while encoding `frame_read` + `frame_image`. Always drained via [`wait_pending`]
+/// before the outermost run drains write-back and flushes observations.
+pub fn put_async(store: std::sync::Arc<ContentStore>, key: [u8; 32], frame: Frame<'static>) {
+    let payload = std::sync::Arc::new((store, frame));
+    let moved = std::sync::Arc::clone(&payload);
+    match std::thread::Builder::new().name("rerail-frame-put".into()).spawn(move || {
+        put(&moved.0, &key, &moved.1);
+    }) {
+        Ok(handle) => {
+            PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
+        }
+        Err(_) => put(&payload.0, &key, &payload.1),
+    }
+}
+
+/// Joins all background `put_async` threads so every frame write is queued before the outermost run drains the store.
+pub fn wait_pending() {
+    let handles: Vec<_> = {
+        let mut guard = PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
 /// A run's frame without its output image: checked first (`get_meta`), so an edit that misses never reads the image
 /// from the store (`get_image`).
 #[derive(Clone, Default)]

@@ -464,7 +464,11 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {
         eprintln!("rerail: the run's frame: kept under {} ({} leaves)", &crate::content_store::observe::hex(key)[..12], reads.len());
     }
-    super::frame::put(&store, key, &super::frame::Frame { reads, plans: report.plans.clone(), summary, image, then: None });
+    if super::phases::in_phase() {
+        super::frame::put_async(store, *key, super::frame::Frame { reads, plans: report.plans.clone(), summary, image: image.into_owned().into(), then: None });
+    } else {
+        super::frame::put(&store, key, &super::frame::Frame { reads, plans: report.plans.clone(), summary, image, then: None });
+    }
     Ok(())
 }
 
