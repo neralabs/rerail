@@ -1016,8 +1016,11 @@ nobody works at them.
 fetches the large files): never this checkout's live copy there, which another command may be
 sending to, and nothing over a slow link but the request. `--follow` runs the newest commit of the
 checkout's HEAD that GitHub has, and restarts the job when it moves; `register` says when HEAD is
-not pushed. It builds in a target directory of its own (`idle-NAME`) through the host's compile
-cache, its copy a basedir like the worktrees'.
+not pushed. It builds in a target directory of its own (`idle-NAME`), kept between runs, and
+without the host's compile cache: that cache's server runs each compile itself, outside the job's
+process group and cgroup, so the job's compiles ran at full priority and counted as other work,
+freezing the job every 30 s through its first build; and a fuzzer's instrumented builds would hit
+nothing there and push the farm's entries out.
 
 **How it gives way.** Three ways, each measured on a DGX Spark's 20 cores with a fixed load (2026-12-05):
 

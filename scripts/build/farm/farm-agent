@@ -697,8 +697,6 @@ def host_cache(job, env):
     want = {ROOT + d for d in checkouts} | {os.path.join(TARGETS, hashlib.sha1(d.encode()).hexdigest()[:16]) for d in checkouts}
     if job.get("target"):
         want.add(os.path.join(TARGETS, job["target"]))
-    # Directories of the host's own that are checkouts too (an idle job's source, `idle_start`).
-    want |= set(job.get("host_basedirs", []))
     import fcntl
     with open(SCCACHE_DIRS + ".lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -2136,6 +2134,10 @@ def idle_run(name):
         """What the command is: a change of it (commit, command, directory, environment) restarts it."""
         return json.dumps([spec.get(k) for k in ("commit", "argv", "dir", "env", "url")])
 
+    # A new version of this file (`idle-sync` writes each): the job stopped and this supervisor gone,
+    # for the daemon (Linux) or the next placement (macOS) to start one of the new version.
+    me = os.path.join(IDLE, "farm-agent")
+    mine = os.stat(me).st_mtime
     proc, frozen_at, short_since, target_held = None, None, None, None
     restart_at, fails, last_busy = 0.0, 0, 0.0
     samples = collections.deque()  # (time, machine busy s, job s)
@@ -2181,6 +2183,14 @@ def idle_run(name):
             stop(why_not)
             put("held", why_not, pid=None)
             return
+        try:
+            changed = os.stat(me).st_mtime != mine
+        except OSError:
+            changed = False
+        if changed:
+            stop("the farm's agent changed: started again by its new version")
+            put("waiting", "the farm's agent changed", pid=None)
+            return
         if proc is not None and what(spec) != st.get("what"):
             stop(f"a new commit, {spec.get('commit', '')[:10]}" if spec.get("commit") != st.get("commit") else "its command changed")
             restart_at = 0
@@ -2201,6 +2211,10 @@ def idle_run(name):
         if proc is not None:
             if proc.poll() is not None:
                 code = proc.returncode
+                try:  # what it left running (a fuzzer's workers): ended with it
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
                 fails = 0 if code == 0 else fails + 1
                 restart_at = now + min(1800, 60 * 2 ** fails)
                 st["exits"] = (st["exits"] + [{"at": now, "code": code, "why": "exited"}])[-5:]
@@ -2280,10 +2294,9 @@ def idle_start(d, name, spec, cores, say):
     env.update(TMPDIR=tmp + "/", CARGO_TARGET_DIR=target, RERAIL_FARM_IDLE="1", RERAIL_FARM_IDLE_DIR=work,
                RERAIL_FARM_IDLE_NAME=name, RERAIL_FARM_IDLE_HOST_CORES=str(cores), CARGO_BUILD_JOBS=str(cores),
                PATH=os.path.expanduser("~/.cargo/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", ""))
-    try:
-        host_cache({**spec, "target": target_name, "host_basedirs": [src]}, env)
-    except (OSError, subprocess.SubprocessError) as e:
-        say(f"no compile cache: {e}")
+    # No compile cache (the README, "Idle work"): its server would run the job's compiles outside the
+    # job's process group and cgroup, at full priority. Empty overrides a configuration's wrapper.
+    env["RUSTC_WRAPPER"] = ""
     if MACOS:
         # No idle class on macOS: below every default-priority thread, on every core.
         wrap = ["taskpolicy", "-c", "utility", "nice", "-n", "19"]
