@@ -1551,27 +1551,52 @@ fn emit_sink<R: RunAt + ?Sized>(
     match &p.sink {
         SinkPlan::Head { head, out, emit } => {
             let k = out.len();
-            let mut stack_row = [0i64; 32];
-            let mut dyn_row = if k > 32 { vec![0i64; k] } else { Vec::new() };
             let is_lat = ctx.locals.get(*head).is_some_and(LocalRel::is_lattice);
-            for wi in 0..LIVE_WORDS {
-                let mut m = chunk.live[wi];
-                let base = wi * 64;
-                while m != 0 {
-                    let b = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    let lane = base + b;
-                    let row: &mut [i64] = if k <= 32 { &mut stack_row[..k] } else { &mut dyn_row[..k] };
-                    for (ci, term) in out.iter().enumerate() {
-                        row[ci] = eval_term(ctx, chunk, lane, *term);
+            let has_cat = out.iter().any(|t| matches!(t, TermPlan::Cat(..)));
+            if !is_lat && !has_cat && k > 0 {
+                let mut const_bufs: Vec<[i64; CHUNK]> = Vec::new();
+                for term in out {
+                    if let TermPlan::Const(v) = *term {
+                        const_bufs.push([v; CHUNK]);
                     }
-                    if is_lat {
-                        let at = &*ctx.at;
-                        if let Some(loc) = ctx.locals.get_mut(*head) {
-                            loc.fold_row(row, &|c| at.text(c));
+                }
+                let mut slices: Vec<&[i64]> = Vec::with_capacity(k);
+                let mut ci = 0usize;
+                for term in out {
+                    match *term {
+                        TermPlan::Slot(s) => slices.push(chunk.col(s)),
+                        TermPlan::Const(_) => {
+                            slices.push(&const_bufs[ci]);
+                            ci += 1;
                         }
-                    } else if let Some(loc) = ctx.locals.get_mut(*head) {
-                        loc.push_unique(row);
+                        TermPlan::Cat(..) => unreachable!(),
+                    }
+                }
+                if let Some(loc) = ctx.locals.get_mut(*head) {
+                    loc.push_chunk_unique(&slices, &chunk.live);
+                }
+            } else {
+                let mut stack_row = [0i64; 32];
+                let mut dyn_row = if k > 32 { vec![0i64; k] } else { Vec::new() };
+                for wi in 0..LIVE_WORDS {
+                    let mut m = chunk.live[wi];
+                    let base = wi * 64;
+                    while m != 0 {
+                        let b = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let lane = base + b;
+                        let row: &mut [i64] = if k <= 32 { &mut stack_row[..k] } else { &mut dyn_row[..k] };
+                        for (ci, term) in out.iter().enumerate() {
+                            row[ci] = eval_term(ctx, chunk, lane, *term);
+                        }
+                        if is_lat {
+                            let at = &*ctx.at;
+                            if let Some(loc) = ctx.locals.get_mut(*head) {
+                                loc.fold_row(row, &|c| at.text(c));
+                            }
+                        } else if let Some(loc) = ctx.locals.get_mut(*head) {
+                            loc.push_unique(row);
+                        }
                     }
                 }
             }

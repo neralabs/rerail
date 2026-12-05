@@ -876,6 +876,119 @@ fn fused_multi_stratum_cones_discover_stream_recurse_and_match_per_stratum() {
     assert_eq!(run2.exit_rows("big"), want2);
 }
 
+#[test]
+fn aot_to_head_agg_and_map_parity() {
+    use rerail_exec::spec::Extreme;
+
+    // 1) Multi-rule head: rule 0 writes via direct `Emit<ToHead>` (`HeadOut` + lazy `dedup_stale`),
+    //    rule 1 writes overlapping rows via `Emit<ToOut>` + `push_dense_unique` (must trigger lazy dedup resync!).
+    let mut run_aot = TestRun::new();
+    let mut run_gen = TestRun::new();
+    let p_rows: Vec<&[i64]> = vec![&[1, 10], &[2, 20], &[3, 30]];
+    let q_rows: Vec<&[i64]> = vec![&[2, 20], &[3, 30], &[4, 40]];
+    run_aot.add_rel("p", 2, &p_rows, vec![(0, 3, vec![0, 1])], true);
+    run_aot.add_rel("q", 2, &q_rows, vec![(0, 3, vec![0, 1])], true);
+    run_gen.add_rel("p", 2, &p_rows, vec![(0, 3, vec![0, 1])], true);
+    run_gen.add_rel("q", 2, &q_rows, vec![(0, 3, vec![0, 1])], true);
+
+    let spec = ComponentSpec {
+        name: "multi_head".into(),
+        lines: vec![
+            SLine::Rel { name: "u".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+        ],
+    };
+    let enc = spec.encode();
+    let planned = plan_component(&enc, &mut run_aot, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+
+    crate::aot::set_enabled(true);
+    crate::aot::reset_aot_hits();
+    exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_aot).unwrap();
+    assert!(crate::aot::aot_hits() >= 2, "both rules should hit AOT BUILT");
+
+    crate::aot::set_enabled(false);
+    exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_gen).unwrap();
+    crate::aot::set_enabled(true);
+
+    let want: BTreeSet<Vec<i64>> = [vec![1, 10], vec![2, 20], vec![3, 30], vec![4, 40]].into_iter().collect();
+    assert_eq!(run_aot.exit_rows("u"), want);
+    assert_eq!(run_gen.exit_rows("u"), want);
+    assert_eq!(run_aot.exits["u"].n, 4, "no duplicate rows after lazy dedup resync");
+
+    // 2) `Agg<Search<KeyLed>>` (Max) and `Map` (`DocOf`) through AOT `BUILT` vs generic runner.
+    let mut r_aot = TestRun::new();
+    let mut r_gen = TestRun::new();
+    let keys_rows: Vec<&[i64]> = vec![&[1], &[2], &[3]];
+    let vals_rows: Vec<&[i64]> = vec![&[1, 10], &[1, 25], &[2, 7], &[2, 42], &[2, 13]];
+    r_aot.add_rel("k", 1, &keys_rows, vec![(0, 3, vec![0])], true);
+    r_aot.add_rel("v", 2, &vals_rows, vec![(0, 5, vec![0, 1])], true);
+    r_gen.add_rel("k", 1, &keys_rows, vec![(0, 3, vec![0])], true);
+    r_gen.add_rel("v", 2, &vals_rows, vec![(0, 5, vec![0, 1])], true);
+
+    let agg_spec = ComponentSpec {
+        name: "aot_agg_map".into(),
+        lines: vec![
+            SLine::Rel { name: "max_v".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "copied".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Extreme {
+                        op: Extreme::Max,
+                        src: Source::Native("v".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Local("v".into())],
+                        col: 1,
+                        out: Tok::Slot(1),
+                        bound: None,
+                    },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::DocOf { out: Tok::Slot(1), n: Tok::Slot(0) },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+        ],
+    };
+    let enc2 = agg_spec.encode();
+    let planned2 = plan_component(&enc2, &mut r_aot, CLASS_LIMITS).expect("plan2");
+    crate::aot::set_enabled(true);
+    crate::aot::reset_aot_hits();
+    exec.prepare(&planned2.as_comp_plan()).unwrap().run(&mut r_aot).unwrap();
+    assert!(crate::aot::aot_hits() >= 2, "Agg<Search<KeyLed>> and Map should both hit AOT BUILT");
+
+    crate::aot::set_enabled(false);
+    exec.prepare(&planned2.as_comp_plan()).unwrap().run(&mut r_gen).unwrap();
+    crate::aot::set_enabled(true);
+
+    assert_eq!(r_aot.exit_rows("max_v"), r_gen.exit_rows("max_v"));
+    assert_eq!(r_aot.exit_rows("max_v"), [vec![1, 25], vec![2, 42]].into_iter().collect());
+    assert_eq!(r_aot.exit_rows("copied"), r_gen.exit_rows("copied"));
+}
+
 /// Release-mode benchmark comparing:
 /// 1. Generic chunk runner vs AOT `BUILT` fast-path on a 25k-row 3-way join + anti-join.
 /// 2. Per-stratum execution vs Fused multi-stratum cones (`ConeGraph::discover` + `fuse_specs` + `Streamed`/`Local`
