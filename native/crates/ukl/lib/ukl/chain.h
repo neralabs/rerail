@@ -15,7 +15,9 @@
 // Where plain data is not shared within a dispatch (`UKL_SHARE` 0, `<ukl/msg.h>`: WebGPU), the last group cannot see
 // the others' writes: it sizes the next dispatch at one group (`UKL_CHAIN_LATER`) and notes in the kernel's own words
 // that it finishes there; that group, a dispatch later, sees every write and is the finisher. The chain takes a
-// dispatch more a phase there, and none elsewhere (`UKL_CHAIN_LATER` never said).
+// dispatch more a phase there, and none elsewhere (`UKL_CHAIN_LATER` never said). A dispatch of one group has no other
+// group: its writes are ordered for its own threads by its barrier, an earlier dispatch's by the dispatch's start, so
+// its last count is the finisher there too (`alone`), and no dispatch is added.
 
 #pragma once
 #include <ukl/backend.h>
@@ -36,12 +38,15 @@ UKL_INLINE void ukl_chain_set(UKL_GLOBAL uint32_t* counts, uint32_t groups)
 }
 
 // One thread of a group, after the group's writes and a device barrier: counts the group finished (`done`) and says
-// whether it is the last of `groups` groups (`UKL_CHAIN_*`); `next` the next dispatch's counts. Its writes are seen by
-// the finisher's reads after (the share's release before the count, the finisher's acquire after it).
-UKL_INLINE uint32_t ukl_chain_count(UKL_GLOBAL uint32_t* done, uint32_t groups, UKL_GLOBAL uint32_t* next)
+// whether it is the last of `groups` groups (`UKL_CHAIN_*`); `next` the next dispatch's counts; `alone` whether the
+// group is its dispatch's only one (where plain data is not shared within a dispatch, the last such count is
+// `UKL_CHAIN_LAST`: every write it orders is its own or an earlier dispatch's). Its writes are seen by the finisher's
+// reads after (the share's release before the count, the finisher's acquire after it).
+UKL_INLINE uint32_t ukl_chain_count(UKL_GLOBAL uint32_t* done, uint32_t groups, UKL_GLOBAL uint32_t* next, bool alone)
 {
 #if UKL_SHARE
     (void)next;
+    (void)alone;
     ukl_share_release();
     if (ukl_atomic_add(done, 1u) + 1u != groups)
         return UKL_CHAIN_NOT;
@@ -50,6 +55,8 @@ UKL_INLINE uint32_t ukl_chain_count(UKL_GLOBAL uint32_t* done, uint32_t groups, 
 #else
     if (ukl_atomic_add(done, 1u) + 1u != groups)
         return UKL_CHAIN_NOT;
+    if (alone)
+        return UKL_CHAIN_LAST;
     ukl_chain_set(next, 1u);
     return UKL_CHAIN_LATER;
 #endif

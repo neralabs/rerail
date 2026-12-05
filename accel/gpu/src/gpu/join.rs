@@ -2352,7 +2352,8 @@ UKL_DEFINE_KERNEL(kept_tests, kept_get,
     /// the phase and the group the dispatch gives them, and the 205 dispatches are one launch in the ledger (the
     /// user's), past `KERNEL_LAUNCH_LIMIT` dispatches. Where plain data is not shared within a dispatch, a phase's last
     /// group is told to finish later (`UKL_CHAIN_LATER`): the next dispatch, one group, sizes the phase after it, so the
-    /// dispatches are counted apart from the phases (`ctl[2]`, `ctl[1]` the finisher's mark).
+    /// dispatches are counted apart from the phases (`ctl[2]`, `ctl[1]` the finisher's mark). A phase of one group (phase
+    /// 1) is alone in its dispatch and finishes there: no dispatch more (`ctl[3]`, the later finishers, 3 there, not 4).
     #[test]
     fn a_chains_phases_size_each_other_and_are_one_launch() {
         if device().is_err() {
@@ -2380,10 +2381,10 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     }\n\
     if (l == 0u && p < 5u && g < 2048u) ukl_atomic_add(&seen[p * 2048u + g], g + 1u);\n\
     ukl_tg_barrier_device();\n\
-    if (l == 0u) fin[1] = ukl_chain_count(&done[p], groups, &ctl[4u + 4u * (d + 1u)]);\n\
+    if (l == 0u) fin[1] = ukl_chain_count(&done[p], groups, &ctl[4u + 4u * (d + 1u)], groups == 1u);\n\
     ukl_tg_barrier();\n\
     if (l == 0u && fin[1] == UKL_CHAIN_LAST) { ukl_atomic_store(&ctl[2], d + 1u); ukl_chain_set(&ctl[4u + 4u * (d + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
-    if (l == 0u && fin[1] == UKL_CHAIN_LATER) { ukl_atomic_store(&ctl[2], d + 1u); ukl_atomic_store(&ctl[1], 1u); }\n\
+    if (l == 0u && fin[1] == UKL_CHAIN_LATER) { ukl_atomic_store(&ctl[2], d + 1u); ukl_atomic_store(&ctl[1], 1u); ukl_atomic_add(&ctl[3], 1u); }\n\
 }\n";
         let pipe = pipeline("chain", "chain_test", || SRC.to_owned()).unwrap();
         let (ctl, done, seen, plan) = (Held::zeroed(4 * (4 + 4 * 256)).unwrap(), Held::zeroed(4 * 256).unwrap(), Held::zeroed(4 * 5 * 2048).unwrap(), Held::zeroed(4 * 8).unwrap());
@@ -2418,7 +2419,10 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
             let wrong: Vec<(usize, u32)> = got.iter().copied().enumerate().filter(|&(g, v)| v != want[g]).take(8).collect();
             assert!(got == &want[..], "phase {p}: its {n} groups, each once; (group, seen) wrong: {wrong:?}; ctl {:?}", read(&ctl, 24));
         }
-        assert_eq!(read(&ctl, 1)[0], 4, "the chain ended at the phase of no groups");
+        let ctl = read(&ctl, 4);
+        assert_eq!(ctl[0], 4, "the chain ended at the phase of no groups");
+        let later = if rerail_device::device::shares_within_dispatch() { 0 } else { 3 };
+        assert_eq!(ctl[3], later, "the phases finished a dispatch later: none where shared, else those of more than one group");
     }
 
     /// Pairs sorted on the device come out in (first, second) order: keys of 32 bits and of 64.
