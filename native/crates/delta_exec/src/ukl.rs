@@ -1479,10 +1479,12 @@ fn calls_rules(dir: &mut Directory) -> Cross {
 
 /// The texts every function of the table is called on (`table_rules`): its first text argument any of `TABLE_TEXTS`,
 /// a later one any of the first `TABLE_LATER` of them; likewise its numbers, `TABLE_NUMBERS`.
-const TABLE_TEXTS: [&str; 30] = [
+const TABLE_TEXTS: [&str; 39] = [
     "dash", "max-age", "", "a", "maxAge_v2.x/y z", "Straße",
     // `ed25519_ok`'s signature (RFC 8032's test 1, of the empty message), among the texts every argument takes.
     "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==",
+    // `semver_subset`'s range every argument takes: a prerelease bound and a caret over a prerelease.
+    ">=1.2.0 <2.0.0-0 || ^0.3.1-rc.1",
     "ΣΑΣ ΟΔΟΣ", "İz", "1.5", "-0x1F", "  a b  ", "a.b.c", "ǅungla", "%a_", "😀é'", "abcabc",
     // NFKC's: compatibility forms and long decompositions, marks out of order and blocked, Hangul made of its jamo
     // and a mark before any starter.
@@ -1495,8 +1497,13 @@ const TABLE_TEXTS: [&str; 30] = [
     // `ed25519_ok`'s keys: the signature's in lower and upper case, and RFC 8032 test 2's (a point, the wrong key).
     "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
     "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    // `semver`'s ranges: tilde, x-range, an operator apart from its version, build metadata, a hyphen of partials,
+    // caret on 0.0.z, numeric and text prerelease ids, the null set beside ANY, JS white space, and texts outside the
+    // grammar (a `*` stuck to a version, `x.1`, a leading zero).
+    "~1.2.3-beta.2 || 1.x || >= 2.0.0+b", "1.2 - 2.3.4-rc.1", "^0.0.3 <0.0.3-alpha.10", "<0.0.0-0 || *",
+    "=v1.2.3\u{a0}\u{3000}>1.0.0", "1.2.3*", "x.1", "01.2.3",
 ];
-const TABLE_LATER: usize = 7;
+const TABLE_LATER: usize = 8;
 const TABLE_NUMBERS: [i64; 7] = [2, 0, -1, 1, 5, 100, -40];
 
 /// Every function of the table (`rerail_delta_twins::functions`) called forwards: a rule each, `fx(f, a0, a1, a2, r)

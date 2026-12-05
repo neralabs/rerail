@@ -1912,6 +1912,609 @@ UKL_RARE bool fn_ed25519_ok(Ft key, Ft m, Ft sig) {
     return ed_same(&e, ED_P1, ED_RB);
 }
 
+// ---- npm's version ranges -------------------------------------------------------------------------------------------
+//
+// `semver_valid` and `semver_subset`: node-semver 7's grammar, the twin's `functions::semver` step for step (its
+// documentation has the grammar). Every comparator is read anew from the range's text: none is kept.
+
+#define SV_MAX_LENGTH 256u
+#define SV_MAX_SAFE 0x1FFFFFFFFFFFFFull
+#define SV_EQ 0u
+#define SV_GT 1u
+#define SV_GTE 2u
+#define SV_LT 3u
+#define SV_LTE 4u
+#define SV_TILDE 5u
+#define SV_CARET 6u
+// A prerelease: none, the `0` a short-hand puts (`<2.0.0-0`), or bytes of the text.
+#define SV_PRE_NO 0u
+#define SV_PRE_ZERO 1u
+#define SV_PRE_AT 2u
+
+// JS `\s` at byte `i` of `t`: its length in UTF-8, else 0.
+UKL_INLINE uint32_t sv_ws(Ft t, uint32_t i) {
+    uint32_t c = ft_byte(t, i);
+    uint32_t c1 = i + 1u < t.len ? ft_byte(t, i + 1u) : 0u;
+    uint32_t c2 = i + 2u < t.len ? ft_byte(t, i + 2u) : 0u;
+    if ((c >= 0x09u && c <= 0x0Du) || c == 0x20u) return 1u;
+    if (c == 0xC2u && c1 == 0xA0u) return 2u;
+    if (c == 0xE1u && c1 == 0x9Au && c2 == 0x80u) return 3u;
+    if (c == 0xE2u && c1 == 0x80u && ((c2 >= 0x80u && c2 <= 0x8Au) || c2 == 0xA8u || c2 == 0xA9u || c2 == 0xAFu)) return 3u;
+    if (c == 0xE2u && c1 == 0x81u && c2 == 0x9Fu) return 3u;
+    if (c == 0xE3u && c1 == 0x80u && c2 == 0x80u) return 3u;
+    if (c == 0xEFu && c1 == 0xBBu && c2 == 0xBFu) return 3u;
+    return 0u;
+}
+// The end of the whitespace from `i`, before `hi`; the end of the token (no whitespace).
+UKL_INLINE uint32_t sv_skip_ws(Ft t, uint32_t i, uint32_t hi) {
+    while (i < hi && sv_ws(t, i) > 0u) i += sv_ws(t, i);
+    return i;
+}
+UKL_INLINE uint32_t sv_token_end(Ft t, uint32_t i, uint32_t hi) {
+    while (i < hi && sv_ws(t, i) == 0u) i++;
+    return i;
+}
+UKL_INLINE bool sv_digit(uint32_t c) { return c - 0x30u < 10u; }
+UKL_INLINE bool sv_id_byte(uint32_t c) { return sv_digit(c) || (c | 0x20u) - 0x61u < 26u || c == 0x2Du; }
+
+// A version's number: its value (`SV_MAX_SAFE + 1` for any past it) and its length in digits.
+typedef struct SvNum {
+    uint64_t v;
+    uint32_t len;
+} SvNum;
+UKL_INLINE SvNum sv_num(uint64_t v, uint32_t len) {
+    SvNum x;
+    x.v = v;
+    x.len = len;
+    return x;
+}
+UKL_INLINE SvNum sv_succ(SvNum x) {
+    uint64_t v = x.v + 1u > SV_MAX_SAFE + 1u ? SV_MAX_SAFE + 1u : x.v + 1u;
+    uint32_t len = 1u;
+    for (uint64_t y = v; y >= 10u; y /= 10u) len++;
+    return sv_num(v, len);
+}
+
+// A comparator, or a version (`op` aside): its prerelease's bytes are `pat..pat + plen` of `pb`.
+typedef struct SvCmp {
+    CBlk pb;
+    uint32_t op, pk, pat, plen;
+    uint64_t n0, n1, n2;
+} SvCmp;
+// A comparator moves only by its address, copied field by field.
+UKL_INLINE void sv_cmp_set(UKL_PRIVATE SvCmp* c, uint32_t op, uint64_t n0, uint64_t n1, uint64_t n2, uint32_t pk, CBlk pb, uint32_t pat, uint32_t plen) {
+    c->op = op;
+    c->n0 = n0;
+    c->n1 = n1;
+    c->n2 = n2;
+    c->pk = pk;
+    c->pb = pb;
+    c->pat = pat;
+    c->plen = plen;
+}
+UKL_INLINE void sv_cmp_copy(UKL_PRIVATE SvCmp* d, UKL_PRIVATE const SvCmp* s) { sv_cmp_set(d, s->op, s->n0, s->n1, s->n2, s->pk, s->pb, s->pat, s->plen); }
+UKL_INLINE uint32_t sv_pre_len(UKL_PRIVATE const SvCmp* c) { return c->pk == SV_PRE_NO ? 0u : c->pk == SV_PRE_ZERO ? 1u : c->plen; }
+UKL_INLINE uint32_t sv_pre_byte(UKL_PRIVATE const SvCmp* c, uint32_t k) { return c->pk == SV_PRE_ZERO ? 0x30u : (uint32_t)c->pb[c->pat + k]; }
+UKL_INLINE bool sv_pre_same(UKL_PRIVATE const SvCmp* a, UKL_PRIVATE const SvCmp* b) {
+    if (sv_pre_len(a) != sv_pre_len(b)) return false;
+    for (uint32_t k = 0u; k < sv_pre_len(a); k++)
+        if (sv_pre_byte(a, k) != sv_pre_byte(b, k)) return false;
+    return true;
+}
+UKL_INLINE bool sv_tuple_same(UKL_PRIVATE const SvCmp* a, UKL_PRIVATE const SvCmp* b) { return a->n0 == b->n0 && a->n1 == b->n1 && a->n2 == b->n2; }
+// `>=0.0.0` (ANY), and the null set `<0.0.0-0`.
+UKL_INLINE bool sv_is_minimum(UKL_PRIVATE const SvCmp* c) { return c->op == SV_GTE && c->n0 == 0u && c->n1 == 0u && c->n2 == 0u && c->pk == SV_PRE_NO; }
+UKL_INLINE bool sv_is_null(UKL_PRIVATE const SvCmp* c) {
+    return c->op == SV_LT && c->n0 == 0u && c->n1 == 0u && c->n2 == 0u && sv_pre_len(c) == 1u && sv_pre_byte(c, 0u) == 0x30u;
+}
+
+// An alternative's comparators, read one at a time: a token's (at most two) in `c0`, `c1`; `ok` 0 for a token outside
+// the grammar.
+typedef struct SvRd {
+    uint32_t i, hi, k, n, ok;
+    SvCmp c0, c1;
+} SvRd;
+
+// A comparator added (`v`: its version written with a `v`): none for `>=0.0.0`, which is ANY; a failure for a number
+// past `SV_MAX_SAFE` or a version text past `SV_MAX_LENGTH`.
+UKL_INLINE void sv_put(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, SvNum a, SvNum b, SvNum c, uint32_t pk, uint32_t pat, uint32_t plen, uint32_t v) {
+    if (op == SV_GTE && v == 0u && pk == SV_PRE_NO && a.v == 0u && b.v == 0u && c.v == 0u) return;
+    uint32_t pre_len = pk == SV_PRE_NO ? 0u : pk == SV_PRE_ZERO ? 2u : 1u + plen;
+    if (a.v > SV_MAX_SAFE || b.v > SV_MAX_SAFE || c.v > SV_MAX_SAFE || v + a.len + b.len + c.len + 2u + pre_len > SV_MAX_LENGTH) {
+        r->ok = 0u;
+        return;
+    }
+    if (r->n == 0u) sv_cmp_set(&r->c0, op, a.v, b.v, c.v, pk, t.b, t.at + pat, plen);
+    else sv_cmp_set(&r->c1, op, a.v, b.v, c.v, pk, t.b, t.at + pat, plen);
+    r->n++;
+}
+UKL_INLINE void sv_put_up(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, SvNum a, SvNum b, SvNum c) { sv_put(r, t, op, a, b, c, SV_PRE_ZERO, 0u, 0u, 0u); }
+UKL_INLINE void sv_put_low(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, SvNum a, SvNum b, SvNum c) { sv_put(r, t, op, a, b, c, SV_PRE_NO, 0u, 0u, 0u); }
+
+// A partial version: which of its three parts are numbers (`have`'s bits; the rest missing, `x`, `X` or `*`), them,
+// its prerelease, and whether it was written with a `v`.
+typedef struct SvPart {
+    uint32_t have, v, pk, pat, plen, l0, l1, l2;
+    uint64_t n0, n1, n2;
+} SvPart;
+UKL_INLINE SvNum sv_part(UKL_PRIVATE const SvPart* p, uint32_t k) {
+    return k == 0u ? sv_num(p->n0, p->l0) : k == 1u ? sv_num(p->n1, p->l1) : sv_num(p->n2, p->l2);
+}
+
+// Identifiers `[0-9A-Za-z-]+` apart by dots from `i` (a prerelease's: an all-digit one without a leading zero): their
+// end, at a byte that is not one of theirs (NONE: none there).
+UKL_INLINE uint32_t sv_ids(Ft t, uint32_t i, uint32_t hi, bool pre) {
+    for (;;) {
+        uint32_t a = i;
+        bool digits = true;
+        while (i < hi && sv_id_byte(ft_byte(t, i))) {
+            digits = digits && sv_digit(ft_byte(t, i));
+            i++;
+        }
+        if (i == a || (pre && digits && i - a > 1u && ft_byte(t, a) == 0x30u)) return NONE;
+        if (i >= hi || ft_byte(t, i) != 0x2Eu) return i;
+        i++;
+    }
+}
+
+// `'v'? partial` over the whole of `i..hi`.
+UKL_INLINE bool sv_partial(Ft t, uint32_t i, uint32_t hi, UKL_PRIVATE SvPart* p) {
+    p->have = 0u;
+    p->v = 0u;
+    p->pk = SV_PRE_NO;
+    p->pat = 0u;
+    p->plen = 0u;
+    p->n0 = 0u;
+    p->n1 = 0u;
+    p->n2 = 0u;
+    p->l0 = 1u;
+    p->l1 = 1u;
+    p->l2 = 1u;
+    if (i < hi && ft_byte(t, i) == 0x76u) {
+        p->v = 1u;
+        i++;
+    }
+    for (uint32_t k = 0u; k < 3u; k++) {
+        if (k > 0u) {
+            if (i >= hi || ft_byte(t, i) != 0x2Eu) break;
+            i++;
+        }
+        uint32_t c = i < hi ? ft_byte(t, i) : 0u;
+        if (c == 0x78u || c == 0x58u || c == 0x2Au) {
+            i++;
+        } else if (sv_digit(c)) {
+            uint32_t a = i, len = 0u;
+            uint64_t v = 0u;
+            while (i < hi && sv_digit(ft_byte(t, i))) {
+                v = v * 10u + (ft_byte(t, i) - 0x30u);
+                if (v > SV_MAX_SAFE + 1u) v = SV_MAX_SAFE + 1u;
+                len++;
+                i++;
+            }
+            if (len > 1u && ft_byte(t, a) == 0x30u) return false;
+            p->have |= 1u << k;
+            if (k == 0u) {
+                p->n0 = v;
+                p->l0 = len;
+            } else if (k == 1u) {
+                p->n1 = v;
+                p->l1 = len;
+            } else {
+                p->n2 = v;
+                p->l2 = len;
+            }
+        } else {
+            return false;
+        }
+        if (k == 2u && i < hi && ft_byte(t, i) == 0x2Du) {
+            uint32_t a = i + 1u;
+            i = sv_ids(t, a, hi, true);
+            if (i == NONE) return false;
+            p->pk = SV_PRE_AT;
+            p->pat = a;
+            p->plen = i - a;
+        }
+    }
+    if (i < hi && ft_byte(t, i) == 0x2Bu) {
+        i = sv_ids(t, i + 1u, hi, false);
+        if (i == NONE) return false;
+    }
+    return i == hi;
+}
+
+// The operator a token `i..hi` starts with; `*v`: where its version starts.
+UKL_INLINE uint32_t sv_op(Ft t, uint32_t i, uint32_t hi, UKL_PRIVATE uint32_t* v) {
+    uint32_t c = i < hi ? ft_byte(t, i) : 0u, d = i + 1u < hi ? ft_byte(t, i + 1u) : 0u;
+    *v = i + 1u;
+    if (c == 0x5Eu) return SV_CARET;
+    if (c == 0x7Eu) {
+        if (d == 0x3Eu) *v = i + 2u;
+        return SV_TILDE;
+    }
+    if ((c == 0x3Cu || c == 0x3Eu) && d == 0x3Du) {
+        *v = i + 2u;
+        return c == 0x3Cu ? SV_LTE : SV_GTE;
+    }
+    if (c == 0x3Cu) return SV_LT;
+    if (c == 0x3Eu) return SV_GT;
+    if (c == 0x3Du) return SV_EQ;
+    *v = i;
+    return SV_EQ;
+}
+
+// A token's comparators: `op` over the partial version `p`.
+UKL_INLINE void sv_token(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, UKL_PRIVATE const SvPart* p) {
+    SvNum z = sv_num(0u, 1u), a = sv_part(p, 0u), b = sv_part(p, 1u), c = sv_part(p, 2u);
+    uint32_t h = p->have;
+    if (op == SV_CARET || op == SV_TILDE) {
+        // Caret: up to the bump of its first nonzero part; tilde: up to the next minor (the next major without one).
+        if ((h & 1u) == 0u) return;
+        if ((h & 2u) == 0u) {
+            sv_put_low(r, t, SV_GTE, a, z, z);
+            sv_put_up(r, t, SV_LT, sv_succ(a), z, z);
+            return;
+        }
+        if ((h & 4u) == 0u) {
+            sv_put_low(r, t, SV_GTE, a, b, z);
+            if (op == SV_CARET && a.v != 0u) sv_put_up(r, t, SV_LT, sv_succ(a), z, z);
+            else sv_put_up(r, t, SV_LT, a, sv_succ(b), z);
+            return;
+        }
+        sv_put(r, t, SV_GTE, a, b, c, p->pk, p->pat, p->plen, 0u);
+        if (op == SV_TILDE || (a.v == 0u && b.v != 0u)) sv_put_up(r, t, SV_LT, a, sv_succ(b), z);
+        else if (a.v != 0u) sv_put_up(r, t, SV_LT, sv_succ(a), z, z);
+        else sv_put_up(r, t, SV_LT, a, b, sv_succ(c));
+        return;
+    }
+    if (h == 7u) {
+        sv_put(r, t, op, a, b, c, p->pk, p->pat, p->plen, p->v);
+    } else if (((h & 1u) == 0u && (h & 2u) != 0u) || ((h & 2u) == 0u && (h & 4u) != 0u)) {
+        // `x.1`, `1.x.2`: no version.
+        r->ok = 0u;
+    } else if ((h & 1u) == 0u) {
+        // `*`: ANY; nothing is past or before it.
+        if (op == SV_GT || op == SV_LT) sv_put_up(r, t, SV_LT, z, z, z);
+    } else {
+        // `1`, `1.2`: the versions from `lo` up to before `up`.
+        bool minor = (h & 2u) != 0u;
+        SvNum lb = z, ub = z, ua = sv_succ(a);
+        if (minor) {
+            lb = b;
+            ub = sv_succ(b);
+            ua = a;
+        }
+        if (op == SV_EQ) {
+            sv_put_low(r, t, SV_GTE, a, lb, z);
+            sv_put_up(r, t, SV_LT, ua, ub, z);
+        } else if (op == SV_GT) {
+            sv_put_low(r, t, SV_GTE, ua, ub, z);
+        } else if (op == SV_LTE) {
+            sv_put_up(r, t, SV_LT, ua, ub, z);
+        } else if (op == SV_LT) {
+            sv_put_up(r, t, SV_LT, a, lb, z);
+        } else {
+            sv_put_low(r, t, SV_GTE, a, lb, z);
+        }
+    }
+}
+
+// `X - Y` as the whole alternative `lo..hi`, if it is one (its comparators then in `r`): from `X` (a partial one's
+// first version) up to `Y` (a partial one's next, not taken).
+UKL_INLINE bool sv_hyphen(UKL_PRIVATE SvRd* r, Ft t, uint32_t lo, uint32_t hi) {
+    uint32_t xe = sv_token_end(t, lo, hi), m = sv_skip_ws(t, xe, hi), me = sv_token_end(t, m, hi), ys = sv_skip_ws(t, me, hi);
+    if (m == xe || me != m + 1u || ft_byte(t, m) != 0x2Du || ys == me || sv_token_end(t, ys, hi) != hi) return false;
+    SvPart x, y;
+    if (!sv_partial(t, lo, xe, &x) || !sv_partial(t, ys, hi, &y)) {
+        r->ok = 0u;
+        return true;
+    }
+    SvNum z = sv_num(0u, 1u), x0 = sv_part(&x, 0u), x1 = sv_part(&x, 1u), y0 = sv_part(&y, 0u), y1 = sv_part(&y, 1u);
+    if ((x.have & 3u) == 1u) sv_put_low(r, t, SV_GTE, x0, z, z);
+    else if (x.have == 3u) sv_put_low(r, t, SV_GTE, x0, x1, z);
+    else if (x.have == 7u) sv_put(r, t, SV_GTE, x0, x1, sv_part(&x, 2u), x.pk, x.pat, x.plen, x.v);
+    if ((y.have & 3u) == 1u) sv_put_up(r, t, SV_LT, sv_succ(y0), z, z);
+    else if (y.have == 3u) sv_put_up(r, t, SV_LT, y0, sv_succ(y1), z);
+    else if (y.have == 7u) sv_put(r, t, SV_LTE, y0, y1, sv_part(&y, 2u), y.pk, y.pat, y.plen, y.v);
+    return true;
+}
+
+UKL_INLINE void sv_reader(UKL_PRIVATE SvRd* r, Ft t, uint32_t lo, uint32_t hi) {
+    r->hi = hi;
+    r->k = 0u;
+    r->n = 0u;
+    r->ok = 1u;
+    r->i = sv_hyphen(r, t, lo, hi) ? hi : lo;
+}
+// A reader of the one comparator `<0.0.0-0` (`null`) or `>=0.0.0`.
+UKL_INLINE void sv_reader_one(UKL_PRIVATE SvRd* r, bool null, CBlk b) {
+    r->i = 0u;
+    r->hi = 0u;
+    r->k = 0u;
+    r->n = 1u;
+    r->ok = 1u;
+    sv_cmp_set(&r->c0, null ? SV_LT : SV_GTE, 0u, 0u, 0u, null ? SV_PRE_ZERO : SV_PRE_NO, b, 0u, 0u);
+}
+// The next comparator into `*out` (1), none left (0), or one outside the grammar (2).
+UKL_INLINE uint32_t sv_next(UKL_PRIVATE SvRd* r, Ft t, UKL_PRIVATE SvCmp* out) {
+    for (;;) {
+        if (r->ok == 0u) {
+            r->ok = 1u;
+            r->n = 0u;
+            r->i = r->hi;
+            return 2u;
+        }
+        if (r->k < r->n) {
+            if (r->k == 0u) sv_cmp_copy(out, &r->c0);
+            else sv_cmp_copy(out, &r->c1);
+            r->k++;
+            return 1u;
+        }
+        if (r->i >= r->hi) return 0u;
+        // A token; an operator alone takes the next one as its version.
+        uint32_t e = sv_token_end(t, r->i, r->hi), v = 0u;
+        uint32_t op = sv_op(t, r->i, e, &v);
+        if (v == e && e < r->hi) {
+            v = sv_skip_ws(t, e, r->hi);
+            e = sv_token_end(t, v, r->hi);
+        }
+        r->n = 0u;
+        r->k = 0u;
+        SvPart p;
+        if (v < e && sv_partial(t, v, e, &p)) sv_token(r, t, op, &p);
+        else r->ok = 0u;
+        r->i = sv_skip_ws(t, e, r->hi);
+    }
+}
+
+// An alternative: its bytes `lo..hi`, trimmed; whether it parses, is the null set, is ANY.
+typedef struct SvAlt {
+    uint32_t lo, hi, ok, null, any;
+} SvAlt;
+// The alternative from `at`; `*next`: where the next starts (past the text's end for the last).
+UKL_INLINE SvAlt sv_alt(Ft t, uint32_t at, UKL_PRIVATE uint32_t* next) {
+    uint32_t e = at;
+    while (e < t.len && !(ft_byte(t, e) == 0x7Cu && e + 1u < t.len && ft_byte(t, e + 1u) == 0x7Cu)) e++;
+    *next = e + 2u;
+    SvAlt x;
+    x.lo = sv_skip_ws(t, at, e);
+    x.hi = x.lo;
+    for (uint32_t i = x.lo; i < e;) {
+        uint32_t j = sv_token_end(t, i, e);
+        if (j > i) x.hi = j;
+        i = sv_skip_ws(t, j, e);
+    }
+    x.ok = 1u;
+    x.null = 0u;
+    x.any = 1u;
+    SvRd r;
+    SvCmp c;
+    sv_cmp_set(&c, SV_EQ, 0u, 0u, 0u, SV_PRE_NO, t.b, 0u, 0u);
+    sv_reader(&r, t, x.lo, x.hi);
+    for (uint32_t s = sv_next(&r, t, &c); s != 0u; s = sv_next(&r, t, &c)) {
+        if (s == 2u) {
+            x.ok = 0u;
+            break;
+        }
+        x.any = 0u;
+        if (sv_is_null(&c)) x.null = 1u;
+    }
+    return x;
+}
+// Its comparators as `subset` reads them: the null set alone, `>=0.0.0` for ANY.
+UKL_INLINE void sv_each(UKL_PRIVATE SvRd* r, Ft t, SvAlt x) {
+    if (x.null != 0u || x.any != 0u) sv_reader_one(r, x.null != 0u, t.b);
+    else sv_reader(r, t, x.lo, x.hi);
+}
+// Whether `x` of `t` and `y` of `u` have the same tokens, their build metadata aside.
+UKL_INLINE bool sv_same(Ft t, SvAlt x, Ft u, SvAlt y) {
+    uint32_t i = x.lo, j = y.lo;
+    for (;;) {
+        uint32_t e = sv_token_end(t, i, x.hi), f = sv_token_end(u, j, y.hi), ev = i, fv = j;
+        while (ev < e && ft_byte(t, ev) != 0x2Bu) ev++;
+        while (fv < f && ft_byte(u, fv) != 0x2Bu) fv++;
+        if (ev - i != fv - j) return false;
+        for (uint32_t k = 0u; k < ev - i; k++)
+            if (ft_byte(t, i + k) != ft_byte(u, j + k)) return false;
+        if (e == x.hi || f == y.hi) return e == x.hi && f == y.hi;
+        i = sv_skip_ws(t, e, x.hi);
+        j = sv_skip_ws(u, f, y.hi);
+    }
+}
+
+// The bits of a numeric prerelease identifier's binary64 (they order as its values: all are positive).
+UKL_INLINE uint64_t sv_id_f64(UKL_PRIVATE const SvCmp* c, uint32_t a, uint32_t b) {
+    uint64_t bits = 0u;
+    if (c->pk == SV_PRE_AT) fl_parse(ft_of(c->pb, c->pat + a, b - a), &bits);
+    return bits;
+}
+// `SemVer.comparePre`: no prerelease ranks above any; identifiers in turn, numbers (as JS numbers) below the rest,
+// which compare as text.
+UKL_INLINE int32_t sv_compare_pre(UKL_PRIVATE const SvCmp* a, UKL_PRIVATE const SvCmp* b) {
+    uint32_t la = sv_pre_len(a), lb = sv_pre_len(b);
+    if (la != 0u && lb == 0u) return -1;
+    if (la == 0u && lb != 0u) return 1;
+    if (la == 0u) return 0;
+    uint32_t i = 0u, j = 0u;
+    for (;;) {
+        if (i > la && j > lb) return 0;
+        if (j > lb) return 1;
+        if (i > la) return -1;
+        uint32_t ie = i, je = j;
+        bool na = true, nb = true;
+        while (ie < la && sv_pre_byte(a, ie) != 0x2Eu) {
+            na = na && sv_digit(sv_pre_byte(a, ie));
+            ie++;
+        }
+        while (je < lb && sv_pre_byte(b, je) != 0x2Eu) {
+            nb = nb && sv_digit(sv_pre_byte(b, je));
+            je++;
+        }
+        int32_t o = 0;
+        for (uint32_t k = 0u; o == 0 && i + k < ie && j + k < je; k++)
+            o = sv_pre_byte(a, i + k) < sv_pre_byte(b, j + k) ? -1 : sv_pre_byte(a, i + k) > sv_pre_byte(b, j + k) ? 1 : 0;
+        if (o == 0) o = ie - i < je - j ? -1 : ie - i > je - j ? 1 : 0;
+        if (o == 0) {
+            i = ie + 1u;
+            j = je + 1u;
+            continue;
+        }
+        if (na && nb) {
+            uint64_t x = sv_id_f64(a, i, ie), y = sv_id_f64(b, j, je);
+            return x < y ? -1 : x > y ? 1 : 0;
+        }
+        return na ? -1 : nb ? 1 : o;
+    }
+}
+// `SemVer.compare`.
+UKL_INLINE int32_t sv_compare(UKL_PRIVATE const SvCmp* a, UKL_PRIVATE const SvCmp* b) {
+    if (a->n0 != b->n0) return a->n0 < b->n0 ? -1 : 1;
+    if (a->n1 != b->n1) return a->n1 < b->n1 ? -1 : 1;
+    if (a->n2 != b->n2) return a->n2 < b->n2 ? -1 : 1;
+    return sv_compare_pre(a, b);
+}
+// `Comparator.test(v)`: the operator alone.
+UKL_INLINE bool sv_test(UKL_PRIVATE const SvCmp* c, UKL_PRIVATE const SvCmp* v) {
+    int32_t o = sv_compare(v, c);
+    return c->op == SV_EQ ? o == 0 : c->op == SV_GT ? o > 0 : c->op == SV_GTE ? o >= 0 : c->op == SV_LT ? o < 0 : o <= 0;
+}
+// `satisfies(v, c)`: `c` alone (ANY for `>=0.0.0`), and a prerelease `v` only beside a prerelease of its tuple.
+UKL_INLINE bool sv_satisfies(UKL_PRIVATE const SvCmp* v, UKL_PRIVATE const SvCmp* c) {
+    bool pre = v->pk != SV_PRE_NO;
+    if (sv_is_minimum(c)) return !pre;
+    return sv_test(c, v) && (!pre || (c->pk != SV_PRE_NO && sv_tuple_same(c, v)));
+}
+// Whether `b` is the tighter of two lower bounds (`low`) or two upper ones: `>` over `>=` on a tie, `<` over `<=`.
+UKL_INLINE bool sv_tighter(UKL_PRIVATE const SvCmp* a, UKL_PRIVATE const SvCmp* b, bool low) {
+    int32_t o = sv_compare(a, b);
+    if (o == 0) return low ? b->op == SV_GT && a->op == SV_GTE : b->op == SV_LT && a->op == SV_LTE;
+    return low ? o < 0 : o > 0;
+}
+
+// `simpleSubset(x, y)`: 1 or 0, or 2 where `x` holds no version.
+UKL_INLINE uint32_t sv_simple_subset(Ft t, SvAlt x, Ft u, SvAlt y) {
+    if ((x.null == 0u && y.null == 0u && sv_same(t, x, u, y)) || (x.any != 0u && y.any != 0u)) return 1u;
+    SvRd r;
+    SvCmp c, eq, gt, lt;
+    sv_cmp_set(&c, SV_EQ, 0u, 0u, 0u, SV_PRE_NO, t.b, 0u, 0u);
+    sv_cmp_copy(&eq, &c);
+    sv_cmp_copy(&gt, &c);
+    sv_cmp_copy(&lt, &c);
+    bool has_eq = false, has_g = false, has_l = false;
+    sv_each(&r, t, x);
+    while (sv_next(&r, t, &c) == 1u) {
+        if ((c.op == SV_GT || c.op == SV_GTE) && (!has_g || sv_tighter(&gt, &c, true))) {
+            sv_cmp_copy(&gt, &c);
+            has_g = true;
+        } else if ((c.op == SV_LT || c.op == SV_LTE) && (!has_l || sv_tighter(&lt, &c, false))) {
+            sv_cmp_copy(&lt, &c);
+            has_l = true;
+        } else if (c.op == SV_EQ) {
+            // A second `=` of another version.
+            if (has_eq && (!sv_tuple_same(&eq, &c) || !sv_pre_same(&eq, &c))) return 2u;
+            sv_cmp_copy(&eq, &c);
+            has_eq = true;
+        }
+    }
+    int32_t gtlt = 2;
+    if (has_g && has_l) {
+        gtlt = sv_compare(&gt, &lt);
+        if (gtlt > 0 || (gtlt == 0 && (gt.op != SV_GTE || lt.op != SV_LTE))) return 2u;
+    }
+    if (has_eq) {
+        if ((has_g && !sv_satisfies(&eq, &gt)) || (has_l && !sv_satisfies(&eq, &lt))) return 2u;
+        sv_each(&r, u, y);
+        while (sv_next(&r, u, &c) == 1u)
+            if (!sv_satisfies(&eq, &c)) return 0u;
+        return 1u;
+    }
+    // A prerelease bound needs a dom comparator with a prerelease on its tuple; `<x.y.z-0` is exempt, being `<x.y.z`.
+    bool need_g = has_g && gt.pk != SV_PRE_NO;
+    bool lt_zero = has_l && lt.op == SV_LT && sv_pre_len(&lt) == 1u && sv_pre_byte(&lt, 0u) == 0x30u;
+    bool need_l = has_l && lt.pk != SV_PRE_NO && !lt_zero;
+    bool dom_g = false, dom_l = false;
+    sv_each(&r, u, y);
+    while (sv_next(&r, u, &c) == 1u) {
+        bool c_g = c.op == SV_GT || c.op == SV_GTE, c_l = c.op == SV_LT || c.op == SV_LTE;
+        dom_g = dom_g || c_g;
+        dom_l = dom_l || c_l;
+        if (has_g) {
+            if (need_g && c.pk != SV_PRE_NO && sv_tuple_same(&c, &gt)) need_g = false;
+            if ((c_g && sv_tighter(&gt, &c, true)) || (!c_g && gt.op == SV_GTE && !sv_test(&c, &gt))) return 0u;
+        }
+        if (has_l) {
+            if (need_l && c.pk != SV_PRE_NO && sv_tuple_same(&c, &lt)) need_l = false;
+            if ((c_l && sv_tighter(&lt, &c, false)) || (!c_l && lt.op == SV_LTE && !sv_test(&c, &lt))) return 0u;
+        }
+        if (c.op == SV_EQ && (has_g || has_l) && gtlt != 0) return 0u;
+    }
+    // A one-sided sub is not inside a dom bounded on the other side.
+    if ((has_g && dom_l && !has_l) || (has_l && dom_g && !has_g)) return 0u;
+    return !need_g && !need_l ? 1u : 0u;
+}
+
+// A range's alternatives as `new Range` keeps them: all; or, of more than one, the first where all are null sets,
+// else the first ANY where more than one are not null sets, else those not null sets.
+typedef struct SvRange {
+    uint32_t ok, n, all_null, not_null, first_any;
+} SvRange;
+UKL_INLINE SvRange sv_range(Ft t) {
+    SvRange g;
+    g.ok = 1u;
+    g.n = 0u;
+    g.all_null = 1u;
+    g.not_null = 0u;
+    g.first_any = NONE;
+    for (uint32_t at = 0u, next = 0u; at <= t.len; at = next) {
+        SvAlt x = sv_alt(t, at, &next);
+        if (x.ok == 0u) {
+            g.ok = 0u;
+            return g;
+        }
+        if (x.null == 0u) {
+            g.all_null = 0u;
+            g.not_null++;
+        }
+        if (x.any != 0u && g.first_any == NONE) g.first_any = g.n;
+        g.n++;
+    }
+    return g;
+}
+UKL_INLINE bool sv_keeps(SvRange g, uint32_t i, SvAlt x) {
+    if (g.n == 1u) return true;
+    if (g.all_null != 0u) return i == 0u;
+    if (g.not_null > 1u && g.first_any != NONE) return i == g.first_any;
+    return x.null == 0u;
+}
+
+// node-semver's `validRange(t)`: whether `t` parses.
+UKL_INLINE bool fn_semver_valid(Ft t) { return sv_range(t).ok != 0u; }
+// node-semver's `subset(t, u)`: 1 where every version `t` admits `u` admits too, else 0; 2 where either does not parse.
+UKL_RARE uint32_t fn_semver_subset(Ft t, Ft u) {
+    SvRange gs = sv_range(t), gd = sv_range(u);
+    if (gs.ok == 0u || gd.ok == 0u) return 2u;
+    bool saw_non_null = false;
+    uint32_t i = 0u;
+    for (uint32_t at = 0u, next = 0u; at <= t.len; at = next) {
+        SvAlt x = sv_alt(t, at, &next);
+        if (sv_keeps(gs, i, x)) {
+            bool found = false;
+            uint32_t j = 0u;
+            for (uint32_t bt = 0u, bnext = 0u; !found && bt <= u.len; bt = bnext) {
+                SvAlt y = sv_alt(u, bt, &bnext);
+                if (sv_keeps(gd, j, y)) {
+                    uint32_t s = sv_simple_subset(t, x, u, y);
+                    saw_non_null = saw_non_null || s != 2u;
+                    found = s == 1u;
+                }
+                j++;
+            }
+            if (!found && saw_non_null) return 0u;
+        }
+        i++;
+    }
+    return 1u;
+}
+
 // ---- the call --------------------------------------------------------------------------------------------------------
 
 // Function `f` of `a` (its signature's kinds, in order): its answer (`FN_NONE`, `FN_NUM` with `*num`, `FN_TEXT` made
@@ -2055,6 +2658,12 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
     case FN_NFKC: fn_nfkc(t0, o); return FN_TEXT;
     case FN_PY_REPR: fn_py_repr(t0, o); return FN_TEXT;
     case FN_ED25519_OK: *num = fn_ed25519_ok(t0, t1, t2) ? 1 : 0; return FN_NUM;
+    case FN_SEMVER_VALID: *num = fn_semver_valid(t0) ? 1 : 0; return FN_NUM;
+    case FN_SEMVER_SUBSET:
+        x = fn_semver_subset(t0, t1);
+        if (x == 2u) return FN_NONE;
+        *num = (int64_t)x;
+        return FN_NUM;
     case FN_TO_PRECISION:
         if (n1 < 1 || n1 > 100 || !fl_parse(ft_trim(t0, false), &fb)) return FN_NONE;
         if ((fb & ~FL_SIGN) == FL_INF) {
