@@ -1673,6 +1673,21 @@ pub(super) unsafe fn i12904d9fceec0513(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 	return res;
 }
 
+/// `sk_group_add_own_rows`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i12a4889f462eadd2(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8, x2: u32, x3: u32, x4: u32) {
+	let mut x5: u32 = 0;
+	let mut live = k;
+	x5 = x3;
+	loop {
+		if !(x5 < x4) { break; }
+		let t0 = i24ea38e103f52e09(l, lid0, live, x1, x5, x2);
+		i47bcbb732c7b333d(l, lid0, live, x0, t0, 1u64);
+		let t1 = x5;
+		x5 = x5.wrapping_add(1u32);
+	}
+}
+
 /// `po_drawn`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i12e3a33a3a39847a(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>, x2: u64, x3: R<1>) {

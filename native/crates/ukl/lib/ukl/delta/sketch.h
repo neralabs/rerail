@@ -7,6 +7,7 @@
 #include <ukl/reads/relation.h>
 #include <ukl/group.h>
 #include <ukl/delta/relw.h>
+#include <ukl/delta/trace.h>
 
 #define SK_NO_VALUE (-1ll)
 #define SK_PAST 0xFFFFFFFFFFFFFFFFull
@@ -50,7 +51,7 @@ UKL_INLINE void sk_clear(Sk w) {
     for (uint32_t b = 0u; b < SKETCH_BUCKETS; b++) w->counters[b] = 0;
 }
 
-UKL_INLINE void sk_count(Sk w, uint64_t h, int64_t n) {
+UKL_INLINE void sk_counter_add(Sk w, uint64_t h, int64_t n) {
     uint32_t b = sk_bucket(h);
     w->counters[b] = (int32_t)((uint32_t)w->counters[b] + (uint32_t)sk_sign(h) * (uint32_t)n);
 }
@@ -238,7 +239,7 @@ UKL_INLINE void sk_add(Sk w, int64_t v, uint64_t n) {
     uint32_t r = sk_reg(h), rho = sk_rho(h);
     if (rho > w->registers[r]) w->registers[r] = (uint8_t)rho;
     if (w->form == SK_RANKS_FORM) w->ranks[sk_cell(r, rho)] += (uint32_t)n;
-    sk_count(w, h, (int64_t)n);
+    sk_counter_add(w, h, (int64_t)n);
     w->rows += n;
     if (w->form == SK_LABELS_FORM) {
         if (sk_label_add(w, v, n)) return;
@@ -269,7 +270,7 @@ UKL_INLINE void sk_remove(Sk w, int64_t v, uint64_t n) {
     if (n == 0u) return;
     uint64_t h = sk_hash(v);
     uint32_t r = sk_reg(h), rho = sk_rho(h);
-    sk_count(w, h, -(int64_t)n);
+    sk_counter_add(w, h, -(int64_t)n);
     w->rows -= n;
     if (w->form == SK_LABELS_FORM) sk_label_remove(w, v, n);
     else if (w->form == SK_PAGE_FORM) sk_page_remove(w, v, n);

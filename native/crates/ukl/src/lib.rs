@@ -366,5 +366,7 @@ pub mod split;
 pub mod target;
 pub use target::Target;
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod check;
 #[cfg(test)]
 mod tests;

@@ -217,6 +217,17 @@ impl Later {
     }
 }
 
+/// What one turn of a phase did, for `Directory::account`: `first`, its launch's first turn; `items`, the items it
+/// took; `reads`, its state reads; `walked`, the items it walked; `stopped`, whether it stopped short.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Turn {
+    pub first: bool,
+    pub items: u64,
+    pub reads: u64,
+    pub walked: u64,
+    pub stopped: bool,
+}
+
 /// One operation's phase's work over the launches since the ledger was last taken (`Directory::take_work`): its
 /// launches and turns, its items, and its state reads (each row, liveness word and kill a twin's reads of a trace's
 /// state touch, counted by the launch's table: `gens::Table::counting`).
@@ -450,8 +461,9 @@ impl Directory {
         &self.work.unfolded
     }
 
-    /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
-    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64, walked: u64, stopped: bool) {
+    /// One turn of `op`'s phase `phase` (`Turn`).
+    pub(crate) fn account(&self, op: &'static str, phase: &'static str, turn: Turn) {
+        let Turn { first, items, reads, walked, stopped } = turn;
         let mut l = self.work.ledger.borrow_mut();
         let w = match l.iter().position(|w| w.op == op && w.phase == phase) {
             Some(i) => &mut l[i],

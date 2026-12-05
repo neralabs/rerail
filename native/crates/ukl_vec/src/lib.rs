@@ -205,7 +205,7 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, w
         for (p, ks) in progs.iter().zip(&kernels) {
             let mut o = Vec::new();
             for (name, vk) in ks {
-                let (got, mut failed) = written.next().expect("each kernel's Rust");
+                let (got, failed) = written.next().expect("each kernel's Rust");
                 let (rust, mut joins, ops) = match got {
                     Ok(x) => x,
                     Err(_) => match failed {

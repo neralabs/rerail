@@ -2815,25 +2815,6 @@ pub(super) unsafe fn i721977ba6ac56a3d(l: &Launch, lid0: u32, k: R<2>, x0: *cons
 	}
 }
 
-/// `sk_remove_rows`.
-pub(super) unsafe fn i722271e89a7a620a(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const u8, x2: u32, x3: *const u8, x4: u32, x5: u32, x6: u32, x7: u32) {
-	let mut x8: u32 = 0;
-	let mut live = k;
-	x8 = x6;
-	loop {
-		if !(x8 < x7) { break; }
-		let t0 = i2a7d88ba22bba310(l, lid0, live, x3, x4, x8, 1u32);
-		let t1: R<2> = lo(t0);
-		let t2 = splat64(x1 as usize as u64);
-		let t3 = splat(x2);
-		let t4 = splat(x5);
-		let t5 = i3aa1addf35b0e5d3(l, lid0, live, t2, t3, t1, t4);
-		i8de967315a3dc42c(l, lid0, live, x0, t5, 1u64);
-		let t6 = x8;
-		x8 = x8.wrapping_add(1u32);
-	}
-}
-
 /// `rr_string`.
 pub(super) unsafe fn i7233517530b6a92b(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: R<2>, x2: R<4>) -> R<2> {
 	let mut x4_16: bool = false;

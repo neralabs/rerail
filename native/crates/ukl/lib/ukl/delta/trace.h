@@ -29,11 +29,6 @@ typedef struct Layer {
     CLIF_BLOCK_SPACE uint32_t* work;
 } Layer;
 
-// Ids `lo..hi`.
-typedef struct Span {
-    uint32_t lo, hi;
-} Span;
-
 #include <ukl/delta/packed.h>
 
 // Relation `rel`'s own row `id` in column `c`.

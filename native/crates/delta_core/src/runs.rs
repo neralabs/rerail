@@ -5,7 +5,7 @@
 //! through a write pin, is `rerail_blocks::layer::RunsW`, over this layout.
 
 use crate::block::BODY_AT;
-use crate::pod::{Pod, set_word, word};
+use crate::pod::{Pod, set_word, word, words};
 
 /// The most columns a trace's relation has.
 pub const MAX_COLS: usize = 16;
@@ -423,14 +423,15 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
 #[derive(Clone, Copy)]
 pub struct Runs<'a> {
     bytes: &'a [u8],
-    pub head: RunsHead,
+    /// Its header, read where it lies in the block.
+    pub head: &'a RunsHead,
 }
 
 impl<'a> Runs<'a> {
     /// The runs block `bytes`, begun by its first writer (AD-003 A4): a block nothing has begun is not one, and is
     /// never read (its maker knows: `Directory::begun`).
     pub fn new(bytes: &'a [u8]) -> Runs<'a> {
-        let head: RunsHead = word(bytes, BODY_AT);
+        let head: &'a RunsHead = &words(bytes, BODY_AT, 1)[0];
         assert_eq!(head.magic, RUNS_MAGIC, "a runs block, begun by its first writer");
         Runs { bytes, head }
     }

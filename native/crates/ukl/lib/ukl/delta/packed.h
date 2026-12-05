@@ -6,6 +6,11 @@
 // Packed and Dict encodings), and a ranged relation's (`::ranged`). Each read is arithmetic on the words where they
 // lie, as the floor's: a descriptor's spans are relative to it, so a read starts from the descriptor's place.
 
+// Ids `lo..hi`.
+typedef struct Span {
+    uint32_t lo, hi;
+} Span;
+
 // A value's mask of `b` bits (0 to 64).
 UKL_INLINE uint64_t ic_mask(uint32_t b) { return b == 0u ? 0u : b >= 64u ? ~(uint64_t)0u : (((uint64_t)1u << b) - 1u); }
 
