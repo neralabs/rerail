@@ -4370,8 +4370,9 @@ impl<'a> Run<'a, '_> {
         let rel_at = lines.len();
         lines.push(SpecLine::NoWrite);
         // Its rows keep levels where a session maintains it by them (decision 0090, the `levels` qualifier), unless
-        // the static check proves it needs none (decision 0364 §5).
-        if scc.iter().any(|r| f.qualified(r, "levels")) && self.proof(scc).is_err() {
+        // the static check proves it needs none (decision 0364 §5). Non-recursive strata (`cyclic.is_empty()`) have
+        // no cyclic relations to level and need not run the well-foundedness prover.
+        if !cyclic.is_empty() && scc.iter().any(|r| f.qualified(r, "levels")) && self.proof(scc).is_err() {
             lines.push(SpecLine::Leveled(rels.iter().enumerate().filter(|(_, r)| cyclic.contains(**r)).map(|(i, _)| i).collect()));
         }
         // A component that answers requests (decision 0065 §2a) cannot fall back to SQL whole: a rule with no native
@@ -8515,8 +8516,17 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             let (done, still): (Vector<usize>, Vector<usize>) = std::mem::take(&mut evaluated).into_iter().partition(|k| !waiting.iter().any(|w| w.0 == *k) && !asked.iter().any(|a| a.at == *k));
             evaluated = still;
             for k in done {
+                let (k0, kp0) = (trace_cpu(), phases());
                 let reads = with_answers(f0, db, &sccs[k], stratum_read_digests.remove(&k).flatten(), run.answer_logs.remove(&k));
                 kept_strata_ran(ks, db, &run, &sccs[k], reads.as_ref(), &mut fresh);
+                let dc = trace_cpu() - k0;
+                let kp1 = phases();
+                let dph = std::array::from_fn(|i| kp1[i] - kp0[i]);
+                if let Some(b) = board.as_mut() {
+                    b.at_loop(k, dc, dph);
+                }
+                issuer_cpu += dc;
+                for i in 0..PHASES { issuer_ph[i] += dph[i]; }
             }
         }
         // A relation a stratum still asking reads is kept to a later position.

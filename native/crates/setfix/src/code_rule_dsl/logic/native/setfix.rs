@@ -2143,6 +2143,10 @@ impl Rel {
     }
     /// Rows `indexed..n` counted in the sketches; `pending` emptied (they are in the orders now).
     fn indexed_to_n(&mut self) {
+        if self.indexed == self.n {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let _reads_for = rerail_blocks::col::reads::tag(2);
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
         // Its live rows only: one killed before it is counted is never counted (`uncount_row`); every value is its
@@ -2183,6 +2187,12 @@ impl Rel {
     /// if its probes paid for it (`Index::settle`).
     fn set_delta(&mut self, lo: usize, hi: usize) {
         let w = self.wave + 1;
+        if self.n == 0 {
+            self.lo = lo;
+            self.hi = hi;
+            self.wave = w;
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
         // A delta of rows already in runs (a closure gone semi-naive from its seeds, `set_delta(0, n)` after the
@@ -2232,6 +2242,10 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
+        if self.n == 0 {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let profiled = crate::code_rule_dsl::logic::profile::on();
         for (i, ix) in self.idx.iter_mut().enumerate() {
@@ -10049,6 +10063,19 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
+        if rel.n == 0 && rel.from.is_none() {
+            return InRel {
+                vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: 0,
+                rows: Rows::new(rel.k), view: None, base: false, types: rel.types, syms: rel.syms,
+                stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(),
+                sorted: runs::Sorted::no_rows(), sketches: rel.sketches, serves: rel.serves,
+                dead: rel.dead, ndead: 0, summaries: rel.summaries, measured: Default::default(),
+                ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(),
+                tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(),
+                name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(),
+                level: rel.level, stats: rel.stats,
+            };
+        }
         {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its rows' orders finished (index_rest)".into());
             rel.index_rest();
@@ -13375,11 +13402,12 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
         plan.edit(ordered);
         s = plan.encode();
     }
+    let one: Vec<bool> = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
     // A key that names at most one row (`at_most_one`) has no candidates a range narrows: its step is a lookup
     // (`lookups`), its comparisons the row program's. Ranged, `rf_same_qn`'s `rf_qn($g, $q), $g > $f` was a probe of
     // 96 rows of its own, not one read a name in the seed's row program.
     for (i, r) in plan.ranges.iter_mut().enumerate() {
-        if r.is_some() && at_most_one(&s, i).is_some() {
+        if r.is_some() && one[i] {
             *r = None;
         }
     }
@@ -13393,16 +13421,14 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
             plan.multi.push(steps::Multi { rel: *rel, cols: [r.col].into_iter().collect() });
         }
     }
-    let s = plan.encode();
     plan.probes = probes(&s.steps, &s.out);
-    plan.one = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
-    fused_tail(plan, fuse)
+    plan.one = one;
+    fused_tail(plan, &s, fuse)
 }
 
 /// A plan's lookups and fused row programs (`rowcode::fuse`) and their spanning forms, made from its steps as their
-/// sources are bound.
-fn fused_tail(mut plan: steps::Plan, fuse: bool) -> Section<steps::Plan> {
-    let s = plan.encode();
+/// sources are bound (`s` holds `plan`'s encoded steps and bound sources).
+fn fused_tail(mut plan: steps::Plan, s: &Section<steps::Plan>, fuse: bool) -> Section<steps::Plan> {
     // A fused test by a derived input's view (t57 E6) reads a whole view's source, of an input with no dead rows, or a
     // view its constants filter whose rows the read checks them against (`View::read_by_own`).
     let view = |src: &Src| -> Option<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>, Vec<(usize, i64)>)> {
@@ -13411,9 +13437,7 @@ fn fused_tail(mut plan: steps::Plan, fuse: bool) -> Section<steps::Plan> {
         let v = rel.view.as_ref()?;
         (v.read_by_own() && rel.ndead == 0 && view_tests_on()).then(|| (Arc::clone(&v.src), v.cols.clone(), v.eqs.clone()))
     };
-    plan.one = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
-    let s = plan.encode();
-    plan.lookups = lookups(&s, &plan.ranges);
+    plan.lookups = lookups(s, &plan.ranges, &plan.one);
     plan.fused = if fuse { rowcode::fuse(&s.steps, &plan.lookups, &view).into_iter().map(|f| f.map(|f| rerail_section::Bound(Arc::from(f)))).collect() } else { s.steps.iter().map(|_| None).collect() };
     // A fused probe's spanning form, for the walk's keyed batch: its candidates of many bindings in one chunk.
     plan.spans = s.steps.iter().enumerate().map(|(i, st)| match st {
@@ -13480,7 +13504,7 @@ fn at_most_one(s: &Section<steps::Plan>, i: usize) -> Option<&'static str> {
 ///   it;
 /// - an atom of a derived input whose key names at most one row (`Plan::one`, measured) and that binds columns: a
 ///   chunk asks it at once by the key's value-keyed index (`cands::ask_chunk`), and the walk probes it.
-fn lookups(s: &Section<steps::Plan>, ranges: &[Option<Ranged>]) -> Vec<bool> {
+fn lookups(s: &Section<steps::Plan>, ranges: &[Option<Ranged>], one: &[bool]) -> Vec<bool> {
     let on = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LOOKUPS").map_or(true, |v| v != "off"));
     s.steps.iter().enumerate().map(|(i, st)| {
         let Step::Atom { src: Src::In(rel, _), keys, binds, neg, .. } = st else { return false };
@@ -13488,7 +13512,7 @@ fn lookups(s: &Section<steps::Plan>, ranges: &[Option<Ranged>]) -> Vec<bool> {
             Some(v) => (v.read_by_own() && v.cols.len() + v.eqs.len() <= READ
                 && keys.iter().any(|&(c, k)| matches!(k, Key::Slot(_)) && reads_own(v, c)))
                 || (!binds.is_empty() && !*neg && keys.iter().any(|&(_, k)| matches!(k, Key::Slot(_))) && names_one_row(v, keys)),
-            None => !binds.is_empty() && !*neg && s.one.get(i).copied().unwrap_or(false),
+            None => !binds.is_empty() && !*neg && one.get(i).copied().unwrap_or(false),
         }
     }).collect()
 }
