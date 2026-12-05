@@ -462,13 +462,64 @@ fn shortlex(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-type Map2<V> = FxHashMap<(S, S), Vec<V>>;
+/// Compact 1-or-more unique bucket to avoid per-key heap `Vec` allocations when >95% of keys hold 1 value.
+enum OneOrMore<T> {
+    One(T),
+    Many(Vec<T>),
+}
 
-fn push<K: std::hash::Hash + Eq, V: PartialEq>(m: &mut FxHashMap<K, Vec<V>>, k: K, v: V) {
-    let e = m.entry(k).or_default();
-    if !e.contains(&v) {
-        e.push(v);
+impl<T: PartialEq> OneOrMore<T> {
+    #[inline]
+    fn push_uniq(&mut self, v: T) {
+        match self {
+            OneOrMore::One(first) => {
+                if *first == v {
+                    return;
+                }
+                let mut vec = Vec::with_capacity(2);
+                let prev = std::mem::replace(self, OneOrMore::Many(Vec::new()));
+                if let OneOrMore::One(x) = prev {
+                    vec.push(x);
+                }
+                vec.push(v);
+                *self = OneOrMore::Many(vec);
+            }
+            OneOrMore::Many(vec) => {
+                if !vec.contains(&v) {
+                    vec.push(v);
+                }
+            }
+        }
     }
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            OneOrMore::One(x) => std::slice::from_ref(x),
+            OneOrMore::Many(v) => v.as_slice(),
+        }
+    }
+    #[inline]
+    fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.as_slice().iter()
+    }
+}
+
+type Map1<V> = FxHashMap<S, OneOrMore<V>>;
+type Map2<V> = FxHashMap<(S, S), OneOrMore<V>>;
+
+#[inline]
+fn push<K: std::hash::Hash + Eq, V: PartialEq>(m: &mut FxHashMap<K, OneOrMore<V>>, k: K, v: V) {
+    match m.entry(k) {
+        std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().push_uniq(v),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(OneOrMore::One(v));
+        }
+    }
+}
+
+#[inline]
+fn slice_of<'a, K: std::hash::Hash + Eq, V: PartialEq>(m: &'a FxHashMap<K, OneOrMore<V>>, k: &K) -> &'a [V] {
+    m.get(k).map_or(&[], OneOrMore::as_slice)
 }
 
 /// The cross part, its exits' rows.
@@ -497,23 +548,23 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     for row in r("rf_class_named") {
         push(&mut class_named, (s(row[1]), s(row[2])), s(row[3]));
     }
-    let mut class_own: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut class_own: Map1<S> = FxHashMap::default();
     for row in r("rf_class_own") {
         push(&mut class_own, s(row[1]), s(row[2]));
     }
-    let mut named_fn: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut named_fn: Map1<S> = FxHashMap::default();
     for row in r("rf_named_fn") {
         push(&mut named_fn, s(row[1]), s(row[2]));
     }
-    let mut named_sym: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut named_sym: Map1<S> = FxHashMap::default();
     for row in r("rf_named_sym") {
         push(&mut named_sym, s(row[1]), s(row[2]));
     }
-    let mut member_import: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut member_import: Map1<S> = FxHashMap::default();
     for row in r("rf_member_import") {
         push(&mut member_import, s(row[1]), s(row[2]));
     }
-    let mut alias_target: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut alias_target: Map1<S> = FxHashMap::default();
     for row in r("rf_alias_target") {
         push(&mut alias_target, s(row[1]), s(row[2]));
     }
@@ -546,7 +597,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             }
         }
     }
-    let mut global_class: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut global_class: Map1<S> = FxHashMap::default();
     for row in r("rf_global_class") {
         push(&mut global_class, s(row[1]), s(row[2]));
     }
@@ -577,26 +628,26 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
 
     // ---- classes: a base's class, and the bases breadth first.
     // rf_by_import(m, x, b), then rf_base_spelled(c, i, b) and rf_base_class(c, i, q).
-    let mut base_edges: FxHashMap<S, Vec<(i64, S)>> = FxHashMap::default();
+    let mut base_edges: Map1<(i64, S)> = FxHashMap::default();
     for row in r("rf_base") {
         let (c, i, x, m) = (s(row[1]), row[2], s(row[3]), s(row[4]));
-        let by_import: Vec<S> = imported.get(&(m, x)).map(|qs| qs.iter().copied().filter(|&b| is_class(b)).collect()).unwrap_or_default();
-        let spelled: Vec<S> = if !by_import.is_empty() {
-            by_import
+        let by_import: Vec<S> = slice_of(&imported, &(m, x)).iter().copied().filter(|&b| is_class(b)).collect();
+        let spelled: &[S] = if !by_import.is_empty() {
+            &by_import
         } else if let Some(bs) = by_class.get(&(m, x)) {
-            bs.clone()
+            bs.as_slice()
         } else {
-            global_class.get(&x).cloned().unwrap_or_default()
+            slice_of(&global_class, &x)
         };
-        for b in spelled {
-            for &q in class_own.get(&b).map_or(&[][..], Vec::as_slice) {
+        for &b in spelled {
+            for &q in slice_of(&class_own, &b) {
                 push(&mut base_edges, c, (i, q));
             }
         }
     }
-    let mut sub_of: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut sub_of: Map1<S> = FxHashMap::default();
     for (&k, es) in &base_edges {
-        for &(_, b) in es {
+        for &(_, b) in es.as_slice() {
             push(&mut sub_of, b, k);
         }
     }
@@ -610,7 +661,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             let mut next: FxHashMap<S, String> = FxHashMap::default();
             for x in &frontier {
                 let r0 = best[x].clone();
-                for &(i, b) in base_edges.get(x).map_or(&[][..], Vec::as_slice) {
+                for &(i, b) in slice_of(&base_edges, x) {
                     if best.contains_key(&b) {
                         continue;
                     }
@@ -629,7 +680,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         order.insert(c, best.into_iter().collect());
     }
     // rf_member_fn(b, f), rf_method(c, f, d) and rf_super_method(c, f, d): the least route's.
-    let mut member_fn: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut member_fn: Map1<S> = FxHashMap::default();
     for &q in named_fn.keys() {
         let (b, f) = split_dot(syms.text(q));
         let (b, f) = (b.to_owned(), f.to_owned());
@@ -647,7 +698,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                 if sup && route.is_empty() {
                     continue;
                 }
-                for &f in member_fn.get(b).map_or(&[][..], Vec::as_slice) {
+                for &f in slice_of(&member_fn, b) {
                     match first.get(&f) {
                         Some(o) if shortlex(o, route).is_le() => {}
                         _ => {
@@ -663,7 +714,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                     scratch.push('.');
                     scratch.push_str(syms.text(f));
                     if let Some(ds) = syms.get(&scratch).and_then(|q| named_fn.get(&q)) {
-                        for &d in ds {
+                        for &d in ds.as_slice() {
                             push(if sup { &mut super_method } else { &mut method }, (c, f), d);
                         }
                     }
@@ -688,11 +739,11 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             add(q, 0, &mut want, &mut todo);
         }
         if form == f_bare {
-            for &q in declared.get(&(a, b)).map_or(&[][..], Vec::as_slice) {
+            for &q in slice_of(&declared, &(a, b)) {
                 add(q, 1, &mut want, &mut todo);
             }
             if !bare_declared.contains(&(a, b)) {
-                for &q in imported.get(&(a, b)).map_or(&[][..], Vec::as_slice) {
+                for &q in slice_of(&imported, &(a, b)) {
                     add(q, 1, &mut want, &mut todo);
                 }
             }
@@ -702,7 +753,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         add(q, 0, &mut want, &mut todo);
     }
     for &[_, _, x, _, m] in &unq_sym {
-        for &q in declared.get(&(m, x)).map_or(&[][..], Vec::as_slice).iter().chain(imported.get(&(m, x)).map_or(&[][..], Vec::as_slice)) {
+        for &q in slice_of(&declared, &(m, x)).iter().chain(slice_of(&imported, &(m, x))) {
             add(q, 1, &mut want, &mut todo);
         }
     }
@@ -728,12 +779,12 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             }
         };
         let mut via: Vec<S> = Vec::new();
-        for &t in imported.get(&(m, x)).map_or(&[][..], Vec::as_slice) {
+        for &t in slice_of(&imported, &(m, x)) {
             via_import.insert((q, t, h));
             via.push(t);
         }
         if !bare_imported.contains(&(m, x)) {
-            for &t in member_import.get(&q).map_or(&[][..], Vec::as_slice) {
+            for &t in slice_of(&member_import, &q) {
                 via_member.insert((q, t, h));
                 via.push(t);
             }
@@ -749,7 +800,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                         let rest = substr(&scratch, pl + 1, strlen(&scratch).saturating_sub(pl + 1));
                         let rs = syms.sym(&rest);
                         hit.insert((q, p, rs, h));
-                        for &t in alias_target.get(&p).map_or(&[][..], Vec::as_slice) {
+                        for &t in slice_of(&alias_target, &p) {
                             let t2 = dot(syms.text(t), &rest);
                             let t2 = syms.sym(&t2);
                             renamed.insert((q, t2, h));
@@ -796,12 +847,12 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             if !any_named.contains(&q) {
                 let (m, x) = split_dot(syms.text(q));
                 if let (Some(m), Some(x)) = (syms.get(m), syms.get(x)) {
-                    stack.extend(imported.get(&(m, x)).map_or(&[][..], Vec::as_slice));
+                    stack.extend(slice_of(&imported, &(m, x)));
                 }
             }
         }
         for &q in &reach {
-            let own: FxHashSet<S> = if only_classes.contains(&q) { class_own.get(&q).map(|v| v.iter().copied().collect()).unwrap_or_default() } else { FxHashSet::default() };
+            let own: FxHashSet<S> = if only_classes.contains(&q) { slice_of(&class_own, &q).iter().copied().collect() } else { FxHashSet::default() };
             fq.insert(q, own);
         }
         loop {
@@ -813,7 +864,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                 let (m, x) = split_dot(syms.text(q));
                 let (Some(m), Some(x)) = (syms.get(m), syms.get(x)) else { continue };
                 let mut more: Vec<S> = Vec::new();
-                for t in imported.get(&(m, x)).map_or(&[][..], Vec::as_slice) {
+                for t in slice_of(&imported, &(m, x)) {
                     more.extend(fq.get(t).into_iter().flatten().copied());
                 }
                 let e = fq.get_mut(&q).expect("reached");
@@ -831,9 +882,9 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         if let Some(v) = type_class_of.get(&(m, ty)) {
             return v.clone();
         }
-        let by_import: Vec<S> = imported.get(&(m, ty)).cloned().unwrap_or_default();
-        let named: Vec<S> = class_named.get(&(m, ty)).cloned().unwrap_or_default();
-        fq_closure(&by_import.iter().chain(&named).copied().collect::<Vec<_>>(), fq, syms);
+        let by_import = slice_of(&imported, &(m, ty));
+        let named = slice_of(&class_named, &(m, ty));
+        fq_closure(&by_import.iter().chain(named).copied().collect::<Vec<_>>(), fq, syms);
         let mut ks: Vec<S> = by_import.iter().flat_map(|q| fq.get(q).into_iter().flatten().copied()).collect();
         if ks.is_empty() {
             ks = named.iter().flat_map(|q| fq.get(q).into_iter().flatten().copied()).collect();
@@ -857,9 +908,9 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             continue;
         }
         let rt = syms.text(rest).to_owned();
-        for &k in class_own.get(&c).map_or(&[][..], Vec::as_slice) {
+        for &k in slice_of(&class_own, &c) {
             if !rt.contains('.') {
-                for &d in method.get(&(k, rest)).map_or(&[][..], Vec::as_slice) {
+                for &d in slice_of(&method, &(k, rest)) {
                     class_link.push((q, d));
                 }
             }
@@ -881,14 +932,14 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         let mut cands: Vec<(String, S)> = Vec::new();
         let routes = order.get(&c).map_or(&[][..], Vec::as_slice);
         for (b, route) in routes {
-            for &ty in field_decl.get(&(*b, x)).map_or(&[][..], Vec::as_slice) {
+            for &ty in slice_of(&field_decl, &(*b, x)) {
                 cands.push((format!("{route}c"), ty));
             }
         }
         if field_want.contains(&(c, x)) {
             if !refs_field.is_empty() {
                 for (b, route) in routes {
-                    for &ty in init_param.get(&(*b, x)).map_or(&[][..], Vec::as_slice).iter().filter(|&&t| t != unannotated) {
+                    for &ty in slice_of(&init_param, &(*b, x)).iter().filter(|&&t| t != unannotated) {
                         cands.push((format!("{route}a"), ty));
                     }
                 }
@@ -904,7 +955,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                     if init_named.contains(&(*b, x)) {
                         continue;
                     }
-                    for &ty in init_param.get(&(*b, x1)).map_or(&[][..], Vec::as_slice).iter().filter(|&&t| t != unannotated) {
+                    for &ty in slice_of(&init_param, &(*b, x1)).iter().filter(|&&t| t != unannotated) {
                         cands.push((format!("{route}b"), ty));
                     }
                 }
@@ -913,12 +964,10 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         let mut out = Vec::new();
         if let Some(least) = cands.iter().map(|(k, _)| k.as_str()).min_by(|a, b| shortlex(a, b)).map(str::to_owned) {
             let ct = syms.text(c).to_owned();
-            if let Some(m) = rx.replace(&ct, r"\.?[^.]*$", "") {
-                let m = syms.sym(&m);
-                for (_, ty) in cands.iter().filter(|(k, _)| *k == least) {
-                    if !syms.text(*ty).contains('.') && !out.contains(&(*ty, m)) {
-                        out.push((*ty, m));
-                    }
+            let m = syms.sym(split_dot(&ct).0);
+            for (_, ty) in cands.iter().filter(|(k, _)| *k == least) {
+                if !syms.text(*ty).contains('.') && !out.contains(&(*ty, m)) {
+                    out.push((*ty, m));
                 }
             }
         }
@@ -930,7 +979,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     // the chains (rf_link_via) to a fixpoint.
     let mut link: FxHashMap<S, FxHashSet<S>> = FxHashMap::default();
     for &(q, _) in &want {
-        for &d in named_sym.get(&q).map_or(&[][..], Vec::as_slice) {
+        for &d in slice_of(&named_sym, &q) {
             link.entry(q).or_default().insert(d);
         }
     }
@@ -940,25 +989,31 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     for &(q, c, x, f) in &class_field {
         for (ty, m) in field_type(c, x, syms, &mut rx) {
             for k in type_class(m, ty, &mut fq, syms) {
-                for &d in method.get(&(k, f)).map_or(&[][..], Vec::as_slice) {
+                for &d in slice_of(&method, &(k, f)) {
                     link.entry(q).or_default().insert(d);
                 }
             }
         }
     }
-    let mut via_of: FxHashMap<S, Vec<S>> = FxHashMap::default();
+    let mut via_of: Map1<S> = FxHashMap::default();
     for &(q, t, _) in &link_via {
         push(&mut via_of, q, t);
     }
+    let mut more_buf: Vec<S> = Vec::new();
     loop {
         let mut changed = false;
         for (&q, ts) in &via_of {
-            let more: Vec<S> = ts.iter().flat_map(|t| link.get(t).into_iter().flatten().copied()).collect();
-            if more.is_empty() {
+            more_buf.clear();
+            for t in ts.as_slice() {
+                if let Some(ds) = link.get(t) {
+                    more_buf.extend(ds.iter().copied());
+                }
+            }
+            if more_buf.is_empty() {
                 continue;
             }
             let e = link.entry(q).or_default();
-            for d in more {
+            for &d in &more_buf {
                 changed |= e.insert(d);
             }
         }
@@ -966,7 +1021,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             break;
         }
     }
-    let links_of = |q: S| link.get(&q).into_iter().flatten().copied().collect::<Vec<S>>();
+    let links_of = |q: S| link.get(&q).into_iter().flatten().copied();
 
     // ---- each reference's definitions: rf_target, as rf_edge and reference_edge.
     let mut edge: FxHashSet<(S, S, S)> = FxHashSet::default();
@@ -975,9 +1030,9 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         (via("name", syms), via("sibling", syms), via("bare", syms), via("unqualified", syms), via("self", syms), via("super", syms), via("field", syms), via("param_type", syms));
     // The ways a bare or unqualified name names its definitions (rf_target's and rf_open's bodies alike).
     let bare_names = |m: S, x: S, q: S| -> Vec<S> {
-        let mut qs: Vec<S> = declared.get(&(m, x)).cloned().unwrap_or_default();
+        let mut qs: Vec<S> = slice_of(&declared, &(m, x)).to_vec();
         if !bare_declared.contains(&(m, x)) {
-            qs.extend(imported.get(&(m, x)).map_or(&[][..], Vec::as_slice));
+            qs.extend_from_slice(slice_of(&imported, &(m, x)));
             if q != empty && !bare_imported.contains(&(m, x)) {
                 qs.push(q);
             }
@@ -1003,23 +1058,26 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             }
         } else if form == f_unq {
             if own_fn.contains(&(a, b)) {
-                let q = format!("{}.{}", syms.text(a), syms.text(b));
-                if let Some(ds) = syms.get(&q).and_then(|q| named_sym.get(&q)) {
-                    for &d in ds {
+                scratch.clear();
+                scratch.push_str(syms.text(a));
+                scratch.push('.');
+                scratch.push_str(syms.text(b));
+                if let Some(ds) = syms.get(&scratch).and_then(|q| named_sym.get(&q)) {
+                    for &d in ds.as_slice() {
                         edge.insert((t, d, v_unq));
                     }
                 }
             }
         } else if form == f_self {
             let (c, f) = (a, b);
-            for &d in method.get(&(c, f)).map_or(&[][..], Vec::as_slice) {
+            for &d in slice_of(&method, &(c, f)) {
                 edge.insert((t, d, v_self));
             }
             if !has_method(c, f) {
                 let ats = compose_at.entry((c, f)).or_insert_with(|| {
                     let mut ats = Vec::new();
-                    for &k in sub_of.get(&c).map_or(&[][..], Vec::as_slice) {
-                        for &(i, b2) in base_edges.get(&k).map_or(&[][..], Vec::as_slice) {
+                    for &k in slice_of(&sub_of, &c) {
+                        for &(i, b2) in slice_of(&base_edges, &k) {
                             if b2 != c && has_method(b2, f) {
                                 ats.push((format!("{}\t{:06}", syms.text(k), i), b2));
                             }
@@ -1029,27 +1087,27 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                 });
                 if let Some(least) = ats.iter().map(|(k, _)| k.as_str()).min().map(str::to_owned) {
                     for (_, b2) in ats.iter().filter(|(k, _)| *k == least) {
-                        for &d in method.get(&(*b2, f)).map_or(&[][..], Vec::as_slice) {
+                        for &d in slice_of(&method, &(*b2, f)) {
                             edge.insert((t, d, v_self));
                         }
                     }
                 }
             }
         } else if form == f_super {
-            for &d in super_method.get(&(a, b)).map_or(&[][..], Vec::as_slice) {
+            for &d in slice_of(&super_method, &(a, b)) {
                 edge.insert((t, d, v_super));
             }
         } else if form == f_field {
             for (ty, m) in field_type(a, b, syms, &mut rx) {
                 for k in type_class(m, ty, &mut fq, syms) {
-                    for &d in method.get(&(k, q)).map_or(&[][..], Vec::as_slice) {
+                    for &d in slice_of(&method, &(k, q)) {
                         edge.insert((t, d, v_field));
                     }
                 }
             }
         } else if form == f_type {
             for k in type_class(a, b, &mut fq, syms) {
-                for &d in method.get(&(k, q)).map_or(&[][..], Vec::as_slice) {
+                for &d in slice_of(&method, &(k, q)) {
                     edge.insert((t, d, v_type));
                 }
             }
@@ -1126,23 +1184,26 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         }
     }
 
-    // ---- the exits' rows, each sorted.
+    // ---- the exits' rows, each sorted (flat fixed-width arrays: zero per-row heap Vec allocations).
     let mut rows: Vec<Vec<i64>> = vec![Vec::new(); LINKS_EXITS.len()];
     let i = |x: S| i64::from(x);
-    let mut put = |e: usize, mut all: Vec<Vec<i64>>| {
+    fn put_arr<const W: usize>(rows: &mut [Vec<i64>], e: usize, mut all: Vec<[i64; W]>) {
         all.sort_unstable();
-        all.dedup();
-        rows[e] = all.concat();
-    };
-    put(X_EDGE, edge.iter().map(|&(t, d, v)| vec![i(t), i(d), i(v)]).collect());
-    put(X_OPEN, open.iter().map(|&t| vec![i(t)]).collect());
-    put(X_WANT, want.iter().map(|&(q, h)| vec![i(q), h]).collect());
-    put(X_HIT, hit.iter().map(|&(q, p, r, h)| vec![i(q), i(p), i(r), h]).collect());
-    put(X_LINK_VIA, link_via.iter().map(|&(q, t, h)| vec![i(q), i(t), h]).collect());
-    put(X_BARE_IMPORTED, bare_imported.iter().map(|&(m, x)| vec![i(m), i(x)]).collect());
-    put(X_VIA_IMPORT, via_import.iter().map(|&(q, t, h)| vec![i(q), i(t), h]).collect());
-    put(X_VIA_MEMBER, via_member.iter().map(|&(q, t, h)| vec![i(q), i(t), h]).collect());
-    put(X_WALK, walk.iter().map(|&(q, p, h)| vec![i(q), i(p), h]).collect());
-    put(X_RENAMED, renamed.iter().map(|&(q, t, h)| vec![i(q), i(t), h]).collect());
+        let mut flat = Vec::with_capacity(all.len() * W);
+        for r in all {
+            flat.extend_from_slice(&r);
+        }
+        rows[e] = flat;
+    }
+    put_arr(&mut rows, X_EDGE, edge.iter().map(|&(t, d, v)| [i(t), i(d), i(v)]).collect());
+    put_arr(&mut rows, X_OPEN, open.iter().map(|&t| [i(t)]).collect());
+    put_arr(&mut rows, X_WANT, want.iter().map(|&(q, h)| [i(q), h]).collect());
+    put_arr(&mut rows, X_HIT, hit.iter().map(|&(q, p, r, h)| [i(q), i(p), i(r), h]).collect());
+    put_arr(&mut rows, X_LINK_VIA, link_via.iter().map(|&(q, t, h)| [i(q), i(t), h]).collect());
+    put_arr(&mut rows, X_BARE_IMPORTED, bare_imported.iter().map(|&(m, x)| [i(m), i(x)]).collect());
+    put_arr(&mut rows, X_VIA_IMPORT, via_import.iter().map(|&(q, t, h)| [i(q), i(t), h]).collect());
+    put_arr(&mut rows, X_VIA_MEMBER, via_member.iter().map(|&(q, t, h)| [i(q), i(t), h]).collect());
+    put_arr(&mut rows, X_WALK, walk.iter().map(|&(q, p, h)| [i(q), i(p), h]).collect());
+    put_arr(&mut rows, X_RENAMED, renamed.iter().map(|&(q, t, h)| [i(q), i(t), h]).collect());
     Ok(rows)
 }
