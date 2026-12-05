@@ -87,14 +87,29 @@ pub(super) fn discover_cones(
 ) -> (HashSet<usize>, HashMap<usize, FusedCone>) {
     let mut cone_deferred: HashSet<usize> = HashSet::new();
     let mut cone_at_exit: HashMap<usize, FusedCone> = HashMap::new();
+    let fuse_recursive = switch_on("RERAIL_CONE_RECURSIVE");
     let nodes: Vec<StratumNode> = sccs
         .iter()
         .enumerate()
         .map(|(i, scc)| {
             let rules = &by_stratum[i];
             let reads = stratum_reads(f0, run_vs, scc, rules);
+            // Recursive strata must materialize into a `LocalRel` (never `HeadRole::Streamed`) and have unpredictable
+            // cardinalities until fixpoint; keeping them as cone boundaries ensures every recursive stratum and its
+            // downstream consumers are planned with real `live_stats` rather than blind speculative estimates.
+            let is_recursive = scc.len() > 1
+                || rules.iter().any(|&rk| {
+                    let (v, r) = run_vs.rule_at(rk);
+                    r.body().any(|l| {
+                        matches!(
+                            l.view(),
+                            super::super::program_image::Lit::Atom(a) if !a.neg() && scc.contains(v.rel_name(a.rel()))
+                        )
+                    })
+                });
             let fusable = !scc.is_empty()
                 && !rules.is_empty()
+                && (fuse_recursive || !is_recursive)
                 && scc.iter().all(|r| {
                     !views.contains(r)
                         && !held_views.contains(r)
