@@ -26,8 +26,8 @@ pub const FAMILIES: &[(&str, &[&str])] = &[
     ("scan", &["Scan", "Filter", "Map", "Pass"]),
     ("keyed", &["Probe", "Anti", "Semi"]),
     ("agg", &["Agg"]),
-    ("text", &["TextLen", "SubText", "TextIs", "MadeText", "TextCmp", "TextOp"]),
-    ("nodes", &["Witness"]),
+    ("text", &["TextLen", "SubText", "TextIs", "MadeText", "TextCmp", "TextOp", "Func"]),
+    ("nodes", &["Witness", "NodeText"]),
 ];
 
 /// The kinds a CPU class is built of (`rerail_jp_part::PART_NAMES`): each family's.
