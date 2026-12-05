@@ -1720,7 +1720,12 @@ def build_parser():
     p_idle.add_argument("--allow-stale", action="store_true", help="reuse cached binary across commits")
     p_idle.add_argument("--no-diversify", action="store_true", help="disable per-host seed/target-order offset")
     p_idle.add_argument("--nice", type=int, default=19, help="process nice value (default 19)")
-    p_idle.add_argument("--input-timeout", type=int, default=INPUT_TIMEOUT_SECONDS, help="per-input timeout in seconds")
+    p_idle.add_argument(
+        "--input-timeout",
+        type=int,
+        default=0,
+        help="per-input libFuzzer wall-clock timeout (default 0: disabled so farm SIGSTOP/SIGCONT never causes false timeouts)",
+    )
     p_idle.add_argument("--rss-limit-mb", type=int, default=IDLE_RSS_LIMIT_MB, help="per-worker RSS limit in MB (default 1024)")
     p_idle.add_argument("--seed", type=int, default=19701, help="base libFuzzer PRNG seed")
     p_idle.add_argument("--max-len", type=int, default=2048, help="default max input length in bytes")
