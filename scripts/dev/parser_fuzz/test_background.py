@@ -1,0 +1,369 @@
+"""Tests for preemptible background fuzzing (`fuzz-background` and cached builds)."""
+
+import collections
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from . import background, build, campaign
+
+FAKE_DRIVER = """#!/usr/bin/env python3
+import hashlib, json, os, signal, sys, time
+from pathlib import Path
+
+out = Path(os.environ["RERAIL_FUZZ_FINDINGS"])
+out.mkdir(parents=True, exist_ok=True)
+dialect = os.environ["RERAIL_FUZZ_DIALECT"]
+corpus = Path.cwd() / "corpus"
+corpus.mkdir(exist_ok=True)
+# Write a deterministic corpus entry so we can verify zero-data-loss persistence on preemption.
+sample = f"sample-{dialect}-{os.getpid()}".encode()
+(corpus / hashlib.sha1(sample).hexdigest()).write_bytes(sample)
+
+stop = False
+callbacks = 10
+def on_sig(signum, _frame):
+    global stop
+    stop = True
+
+signal.signal(signal.SIGUSR1, on_sig)
+signal.signal(signal.SIGTERM, on_sig)
+signal.signal(signal.SIGINT, on_sig)
+
+print("#10 INITED cov: 42 ft: 84 corp: 1/10b", flush=True)
+while not stop:
+    callbacks += 1
+    (out / "summary.json").write_text(json.dumps({"callbacks": callbacks, "differences": 0}))
+    time.sleep(0.02)
+
+(out / "summary.json").write_text(json.dumps({"callbacks": callbacks, "differences": 0}))
+print(f"stat::number_of_executed_units: {callbacks}", flush=True)
+sys.exit(0)
+"""
+
+
+def _write_fake_driver(path: Path) -> Path:
+    path.write_text(FAKE_DRIVER)
+    path.chmod(0o755)
+    return path
+
+
+def _fake_seeds(_=None):
+    return collections.defaultdict(
+        dict,
+        {
+            "json": {hashlib.sha256(b"{}").hexdigest(): ("seed/json", b"{}")},
+            "python": {hashlib.sha256(b"x = 1\n").hexdigest(): ("seed/py", b"x = 1\n")},
+            "rust": {hashlib.sha256(b"fn main() {}").hexdigest(): ("seed/rs", b"fn main() {}")},
+            "aot-json": {hashlib.sha256(b"[]").hexdigest(): ("seed/aot-json", b"[]")},
+        },
+    )
+
+
+class BackgroundFuzzerTest(unittest.TestCase):
+    def test_build_cached_copies_out_of_target_reuses_hit_and_prunes_old(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            target_bin = root / "target_bin"
+            target_bin.write_bytes(b"#!/bin/sh\necho v1\n")
+            target_bin.chmod(0o755)
+            calls = []
+
+            def fake_build(*, literals=False, stop_event=None):
+                calls.append(literals)
+                return target_bin, {"rustc": "rustc 1.0", "runtime_sha256": "abc", "instrumented_crates": []}
+
+            with (
+                patch.object(build, "build", fake_build),
+                patch.object(build, "checkout_revision", return_value="1111111111111111"),
+            ):
+                b1, m1 = build.build_cached(cache_dir=cache, literals=True)
+                self.assertFalse(m1["cached"])
+                self.assertTrue(b1.is_file())
+                self.assertNotEqual(b1.resolve(), target_bin.resolve())
+                # Deleting original target/ binary must not break the cached copy!
+                target_bin.unlink()
+                b2, m2 = build.build_cached(cache_dir=cache, literals=True)
+                self.assertTrue(m2["cached"])
+                self.assertEqual(b1, b2)
+                self.assertEqual(len(calls), 1)
+
+            # New revisions copy new binaries and prune beyond KEEP_CACHED_BINARIES (2).
+            for rev, body in [("2222222222222222", b"#!/bin/sh\necho v2\n"), ("3333333333333333", b"#!/bin/sh\necho v3\n")]:
+                target_bin.write_bytes(body)
+                target_bin.chmod(0o755)
+                time.sleep(0.02)
+                with (
+                    patch.object(build, "build", fake_build),
+                    patch.object(build, "checkout_revision", return_value=rev),
+                ):
+                    build.build_cached(cache_dir=cache, literals=True)
+            kept = [p for p in (cache / "bin").iterdir() if p.is_file() and not p.name.startswith(".")]
+            self.assertLessEqual(len(kept), build.KEEP_CACHED_BINARIES)
+            # Stale load succeeds only when allow_stale=True.
+            with patch.object(build, "checkout_revision", return_value="9999999999999999"):
+                self.assertIsNone(build.load_cached_binary(cache_dir=cache, allow_stale=False, literals=True))
+                stale = build.load_cached_binary(cache_dir=cache, allow_stale=True, literals=True)
+                self.assertIsNotNone(stale)
+                self.assertTrue(stale[1]["stale"])
+
+    def test_no_build_exits_75_when_cache_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rc = background.main(
+                [
+                    "run",
+                    "--state",
+                    str(root / "state"),
+                    "--cache-dir",
+                    str(root / "empty-cache"),
+                    "--no-build",
+                    "--target",
+                    "json",
+                ]
+            )
+            self.assertEqual(rc, background.EXIT_NOT_BUILT)
+
+    def test_sigterm_and_killpg_preemption_are_fast_clean_and_resume_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            driver = _write_fake_driver(root / "fake-driver")
+            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+
+            for use_pgid in (False, True):
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        str(cli),
+                        "run",
+                        "--state",
+                        str(state),
+                        "--binary",
+                        str(driver),
+                        "--workers",
+                        "2",
+                        "--turn-seconds",
+                        "60",
+                        "--target",
+                        "json",
+                        "--target",
+                        "python",
+                        "--json-events",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                events = []
+                started_targets = set()
+                deadline = time.monotonic() + 5.0
+                while len(started_targets) < 2 and time.monotonic() < deadline:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    ev = json.loads(line)
+                    events.append(ev)
+                    if ev["event"] == "turn_started":
+                        started_targets.add(ev["target"])
+                self.assertEqual(started_targets, {"json", "python"})
+                # Let fake drivers execute a few callbacks.
+                time.sleep(0.15)
+                t0 = time.monotonic()
+                if use_pgid:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.send_signal(signal.SIGTERM)
+                rest_out, err = proc.communicate(timeout=5.0)
+                stop_elapsed = time.monotonic() - t0
+                self.assertEqual(proc.returncode, 0, msg=f"stderr={err}\nout={rest_out}")
+                self.assertLess(stop_elapsed, 2.0, msg=f"Preemption took {stop_elapsed:.3f}s")
+                for line in rest_out.splitlines():
+                    if line.strip():
+                        events.append(json.loads(line))
+                self.assertEqual(events[-1]["event"], "stopped")
+                self.assertFalse((state / background.RUNNER_STATE).exists())
+
+            # Verify corpus persisted and SQLite attempts were paused cleanly and reused the same turns!
+            self.assertTrue(any((state / "json/corpus").iterdir()))
+            self.assertTrue(any((state / "python/corpus").iterdir()))
+            with contextlib.closing(sqlite3.connect(state / campaign.DB)) as db:
+                rows = db.execute("SELECT id, turn, target, state, stats FROM attempts ORDER BY id").fetchall()
+            # 2 runs x 2 workers = 4 attempts, all paused cleanly, and the second run resumed turns 0 and 1.
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(all(r[3] == "paused" for r in rows))
+            self.assertEqual({r[1] for r in rows[:2]}, {0, 1})
+            self.assertEqual({r[1] for r in rows[2:]}, {0, 1})
+            self.assertTrue(all(json.loads(r[4]).get("callbacks", 0) >= 10 for r in rows))
+
+    def test_stop_on_eof_and_stop_subcommand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            driver = _write_fake_driver(root / "fake-driver")
+            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+
+            # 1. --stop-on-eof stops promptly when supervisor closes stdin pipe.
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(cli),
+                    "run",
+                    "--state",
+                    str(state),
+                    "--binary",
+                    str(driver),
+                    "--workers",
+                    "1",
+                    "--target",
+                    "json",
+                    "--stop-on-eof",
+                    "--json-events",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            while True:
+                ev = json.loads(proc.stdout.readline())
+                if ev["event"] == "turn_started":
+                    break
+            t0 = time.monotonic()
+            proc.stdin.close()
+            out, err = proc.communicate(timeout=5.0)
+            self.assertEqual(proc.returncode, 0, msg=err)
+            self.assertLess(time.monotonic() - t0, 2.0)
+            last_ev = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(last_ev["reason"], "stdin_eof")
+
+            # 2. `fuzz-background stop` stops a running instance and is idempotent afterward.
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    str(cli),
+                    "run",
+                    "--state",
+                    str(state),
+                    "--binary",
+                    str(driver),
+                    "--workers",
+                    "1",
+                    "--target",
+                    "json",
+                    "--json-events",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            ) as proc2:
+                while True:
+                    ev = json.loads(proc2.stdout.readline())
+                    if ev["event"] == "turn_started":
+                        break
+                stop_res = subprocess.run(
+                    [sys.executable, str(cli), "stop", "--state", str(state), "--json"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                payload = json.loads(stop_res.stdout)
+                self.assertTrue(payload["stopped"])
+                self.assertTrue(payload["was_running"])
+                self.assertLess(payload["stop_ms"], 2000)
+                self.assertEqual(proc2.wait(timeout=5.0), 0)
+
+            # Second stop is an instant no-op.
+            stop_again = subprocess.run(
+                [sys.executable, str(cli), "stop", "--state", str(state), "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertFalse(json.loads(stop_again.stdout)["was_running"])
+
+    def test_sigstop_sigcont_does_not_trigger_idle_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            driver = _write_fake_driver(root / "fake-driver")
+            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    str(cli),
+                    "run",
+                    "--state",
+                    str(state),
+                    "--binary",
+                    str(driver),
+                    "--workers",
+                    "1",
+                    "--turn-seconds",
+                    "30",
+                    "--target",
+                    "json",
+                    "--json-events",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            ) as proc:
+                while True:
+                    ev = json.loads(proc.stdout.readline())
+                    if ev["event"] == "turn_started":
+                        break
+                os.killpg(proc.pid, signal.SIGSTOP)
+                time.sleep(0.3)
+                os.killpg(proc.pid, signal.SIGCONT)
+                time.sleep(0.15)
+                self.assertIsNone(proc.poll())
+                os.killpg(proc.pid, signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=5.0), 0)
+
+    def test_merge_verifies_digests_and_deduplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            dst = root / "dst"
+            # Valid corpus + corrupt corpus
+            good = b'{"a":1}'
+            good_sha1 = hashlib.sha1(good).hexdigest()
+            (src / "json/corpus").mkdir(parents=True)
+            (src / "json/corpus" / good_sha1).write_bytes(good)
+            (src / "json/corpus" / ("0" * 40)).write_bytes(b"corrupt")
+            # Valid finding pair + valid crash artifact + corrupt crash artifact
+            f_data = b"bad"
+            f_sha256 = hashlib.sha256(f_data).hexdigest()
+            a_dir = src / "json/findings/1"
+            a_dir.mkdir(parents=True)
+            (a_dir / f"{f_sha256}.input").write_bytes(f_data)
+            (a_dir / f"{f_sha256}.diagnostic").write_text("mismatch")
+            c_data = b"crash!"
+            c_sha1 = hashlib.sha1(c_data).hexdigest()
+            (a_dir / f"crash-{c_sha1}").write_bytes(c_data)
+            (a_dir / f"crash-{'1' * 40}").write_bytes(b"bad-artifact")
+
+            rc = background.main(["merge", "--from", str(src), "--to", str(dst), "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual((dst / "json/corpus" / good_sha1).read_bytes(), good)
+            self.assertFalse((dst / "json/corpus" / ("0" * 40)).exists())
+            merged_dirs = list((dst / "json/findings").glob("merged-*-1"))
+            self.assertEqual(len(merged_dirs), 1)
+            self.assertEqual((merged_dirs[0] / f"{f_sha256}.input").read_bytes(), f_data)
+            self.assertEqual((merged_dirs[0] / f"crash-{c_sha1}").read_bytes(), c_data)
+            self.assertFalse((merged_dirs[0] / f"crash-{'1' * 40}").exists())

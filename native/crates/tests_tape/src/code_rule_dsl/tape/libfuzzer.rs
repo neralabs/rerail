@@ -83,7 +83,9 @@ fn diagnostic_signature(detail: &str) -> String {
 static CAMPAIGN: OnceLock<Mutex<Campaign>> = OnceLock::new();
 
 extern "C" fn save_summary() {
-    if let Some(state) = CAMPAIGN.get().and_then(|state| state.lock().ok()) {
+    // Use `try_lock` so signal-driven `exit()` (SIGTERM/SIGINT) can never deadlock
+    // if the signal interrupted `compare()` while holding the mutex.
+    if let Some(state) = CAMPAIGN.get().and_then(|state| state.try_lock().ok()) {
         state.write_summary();
     }
 }
@@ -98,9 +100,10 @@ impl Campaign {
             "saved_inputs": self.saved.len(), "refused_fragments": self.refused_fragments,
             "max_depth": self.max_depth, "max_fanout": self.max_fanout
         });
-        let temp = self.out.join("summary.tmp");
-        std::fs::write(&temp, summary.to_string()).unwrap();
-        std::fs::rename(temp, self.out.join("summary.json")).unwrap();
+        let temp = self.out.join(format!(".summary.{}.tmp", std::process::id()));
+        if std::fs::write(&temp, summary.to_string()).is_ok() {
+            let _ = std::fs::rename(&temp, self.out.join("summary.json"));
+        }
     }
 }
 
@@ -231,7 +234,8 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
             if state.saved_signatures.insert(sig) {
                 let id = crate::lower_hex(&Sha256::digest(bytes));
                 if state.saved.insert(id.clone()) {
-                    let temp = state.out.join("finding.tmp");
+                    let pid = std::process::id();
+                    let temp = state.out.join(format!(".finding.{pid}.tmp"));
                     std::fs::write(&temp, detail).unwrap();
                     std::fs::rename(&temp, state.out.join(format!("{id}.diagnostic"))).unwrap();
                     std::fs::write(&temp, bytes).unwrap();

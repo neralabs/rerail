@@ -12,12 +12,10 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from parser_fuzz.build import ROOT, TEST, build
+from parser_fuzz.build import ROOT, TEST, build, build_cached
 from parser_fuzz.dictionaries import build_dictionary
-from parser_fuzz import tape_seeds
+from parser_fuzz.seeds import load_seeds
 
-CATALOG = Path(__file__).resolve().parent / "parser_fuzz/seeds.jsonl"
-REGRESSIONS = ROOT / "native/crates/tests_tape/src/code_rule_dsl/tape/fuzz_regressions.jsonl"
 PRIORITY = ["rr", "python", "json", "java", "rust"]
 INPUT_TIMEOUT_SECONDS = 5
 RSS_LIMIT_MB = 2048
@@ -25,74 +23,6 @@ RSS_LIMIT_MB = 2048
 
 def save(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-
-
-AOT_SOURCE_DIALECTS = {
-    "aot-json": "json",
-    "aot-kotlin": "kotlin",
-    "aot-python": "python",
-    "aot-rr": "rr",
-}
-
-UGLYCL_SEEDS = [
-    (
-        "uglycl/levels",
-        b"; a program\n(define (levels n-levels naf nab buckets depth)\n  (word w)\n  (do ((d 0 (+ d 1)))\n      ((= d n-levels))\n    (splitKernel #:buckets buckets #:depthInfo depth #:naf naf)\n    (when (> depth.numActivePartitions 0)\n      (clearKernel #:bucketsOut buckets ... #:over (bucket depth.numActiveBuckets)))))\n",
-    ),
-    (
-        "uglycl/queue-phase",
-        b"(define (work n src out)\n  (room tmp uint32_t #:capacity (+ n 16))\n  (queue q #:capacity n)\n  (seed q #:from src #:count n)\n  (phase #:accumulates ((count 0))\n    (drain q #:most 8 (worker #:in q.slots #:out tmp ...)))\n  (by-kind #:kinds tmp #:n n #:form strided (0 (k0 #:out out)) (1 (k1 #:out out))))\n",
-    ),
-    (
-        "uglycl/control-flow",
-        b"(define (countdown most b)\n  (word w)\n  (loop #:most most #:until (= w 0)\n    (if (< w 10) (begin (k1 #:x b) (break)) (unless (= w 2) (k2 #:x b)))))\n",
-    ),
-    (
-        "uglycl/comments-and-call",
-        b"; leading comment\n(define (helper x) (k #:x x #:n 12))\n(define (main a b) ; inline comment\n  (call helper #:x a)\n  (k #:x b #:n (max (min 1 2) (quotient (+ 4 2) 3))))\n",
-    ),
-    (
-        "uglycl/malformed-unclosed",
-        b"(define (p b)\n  (k #:x b)\n",
-    ),
-    (
-        "uglycl/malformed-brackets",
-        b"(define (p b)\n  [k #:x b])\n",
-    ),
-]
-
-
-def load_seeds(extra):
-    corpus = collections.defaultdict(dict)
-    def add(dialect, origin, data):
-        digest = hashlib.sha256(data).hexdigest()
-        corpus[dialect].setdefault(digest, (origin, data))
-    for line in CATALOG.read_text().splitlines():
-        entry = json.loads(line)
-        if "file" in entry:
-            path = entry["file"]
-            add(entry["dialect"], path, (ROOT / path).read_bytes())
-        else:
-            add(entry["dialect"], entry["origin"], entry["text"].encode())
-    if REGRESSIONS.is_file():
-        for line in REGRESSIONS.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            entry = json.loads(line)
-            add(entry["dialect"], "regression/" + entry["id"], entry["text"].encode("utf-8"))
-    for aot_target, src_dialect in AOT_SOURCE_DIALECTS.items():
-        for _, (origin, data) in list(corpus.get(src_dialect, {}).items()):
-            add(aot_target, f"{src_dialect}/{origin}", data)
-    for origin, data in UGLYCL_SEEDS:
-        add("aot-uglycl", origin, data)
-    for origin, shape in tape_seeds.seeds():
-        add("tape", origin, shape)
-    if extra:
-        for path in sorted(extra.glob("*/*")):
-            if path.is_file():
-                add(path.parent.name, "additional/" + path.relative_to(extra).as_posix(), path.read_bytes())
-    return corpus
 
 
 def prepare(base, corpus, resume):
@@ -172,6 +102,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse the saved coverage corpus; keep previous logs")
     mode.add_argument("--prepare-only", action="store_true", help="materialize seeds without building or running")
+    mode.add_argument("--build-only", action="store_true", help="build and cache the instrumented binary and print its metadata")
     mode.add_argument("--replay", type=Path, help="replay this input in one selected dialect")
     mode.add_argument("--continuous", action="store_true", help="start or resume a checkpointed campaign")
     mode.add_argument("--status", action="store_true", help="show the saved campaign progress")
@@ -188,10 +119,15 @@ def main():
     parser.add_argument("--turn-seconds", type=int, help="fuzzing time per target visit (default 600)")
     parser.add_argument("--turns", type=int, help="return after this many target visits")
     parser.add_argument("--import-corpus", type=Path, action="append", help="import a previous campaign's target corpora")
+    parser.add_argument("--binary", type=Path, help="use a prebuilt instrumented fuzzer binary instead of invoking cargo")
     parser.add_argument("--launchd", action="store_true", help="run this continuous campaign as a macOS user service")
     args = parser.parse_args()
     if any(n is not None and n < 1 for n in (args.runs, args.other_runs, args.max_len, args.seed, args.turn_seconds, args.turns)):
         parser.error("run counts, length and seed must be positive")
+    if args.build_only:
+        _, meta = build_cached(literals=True)
+        print(json.dumps(meta, indent=2))
+        return 0
     if args.promote:
         from parser_fuzz import triage
         if not args.dialect or len(args.dialect) != 1:
@@ -302,7 +238,7 @@ def main():
             try:
                 return campaign.run(args, load_seeds)
             except KeyboardInterrupt:
-                return 130
+                return 0
         args.seed = args.seed or 19701
         args.max_len = args.max_len or 2048
         return run(args, parser)
@@ -328,7 +264,13 @@ def run(args, parser):
     if args.prepare_only:
         print("Prepared", sum(map(len, manifests.values())), "seeds for", len(dialects), "targets.")
         return 0
-    exe, metadata = build(literals=any(d.startswith("literal-") for d in dialects))
+    if args.binary:
+        exe = args.binary.resolve()
+        if not exe.is_file():
+            parser.error(f"fuzzer binary not found: {exe}")
+        metadata = {"binary": str(exe), "prebuilt": True}
+    else:
+        exe, metadata = build(literals=any(d.startswith("literal-") for d in dialects))
     listing = subprocess.check_output(["nice", "-n", "19", str(exe), "--exact", TEST, "--ignored", "--nocapture"],
                                       env={**os.environ, "RERAIL_FUZZ_DIALECT": "list"}, text=True)
     match = re.search(r"FUZZ_TARGETS (\[[^\n]+\])", listing)

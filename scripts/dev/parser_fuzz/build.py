@@ -1,13 +1,19 @@
 """Build the production parser test binary with LLVM edge counters in the parser and reader crates."""
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[3]
 TEST = "code_rule_dsl::tape::corpus_parity::generated::libfuzzer::source_and_tape"
@@ -18,10 +24,209 @@ PACKAGES = sorted({"rerail-" + p.name.replace("_", "-") for p in (ROOT / "native
                   - {"rerail-json-lean"} | {"rerail-rr-syntax", "rerail-json-aot", "rerail-kotlin-aot",
                   "rerail-python-aot", "rerail-rr-aot", "rerail-uglycl", "rerail-simdjson",
                   "rerail-lang-json", "rerail-lean-tapes", "rerail-tape-format", "rerail-reads", "rerail-forte"})
+KEEP_CACHED_BINARIES = 2
+
+
+class StopSignal:
+    """Lock-free, signal-handler-safe stop flag backed by a non-blocking self-pipe.
+
+    Unlike `threading.Event`, calling `.set()` from a Python signal handler can never
+    self-deadlock if the main thread is interrupted inside `.wait()`.
+    """
+
+    def __init__(self):
+        self._flag = False
+        self.reason = None
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        os.set_blocking(w_fd, False)
+        self._r = r_fd
+        self._w = w_fd
+
+    def is_set(self):
+        return self._flag
+
+    def set(self, reason=None):
+        if reason is not None and self.reason is None:
+            self.reason = reason
+        self._flag = True
+        w = self._w
+        if w is not None:
+            with contextlib.suppress(OSError):
+                os.write(w, b"\x01")
+
+    def wait(self, timeout=None):
+        if self._flag:
+            return True
+        r = self._r
+        if r is None:
+            return self._flag
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        while not self._flag:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if remaining == 0.0:
+                break
+            try:
+                ready, _, _ = select.select([r], [], [], remaining)
+            except InterruptedError:
+                continue
+            except (ValueError, OSError):
+                break
+            if ready:
+                with contextlib.suppress(OSError):
+                    os.read(r, 64)
+            elif remaining is not None:
+                break
+        return self._flag
+
+    def close(self):
+        for attr in ("_w", "_r"):
+            fd = getattr(self, attr, None)
+            if fd is not None:
+                setattr(self, attr, None)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
 
 
 def nice(*args, **kwargs):
     return subprocess.run(["nice", "-n", "19", *args], check=True, **kwargs)
+
+
+def checkout_revision():
+    if revision := os.environ.get("RERAIL_FUZZ_REVISION"):
+        return revision
+    result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True)
+    return result.stdout.strip() if result.returncode == 0 else "unversioned"
+
+
+def default_cache_dir():
+    if override := os.environ.get("RERAIL_FUZZ_CACHE_DIR"):
+        return Path(override).expanduser().resolve()
+    key = hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:12]
+    return Path.home() / ".cache/rerail-parser-fuzz" / key
+
+
+def _atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".pending-", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _atomic_copy_executable(src, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".fuzzer-", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            with src.open("rb") as inp:
+                shutil.copyfileobj(inp, f, length=1024 * 1024)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_cached_binary(cache_dir=None, *, allow_stale=False, literals=True, revision=None):
+    """Return `(binary_path, metadata)` if a usable cached instrumented binary is ready."""
+    cache = Path(cache_dir).expanduser().resolve() if cache_dir else default_cache_dir()
+    manifest = cache / "current.json"
+    if not manifest.is_file():
+        return None
+    try:
+        meta = json.loads(manifest.read_bytes())
+    except (OSError, ValueError):
+        return None
+    binary_str = meta.get("binary")
+    if not binary_str:
+        return None
+    binary = Path(binary_str)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return None
+    if literals and not meta.get("literals", False):
+        return None
+    current_rev = revision or checkout_revision()
+    if not allow_stale and meta.get("revision") != current_rev:
+        return None
+    return binary, {**meta, "cached": True, "stale": meta.get("revision") != current_rev}
+
+
+def _prune_old_binaries(bin_dir, keep_name):
+    if not bin_dir.is_dir():
+        return
+    entries = []
+    for path in bin_dir.iterdir():
+        if not path.is_file() or path.name.startswith(".") or path.name == keep_name:
+            continue
+        with contextlib.suppress(OSError):
+            entries.append((path.stat().st_mtime_ns, path))
+    entries.sort(reverse=True)
+    for _, old in entries[max(0, KEEP_CACHED_BINARIES - 1) :]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
+def build_cached(cache_dir=None, *, literals=True, force=False, allow_stale=False, stop_event=None):
+    """Build or reuse a persistent cached instrumented binary outside `target/`."""
+    cache = Path(cache_dir).expanduser().resolve() if cache_dir else default_cache_dir()
+    revision = checkout_revision()
+    if not force:
+        hit = load_cached_binary(cache, allow_stale=allow_stale, literals=literals, revision=revision)
+        if hit is not None:
+            return hit
+    cache.mkdir(parents=True, exist_ok=True)
+    lock_path = cache / ".build.lock"
+    with lock_path.open("a+b") as lock_file:
+        while True:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | (fcntl.LOCK_NB if stop_event is not None else 0))
+                break
+            except BlockingIOError:
+                if stop_event.wait(0.05):
+                    return None, None
+        try:
+            if not force:
+                hit = load_cached_binary(cache, allow_stale=allow_stale, literals=literals, revision=revision)
+                if hit is not None:
+                    return hit
+            exe, meta = build(literals=literals, stop_event=stop_event)
+            if exe is None:
+                return None, None
+            exe_sha = _sha256_file(exe)
+            bin_dir = cache / "bin"
+            dest = bin_dir / f"fuzzer-{revision[:12]}-{exe_sha[:12]}"
+            if not dest.is_file():
+                _atomic_copy_executable(exe, dest)
+            _prune_old_binaries(bin_dir, dest.name)
+            record = {
+                **meta,
+                "binary": str(dest),
+                "binary_sha256": exe_sha,
+                "revision": revision,
+                "literals": bool(literals),
+                "built_at": int(time.time()),
+            }
+            _atomic_write(cache / "current.json", json.dumps(record, indent=2).encode("utf-8"))
+            return dest, {**record, "cached": False, "stale": False}
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def runtime():
@@ -52,7 +257,9 @@ def runtime():
     return archive
 
 
-def build(*, literals=False):
+def build(*, literals=False, stop_event=None):
+    if stop_event is not None and stop_event.is_set():
+        return None, None
     lib = runtime()
     packages = PACKAGES
     if literals:
@@ -81,12 +288,40 @@ def build(*, literals=False):
     env = dict(os.environ, RUSTC_BOOTSTRAP="1")
     exe = None
     with subprocess.Popen(command, cwd=ROOT / "native", env=env, stdout=subprocess.PIPE, text=True) as proc:
-        for line in proc.stdout:
-            event = json.loads(line)
-            if event.get("executable") and event.get("target", {}).get("name") == "rerail_tests_tape":
-                exe = Path(event["executable"])
-        if proc.wait() or not exe:
+        done = threading.Event()
+        if stop_event is not None:
+            def watch():
+                while not done.is_set():
+                    if stop_event.wait(0.05):
+                        if proc.poll() is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                proc.terminate()
+                            try:
+                                proc.wait(timeout=1.0)
+                            except subprocess.TimeoutExpired:
+                                with contextlib.suppress(ProcessLookupError):
+                                    proc.kill()
+                        return
+
+            watcher = threading.Thread(target=watch, daemon=True)
+            watcher.start()
+        try:
+            for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("executable") and event.get("target", {}).get("name") == "rerail_tests_tape":
+                    exe = Path(event["executable"])
+            rc = proc.wait()
+        finally:
+            done.set()
+        if stop_event is not None and stop_event.is_set():
+            return None, None
+        if rc or not exe:
             raise SystemExit("Could not build the instrumented parser test.")
+    if stop_event is not None and stop_event.is_set():
+        return None, None
     listing = nice(str(exe), "--list", TEST, capture_output=True, text=True)
     if TEST + ": test" not in listing.stdout:
         raise SystemExit("The instrumented test is missing from the binary.")

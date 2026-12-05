@@ -55,6 +55,67 @@ Every bug discovered by fuzzing becomes a permanent regression testcase AND a mu
   just fuzz-asan-replay --dry-run     # inspect input counts without building
   ```
 
+## Background fuzzing for the build farm
+
+`scripts/dev/fuzz-background` separates compiling the instrumented binary from running libFuzzer so a build farm or host scheduler can start and preempt CPU fuzzing in milliseconds without running `cargo`, holding GPU resources, or losing progress.
+
+### 1. Build and cache the binary (outside `target/`)
+
+```sh
+scripts/dev/fuzz-background build --json
+```
+
+- Compiles the instrumented test binary at `nice -n 19` with `--features test-hooks` (keeping the configured compiler wrapper).
+- Copies the executable atomically into `~/.cache/rerail-parser-fuzz/<checkout-hash>/bin/fuzzer-<rev>-<sha256>` (override with `--cache-dir` or `RERAIL_FUZZ_CACHE_DIR`), keeping the last 2 binaries so `scripts/dev/clean-target` and ordinary builds never remove or overwrite a running fuzzer binary.
+- Writes `<cache-dir>/current.json` atomically. Re-running `build` for the same `HEAD` is a `< 20 ms` cache hit (pass `--force` to rebuild dirty edits).
+
+### 2. Run preemptible background workers
+
+```sh
+state="$HOME/.local/state/rerail/parser-fuzz-bg"
+scripts/dev/fuzz-background run \
+  --state "$state" \
+  --workers 2 \
+  --no-build \
+  --allow-stale \
+  --stop-on-eof \
+  --json-events
+```
+
+- **Fast startup**: runs libFuzzer workers directly against `<state>/<target>/{corpus,seeds,findings/<attempt>}` without invoking `cargo` or zipping corpora. Seed sync is skipped when `HEAD` and `fuzz_regressions.jsonl` have not changed since the last run.
+- **CPU-only by default**: runs all 64 CPU libFuzzer targets (`file`, `fragment-*`, `literal-*`, `tape`, `tree-*`, `aot-*`) and excludes `reader-vector`/`reader-metal`/`reader-cuda` so background work never touches the GPU or spawns `cargo test`.
+- **Priority**: raises its own process to `nice 19` (and `ionice -c 3` on Linux when available) so every libFuzzer child inherits idle priority without a wrapper subprocess.
+- **Multi-worker safety**: `--workers N` schedules `N` disjoint targets concurrently (never double-booking a target) and shares `campaign.sqlite3` in SQLite WAL mode. All existing `fuzz-parsers --status/--triage/--fallbacks/--minimize/--promote` commands read the same state directory directly.
+
+### 3. Instant preemption & signal contract
+
+All libFuzzer child processes stay in the **same process group** as `fuzz-background` and run with `-handle_term=1 -handle_int=1 -handle_usr1=1`:
+
+| Preemption trigger | Behavior | Expected stop time | Exit code |
+|---|---|---|---|
+| `kill -TERM <pid>` / `SIGINT` / `SIGHUP` | Sends `SIGUSR1` to every live worker, waits up to `--stop-grace` (default `1.5s`), escalates stragglers to `SIGTERM` (`0.25s`) then `SIGKILL`, flushes `summary.json` and SQLite rows as `paused` | Typically `50–250 ms` (hard-bounded `< 2s`) | `0` |
+| `killpg(<pgid>, SIGTERM)` (e.g. `farm-agent`) | Runner and all libFuzzer workers receive `SIGTERM` simultaneously; workers flush `summary.json` via `atexit` (`try_lock`, deadlock-free); runner finalizes SQLite as `paused` | Typically `50–250 ms` (hard-bounded `< 2s`) | `0` |
+| Closing stdin (`--stop-on-eof`) | EOF watcher triggers the same graceful shutdown when the supervisor closes the pipe or crashes | Typically `50–250 ms` (hard-bounded `< 2s`) | `0` |
+| `scripts/dev/fuzz-background stop --state DIR` | Idempotent stop (writes `stop.request`, sends `SIGTERM`, waits up to `--timeout`, escalates to `SIGKILL` on PGID if stuck) | Typically `50–250 ms` | `0` |
+| `killpg(<pgid>, SIGSTOP)` / `SIGCONT` | Entire process tree freezes/thaws immediately; active-time & stall timers bound tick deltas (`<= 2s`) so paused time never causes false timeouts | Instant | stays running |
+| `killpg(<pgid>, SIGKILL)` | Runner and every libFuzzer child die immediately with **zero orphans**; corpus & findings are already atomically on disk and the next `run` recovers `running` rows cleanly | Instant | killed |
+
+Exit codes for `fuzz-background run`:
+- `0`: stopped cleanly (preempted, `--max-seconds` reached, or `stop.request`/`pause.request`)
+- `75` (`EX_TEMPFAIL`): `--no-build` was specified and no usable cached binary is ready (run `fuzz-background build` or pass `--allow-stale`)
+- `73`: another fuzzer instance already holds the lock on `--state`
+- `2`: invalid arguments or unrecoverable error
+
+### 4. Inspect and merge state across hosts
+
+```sh
+scripts/dev/fuzz-background status --state "$state" --json
+scripts/dev/fuzz-background stop --state "$state" --json
+scripts/dev/fuzz-background merge --from "$host_state" --to "$central_state" --json
+```
+
+`merge` verifies SHA-1/SHA-256 digests and copies newly discovered `corpus/` inputs and `findings/` into `--to` atomically without colliding attempt directories.
+
 ## Run a continuous campaign
 
 Choose a directory on a persistent disk. On macOS, this command starts the campaign as a user service.

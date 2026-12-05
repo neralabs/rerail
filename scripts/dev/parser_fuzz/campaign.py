@@ -44,6 +44,14 @@ WIDE_INTERVAL = 4
 WIDE_MAX_LEN = 131072
 
 
+def open_db(path):
+    db = sqlite3.connect(path, timeout=5.0)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA busy_timeout=5000")
+    return db
+
+
 def checkout_revision():
     if revision := os.environ.get("RERAIL_FUZZ_REVISION"):
         return revision
@@ -192,7 +200,8 @@ def initialize(db, out, args, load_seeds):
 
 def status(out):
     revision = checkout_revision()
-    with contextlib.closing(sqlite3.connect((out / DB).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    with contextlib.closing(sqlite3.connect((out / DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as db:
+        db.execute("PRAGMA busy_timeout=5000")
         db.execute("BEGIN")
         row = db.execute("SELECT config FROM settings WHERE id=1").fetchone()
         if row is None:
@@ -338,10 +347,11 @@ def sync_seeds(out, targets, load_seeds):
     return added
 
 
-def choose_target(db, cfg, held, turn):
+def choose_target(db, cfg, held, turn, *, exclude=()):
     """Pick the next target: first pass in priority order, then coverage-velocity + staleness weighted."""
     targets = cfg["targets"]
-    eligible = [t for t in targets if t not in held]
+    blocked = set(held) | set(exclude)
+    eligible = [t for t in targets if t not in blocked]
     if not eligible:
         raise RuntimeError("All campaign targets are held. See --status for the last checkpoint.")
     # First pass (tier 0): visit every target once in configured order.
@@ -408,12 +418,12 @@ def store_file(base, attempt, event):
         atomic(dest, data)
 
 
-def stop_worker(proc):
+def stop_worker(proc, *, timeout=3.0):
     if proc.poll() is None:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGTERM)
         try:
-            proc.wait(timeout=12)
+            proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -561,12 +571,19 @@ def run_turn(db, out, cfg, spec, attempt, farm):
                             ),
                         )
                     if (out / "pause.request").exists():
-                        return "paused", None
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(proc.pid, signal.SIGTERM)
+                        # Let the worker flush its final snapshot and finished event promptly.
+                        continue
                 elif kind == "finished":
                     finished = event
             code = proc.wait()
             if finished and code == 0:
+                if finished.get("preempted"):
+                    return "paused", None
                 return ("done", None) if finished["ok"] else ("failed", json.dumps(finished["detail"]))
+            if (out / "pause.request").exists():
+                return "paused", None
             if code in (69, 255):
                 return "disconnected", f"farm exit {code}"
             return "interrupted", f"worker exit {code} before the final checkpoint"
@@ -617,7 +634,7 @@ def run(args, load_seeds):
     out = args.out.resolve()
     if not (out / DB).exists() and any(out.iterdir()):
         raise ValueError("Choose an empty campaign directory. Use --import-corpus to bring in earlier work.")
-    with contextlib.closing(sqlite3.connect(out / DB)) as db:
+    with contextlib.closing(open_db(out / DB)) as db:
         cfg = initialize(db, out, args, load_seeds)
         with db:
             db.execute("UPDATE attempts SET state='interrupted' WHERE state='running'")
@@ -678,6 +695,9 @@ def run(args, load_seeds):
                 tier=min(tier, 12),
                 distill=tier > 0 and tier % MERGE_INTERVAL == 0,
             )
+            binary = getattr(args, "binary", None)
+            if binary and not (args.farm or cfg["farm"]):
+                spec["binary"] = str(Path(binary).resolve())
             print(
                 f"Turn {turn}, attempt {attempt}, {target}, {spec['seconds']} s, tier {spec['tier']}",
                 flush=True,
