@@ -360,13 +360,20 @@ pub fn combined_with_settings(programs: &[&str], files: &[Option<Arc<crate::code
 /// the program combined again.
 #[allow(clippy::too_many_arguments)]
 pub fn changes_of(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>) -> Result<Option<Vec<String>>> {
-    changes_of_checked(programs, graphs, read, root, typing, options, consulted, summary, false)
+    changes_of_checked(programs, graphs, read, root, typing, options, consulted, summary, false, false)
+}
+
+/// Like [`changes_of`], also reporting changed `"load"` leaves (used by phase 1 `sources.rerail`, which loads its
+/// workspace files via `@load` rather than listed `inputFiles`).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_with_loads(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>) -> Result<Option<Vec<String>>> {
+    changes_of_checked(programs, graphs, read, root, typing, options, consulted, summary, false, true)
 }
 
 /// Like [`changes_of`], skipping redundant digest checks on `"doc"` and `"phase_doc"` leaves when the caller
 /// (`reuse::applied`) already verified them in batch.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>, docs_checked: bool) -> Result<Option<Vec<String>>> {
+pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>, docs_checked: bool, allow_load: bool) -> Result<Option<Vec<String>>> {
     let trace = |why: String| if std::env::var_os("RERAIL_REUSE_TRACE").is_some() { eprintln!("rerail: changes: {why}"); };
     // A run given no file of its own (`inputFiles: []`, a phase's: phase 1 loads its documents by request) has no
     // listed documents to compare; what it loaded is among its requests, checked below. Other named files are not
@@ -431,7 +438,7 @@ pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs
         if leaves.still(leaf) {
             continue;
         }
-        if leaf.0 != "doc" {
+        if leaf.0 != "doc" && !(allow_load && leaf.0 == "load") {
             trace(format!("a leaf changed: {} {}", leaf.0, leaf.1));
             return Ok(None);
         }

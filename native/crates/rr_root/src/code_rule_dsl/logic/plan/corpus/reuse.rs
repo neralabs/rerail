@@ -351,7 +351,7 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         }
         (Some(_), None) => {}
     }
-    if !super::base::changes_of_checked(programs, given.map_or(&[], |g| &g.graphs[..]), given.and_then(|g| g.read), root, typing, options, &rest, Some(summary), true)?.is_some_and(|c| c.is_empty()) {
+    if !super::base::changes_of_checked(programs, given.map_or(&[], |g| &g.graphs[..]), given.and_then(|g| g.read), root, typing, options, &rest, Some(summary), true, false)?.is_some_and(|c| c.is_empty()) {
         miss("a leaf changed");
         return Ok(None);
     }
