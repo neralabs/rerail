@@ -442,6 +442,82 @@ pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn
     build_with(vt, data, names, called, &|_| None, &|_| false, &|_| None, &|_| false)
 }
 
+/// Each argument of version `at` whether its being uniform may change more than values it stores: a pointer or a
+/// structure, or a value in lanes that reaches (through arithmetic, conversions, selections' values and its blocks'
+/// parameters) anything but a store's value or a callee's argument that does not matter (as this says of the
+/// version called): an address, a condition or mask, the result, an atomic's operand. A call's uniform argument of
+/// the other kind is stored splat, as in lanes: no version for it.
+fn arg_matters(funcs: &[Func], at: usize, cache: &mut HashMap<usize, Vec<bool>>) -> Vec<bool> {
+    if let Some(m) = cache.get(&at) {
+        return m.clone();
+    }
+    let f = &funcs[at];
+    let m: Vec<bool> = (0..f.args.len())
+        .map(|k| {
+            let (m, shape) = f.args[k];
+            if m == M::PTR || m.is_agg() || shape == Shape::Uniform {
+                return true;
+            }
+            let mut t = vec![false; f.insts.len()];
+            for (x, i) in f.insts.iter().enumerate() {
+                if i.op == O::Arg && i.a as usize == k {
+                    t[x] = true;
+                }
+            }
+            loop {
+                let mut more = false;
+                for b in &f.blocks {
+                    for &x in &b.insts {
+                        let i = f.insts[x as usize];
+                        let tv = |y: u32| y != NONE && t.get(y as usize).copied().unwrap_or(false);
+                        let flows = match i.op {
+                            O::Bin if tv(i.c) => return true,
+                            O::Bin => tv(i.a) || tv(i.b),
+                            O::Un | O::Cast => tv(i.a),
+                            O::LaneOp => tv(i.a) || tv(i.b) || tv(i.d),
+                            O::Select if tv(i.a) => return true,
+                            O::Select => tv(i.b) || tv(i.c),
+                            O::Store if tv(i.a) || tv(i.c) => return true,
+                            O::Store => false,
+                            O::Jump => {
+                                let args = &f.extra[i.b as usize..][..i.c as usize];
+                                let set: Vec<V> = args.iter().zip(&f.blocks[i.a as usize].params).filter(|&(&y, &p)| tv(y) && !tv(p)).map(|(_, &p)| p).collect();
+                                for p in set {
+                                    t[p as usize] = true;
+                                    more = true;
+                                }
+                                false
+                            }
+                            O::Call if tv(i.d) => return true,
+                            O::Call => {
+                                let args = &f.extra[i.b as usize..][..i.c as usize];
+                                if args.iter().any(|&y| tv(y)) {
+                                    let cm = arg_matters(funcs, i.a as usize, cache);
+                                    if args.iter().zip(&cm).any(|(&y, &c)| tv(y) && c) {
+                                        return true;
+                                    }
+                                }
+                                false
+                            }
+                            _ if i.uses().any(tv) => return true,
+                            _ => false,
+                        };
+                        if flows && !t[x as usize] {
+                            t[x as usize] = true;
+                            more = true;
+                        }
+                    }
+                }
+                if !more {
+                    return false;
+                }
+            }
+        })
+        .collect();
+    cache.insert(at, m.clone());
+    m
+}
+
 /// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
 /// takes it: the entry's, all, none, a uniform truth's, the masks made of them, and a block's whose every jump
 /// passes one; and such a mask less lanes gone for good (`gone_masks`), which no code of the function runs again.
@@ -1063,9 +1139,15 @@ pub fn build_with(
         }
     }
     let mut more = false;
-    for (key, want) in wanted {
+    let mut matters: HashMap<usize, Vec<bool>> = HashMap::new();
+    for (key, mut want) in wanted {
         let base = key.2;
         let n = funcs[base].args.len();
+        // An argument it takes in lanes that only ever makes values stored (`arg_matters`): no version for it.
+        let m = arg_matters(&funcs, base, &mut matters);
+        for (w, &x) in want[..n].iter_mut().zip(m.iter()) {
+            *w &= x;
+        }
         if want[n] {
             // Called by one lane: its function's version of one lane, and so each function's below it.
             let mut stack = vec![versions[base] as usize];
