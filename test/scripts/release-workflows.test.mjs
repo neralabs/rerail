@@ -337,6 +337,7 @@ describe("release-prep.yml", () => {
       aws_role_arn: "${{ vars.RELEASE_PREP_AWS_ROLE_ARN }}",
       environment: "release-prep",
       max_turns: 800,
+      max_budget_usd: "${{ (github.event.inputs.full == 'true' || github.event.inputs.entries == 'true') && '250' || '20' }}",
       // `inputs` is null on a workflow_run, and Reviewer takes only an object; the dispatch's inputs are strings here.
       inputs_json: "${{ toJSON(github.event.inputs || fromJSON('{}')) }}",
     });

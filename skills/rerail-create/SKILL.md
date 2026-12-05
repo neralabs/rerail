@@ -16,8 +16,9 @@ so Suggest adds only rules that pass their tests and lists each one it added, an
 person says yes.
 
 An edit changes the rule in place, at once. An edit of a By Rerail rule is saved as the person's copy (`<id>-copy`),
-which turns the original off where the copy is added. A rule's page in the dashboard changes its mode, turns it off or
-removes it: `rules add` prints its link while the Rerail daemon runs. A dashboard link you pass on
+which turns the original off where the copy is added. A rule's page in the dashboard changes its mode or turns it off,
+and removes a rule kept on this computer; a rule in the repo is removed by deleting its file. `rules add` prints the
+page's link while the Rerail daemon runs. A dashboard link you pass on
 shows the dashboard only in a browser connected to Rerail since the daemon last started: say so with it, and that for another browser the
 person runs `rerail manage` in a terminal.
 
@@ -28,8 +29,8 @@ person runs `rerail manage` in a terminal.
   survive being put in a shell variable.
 - **Drafts live outside the repo**, in a temporary directory: a code rule is `<tmp>/<short-kebab-name>.rerail`, the rule
   and its tests in one file. Never write rule files, instruction files (CLAUDE.md, AGENTS.md, Cursor rules) or tests into
-  the repository. The one rule file you write in the repo is a rule the person keeps to this worktree, and only once they
-  say yes ([Write](#write), step 7).
+  the repository. The one rule file you write in the repo is a rule the person puts in the repo, in its `.rerail/rules/`, and only
+  once they say yes ([Write](#write), step 7).
 - **References.** Read each one when you reach the step that names it, not before:
 
 | File | Read it when |
@@ -102,11 +103,11 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    Left out: <candidate>: <why, in one line>
 
    To change a rule's mode, turn it off or remove it, open its page in the dashboard: <the link rules add printed>.
-   The dashboard also lists them in Created by you. Want one changed, or to see one's rule file? Say which.
+   The dashboard also lists them in Custom rules. Want one changed, or to see one's rule file? Say which.
    ```
 
-   - Each block opens with the rule's `.description` word for word, so the person finds it by that name in Created by
-     you. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders in Tested
+   - Each block opens with the rule's `.description` word for word, so the person finds it by that name in Custom
+     rules. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders in Tested
      where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Mode is Log.
    - **Tells the agent** is every message the rule can steer with, quoted exactly: a rule set to Steer sends it to the
      coding agent from now on. Put `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.
@@ -194,7 +195,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      Listed as        <the description, as the dashboard will list it>
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
-     Applies to       All of <this repo's name> | This worktree only (<its folder name>)
+     Where it lives   In the repo, in .rerail/rules/<file name> | On this computer only, for all of <this repo's name>
      What happens     Steer: Rerail tells me as I work, and I fix it.
      How often        Every time | The first time only
      Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
@@ -208,8 +209,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
      they will find in the dashboard.
-     Applies to is "All of <repo>" unless the person asked for this worktree, branch or experiment only; repo is the
-     name `rules test` and `rules add` use (the checkout's folder name). Where it runs names the
+     Where it lives is "In the repo", in a file named for what it checks, unless the person asked to keep the rule on
+     this computer only; repo is the name `rules test` and `rules add` use (the checkout's folder name). These
+     are the words the dashboard uses: it lists both in Custom rules, and a rule's details say where it lives. Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
      under .venv/)", and both sides of a rule across
      files: "When I edit a module in src/cli/ or its test in test/cli/". How often is "Every time" for a code
@@ -223,7 +225,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      rule gets no repo pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is
      no reason for `Not sure`.
    - **Log rules.** The What happens row reads "Log: Rerail only records it, for you to review. I'm not told."
-   - **This worktree only.** Before the card, check it can run here: `rerail state` must print `started` and `rerail state
+   - **In the repo.** Before the card, check it can run here: `rerail state` must print `started` and `rerail state
      --set-up` must print `set-up`. Otherwise put one line above the card: the rule will not run until Rerail is started
      here and the repo set up (`/rerail-start` does both; where `rerail status` says this checkout is not accepted, the
      person runs `rerail start` in a terminal of their own).
@@ -234,32 +236,37 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - **Conversation rules** (command or similarity). Put one line above the card: `Experimental: this kind of rule is not
      part of Rerail's latest release, and runs only while RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1 is set for the daemon, or
      for Pi itself when Pi runs Rerail in process.`
-   - **"Change something".** Offer Steer and Log, each with what it means; All of the repo or this worktree only (its rule
-     runs nowhere else, not in the main checkout nor other worktrees); the title; and any other row the person names.
+   - **"Change something".** Offer Steer and Log, each with what it means; In the repo (a file in the repo's
+     `.rerail/rules/`: it runs here at once, and for everyone using Rerail in the repo once it is committed and merged) or
+     On this computer only (for every checkout of this repo here, and nobody else); the title; and any other row the
+     person names.
    - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
-7. **Add it, only after the person says yes.** For all of the repo:
+7. **Add it, only after the person says yes.** In the repo, write the rule into the repository's own rules folder;
+   there is nothing to add:
+   - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
+     --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
+     the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
+   - Run `rerail packs list` there. The rule must be listed under "This repository's own rules". A `left out:` line naming the
+     file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
+     here or the repo is not set up; pass it on as written.
+   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` succeeds, Git ignores the file: say it runs in this
+     checkout only and cannot be committed, and that On this computer is the way to keep a rule to yourself. Change
+     nothing in Git.
+   - Reply in one line, `● <what it checks> is in the repo, in .rerail/rules/<file name>, set to <Steer|Log>.` It runs as
+     it is set from the next edit here. Then say that committing the file on this branch, like any other change, gives
+     the rule to everyone using Rerail in the repo once it is merged. Commit nothing yourself unless the person asks.
+
+   On this computer only:
 
    ```sh
    rerail rules add <tmp>/<name>.rerail
    ```
 
    It runs the file's tests again, and refuses the rule if one fails. The rule runs as it is set at once. Reply in one
-   line, `● <what it checks> is added, set to <Steer|Log>. Its page changes its mode, turns it off or removes it: <the
-   link the command printed>.` (the command prints the link when the Rerail daemon is running; without one, say `rerail
-   manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
-
-   For this worktree only, write the rule into the worktree's own rules folder instead; there is nothing to add:
-   - Copy the rule file, tests and all, to `<worktree top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
-     --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
-     the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
-   - Run `rerail packs list` there. The rule must be listed under "This worktree's own rules". A `left out:` line naming the
-     file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
-     here or the repo is not set up; pass it on as written.
-   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` fails, the file is not ignored: say that committing it puts
-     the rule in every checkout of the branch, and offer to add `.rerail/rules/` to `.git/info/exclude`. Change nothing in Git
-     without a yes.
-   - Reply in one line, `● <what it checks> is in this worktree only, set to <Steer|Log>.` It runs as it is set from the
-     next edit there.
+   line, `● <what it checks> is added on this computer, set to <Steer|Log>. Its page changes its mode, turns it off or
+   removes it: <the link the command printed>.` (the command prints the link when the Rerail daemon is running; without
+   one, say `rerail manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it
+   printed one.
 8. **Offer to show it working (code rules only)**, for a rule set to Steer. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
    - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,
@@ -281,7 +288,7 @@ around it.
    it fired on, or reproduce it: a probe draft with the rule and the suspect code as cases. If what the person describes does
    not reproduce, show what does fire and ask before changing anything.
 2. **Find out whose rule it is.**
-   - A rule in this worktree's `.rerail/rules/` (`rerail packs list` lists them under "This worktree's own rules", and
+   - A rule in this repository's `.rerail/rules/` (`rerail packs list` lists them under "This repository's own rules", and
      `rules show` says so) is the person's, whatever its id. Copy its file to `<tmp>`, change and test the copy, and after
      the read-back write it over the file; Rerail reads it again at the next edit.
    - Any other `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
@@ -312,8 +319,10 @@ around it.
    for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
    <id>-copy; adding it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
-4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit
-   changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
+4. **Test, read back and add** as in Write, steps 4 to 7, except that the rule stays where it lives: a repository's own
+   rule's file is written over in place, and a rule kept on this computer, or a copy of a rule that ships with Rerail, is
+   saved with `rerail rules add`, as Write step 7 does On this computer only. The Where it lives row says where it is
+   now. The edit changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
    one line above the card, at most two sentences:
    `Changed: inline type imports (import { type User }) now pass; a mixed import is still caught.`
 
@@ -330,7 +339,7 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    - "is yours, added to <repo>": saving changes the person's rule where it is. If the line says it is also added to
      other repositories, saving changes it there too: the card's Saved as row names them.
    - "ships with Rerail": saved as the person's copy, added where it is; saving the copy turns the original off there.
-   - "is this worktree's own rule": change the file it names, as Tune does for such a rule.
+   - "is this repository's own rule": change the file it names, as Tune does for such a rule.
    - "already has your copy … Change that one": run `rules show` on the copy's id and start again with that one.
    - "is your copy of <original> for another repository": run `rules show <original>` and start again with that one.
    - "is not added to <repo>": the rule does not run here, so there is no scope to change here.
@@ -389,9 +398,9 @@ the reply, offered as its own change. Never fold it into this one.
 - Import a rules dump: `rerail rules import` replaces the person's rule library, so it is theirs, and refused from your
   session. Never get around that: not by unsetting the variable that marks your session, nor through the dashboard's
   API or Rerail's database.
-- Offer "every repo". A rule from here belongs to this repo only, or to this worktree only.
+- Offer "every repo". A rule from here is in the repo, or kept on this computer for this repo only.
 - Use `block` mode.
 - Invent evidence, cases or test numbers, or quote the person beyond what the evidence shows.
 - Write instruction files, rule files or tests into the repository, or leave any file there. The exceptions: a rule the person
-  keeps to this worktree, written to `.rerail/rules/` after their yes, and Write step 8's throwaway file, deleted before you
+  puts in the repo, written to `.rerail/rules/` after their yes, and Write step 8's throwaway file, deleted before you
   reply.

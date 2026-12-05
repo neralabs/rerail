@@ -138,6 +138,9 @@ gh workflow run release-prep.yml -f promote=<version>  # also check the lead of 
 - **`promote=<version>`:** the model checks that version's lead too, even with nothing merged since the last run. Its
   edit reaches `main` only when the Release pull request merges ([Before promoting](#before-promoting)).
 
+The model run stops at a spending cap: $250 for a `full=true` or `entries=true` run, which checks every entry, and $20
+for any other. A run that reaches it fails and pushes nothing; the cap is `max_budget_usd` in `release-prep.yml`.
+
 <details>
 <summary>The status comment</summary>
 
