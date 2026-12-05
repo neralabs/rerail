@@ -164,6 +164,7 @@ impl Fx<'_> {
     /// extension's own engine (`native/extension`, a copy with its own components), which reads the spec's text.
     fn open(&self, spec: &super::native::component::spec::Spec) -> Result<()> {
         let _span = super::profile::span(|| "engine open (load inputs, build indexes)".into());
+        let _phase = phase(3);
         if self.direct {
             super::native::component::open_spec(self.db, spec)?;
         } else {
@@ -173,6 +174,7 @@ impl Fx<'_> {
     }
     fn run(&self, name: &str, waves: u32) -> Result<String> {
         let _span = super::profile::span(|| "engine run (joins)".into());
+        let _phase = phase(4);
         crate::code_rule_dsl::prof::count("walk callers: Fx::run calls", 1);
         Ok(if self.direct { super::native::component::run(self.db, name, waves)? } else { self.db.query_row("SELECT set_fixpoint_run(?1, ?2)", rusqlite::params![name, waves], |r| r.get(0))? })
     }
@@ -249,6 +251,7 @@ impl Fx<'_> {
     }
     fn close(&self, name: &str) -> Result<()> {
         let _span = super::profile::span(|| "engine close".into());
+        let _phase = phase(5);
         if self.direct {
             super::native::component::close(self.db, name)?;
         } else {
@@ -2763,7 +2766,7 @@ impl<'a> Strand<'a> {
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members calls", 1);
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members members", members.len());
         times.clear();
-        times.resize(members.len(), (t0, t0, [0.0; 3]));
+        times.resize(members.len(), (t0, t0, [0.0; 3 + PHASES]));
         // The atoms it makes are its own until it retires (decision 0114 §4): reserved, then published.
         struct End<'r>(Option<crate::content_store::atoms::Reservation>, &'r mut crate::content_store::atoms::Reserved);
         impl Drop for End<'_> {
@@ -4361,7 +4364,7 @@ impl<'a> Run<'a, '_> {
         // (decision 0123): its seeds', then, once its relations' rows are known, its probes' and whole plans'.
         // The component's spec: its relations, and each rule planned and written as a native join (`spec`'s own CPU
         // is the joins' specs and their checks; planning is in its `plan #…` spans).
-        let spec_span = super::profile::span(|| "spec".into());
+        let spec_span = (super::profile::span(|| "spec".into()), phase(2));
         let mut lines: Vec<SpecLine> = Vec::new();
         // The relations' lines go here, once the seeds SQL derives are known (below).
         let rel_at = lines.len();
@@ -4417,11 +4420,11 @@ impl<'a> Run<'a, '_> {
         // A rule's planning, as a span named by its number and body size (`plan #0009 violation, 15 literals`).
         let rule_no = |r: RuleKey| r.number();
         let planning = |r: RuleKey, what: &str| {
-            super::profile::span(|| {
+            (super::profile::span(|| {
                 let no = rule_no(r).map_or("?".to_owned(), |k| format!("{k:04}"));
                 let (v, rule) = vs.rule_at(r);
                 format!("{what} #{no} {}, {} literals", v.rel_name(rule.head().rel()), rule.body().count())
-            })
+            }), phase(1))
         };
         let planning_key = |k: body::RuleKey, what: &str| {
             super::profile::span(|| {
@@ -4855,7 +4858,7 @@ impl<'a> Run<'a, '_> {
                     let (spec, order) = match whole.iter().find(|(p, _, _)| *p == r) {
                         Some((_, w, o)) => (w.clone(), o.clone()),
                         None => {
-                            let _span = planning_key(r, "plan whole at open");
+                            let _span = (planning_key(r, "plan whole at open"), phase(1));
                             let ((new, _, _), _) = self.model.plan_rule_live(pf, &b, None)?;
                             let Some(w) = self.whole_join_spec(&b, &new, None, &ri, scc, native_rels) else { continue };
                             whole.push((r, w.clone(), new.clone()));
@@ -4947,7 +4950,7 @@ impl<'a> Run<'a, '_> {
         }
         self.model.late(pf, &b, None, false)?;
         plan_site("a stratum's whole plan, when its wave came");
-        let span = planning(r, "plan whole when its wave came");
+        let span = (planning(r, "plan whole when its wave came"), phase(1));
         let ((order, _, _), _) = self.model.plan_rule_reused(pf, &b, None)?;
         drop(span);
         lazy.keys.insert(k, self.model.reused_key(&b, None));
@@ -4968,7 +4971,7 @@ impl<'a> Run<'a, '_> {
         let b = vs.at(r);
         self.model.late(pf, &b, Some(ai), false)?;
         plan_site("a stratum's probe, when its delta came");
-        let span = planning(r, "plan when its delta came");
+        let span = (planning(r, "plan when its delta came"), phase(1));
         let ((order, _, _), x) = self.model.plan_rule_reused(pf, &b, Some(ai))?;
         drop(span);
         let at = order.iter().position(|s| s.at == ai).expect("the delta atom");
@@ -5332,7 +5335,7 @@ impl<'a> Run<'a, '_> {
                         continue;
                     }
                     self.model.late(pf, b, None, true)?;
-                    let _span = planning(r, "replan whole");
+                    let _span = (planning(r, "replan whole"), phase(1));
                     let asked = round.len();
                     let ((new, _, _), _) = self.model.plan_rule_live_in(pf, b, None, Some(&mut round))?;
                     searched_whole.push((k, new, (round.len() > asked).then_some(asked)));
@@ -5398,7 +5401,7 @@ impl<'a> Run<'a, '_> {
                 let (r, ai) = (probes[k].0, probes[k].1);
                 let b = &line_bodies[nseeds + k];
                 self.model.late(pf, b, Some(ai), true)?;
-                let span = planning(r, "replan");
+                let span = (planning(r, "replan"), phase(1));
                 let t0 = if profiling { super::profile::now() } else { 0.0 };
                 let asked = round.len();
                 let ((new, _, _), x) = self.model.plan_rule_live_in(pf, b, Some(ai), Some(&mut round))?;
@@ -8446,9 +8449,22 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let strata_t0 = std::time::Instant::now();
     let mut loop_times: Vec<Option<(f64, f64, u8)>> = if board.is_none() { vec![None; sccs.len()] } else { Vec::new() };
     let mut loop_open: Option<(usize, f64)> = None;
+    // `RERAIL_STRATA_TRACE`: the loop thread's CPU at each stratum's position (its check, its run here, its retire),
+    // less what the board did meanwhile for others (`issuer_cpu`: collecting, issuing, retiring, answers and waves
+    // resumed), charged to that stratum (`Board::at_loop`).
+    let mut iter_cpu: Option<(usize, f64, [f64; PHASES])> = None;
+    let mut issuer_cpu = 0.0f64;
+    let mut issuer_ph = [0.0f64; PHASES];
     super::lanes::executor().stream("strata", |stream| -> Result<()> {
     for (at, scc) in sccs.iter().enumerate() {
         if let Some(b) = board.as_mut() {
+            if let Some((p, c0, p0)) = iter_cpu.take() {
+                let p1 = phases();
+                b.at_loop(p, thread_cpu() - c0 - issuer_cpu, std::array::from_fn(|k| p1[k] - p0[k] - issuer_ph[k]));
+            }
+            if b.tracing() {
+                (iter_cpu, issuer_cpu, issuer_ph) = (Some((at, thread_cpu(), phases())), 0.0, [0.0; PHASES]);
+            }
             b.close();
         }
         if let Some((p, a)) = loop_open.take() {
@@ -8456,6 +8472,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         // Answers come as events: their strata resume. One that reads a stratum still asking waits for its answers
         // (helping nothing: the board's components go on, and are taken as they end).
+        let (i0, ip0) = (trace_cpu(), phases());
         if !asked.is_empty() {
             take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::ZERO)?;
             let reads_asked = |asked: &[Asked]| {
@@ -8486,6 +8503,8 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 finish_wave(&mut run, &mut waiting, &mut outcome, &mut carry, &sccs, &last, &mut asked)?;
             }
         }
+        issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
         if let Some(b) = board.as_mut() {
             b.advance(at, &waiting.iter().map(|w| w.0).chain(asked.iter().map(|a| a.at)).collect::<Vec<_>>());
         } else {
@@ -9522,16 +9541,23 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         }
                         Ok(true)
                     };
+                    let (i0, ip0) = (trace_cpu(), phases());
                     b.collect(&mut run, stream, &ambient)?;
                     b.issue(at, &mut run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)?;
-                    b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
+                    issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
+                    let (i0, ip0) = (trace_cpu(), phases());
+                    let got = b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
                         // What the jobs that ended while the loop waits finished reading goes now (decision 0592).
                         if let Some(rl) = reads_left.as_mut() {
                             let gone = rl.finished(b.take_finished());
                             release_unread(db, run, gone, &pinned, &held, &input_set, &last, at, &mut early);
                         }
                         b.issue(at, run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)
-                    })?
+                    })?;
+                    issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
+                    got
                 }
                 None => issue::Got::Not,
             };
@@ -9674,6 +9700,10 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 run.model.ndv.insert((r, c), if d == 0 { 1.0 } else { d as f64 });
             }
         }
+    }
+    if let (Some((p, c0, p0)), Some(b)) = (iter_cpu.take(), board.as_mut()) {
+        let p1 = phases();
+        b.at_loop(p, thread_cpu() - c0 - issuer_cpu, std::array::from_fn(|k| p1[k] - p0[k] - issuer_ph[k]));
     }
     // The strata still asking, and those waiting on their waves, finish (each may wait on the other's).
     while !asked.is_empty() || !waiting.is_empty() {
@@ -10188,17 +10218,81 @@ fn level_trace() -> Option<String> {
 /// A member's start and end in its component's job (`run_members`), and what its running segments took: their wall,
 /// this thread's CPU in them less what it ran for others while it waited (`exec::helped`), and that helped CPU. The
 /// rest of its start-to-end is time it was parked on its device wave (`RERAIL_STRATA_TRACE`'s columns).
-type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3]);
+type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3 + PHASES]);
 
 /// Runs `f`, one running segment of a member (`MemberTime`), adding its wall, own CPU and helped CPU to `acc`.
-fn segment<R>(acc: &mut [f64; 3], f: impl FnOnce() -> R) -> R {
-    let (w0, c0, h0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped());
+fn segment<R>(acc: &mut [f64; 3 + PHASES], f: impl FnOnce() -> R) -> R {
+    let (w0, c0, h0, p0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped(), phases());
     let r = f();
     let h = rerail_accel::exec::helped() - h0;
     acc[0] += w0.elapsed().as_secs_f64();
     acc[1] += thread_cpu() - c0 - h;
     acc[2] += h;
+    // Its parts' CPU (`RERAIL_STRATA_TRACE`): what it helped others with meanwhile is in them too (the trace's
+    // helped column says how much).
+    let p1 = phases();
+    for k in 0..PHASES {
+        acc[3 + k] += p1[k] - p0[k];
+    }
     r
+}
+
+/// Whether the run's strata are traced (`RERAIL_STRATA_TRACE`): only then are the CPU clocks below read, as on macOS
+/// each read is a system call.
+pub(super) fn strata_traced() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_STRATA_TRACE").is_some())
+}
+
+/// This thread's CPU seconds where the strata are traced, else 0.
+pub(super) fn trace_cpu() -> f64 {
+    if strata_traced() { thread_cpu() } else { 0.0 }
+}
+
+/// A stratum's parts, for `RERAIL_STRATA_TRACE`: each thread's CPU in each, exclusive (a rule planned inside `spec` is
+/// planning's, not spec's). 0 none of these, 1 planning (a rule's plan, replan or kept plan taken), 2 the spec's
+/// rest (its lines, statistics asked, checks), 3 open (inputs loaded, indexes built, joins compiled), 4 run, 5 close.
+pub(super) const PHASES: usize = 6;
+
+thread_local! {
+    /// The part this thread is in and since when (its CPU), and each part's CPU so far.
+    static PHASE: std::cell::Cell<(usize, f64, [f64; PHASES])> = const { std::cell::Cell::new((0, 0.0, [0.0; PHASES])) };
+}
+
+/// Charges this thread's CPU since the last switch to the part it was in, enters `k`, and returns the part it left.
+fn phase_switch(k: usize) -> usize {
+    let now = thread_cpu();
+    PHASE.with(|p| {
+        let (cur, since, mut acc) = p.get();
+        acc[cur] += now - since;
+        p.set((k, now, acc));
+        cur
+    })
+}
+
+/// While held, this thread is in part `k` (`PHASES`); dropped, back in the part it was in. Nothing where the strata
+/// are not traced.
+pub(super) struct Phase(Option<usize>);
+
+pub(super) fn phase(k: usize) -> Phase {
+    Phase(strata_traced().then(|| phase_switch(k)))
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            phase_switch(prev);
+        }
+    }
+}
+
+/// This thread's CPU in each part so far (zeros where the strata are not traced).
+pub(super) fn phases() -> [f64; PHASES] {
+    if !strata_traced() {
+        return [0.0; PHASES];
+    }
+    let cur = PHASE.with(|p| p.get().0);
+    phase_switch(cur);
+    PHASE.with(|p| p.get().2)
 }
 
 /// This thread's CPU seconds (wasm32: `prof::single_thread_cpu`).
