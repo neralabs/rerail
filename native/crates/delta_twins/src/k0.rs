@@ -10,7 +10,8 @@
 //! those relations, whose named groups bind the rule's variables of the same names (decision 0054 §2): each group
 //! with a variable of its name in the clause is one more argument, after those written, at its place among the
 //! pattern's named groups (`functions::rx`), the first such variable its term. A negated one binds nothing. Over a
-//! node or span (`match_all("re", n, m)`, `match_group`) a match is a read of the document's tape, R15's: refused.
+//! node or span (`match_all("re", n, m)`, `match_group`) a match is a read of the document's tape, R15's: refused. A
+//! pattern with a backreference (`\1`) is refused, negated or not: banned, its rule says it in Datalog (§7b).
 //! l0 calls no regex, so its rules read none (as they read no hint).
 //!
 //! A hint's rule is the clause above it, past the hints between: a walk back over the statements before it. The rules
@@ -48,7 +49,7 @@ use rerail_rr_syntax::tape::{FIELD_NAMES, Kind};
 pub type Refusal = (usize, &'static str);
 
 /// Why a document is not K0, by the code control holds (`REFUSED_WHY`).
-pub const WHY: [&str; 20] = [
+pub const WHY: [&str; 21] = [
     "a string that does not unescape",
     "a number past an i64",
     "an argument that is no variable, string, number or `_` (not K0)",
@@ -69,6 +70,7 @@ pub const WHY: [&str; 20] = [
     "an operation with no operator",
     "an operation with a side missing",
     "a match over a node or span (a tape read: R15)",
+    "a pattern with a backreference (banned: a rule says it in Datalog, the R13 page §7b)",
 ];
 
 /// The document's statements, the pass's items, in node order.
@@ -105,6 +107,13 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
             return Err((a, "a match over a node or span (a tape read: R15)"));
         }
         let Some(p) = list.and_then(|l| t.children(l).find(|&x| t.counted(x))).and_then(|x| t.string(x)) else { return Ok(()) };
+        if rel != 0 && (rel == mat || rel == mall) {
+            let mut g = crate::functions::rx::GroupOf::new(b"");
+            p.each_utf8(|b| b.iter().for_each(|&b| g.feed(b)));
+            if g.backreference() {
+                return Err((a, WHY[20]));
+            }
+        }
         if !pos || rel == 0 || (rel != mat && rel != mall) {
             return Ok(());
         }

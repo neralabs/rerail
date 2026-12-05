@@ -1672,6 +1672,19 @@ pub(super) unsafe fn iad320c637eb1fe44(l: &Launch, lid0: u32, arg0: *const u8, a
 	}
 }
 
+/// `rx_name_byte`.
+#[inline]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn iad4b15b7b1419271(l: &Launch, lid0: u32, x0: *const u8, x1: u32) {
+	let mut live = splat(u32::MAX);
+	let mut t0: bool = (x0.wrapping_add(60usize) as *const u32).read_unaligned() != 0u32;
+	if t0 {
+		let t1 = i3d2e7eeda0beb197(l, lid0, x0);
+		t0 = t1 == (x1 as i32);
+	}
+	(x0.wrapping_add(60usize) as *mut u32).write_unaligned(t0 as u32);
+}
+
 /// `phase_sketch`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn iad511c20d218fb48(l: &Launch, lid0: u32, x0: *const u8, x1: *const u8, x2: *const u8, x3: u32, x4: u32, x5: u32, arg8: *const u8, arg8_x7: *const u8, arg5: *const u8) {

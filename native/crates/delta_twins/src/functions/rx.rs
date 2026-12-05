@@ -50,18 +50,22 @@ pub struct GroupOf<'n> {
     at: usize,
     same: bool,
     found: Option<u32>,
+    backref: bool,
 }
 
 impl<'n> GroupOf<'n> {
     pub fn new(name: &'n [u8]) -> GroupOf<'n> {
-        GroupOf { name, st: St::Out, depth: 0, ord: 0, at: 0, same: true, found: None }
+        GroupOf { name, st: St::Out, depth: 0, ord: 0, at: 0, same: true, found: None, backref: false }
     }
 
     /// The pattern's next byte.
     pub fn feed(&mut self, b: u8) {
         match self.st {
             St::Out => self.out(b),
-            St::Esc => self.st = St::Out,
+            St::Esc => {
+                self.backref |= b.is_ascii_digit();
+                self.st = St::Out;
+            }
             St::Paren if b == b'?' => self.st = St::Q,
             St::Q if b == b'P' => self.st = St::Qp,
             St::Q | St::Qp if b == b'<' => self.st = St::Lt,
@@ -82,8 +86,17 @@ impl<'n> GroupOf<'n> {
             St::Open if b == b'^' => self.st = St::Caret,
             St::Open | St::Caret if b == b']' => self.st = St::In,
             St::Open | St::Caret | St::In => self.class(b),
-            St::InEsc => self.st = St::In,
+            St::InEsc => {
+                self.backref |= b.is_ascii_digit();
+                self.st = St::In;
+            }
         }
+    }
+
+    /// Whether the pattern so far holds a backreference: a digit escaped, in a class or not (`\0` to `\9`, which
+    /// regex-syntax refuses as `UnsupportedBackreference`). The R13 page §7b bans them: a rule says it in Datalog.
+    pub fn backreference(&self) -> bool {
+        self.backref
     }
 
     /// The group `name` is, by its place among the named groups, once the whole pattern is fed.

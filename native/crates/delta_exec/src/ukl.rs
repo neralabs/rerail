@@ -84,7 +84,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_regex_case, k0_regex_refused_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_regex_case, k0_regex_refused_case, k0_backref_refused_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
@@ -837,6 +837,12 @@ m(o, a, b, c) :- t(s), match_all("(?<c>x)", s, o, a, b), !match_all("y", s).
 /// document and node order refused, named.
 fn k0_regex_refused_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "p(m) :- e(n), match(\"(?<m>x)\", n), match_all(\"x\", n, m).\n", "q(g) :- e(n), match_group(\"x\", n, \"g\", g).\n"])
+}
+
+/// A pattern with a backreference, negated, in the third document, after one whose escaped backslash before a digit is
+/// none: refused, named (the R13 page §7b).
+fn k0_backref_refused_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", r#"p(s) :- e(s, _), match("\\\\1[a1]", s)."#, r#"q(s) :- e(s, _), !match("(.)\\1", s)."#])
 }
 
 /// A join shape hint that is neither `B after A` nor `B bound x, …`, in a run of documents that are K0: refused, named.

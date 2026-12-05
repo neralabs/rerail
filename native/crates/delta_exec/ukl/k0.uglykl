@@ -249,7 +249,9 @@ UKL_INLINE uint32_t k0_regex(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint
     if (list != NONE) RR_CHILDREN(r, list, x) if (rr_counted(r, x)) { if (n == 0u) first = x; n++; }
     if (rel != 0 && (rel == w->mgroup || (rel == w->mall && n == 3u))) REFUSE(a, 19u);
     Text p;
-    if (first == NONE || !rr_string(r, first, &p) || !pos || rel == 0 || (rel != w->mat && rel != w->mall)) return OK;
+    if (first == NONE || !rr_string(r, first, &p)) return OK;
+    if (rel != 0 && (rel == w->mat || rel == w->mall) && rx_backreference(p)) REFUSE(a, 20u);
+    if (!pos || rel == 0 || (rel != w->mat && rel != w->mall)) return OK;
     uint32_t end = clif_f16_end_of(r->tape, r->v, c);
     for (uint32_t v = c + 1u; v < end; v++) {
         if (rr_kind(r, v) != KIND_VARIABLE) continue;
