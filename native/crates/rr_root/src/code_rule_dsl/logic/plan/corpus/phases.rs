@@ -43,7 +43,87 @@ struct Phases(std::sync::Arc<Vec<String>>);
 /// While a phase runs, what it reads from earlier phases, the innermost last, in the run's context: worked out once
 /// (`facts`), and taken as it is by the phase's own run, which would otherwise run those phases again.
 #[derive(Clone, Default)]
-struct HandedDown(std::sync::Arc<Vec<(String, std::sync::Arc<Facts>)>>);
+struct HandedDown(std::sync::Arc<Vec<(String, std::sync::Arc<Facts>, std::sync::Arc<super::memo::BlockFacts>)>>);
+
+/// Thread-bound capture slot for a phase run's block-resident atom-space exports (`BlockExport`), avoiding the
+/// `InRel -> output::Rows -> output::Image -> Vec<Vec<Value>> -> atoms_source` roundtrip across phases.
+#[derive(Clone, Default)]
+struct BlockCapture(Option<std::sync::Arc<BlockCaptureInner>>);
+
+struct BlockCaptureInner {
+    /// Internal relation name -> list of exported alias names (handles `.export asks_at as asked_at`, etc.).
+    wanted: BTreeMap<String, Vec<String>>,
+    /// Captured exports keyed by their exported alias name.
+    captured: parking_lot::Mutex<super::memo::BlockFacts>,
+    /// Previous frame's `LayerRef`s (keyed by exported alias name), populated when `reuse::reused` sees a miss so
+    /// unchanged exports can reuse their existing `.blk` files on disk with zero writes.
+    prior_layers: parking_lot::Mutex<BTreeMap<String, super::frame::LayerRef>>,
+}
+
+struct CapturingBlocks {
+    _bound: crate::code_rule_dsl::logic::profile::Bound,
+}
+
+impl CapturingBlocks {
+    fn enter(wanted: BTreeMap<String, Vec<String>>) -> (Self, std::sync::Arc<BlockCaptureInner>) {
+        let inner = std::sync::Arc::new(BlockCaptureInner {
+            wanted,
+            captured: Default::default(),
+            prior_layers: Default::default(),
+        });
+        let bound = crate::code_rule_dsl::logic::profile::bind(BlockCapture(Some(std::sync::Arc::clone(&inner))));
+        (Self { _bound: bound }, inner)
+    }
+}
+
+/// Whether the enclosing phase run is capturing block exports.
+pub(super) fn block_capture_active() -> bool {
+    crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0.is_some()
+}
+
+/// Internal relation names -> exported alias names the enclosing phase run wants captured directly in block form.
+pub fn block_capture_wanted() -> Option<BTreeMap<String, Vec<String>>> {
+    crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0.map(|c| c.wanted.clone())
+}
+
+/// Record one captured block export by its internal relation name, storing it under every alias mapped from it.
+pub fn block_capture_put(internal_rel: &str, export: super::memo::BlockExport) {
+    if let Some(c) = crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0
+        && let Some(aliases) = c.wanted.get(internal_rel)
+    {
+        let mut guard = c.captured.lock();
+        for alias in aliases {
+            guard.insert(alias.clone(), export.clone());
+        }
+    }
+}
+
+/// Record one captured block export directly by its exported alias name (used when `reuse::reused` mmaps a `LayerBlock`).
+pub(super) fn block_capture_put_export(alias: String, export: super::memo::BlockExport) {
+    if let Some(c) = crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0 {
+        c.captured.lock().insert(alias, export);
+    }
+}
+
+/// Snapshot the captured block exports for the enclosing phase run (used by `reuse::record`).
+pub(super) fn block_capture_snapshot() -> super::memo::BlockFacts {
+    crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0.map(|c| c.captured.lock().clone()).unwrap_or_default()
+}
+
+/// Remember the prior frame's `LayerRef`s so `reuse::record` skips rewriting unchanged `.blk` files.
+pub(super) fn block_capture_set_prior_layers(layers: Vec<super::frame::LayerRef>) {
+    if let Some(c) = crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0 {
+        let mut guard = c.prior_layers.lock();
+        for l in layers {
+            guard.insert(l.export.clone(), l);
+        }
+    }
+}
+
+/// Snapshot the prior frame's `LayerRef`s.
+pub(super) fn block_capture_prior_layers() -> BTreeMap<String, super::frame::LayerRef> {
+    crate::code_rule_dsl::logic::profile::bound::<BlockCapture>().0.map(|c| c.prior_layers.lock().clone()).unwrap_or_default()
+}
 
 /// Phase 1's name (`sources.rerail`): run first, once for a run, by the runner (`corpus::run_observed`), not as a phase a
 /// program's reads start.
@@ -90,9 +170,9 @@ struct HandingDown {
     _handed: crate::code_rule_dsl::logic::profile::Bound,
 }
 impl HandingDown {
-    fn enter(name: &str, facts: Facts) -> HandingDown {
+    fn enter(name: &str, facts: Facts, blocks: super::memo::BlockFacts) -> HandingDown {
         let mut handed = Vec::clone(&crate::code_rule_dsl::logic::profile::bound::<HandedDown>().0);
-        handed.push((name.to_owned(), std::sync::Arc::new(facts)));
+        handed.push((name.to_owned(), std::sync::Arc::new(facts), std::sync::Arc::new(blocks)));
         HandingDown { _handed: crate::code_rule_dsl::logic::profile::bind(HandedDown(std::sync::Arc::new(handed))) }
     }
 }
@@ -247,7 +327,7 @@ fn prepare_planned(node: &Planned, down: Facts, root: &Path, modes: &str, bindin
         }
     }
     let _keys = (!own_keys.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(own_keys));
-    let _down = HandingDown::enter(&name, down);
+    let _down = HandingDown::enter(&name, down, Default::default());
     let _only = crate::code_rule_dsl::logic::profile::bind(PreparingAhead(true));
     let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: prepared ahead"));
     let mut image = Vec::new();
@@ -2186,9 +2266,10 @@ fn plan(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, dir: 
     Ok(Plan { top, nodes })
 }
 
-/// A phase's run: its exports' rows, and the run as its reader's report lists it.
+/// A phase's run: its exports' rows (and block-resident exports), and the run as its reader's report lists it.
 struct Ran {
     rows: BTreeMap<String, Vec<Vec<Value>>>,
+    blocks: super::memo::BlockFacts,
     run: PhaseRun,
 }
 
@@ -2240,7 +2321,7 @@ struct StageMemo(Option<std::sync::Arc<parking_lot::Mutex<HashMap<String, StageS
 
 enum StageSlot {
     UnderWay,
-    Done(BTreeSet<String>, std::sync::Arc<BTreeMap<String, Vec<Vec<Value>>>>),
+    Done(BTreeSet<String>, std::sync::Arc<BTreeMap<String, Vec<Vec<Value>>>>, std::sync::Arc<super::memo::BlockFacts>),
 }
 
 /// Each stage's evaluations in the runs under way, by stage, when bound (a test's count; unbound, nothing is kept): a
@@ -2260,7 +2341,7 @@ impl Drop for StageUnderWay<'_> {
 
 /// Phase `node`'s own run, handed `upstream`, the facts it reads from the phases before it: its own program, its own
 /// scratch, its exports written as its outputs; an asked phase's rounds until its asks stay as they were.
-fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Ran> {
+fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::BlockFacts, beside: Vec<String>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Ran> {
     let name = node.name.clone();
     let (handed, declared, keys) = (&node.handed, &node.declared, &node.keys);
     let wanted = node.wanted();
@@ -2273,7 +2354,7 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
             let mut slots = memo.lock();
             match slots.get(&name) {
                 Some(StageSlot::UnderWay) => None,
-                Some(StageSlot::Done(made, rows)) if wanted.iter().all(|e| made.contains(e)) => Some(Some(std::sync::Arc::clone(rows))),
+                Some(StageSlot::Done(made, rows, blocks)) if wanted.iter().all(|e| made.contains(e)) => Some(Some((std::sync::Arc::clone(rows), std::sync::Arc::clone(blocks)))),
                 _ => {
                     slots.insert(name.clone(), StageSlot::UnderWay);
                     Some(None)
@@ -2281,11 +2362,15 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
             }
         });
         match hit {
-            Some(rows) => {
+            Some((rows, blocks)) => {
                 let rows: BTreeMap<String, Vec<Vec<Value>>> = wanted.iter().filter_map(|e| rows.get(e).map(|r| (e.clone(), r.clone()))).collect();
-                let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, |v| v.len()))).collect();
+                let blocks: super::memo::BlockFacts = wanted.iter().filter_map(|e| blocks.get(e).map(|b| (e.clone(), b.clone()))).collect();
+                let exports: Vec<(String, usize)> = wanted
+                    .iter()
+                    .map(|e| (e.clone(), blocks.get(e).map_or_else(|| rows.get(e).map_or(0, |v| v.len()), |b| b.row_count())))
+                    .collect();
                 let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
-                return Ok(Ran { rows, run: PhaseRun { name, report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
+                return Ok(Ran { rows, blocks, run: PhaseRun { name, report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
             }
             None => claimed = Some(StageUnderWay(&**memo, node.name.as_str(), false)),
         }
@@ -2310,22 +2395,70 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
     let mut asks: BTreeMap<String, Vec<Vec<Value>>> = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
     let mut rounds: Vec<Round> = Vec::new();
     let _measured = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMeasured(Some(Default::default()))));
-    let (report, rows) = loop {
+    let block_handoff = std::env::var("RERAIL_PHASE_BLOCK_HANDOFF").map_or(true, |v| v != "off");
+    let mut block_wanted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if block_handoff {
+        for export in wanted.iter().filter(|e| !rounds_of.contains(*e)) {
+            let internal = declared.relation(export).to_owned();
+            block_wanted.entry(internal).or_default().push(export.clone());
+        }
+    }
+    let (report, rows, blocks) = loop {
         let mut down = upstream.clone();
+        let down_blocks = upstream_blocks.clone();
         for (r, own) in &own_reads {
             down.insert(own.clone(), asks.get(r).cloned().unwrap_or_default());
         }
         let _keys = (!own_keys.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(own_keys.clone()));
-        let _down = HandingDown::enter(&name, down);
+        let _down = HandingDown::enter(&name, down, down_blocks);
+        let capture = (!block_wanted.is_empty()).then(|| CapturingBlocks::enter(block_wanted.clone()));
         let mut image = Vec::new();
         let report = {
             // The phase's own run, its jobs' spans under it (`profile::span_at`).
             let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: run"));
             super::run_read_handing(handed, None, root, Path::new(""), modes, binding, chunk_nodes, typing, options, Some(&mut image), super::FactPhase::of(node.entry.as_ref()))?
         };
-        let rows = { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read")); read_exports(&name, &*node.program, declared, &made, &image)? };
+        let captured_blocks = capture
+            .map(|(_guard, inner)| {
+                let mut b = std::mem::take(&mut *inner.captured.lock());
+                let prior = inner.prior_layers.lock().clone();
+                if !prior.is_empty()
+                    && let Some(store) = reading_store()
+                {
+                    let layers_dir = super::frame::layers_dir(&store);
+                    let atoms = store.atoms_handle();
+                    for (export, block) in b.iter_mut() {
+                        if !block.unchanged || !matches!(block.data, super::memo::BlockData::InRel(_)) {
+                            continue;
+                        }
+                        let Some(prev) = prior.get(export) else { continue };
+                        if prev.domains != super::frame::encode_domains(&block.domains) {
+                            continue;
+                        }
+                        if prev.atoms_max > 0 && atoms.reads_in_place(i64::from(prev.atoms_max)).ok() != Some(true) {
+                            continue;
+                        }
+                        if let Ok(existing) = crate::code_rule_dsl::facts::layer_source::LayerBlock::open(&layers_dir.join(&prev.file))
+                            && existing.len() == block.row_count()
+                            && existing.state_digest() == prev.state_digest
+                            && existing.state_digest() == block.state_digest()
+                        {
+                            block.data = super::memo::BlockData::Layer(existing);
+                        }
+                    }
+                }
+                b
+            })
+            .unwrap_or_default();
+        let missing: Vec<String> = made.iter().filter(|e| !captured_blocks.contains_key(*e)).cloned().collect();
+        let rows = if missing.is_empty() {
+            BTreeMap::new()
+        } else {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read"));
+            read_exports(&name, &*node.program, declared, &missing, &image)?
+        };
         if rounds_of.is_empty() {
-            break (report, rows);
+            break (report, rows, captured_blocks);
         }
         let got: BTreeMap<String, Vec<Vec<Value>>> = rounds_of.iter().map(|r| (r.clone(), rows.get(r).cloned().unwrap_or_default())).collect();
         rounds.push(Round { asks: got.values().map(Vec::len).sum(), files: report.files, memo: report.memo, partial_rules: report.memo_partial_rules, constants_measured: report.constants_measured });
@@ -2337,7 +2470,7 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
             })
             .collect();
         if changed.is_empty() {
-            break (report, rows);
+            break (report, rows, captured_blocks);
         }
         if rounds.len() >= MAX_ROUNDS {
             let added = changed.iter().map(|(r, added)| format!("{} asks of {r}, {:?}", added.len(), added.iter().take(8).collect::<Vec<_>>())).collect::<Vec<_>>().join("; ");
@@ -2353,7 +2486,10 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
             super::observe(|o| o.put_run_record(k, &super::reuse::encode_lists::<&str>(&[]), &encode_rows(&tagged(&asks))));
         }
     }
-    let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, |v| v.len()))).collect();
+    let exports: Vec<(String, usize)> = wanted
+        .iter()
+        .map(|e| (e.clone(), blocks.get(e).map_or_else(|| rows.get(e).map_or(0, |v| v.len()), |b| b.row_count())))
+        .collect();
     crate::code_rule_dsl::logic::profile::decision(&format!("phase {name}: handed on"), || {
         let all: usize = exports.iter().map(|(_, n)| n).sum();
         let each = exports.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ");
@@ -2364,10 +2500,10 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
     let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
     let prepared_ahead = Ahead::taken(&name);
     if let (Some(memo), Some(mut c)) = (&memo, claimed) {
-        memo.lock().insert(name.clone(), StageSlot::Done(wanted.iter().cloned().collect(), std::sync::Arc::new(rows.clone())));
+        memo.lock().insert(name.clone(), StageSlot::Done(wanted.iter().cloned().collect(), std::sync::Arc::new(rows.clone()), std::sync::Arc::new(blocks.clone())));
         c.2 = true;
     }
-    Ok(Ran { rows, run: PhaseRun { name, report, exports, frame: None, rounds, keys: reader_keys, beside, prepared_ahead } })
+    Ok(Ran { rows, blocks, run: PhaseRun { name, report, exports, frame: None, rounds, keys: reader_keys, beside, prepared_ahead } })
 }
 
 /// Whether the run's phases that read none of each other run at once (`RERAIL_PHASES_AT_ONCE=off`: one at a time,
@@ -2384,15 +2520,21 @@ fn at_once() -> bool {
 /// `struct`, `types` and `points_to`). One that starts while another runs, or beside another, runs on a thread of
 /// its own, which waits for its chunks as the caller's would: nothing that waits for another long job may itself be
 /// a job (decision 0100 §12). Meanwhile the caller runs the pool's jobs. A phase alone runs on the caller's thread.
-pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, Vec<PhaseRun>)> {
+pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, super::memo::BlockFacts, Vec<PhaseRun>)> {
     // A phase's own run: its upstream facts were worked out by the run that started it. Its own stages (decision
     // 0709, `stage`: a phase run once is staged as a program is) are not among them: each is cut from the phase's
     // program in its own run, and run here, its reads of the other phases taken from those facts.
-    let handed = declared(prog).and_then(|me| crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f))));
-    if let Some(f) = &handed
+    let handed = declared(prog).and_then(|me| {
+        crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| {
+            h.0.last()
+                .filter(|(n, _, _)| *n == me.name)
+                .map(|(_, f, b)| (Facts::clone(f), super::memo::BlockFacts::clone(b)))
+        })
+    });
+    if let Some((f, b)) = &handed
         && !wanted_in(prog, shape, options.get("phase_dir").and_then(|v| v.as_str()).map(Path::new))?.keys().any(|n| staged(n).is_some())
     {
-        return Ok((f.clone(), Vec::new()));
+        return Ok((f.clone(), b.clone(), Vec::new()));
     }
     // A preparation ahead is handed no rows: a stage, which reads them, is run by the phase's own run; the preparation
     // takes what they hand it from their plan (`planned_ahead`).
@@ -2401,37 +2543,47 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     // phase's exports are the run's inputs, never a constant. Run under its options, a phase would be a constants
     // run itself, writing none of its exports.
     if options.get(super::constants::OWN).is_some() {
-        return Ok((handed.unwrap_or_default(), Vec::new()));
+        let (f, b) = handed.unwrap_or_default();
+        return Ok((f, b, Vec::new()));
     }
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
     // The run's stages made once (`StageMemo`): bound by the run's own `facts`, read by every phase's run under it.
     let _memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(StageMemo(Some(Default::default()))));
     // And what each stage's run held for the programs that read it (decision 0734), as long.
     let _held = crate::code_rule_dsl::logic::profile::bound::<SharedInners>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(SharedInners(Some(Default::default()))));
-    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref())?;
+    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref().map(|(f, _)| f))?;
     // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
     // `RERAIL_SOURCES_PHASE=off`) reads none.
     let one = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| p.0.as_ref().map(|o| o.rows.clone())).unwrap_or_default();
     let n = plan.nodes.len();
     let index: HashMap<&str, usize> = plan.nodes.iter().enumerate().map(|(i, p)| (p.name.as_str(), i)).collect();
-    // The facts a phase reads from the ones before it, from their exports' rows.
-    let upstream = |i: usize, ran: &[Option<Ran>]| -> Facts {
+    // The facts a phase reads from the ones before it, from their exports' rows (or block exports).
+    let upstream = |i: usize, ran: &[Option<Ran>]| -> (Facts, super::memo::BlockFacts) {
         let mut down = Facts::new();
+        let mut down_blocks = super::memo::BlockFacts::new();
         let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {}: handed on", plan.nodes[i].name));
         for (up, reads) in &plan.nodes[i].ups {
             match index.get(up.as_str()) {
-                Some(&u) => hand_on(reads, &ran[u].as_ref().expect("a phase starts once those it reads have ended").rows, &mut down),
-                None if up == SOURCES => hand_on(reads, &one, &mut down),
+                Some(&u) => {
+                    let r = ran[u].as_ref().expect("a phase starts once those it reads have ended");
+                    hand_on(reads, &r.rows, &r.blocks, &mut down, &mut down_blocks);
+                }
+                None if up == SOURCES => hand_on(reads, &one, &BTreeMap::new(), &mut down, &mut down_blocks),
                 // A stage's read of a phase its program's own run was handed: those facts, under the same relations.
                 None => {
-                    let given = handed.as_ref().expect("only a phase's own run plans phases it was handed");
+                    let (given, given_blocks) = handed.as_ref().expect("only a phase's own run plans phases it was handed");
                     for (rel, _) in reads {
-                        down.entry(rel.clone()).or_default().extend(given.get(rel).into_iter().flatten().cloned());
+                        if let Some(b) = given_blocks.get(rel) {
+                            down_blocks.insert(rel.clone(), b.clone());
+                            down.entry(rel.clone()).or_default();
+                        } else {
+                            down.entry(rel.clone()).or_default().extend(given.get(rel).into_iter().flatten().cloned());
+                        }
                     }
                 }
             }
         }
-        down
+        (down, down_blocks)
     };
     let ready = |i: usize, ran: &[Option<Ran>]| plan.nodes[i].ups.keys().all(|u| index.get(u.as_str()).is_none_or(|&u| ran[u].is_some()));
     let mut ran: Vec<Option<Ran>> = (0..n).map(|_| None).collect();
@@ -2499,15 +2651,15 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
         if can.len() == 1 && running == 0 {
             let i = can[0];
             started[i] = true;
-            let down = upstream(i, &ran);
-            ran[i] = Some(run_planned(&plan.nodes[i], down, Vec::new(), root, modes, binding, chunk_nodes, typing, options)?);
+            let (down, down_blocks) = upstream(i, &ran);
+            ran[i] = Some(run_planned(&plan.nodes[i], down, down_blocks, Vec::new(), root, modes, binding, chunk_nodes, typing, options)?);
             continue;
         }
         let under_way: Vec<usize> = (0..n).filter(|&i| started[i] && ran[i].is_none()).collect();
         for &i in &can {
             started[i] = true;
             running += 1;
-            let down = upstream(i, &ran);
+            let (down, down_blocks) = upstream(i, &ran);
             let beside: Vec<String> = under_way.iter().chain(&can).filter(|&&j| j != i).map(|&j| plan.nodes[j].name.clone()).collect();
             let node = std::sync::Arc::clone(&plan.nodes[i]);
             let (root, modes, typing, options, left) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
@@ -2520,7 +2672,7 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _in = carry.enter("a phase beside another");
                     let _state = state_here.enter();
-                    run_planned(&node, down, beside, &root, &modes, binding, chunk_nodes, &typing, &options)
+                    run_planned(&node, down, down_blocks, beside, &root, &modes, binding, chunk_nodes, &typing, &options)
                 }));
                 left.lock().push((i, r));
             });
@@ -2547,15 +2699,18 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
             unreachable!("a phase planned that none of the others lets start: the plan's order puts each after those it reads");
         }
     }
-    let mut facts = handed.clone().unwrap_or_default();
+    let (mut facts, mut blocks) = handed.unwrap_or_default();
     for (name, reads) in &plan.top {
         match index.get(name.as_str()) {
-            Some(&i) => hand_on(reads, &ran[i].as_ref().expect("ran").rows, &mut facts),
-            None => hand_on(reads, &one, &mut facts),
+            Some(&i) => {
+                let r = ran[i].as_ref().expect("ran");
+                hand_on(reads, &r.rows, &r.blocks, &mut facts, &mut blocks);
+            }
+            None => hand_on(reads, &one, &BTreeMap::new(), &mut facts, &mut blocks),
         }
     }
     let runs = ran.into_iter().map(|r| r.expect("ran").run).collect();
-    Ok((facts, runs))
+    Ok((facts, blocks, runs))
 }
 
 /// The phases' programs read on a thread of their own (`read_ahead`), until dropped: the drop waits for the read.
@@ -2618,7 +2773,7 @@ pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serd
         return Ok(None);
     }
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
-    let handed = declared(prog).and_then(|me| crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f))));
+    let handed = declared(prog).and_then(|me| crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().filter(|(n, _, _)| *n == me.name).map(|(_, f, _)| Facts::clone(f))));
     if handed.is_some() && !wanted_in(prog, shape, dir.as_deref())?.keys().any(|n| staged(n).is_some()) {
         return Ok(None);
     }
@@ -2629,7 +2784,7 @@ pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serd
 }
 
 /// The run's phases under way on a thread of their own (`start`): what `facts` returns, taken by `wait`.
-pub struct UnderWay(std::sync::Arc<parking_lot::Mutex<Option<std::thread::Result<Result<(Facts, Vec<PhaseRun>)>>>>>);
+pub struct UnderWay(std::sync::Arc<parking_lot::Mutex<Option<std::thread::Result<Result<(Facts, super::memo::BlockFacts, Vec<PhaseRun>)>>>>>);
 
 /// What `start` hands the run while its phases run: the relations `facts` will hand it (every planned read, with rows
 /// or none), and how each is keyed for its readers (`PhaseRun::keys`).
@@ -2668,8 +2823,8 @@ pub fn start(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape
 }
 
 impl UnderWay {
-    /// The phases' facts and runs, once they have run (the caller runs the pool's jobs meanwhile).
-    pub fn wait(self) -> Result<(Facts, Vec<PhaseRun>)> {
+    /// The phases' facts, block exports and runs, once they have run (the caller runs the pool's jobs meanwhile).
+    pub fn wait(self) -> Result<(Facts, super::memo::BlockFacts, Vec<PhaseRun>)> {
         let r = rerail_accel::exec::help_until_as("the run's phases, beside its preparation", || self.0.lock().take());
         match r {
             Ok(r) => r,
@@ -2688,16 +2843,68 @@ impl Drop for UnderWay {
     }
 }
 
-/// The facts handed down to the innermost phase under way on this thread (phase 1's `observer__source_file`), as text:
-/// a phase's run is a function of them as of its program, so the whole-run cutoff keys its record by them too.
-pub(super) fn handed_down_text() -> String {
-    crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().map(|(n, f)| format!("{n}\0{f:?}")).unwrap_or_default())
+/// Streaming SHA-256 digest of the facts handed down to the innermost phase under way on this thread, or `None`
+/// outside a phase run (preserving the exact outer-run reuse key when nothing is handed down). Avoids formatting
+/// tens of thousands of `sources__document` rows via `format!("{n}\0{f:?}")`.
+pub(super) fn handed_down_digest() -> Option<[u8; 32]> {
+    use sha2::Digest as _;
+    crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| {
+        let (name, facts, blocks) = h.0.last()?;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"rerail.handed-down/v2\0");
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        for (rel, rows) in facts.iter() {
+            if blocks.contains_key(rel) {
+                continue;
+            }
+            hasher.update([b'f']);
+            hasher.update((rel.len() as u64).to_le_bytes());
+            hasher.update(rel.as_bytes());
+            hasher.update((rows.len() as u64).to_le_bytes());
+            for row in rows {
+                hasher.update((row.len() as u64).to_le_bytes());
+                for v in row {
+                    match v {
+                        Value::Str(s) => {
+                            hasher.update([b's']);
+                            hasher.update((s.len() as u64).to_le_bytes());
+                            hasher.update(s.as_bytes());
+                        }
+                        Value::Int(i) => {
+                            hasher.update([b'i']);
+                            hasher.update(i.to_le_bytes());
+                        }
+                        Value::Branded(a) => {
+                            hasher.update([b'b']);
+                            hasher.update(a.value().to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        if !blocks.is_empty() {
+            let store = reading_store();
+            let atoms = store.as_ref().map(|s| s.atoms_handle());
+            for (rel, block) in blocks.iter() {
+                hasher.update([b'k']);
+                hasher.update((rel.len() as u64).to_le_bytes());
+                hasher.update(rel.as_bytes());
+                if let Some(a) = &atoms {
+                    hasher.update(super::memo::block_rows_digest(block, a));
+                } else {
+                    hasher.update((block.row_count() as u64).to_le_bytes());
+                }
+            }
+        }
+        Some(hasher.finalize().into())
+    })
 }
 
 /// Content already observed for source requests, available before the request waves start.
 pub fn observed_source_digests() -> Vec<[u8; 32]> {
     crate::code_rule_dsl::logic::profile::with_bound(|handed: &HandedDown| {
-        handed.0.last().and_then(|(_, facts)| facts.get("observer__source_file"))
+        handed.0.last().and_then(|(_, facts, _)| facts.get("observer__source_file"))
             .into_iter().flatten()
             .filter_map(|row| match row.get(3) {
                 Some(Value::Str(digest)) => crate::content_store::observe::unhex(digest),
@@ -2712,7 +2919,7 @@ pub fn observed_source_digests() -> Vec<[u8; 32]> {
 /// another), its module and its content's digest.
 pub(super) fn handed_files() -> Vec<(Vec<String>, String, [u8; 32])> {
     crate::code_rule_dsl::logic::profile::with_bound(|handed: &HandedDown| {
-        let Some((_, facts)) = handed.0.last() else { return Vec::new() };
+        let Some((_, facts, _)) = handed.0.last() else { return Vec::new() };
         let text = |v: Option<&Value>| match v {
             Some(Value::Str(s)) => Some(s.to_string()),
             _ => None,
@@ -2985,7 +3192,7 @@ pub fn sources(
         ("observer__source_file".to_owned(), stated),
         ("observer__source_meta".to_owned(), meta),
         ("observer__source_path".to_owned(), paths),
-    ]));
+    ]), Default::default());
     let mut image = Vec::new();
     let report = {
         let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {NAME}: run"));
@@ -2997,7 +3204,7 @@ pub fn sources(
     let frame = (store.is_some() && !report.consulted.is_empty())
         .then(|| super::Summary::of(&[], &[], &[], Some(&handed), root, &options).ok().and_then(|s| s.encode()))
         .flatten()
-        .map(|summary| (identity, Some(super::frame::Frame { reads: report.consulted.clone(), plans: report.plans.clone(), summary, image: image.into(), then: None })));
+        .map(|summary| (identity, Some(super::frame::Frame { reads: report.consulted.clone(), plans: report.plans.clone(), summary, image: image.into(), layers: Vec::new(), then: None })));
     let (one, exports) = one_of_rows(root, label, files, &declared, rows);
     if let Some(k) = key {
         Batch::put(k, (one.clone(), exports.clone()));
@@ -3158,6 +3365,7 @@ fn try_patch_python_phase_one(
         plans: kept.plans.clone(),
         summary: kept.summary.clone(),
         image: new_image.into(),
+        layers: Vec::new(),
         then: None,
     };
     let (one, exports) = one_of_rows(root, label, files, declared, rows);
@@ -3290,9 +3498,15 @@ fn read_exports(name: &str, program: &(impl ProgramFields + ?Sized), declared: &
 /// run handed down (`facts`), which hold a stage's rows already where that run read the stage too, and the stage's
 /// rows again (`StageMemo`'s) were added to them: every staged relation the nested run read held each row twice
 /// (`staged_…__rf_named_fn` 138,214 rows of the stage's 69,107; `rf_method`'s probes of it gave 719,561 rows of 359,788).
-fn hand_on(reads: &[(String, String)], rows: &BTreeMap<String, Vec<Vec<Value>>>, facts: &mut Facts) {
+fn hand_on(reads: &[(String, String)], rows: &BTreeMap<String, Vec<Vec<Value>>>, in_blocks: &super::memo::BlockFacts, facts: &mut Facts, blocks: &mut super::memo::BlockFacts) {
     for (rel, export) in reads {
-        facts.insert(rel.clone(), rows.get(export).cloned().unwrap_or_default());
+        if let Some(b) = in_blocks.get(export) {
+            blocks.insert(rel.clone(), b.clone());
+            facts.insert(rel.clone(), Vec::new());
+        } else {
+            blocks.remove(rel);
+            facts.insert(rel.clone(), rows.get(export).cloned().unwrap_or_default());
+        }
     }
 }
 
