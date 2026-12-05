@@ -27,8 +27,8 @@ pub unsafe fn wave_retract_clear_items_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
+		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i19ee271e7db07c4a(cx);
+		i116c12b6ba3e1129(cx);
 	}
 }
