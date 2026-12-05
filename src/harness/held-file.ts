@@ -83,7 +83,8 @@ export function heldValue<T>(text: string, file: HeldFile<T>): { value: T } | { 
  * removed (`removeWithRetry`, which waits out another program holding it on Windows), so no later hook meets it. It is
  * named in the hook failure log, which `rerail status` prints, for the hook `event`, by `reason`: its path and fixed
  * words, never its text, since the parser's message quotes the characters around the damage. A removal or a write that
- * still fails leaves the file, and the hook goes on: the line says so, and the next hook that reads it names it again.
+ * still fails leaves the file, and the hook goes on: the line says so, and the next hook that holds the session's lock
+ * and reads it names it again (`HeldRead.repair`).
  */
 async function putInPlace(path: string, value: unknown, reason: string, event: string): Promise<void> {
   let stays = "";
