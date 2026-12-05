@@ -2670,7 +2670,10 @@ impl P {
                     let i = interpolation.as_ref().expect("checked: an interpolation");
                     if i.spec.is_some() { "(o_t | o_spec) & prev(i_at)".into() } else { "o_t & prev(i_at)".into() }
                 }
-                RefuseAt::Spec => "f_spec".into(),
+                RefuseAt::Spec => {
+                    let i = interpolation.as_ref().expect("checked: an interpolation");
+                    format!("(f_spec | prev(f_spec) & next({}))", i.close)
+                }
                 RefuseAt::SpecStart => "o_spec".into(),
                 RefuseAt::Deep => level.as_ref().expect("checked: an interpolation's level").deep.clone(),
             };

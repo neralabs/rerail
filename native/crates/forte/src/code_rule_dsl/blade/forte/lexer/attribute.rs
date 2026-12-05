@@ -202,9 +202,16 @@ impl Lexer<'_> {
             // <Map<Record<); BeforeAttrName emits SyntheticClose if needed
             self.state = State::BeforeAttrName;
         } else {
-            // Unexpected character. Emit as text so we can recover it later
-            self.emit_token(TokenType::Text, self.pos, self.pos + 1);
-            self.pos += 1;
+            // Unexpected character. Emit as text so we can recover it later,
+            // without splitting a multi-byte UTF-8 sequence across tokens.
+            let mut end = (self.pos + 1).min(self.len);
+            if self.source[self.pos] >= 0x80 {
+                while end < self.len && (self.source[end] & 0xC0) == 0x80 {
+                    end += 1;
+                }
+            }
+            self.emit_token(TokenType::Text, self.pos, end);
+            self.pos = end;
             self.state = State::BeforeAttrName;
         }
     }

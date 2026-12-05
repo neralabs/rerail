@@ -502,6 +502,9 @@ impl<'s> Lexer<'s> {
                     take(T::HexFloat, float_suffix(x));
                 }
             }
+            if best.1 == s {
+                return Err(Refusal::Lex(s as u32));
+            }
             return Ok((best.0, best.1, 0));
         }
         if c0 == b'0' && matches!(c1, b'b' | b'B')

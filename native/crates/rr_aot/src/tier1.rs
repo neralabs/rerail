@@ -425,9 +425,9 @@ pub const ASKED: u32 = 0x806;
 pub fn gap(src: &[u8], from: usize, to: usize, before: u32, b: u32) -> bool {
     match b {
         // `line`
-        1 => src[from..to].contains(&0x0a),
+        1 => src[from..to].iter().any(|&c| matches!(c, 0x0a | 0x0d)),
         // `newline`
-        2 => src[from..to].contains(&0x0a) && !matches!(before, 4),
+        2 => src[from..to].iter().any(|&c| matches!(c, 0x0a | 0x0d)) && !matches!(before, 4),
         // `json_bad`
         11 => src[from..to].contains(&0x0c),
         _ => false,
@@ -693,6 +693,11 @@ impl Entry {
 
     #[inline]
     fn set_levels(&mut self, _nest: &[usize; MAXD], _held: &[usize; MAXD], _opened: usize, _depth: usize) {}
+
+    #[inline]
+    fn over_nest(&self) -> bool {
+        false
+    }
 
     #[inline]
     fn carry(&mut self, _from: &Entry, _keep: u8) {}
@@ -1461,6 +1466,9 @@ pub fn apply(s: &Summary, e: &Entry, recs: usize) -> Option<(Entry, usize, bool)
         }
     }
     x.set_levels(&nest, &held, opened, rest + usize::from(l.pn));
+    if x.over_nest() {
+        return Some((Entry::START, recs + l.recs, true));
+    }
     // What the lane keeps of its entry (`keep`): the entry's.
     x.carry(e, l.keep);
     Some((x, recs + l.recs, l.refused))

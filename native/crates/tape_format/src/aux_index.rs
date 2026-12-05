@@ -438,9 +438,81 @@ pub mod sample {
     }
 
     impl Doc {
-        pub fn new() -> Doc {
+        fn empty() -> Doc {
             let entries: Vec<Entry> = (0..64u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
-            let mut d = Doc { nodes: Vec::new(), source: Vec::new(), table: CodeTable::new(entries) };
+            Doc { nodes: Vec::new(), source: Vec::new(), table: CodeTable::new(entries) }
+        }
+
+        /// The reader fuzzer's input language. Uppercase bytes open a node, ')' closes it,
+        /// whitespace leaves a gap and any other byte makes a leaf.
+        pub fn from_shape(input: &[u8]) -> Doc {
+            let mut d = Self::empty();
+            d.source = input.to_vec();
+            d.nodes.push((0, 0, input.len() as u64, 0));
+            let mut open = vec![0usize];
+            for (i, &byte) in input.iter().enumerate() {
+                if byte == b')' {
+                    if open.len() > 1 {
+                        let k = open.pop().unwrap();
+                        d.nodes[k].2 = (i + 1) as u64;
+                        d.nodes[k].3 = d.nodes.len();
+                    }
+                } else if !byte.is_ascii_whitespace() {
+                    let k = d.nodes.len();
+                    d.nodes.push((1 + u32::from(byte) % 63, i as u64, (i + 1) as u64, k + 1));
+                    if byte.is_ascii_uppercase() { open.push(k); }
+                }
+            }
+            for k in open {
+                d.nodes[k].2 = input.len() as u64;
+                d.nodes[k].3 = d.nodes.len();
+            }
+            d
+        }
+
+        /// Replay a libFuzzer tape corpus through device and vector readers.
+        pub fn fuzz_corpus() -> Option<Vec<Doc>> {
+            let dir = std::env::var_os("RERAIL_FUZZ_TAPE_CORPUS")?;
+            let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap()
+                .map(|entry| entry.unwrap().path()).filter(|p| p.is_file()).collect();
+            paths.sort();
+            assert!(!paths.is_empty(), "empty tape corpus");
+            Some(paths.iter().map(|p| Self::from_shape(&std::fs::read(p).unwrap())).collect())
+        }
+
+        /// A valid preorder tree for reader parity. Sizes include partial groups, whole groups
+        /// and adjacent compressed blocks. Whitespace gaps exercise the span side lists.
+        pub fn generated(seed: u32, nodes: usize) -> Doc {
+            assert!(nodes > 0);
+            let mut state = seed.wrapping_mul(0x9e3779b9) | 1;
+            let mut draw = || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state
+            };
+            let mut d = Self::empty();
+            let mut open = vec![d.open(0)];
+            for _ in 1..nodes {
+                let choice = draw();
+                if choice % 17 == 0 {
+                    d.source.resize(d.source.len() + (draw() % 512) as usize, b' ');
+                }
+                if open.len() < 12 && choice % 5 == 0 {
+                    open.push(d.open(draw() % 8));
+                } else {
+                    d.leaf(&mut draw);
+                    while open.len() > 1 && draw() % 3 == 0 {
+                        d.close(open.pop().unwrap());
+                    }
+                }
+            }
+            while let Some(parent) = open.pop() { d.close(parent); }
+            d
+        }
+
+        pub fn new() -> Doc {
+            let mut d = Self::empty();
             let mut x = 0x2545_F491u32;
             let mut rnd = move || {
                 x ^= x << 13;

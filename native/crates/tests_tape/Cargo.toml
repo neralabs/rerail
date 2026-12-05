@@ -8,6 +8,9 @@ edition = "2024"
 publish = false
 description = "The engine's tests of the tape: its documents, tokens, residency and parity with the corpus."
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rerail_libfuzzer)'] }
+
 [features]
 # Every registry language (`languages/<id>.json`) is built by default. A build without `lang-<id>` keeps the
 # language's tables but no grammar: its files are routed to no parser and nothing embeds it (`build.rs`,
@@ -266,6 +269,12 @@ rerail-markdown-inline-lean = { path = "../markdown_inline_lean" }
 rerail-sql-lean = { path = "../sql_lean" }
 # The lean Vue parser, measured directly (`tape::tests::vue_parse_costs`).
 rerail-vue-lean = { path = "../vue_lean" }
+# The `.bitlex`-generated AOT parsers, fuzzed and parity-checked alongside the lean parsers.
+rerail-json-aot = { path = "../json_aot", features = ["test-hooks"] }
+rerail-kotlin-aot = { path = "../kotlin_aot", features = ["test-hooks"] }
+rerail-python-aot = { path = "../python_aot", features = ["test-hooks"] }
+rerail-rr-aot = { path = "../rr_aot", features = ["test-hooks"] }
+rerail-uglycl = { path = "../uglycl", features = ["test-hooks"] }
 # This crate's own test build turns on its test hooks, as the language packs' do (`test-hooks`).
 rerail-tests-tape = { path = ".", features = ["test-hooks"] }
 rerail-boot = { path = "../boot", default-features = false, features = ["test-hooks"] }
