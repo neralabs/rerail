@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ import { withSessionLock, type HookInput, type HookOptions, type HookOutput } fr
 import { answering, scriptedLoop, temporaryDirectories } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
+import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
 import { steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-cursor-cloud-");
@@ -100,6 +102,26 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     const second = await handleCursorEvent(run.nextResult, next, storage, undefined, true);
     expect([...stop.events, ...next.events].map(event => event.kind)).toEqual(["turn-end", "result"]);
     expect(second).toMatchObject({ additional_context: expect.stringContaining("Remove print again.") });
+    expect(String(second.additional_context)).not.toContain("Rerail is on in this repo");
+  });
+
+  // `rerail scrub` writes the recorded start in its store's form: the note it owes is a text Rerail wrote, which holds no
+  // secret here and stays, so the first postToolUse still gives it, once.
+  it("still gives the owed note once, with the first postToolUse, after rerail scrub wrote the recorded start", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("cloud-session", root);
+    await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
+    const file = join(storage, "cursor-pending", `${createHash("sha256").update("cloud-session").digest("hex")}.json.cloud-start`);
+
+    const before = await readFile(file, "utf8");
+    await rewrittenAsScrubbed(file);
+
+    expect(await readFile(file, "utf8")).toBe(before);
+    const first = await handleCursorEvent(run.result, daemonLoop(), storage, undefined, true);
+    expect(String(first.additional_context)).toContain(note("cloud-session"));
+    await handleCursorEvent(run.stop, daemonLoop(), storage, undefined, true);
+    const second = await handleCursorEvent(run.nextResult, daemonLoop({ result: [steer("cloud-session", "Remove print again.")] }), storage, undefined, true);
     expect(String(second.additional_context)).not.toContain("Rerail is on in this repo");
   });
 
@@ -269,6 +291,22 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
       ["t2", true],
       [expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u), true],
     ]);
+  });
+
+  // `rerail scrub` writes the open calls in their store's form: each call's digest and id stay as written.
+  it("still ends a call whose id holds a token after rerail scrub wrote the open calls' file", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const id = `t-${["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("")}`;
+    await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: id }, daemonLoop(), storage);
+    const file = join(storage, "cursor-pending", `${createHash("sha256").update("failing-session").digest("hex")}.json.calls`);
+
+    await rewrittenAsScrubbed(file);
+
+    expect(await readFile(file, "utf8")).toContain(JSON.stringify(id));
+    const loop = daemonLoop();
+    await handleCursorEvent(failure("missing.ts"), loop, storage);
+    expect(loop.events.flatMap(event => (event.kind === "result" ? [[event.toolCallId, event.failed]] : []))).toEqual([[id, true]]);
   });
 
   it("gives two failures of the same tool and input the ids of both calls, and never the id of a call that ended", async () => {

@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { appendFile, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import {
 } from "../../../src/engine/index.js";
 import type { FileDigests } from "../../../src/runtime/owed-ledger.js";
 import { RerailRuntime, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
+import { scrubbedRecordLine, SESSION_LEDGER } from "../../../src/runtime/session-records.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 /** The next look at whether an owed item's files changed (`changedFiles`), held while a test sets it (`holdNextLook`). */
@@ -88,6 +89,19 @@ const DIGEST = renderSteer([finding("a.ts")], { kind: "late" });
 // Assembled from parts, so no secret scanner takes this file for one holding a key.
 const SECRET = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
 const REDACTED = `[redacted:gitlab-token:${createHash("sha256").update(SECRET).digest("hex").slice(0, 6)}]`;
+/** An id a host made that the scrub takes for a GitLab token, another each run. */
+const madeToken = (): string => ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
+
+/** `STEER` for session `sessionId` as a ledger records it. */
+function ledgerDelivery(sessionId: string) {
+  return { sessionId, requested: "steer", mechanism: "additional-context", content: STEER, ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered" }] };
+}
+
+/** A ledger line, as far as the steers it records. */
+type LedgerLine =
+  | { type: "delivery"; delivery: { rules: unknown[]; conflict?: unknown } }
+  | { type: "owed"; steers: { delivery: { rules: unknown[]; conflict?: unknown }; scope?: unknown; digests?: Record<string, unknown> }[] }
+  | { type: "other" };
 
 /** What `a.ts` holds once an edit writes `bad`, which its rule steers on. */
 const BAD = "export const a = 1;\nconst bad = 2;\n";
@@ -164,9 +178,9 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
     get evaluators() {
       return evaluators;
     },
-    /** A steer for `a.ts`, pending for the session's next answer. */
-    steer: async (content = STEER) => await delivery!.requestSteer(session.sessionId, "steer", content, {
-      revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered" }],
+    /** A steer for `path`, pending for the session's next answer; its rule holds `texts` too (a title, an origin). */
+    steer: async (content = STEER, texts: Readonly<Record<string, string>> = {}, path = "a.ts") => await delivery!.requestSteer(session.sessionId, "steer", content, {
+      revision: 0, scope: [path], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered", ...texts }],
     }),
     /** `path`'s finding, held for the yield's digest (with the experimental digest on), its rule from `source`. */
     hold: async (path = "a.ts", source?: SteerRuleSource) => await delivery!.requestSteer(session.sessionId, "steer", renderSteer([finding(path)]), {
@@ -410,6 +424,144 @@ describe("what a session owes its agent while it is closed", () => {
       expect(ledger).not.toContain(SECRET);
       expect(ledger).not.toContain("Do not write bad.");
       expect((await owing.prompt("after-restart")).map(delivery => delivery.content)).toEqual([`Move \`const key = "${REDACTED}"\` to the environment.`]);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  // A file named like a token, which the scrub would redact: the ledger keeps where the session reads its name back as
+  // written, so the session opened again finds the file as it saw it, and what it owes there is not stale.
+  it("still owes after a restart the steer of a file whose name holds a token, and keeps its name in the ledger as written", async () => {
+    const owing = await owingSession();
+    try {
+      const path = `${SECRET}.ts`;
+      await writeFile(join(owing.root, path), "export const b = 1;\n");
+      await owing.steer(STEER, {}, path);
+      await owing.reopen();
+      const ledger = await readFile(owing.ledger, "utf8");
+      expect((await owing.prompt("after-restart")).map(delivery => delivery.content)).toEqual([STEER]);
+      const owed = ledger.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as LedgerLine).findLast(line => line.type === "owed");
+      expect(owed?.type === "owed" ? owed.steers.map(steer => [steer.scope, Object.keys(steer.digests ?? {})]) : owed).toEqual([[[path], [path]]]);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  it("still owes after a restart the held finding of a file whose name holds a token, and keeps its name in the ledger as written", async () => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_MISSED_STEER_DIGEST", "1");
+    const owing = await owingSession();
+    try {
+      const path = `${SECRET}.ts`;
+      await writeFile(join(owing.root, path), "export const b = 1;\n");
+      await owing.hold(path);
+      await owing.reopen();
+      const ledger = await readFile(owing.ledger, "utf8");
+      expect(await owing.prompt("after-restart")).toEqual([]);
+      await owing.runtime.codeRulesOpened(owing.session.sessionId);
+      expect((await owing.turnEnd("turn")).map(delivery => delivery.content)).toEqual([renderSteer([finding(path)], { kind: "late" })]);
+      expect(ledger).toContain(`"id":${JSON.stringify(`no-bad:${path}`)}`);
+      expect(ledger).toContain(`"path":${JSON.stringify(path)}`);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  // The session opened again begins a call its ledger held open with the files, folder and preimages the call named, and
+  // checks its edit against them once its result comes.
+  it("begins a call left open across a restart with the file, folder and preimage it named, each holding a token, as written", async () => {
+    const owing = await owingSession();
+    const { session } = owing;
+    const begin = vi.spyOn(CodeRuleBridge.prototype, "begin");
+    try {
+      const name = `${SECRET}.ts`;
+      const file = join(owing.root, name);
+      const cwd = join(owing.root, SECRET);
+      await writeFile(file, "export const b = 1;\n");
+      await mkdir(cwd);
+      await owing.runtime.ingest({
+        kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", cwd,
+        input: { file_path: file, content: BAD }, effect: { kind: "edit", files: [file] },
+      });
+      await owing.reopen();
+      await writeFile(file, BAD);
+      await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });
+      // What `begin` was given for the call, whatever the position, an options object's values among them.
+      const given = (args: readonly unknown[]): unknown[] => args.flatMap(arg => (typeof arg === "object" && arg !== null ? [arg, ...Object.values(arg)] : [arg]));
+      const restored = () => begin.mock.calls.map(given).filter(values => values.includes("t1") && values.some(value => typeof value === "object" && value !== null && name in value));
+      await waitForCheck(owing, () => expect(restored()).not.toEqual([]));
+      expect(restored()[0]).toEqual(expect.arrayContaining([{ kind: "edit", files: [file] }, { [name]: { text: "export const b = 1;\n" } }, cwd]));
+    } finally {
+      begin.mockRestore();
+      await owing.runtime.dispose();
+    }
+  });
+
+  // A host's id for a call or a subagent may hold what the scrub takes for a token. The session opened again finds the
+  // call its result closes, and the subagent a steer is owed to, by the ids its ledger kept as written.
+  it("checks as the call's own, after a restart, the edit of a call whose id holds a token, once its result comes", async () => {
+    const owing = await owingSession();
+    const { session } = owing;
+    const tool = { sessionId: session.sessionId, session, toolCallId: madeToken(), toolName: "Write" } as const;
+    const file = join(owing.root, "a.ts");
+    try {
+      await owing.runtime.ingest({ kind: "call", eventId: "call", ...tool, input: { file_path: file, content: BAD }, effect: { kind: "edit", files: [file] } });
+      await owing.reopen();
+      await writeFile(file, BAD);
+      const atResult = await owing.runtime.ingest({ kind: "result", eventId: "result", ...tool, output: "ok" });
+      await waitForCheck(owing, () => expect(owing.reads.some(read => read.bad)).toBe(true));
+      expect([...atResult, ...await owing.prompt("next")].map(delivery => delivery.content)).toEqual([STEER]);
+      expect(owing.reads.filter(read => read.bad)).toEqual([{ path: "a.ts", mode: "session", bad: true }]);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  it("gives a subagent whose id holds a token the steer owed to it across a restart, at its next call, and not the session's own agent", async () => {
+    const agentId = madeToken();
+    const agents = vi.spyOn(CodeRuleBridge.prototype, "agentsOf").mockImplementation(() => [agentId]);
+    const owing = await owingSession();
+    const { session } = owing;
+    try {
+      await owing.steer();
+      await owing.reopen();
+      expect(await owing.prompt("after-restart")).toEqual([]);
+      const call = { kind: "call", eventId: "sub-call", sessionId: session.sessionId, session, toolCallId: "sub-read", toolName: "Read", input: {}, effect: { kind: "read" }, agentId } as const;
+      expect((await owing.runtime.ingest(call)).map(delivery => [delivery.content, delivery.agentId])).toEqual([[STEER, agentId]]);
+    } finally {
+      agents.mockRestore();
+      await owing.runtime.dispose();
+    }
+  });
+
+  // A steer holds more text than its content: its rules' titles, origins and pages, a conflict's line, and a key a later
+  // build may add. Each line the session writes is the one `rerail scrub` writes, so the scrub finds nothing left to do
+  // in a ledger the session wrote. The added key is named for each run, so a writer that scrubs a list of names, however
+  // long, fails this case.
+  it("keeps delivered and owed steers in the ledger as rerail scrub writes them, every string scrubbed whatever its key", async () => {
+    const owing = await owingSession();
+    try {
+      const added = `note-${randomUUID().slice(0, 8)}`;
+      const texts = { title: `Never paste ${SECRET}`, origin: `From ${SECRET}`, url: `http://127.0.0.1:4000/rules/${SECRET}`, [added]: `key ${SECRET}` };
+      const stored = JSON.parse(JSON.stringify({ id: "test:no-bad", state: "steered", ...texts }).replaceAll(SECRET, REDACTED)) as unknown;
+      // Given with the next prompt: a delivery line.
+      await owing.steer(STEER, texts);
+      expect((await owing.prompt("first")).map(delivery => delivery.content)).toEqual([STEER]);
+      // Owed as the runtime closes, as at a daemon restart: an owed line.
+      await owing.steer(`${STEER}\nAgain.`, texts);
+      await owing.reopen();
+      // Only Merge Assist puts a conflict's line in a steer. Here an owed line written before steers were scrubbed holds
+      // one: the session takes it back and records it as given.
+      const conflict = { id: "c1", text: `your edit overlaps ${SECRET}` };
+      const older = JSON.stringify({ type: "owed", steers: [{ delivery: { ...ledgerDelivery(owing.session.sessionId), conflict }, scope: ["a.ts"], digests: {} }], findings: [] });
+      await appendFile(owing.ledger, `${older}\n`);
+      expect((await owing.prompt("after-restart")).map(delivery => delivery.conflict)).toEqual([conflict]);
+
+      const written = (await readFile(owing.ledger, "utf8")).split("\n").filter(line => line !== "" && line !== older);
+      expect(written.join("\n")).not.toContain(SECRET);
+      for (const line of written) expect(scrubbedRecordLine(SESSION_LEDGER, line), line).toBeUndefined();
+      // Each text is written, scrubbed: none is dropped.
+      const deliveries = written.map(line => JSON.parse(line) as LedgerLine).flatMap(line => (line.type === "owed" ? line.steers.map(steer => steer.delivery) : line.type === "delivery" ? [line.delivery] : []));
+      expect(deliveries.map(delivery => [delivery.rules[0], delivery.conflict])).toEqual([[stored, undefined], [stored, undefined], [ledgerDelivery("").rules[0], { ...conflict, text: `your edit overlaps ${REDACTED}` }]]);
     } finally {
       await owing.runtime.dispose();
     }

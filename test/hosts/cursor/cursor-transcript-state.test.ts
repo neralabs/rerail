@@ -2,7 +2,7 @@
 // does not parse costs the session a second read of its transcript, never a hook, and is named once without its text.
 // node:fs/promises is spied on so the test can make the rename fail.
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,11 +16,31 @@ vi.mock("node:fs/promises", { spy: true });
 const roots: string[] = [];
 afterEach(async () => {
   vi.mocked(rename).mockReset();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
 describe("Cursor's transcript state", () => {
+  it("syncs the transcript mark before putting it in place", async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), "rerail-cursor-state-"));
+    roots.push(storageRoot);
+    // FileHandle is not exported. Use the prototype of an open file, as the file replacement cases do.
+    const probe = await open(join(storageRoot, "probe"), "w");
+    const sync = vi.spyOn(Object.getPrototypeOf(probe) as Pick<typeof probe, "sync">, "sync");
+    await probe.close();
+    const steps: string[] = [];
+    sync.mockImplementation(async () => { steps.push("sync"); });
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(rename).mockImplementationOnce(async (from, to) => {
+      steps.push("rename");
+      await fs.rename(from, to);
+    });
+    const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
+    await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
+    expect(steps).toEqual(["sync", "rename"]);
+  });
+
   it("leaves no temporary file behind a rename that failed", async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), "rerail-cursor-state-"));
     roots.push(storageRoot);

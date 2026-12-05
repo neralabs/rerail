@@ -1,0 +1,446 @@
+import { constants } from "node:fs";
+import { type FileHandle } from "node:fs/promises";
+import { dirname } from "node:path";
+import { z } from "zod/v4";
+import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
+import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
+import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bridge.js";
+import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
+import { replaceFile } from "../engine/file-replace.js";
+import type { ContentItem, ContentMetadata, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
+import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
+import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
+import type { LedgerEntry } from "./runtime.js";
+
+/**
+ * The folder of a checkout's session records (`<checkout>/.rerail/sessions`, or `RERAIL_STORAGE_ROOT`) a store's files
+ * lie in: the records folder itself, a session's own folder (`<records>/<SHA-256 of its id>/`), or a host's held-steers
+ * folder (`<records>/<host>-pending/`), where each file is named by the SHA-256 of its session's id and the store's
+ * `file` after it.
+ */
+export type RecordFolder = "records" | "session" | "held";
+
+/** A store's disk form: the value as every writer of the store and `rerail scrub` write it; `value` itself when nothing changes. */
+type DiskForm = (value: unknown) => unknown;
+
+/** The type mark of a listed store. TypeScript drops protected members from a spread. */
+class ListedStore {
+  declare protected readonly listedStore: true;
+}
+
+function listed<Store extends object>(store: Store): Store & ListedStore {
+  return Object.assign(new ListedStore(), store);
+}
+
+interface StoreFile extends ListedStore {
+  readonly folder: RecordFolder;
+  /** The file's name, or, in the held-steers folder, how its name ends after its session's digest. */
+  readonly file: string;
+  /** What `rerail scrub`'s report calls one such file. */
+  readonly noun: string;
+}
+
+/** A store appended a JSON value a line at a time, each line in its disk form. */
+export interface LineStore extends StoreFile {
+  readonly kind: "lines";
+  readonly form: DiskForm;
+}
+
+/** A store whose file is replaced whole with one JSON value in its disk form. */
+export interface WholeStore extends StoreFile {
+  readonly kind: "whole";
+  readonly form: DiskForm;
+  readonly syncBeforeRename?: true;
+}
+
+/**
+ * A store whose file holds Rerail's own `text` alone: its writers give no value, so no text a person or an agent wrote
+ * reaches it, and `rerail scrub` has nothing to read there. `mode` is the file's, set whole, where it is not `0600`.
+ */
+export interface FixedStore extends StoreFile {
+  readonly kind: "fixed";
+  readonly text: string;
+  readonly mode?: number;
+}
+
+/** One kind of file a session's records hold, and how it is written. */
+export type RecordStore = LineStore | WholeStore | FixedStore;
+
+/** Whether `value` is a JSON object: a record of keys, not a list. */
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type LineOf<Type extends LedgerEntry["type"]> = Extract<LedgerEntry, { type: Type }>;
+type EditEffect = Extract<CallEffect, { kind: "edit" }>;
+
+/** What a conversation rule's line keeps as written: its rule, which a session opened again gives back as it was made. */
+const RULE_LINE_KEPT: ReadonlySet<keyof LineOf<"rule-mutation">> = new Set(["mutation"] satisfies Array<keyof LineOf<"rule-mutation">>);
+/** What an event's line keeps as written: its id, by which a session opened again skips the event and finds lost ones. */
+const EVENT_LINE_KEPT: ReadonlySet<keyof LineOf<"event">> = new Set(["eventId"] satisfies Array<keyof LineOf<"event">>);
+/** What a rule match's line keeps as written: its rule's id, by which a session opened again restores the match. */
+const MATCH_LINE_KEPT: ReadonlySet<keyof LineOf<"rule-match">> = new Set(["ruleId"] satisfies Array<keyof LineOf<"rule-match">>);
+/** What a code-rule call's result or a secret call's line keeps as written: the call's id, by which it closes the call. */
+const CALL_ID_KEPT: ReadonlySet<keyof LineOf<"policy-result" | "secret-call">> = new Set(["toolCallId"] satisfies Array<keyof LineOf<"secret-call">>);
+/** What a secret call's result keeps as written: its call's id and its event's, whose sample a session leaves out. */
+const SECRET_RESULT_KEPT: ReadonlySet<keyof LineOf<"secret-result">> = new Set(["toolCallId", "eventId"] satisfies Array<keyof LineOf<"secret-result">>);
+/**
+ * What a code-rule call's line keeps out of the walk: its id and its subagent's, by which a session opened again matches
+ * the call's result and steer, the files it names and the folder it ran in, as written, since that session checks the
+ * call by them, and its effect and preimages, which take their own forms (`callLineForDisk`).
+ */
+const CALL_LINE_KEPT: ReadonlySet<keyof LineOf<"policy-call">> = new Set(
+  ["toolCallId", "agentId", "paths", "cwd", "effect", "preimages"] satisfies Array<keyof LineOf<"policy-call">>,
+);
+/** What a code-rule call's effect keeps as written: the files an edit wrote, which a session opened again checks. */
+const EFFECT_KEPT: ReadonlySet<keyof EditEffect> = new Set(["files"] satisfies Array<keyof EditEffect>);
+/** What a preimage keeps as written: its text, which `ledgerPreimage` has judged and a rewind puts back as the file. */
+const PREIMAGE_KEPT: ReadonlySet<keyof Preimage> = new Set(["text"] satisfies Array<keyof Preimage>);
+/** What an owed line keeps out of the walk: its steers and findings, which take their own form (`owedPlaceForDisk`). */
+const OWED_LINE_KEPT: ReadonlySet<keyof OwedEntry> = new Set(["steers", "findings"] satisfies Array<keyof OwedEntry>);
+/**
+ * What an owed steer or finding keeps out of the walk: the files it speaks of (`scope`), as written, since a session
+ * opened again judges it stale by them (`changedFiles`), and what each held (`digests`), its steer (`delivery`), its
+ * finding (`violation`) and where its rule comes from (`source`), which take their own forms (`owedPlaceForDisk`).
+ */
+const OWED_PLACE_KEPT: ReadonlySet<keyof OwedSteer | keyof OwedFinding> = new Set(
+  ["scope", "digests", "delivery", "violation", "source"] satisfies Array<keyof OwedSteer | keyof OwedFinding>,
+);
+/** What an owed finding's rule source keeps as written: its pack's id, by which the steer names the pack it is from. */
+const SOURCE_KEPT: ReadonlySet<keyof SteerRuleSource> = new Set(["packId"] satisfies Array<keyof SteerRuleSource>);
+/** What a delivery's line keeps out of the walk: its delivery, which takes its own form (`deliveryForDisk`). */
+const DELIVERY_LINE_KEPT: ReadonlySet<keyof LineOf<"delivery">> = new Set(["delivery"] satisfies Array<keyof LineOf<"delivery">>);
+/**
+ * What a delivery keeps out of the walk, wherever a session's records hold one (its ledger line, an owed steer, a held
+ * steer): the session, subagent and tool call it is for and the rules it credits, as written, by which a session opened
+ * again or a later hook hands it to its agent and counts it (`#takeOwed`, `routeDeliveries`), and its rules and
+ * conflict, each of which keeps its id (`deliveryForDisk`). Its text is scrubbed, as every other string.
+ */
+const DELIVERY_KEPT: ReadonlySet<keyof AdapterDelivery> = new Set(
+  ["sessionId", "agentId", "toolCallId", "ruleIds", "rules", "conflict"] satisfies Array<keyof AdapterDelivery>,
+);
+/** What a delivery's rule keeps as written: its id, by which a hook links the rule's page (`linkDeliveries`). */
+const STEER_RULE_KEPT: ReadonlySet<keyof SteerRule> = new Set(["id"] satisfies Array<keyof SteerRule>);
+/** What a delivery's conflict keeps as written: its id, by which a hook links the conflict's page. */
+const CONFLICT_KEPT: ReadonlySet<keyof ConflictNotice> = new Set(["id"] satisfies Array<keyof ConflictNotice>);
+/** What a sample's line keeps out of the walk: the sample, which takes its own form (`sampleForDisk`). */
+const SAMPLE_LINE_KEPT: ReadonlySet<keyof LineOf<"sample">> = new Set(["item"] satisfies Array<keyof LineOf<"sample">>);
+/**
+ * What a sample keeps out of the walk: where it is from (`ref`), as written, by which a session's samples and the
+ * watermarks on them find it, and its `metadata`, which keeps what `SAMPLE_METADATA_KEPT` names. Its text is scrubbed.
+ */
+const SAMPLE_KEPT: ReadonlySet<keyof ContentItem> = new Set(["ref", "metadata"] satisfies Array<keyof ContentItem>);
+/** What a sample's metadata keeps as written: the owner, session and fields a conversation rule selects samples by. */
+const SAMPLE_METADATA_KEPT: ReadonlySet<keyof ContentMetadata> = new Set(["owner", "session", "fields"] satisfies Array<keyof ContentMetadata>);
+
+/** A form of a ledger line of one type. */
+type LineForm = (line: Readonly<Record<string, unknown>>) => unknown;
+
+/** The form that keeps the values of `kept` as written and scrubs every other string. */
+const keeping = (kept: ReadonlySet<string>): LineForm => line => scrubValueBut(line, kept);
+
+/**
+ * The form of each type of ledger line a session opened again reads back: a turn's line and the tracking start's hold
+ * nothing it reads, and a line of a type this build does not write is scrubbed whole.
+ */
+const LEDGER_LINE_FORMS: ReadonlyMap<string, LineForm> = new Map<string, LineForm>([
+  ["event", keeping(EVENT_LINE_KEPT)],
+  ["sample", line => withValues(scrubValueBut(line, SAMPLE_LINE_KEPT), { item: sampleForDisk(line.item) })],
+  ["delivery", line => withValues(scrubValueBut(line, DELIVERY_LINE_KEPT), { delivery: deliveryForDisk(line.delivery) })],
+  ["rule-mutation", keeping(RULE_LINE_KEPT)],
+  ["rule-match", keeping(MATCH_LINE_KEPT)],
+  ["policy-call", callLineForDisk],
+  ["policy-result", keeping(CALL_ID_KEPT)],
+  ["secret-call", keeping(CALL_ID_KEPT)],
+  ["secret-result", keeping(SECRET_RESULT_KEPT)],
+  ["owed", owedLineForDisk],
+] satisfies Array<[LedgerEntry["type"], LineForm]>);
+
+/**
+ * A session ledger line's value as every writer of the ledger and `rerail scrub` write it, whatever its type and keys:
+ * every string scrubbed of secrets (`scrubValue`), under whatever key and at whatever depth, keys included, but what
+ * the ledger keeps as written, named once a type of line (`LEDGER_LINE_FORMS`): each id a session opened again finds a
+ * line's event, call, subagent, rule or steer by, a conversation rule's `mutation`, a code-rule call's files, folder
+ * and preimages' text (`callLineForDisk`), and the files and finding an owed steer or finding names
+ * (`owedLineForDisk`). The session keeps the original in memory, so matching and steers see it. `line` itself when
+ * nothing changes.
+ */
+function ledgerLineForDisk(line: unknown): unknown {
+  if (!isRecord(line)) return scrubValue(line);
+  const form = typeof line.type === "string" ? LEDGER_LINE_FORMS.get(line.type) : undefined;
+  return form === undefined ? scrubValue(line) : form(line);
+}
+
+/**
+ * A delivery as a session's records keep it: what `DELIVERY_KEPT` names as written, each rule with its id
+ * (`STEER_RULE_KEPT`) and its conflict with its id (`CONFLICT_KEPT`) as written; every other string scrubbed.
+ */
+function deliveryForDisk(delivery: unknown): unknown {
+  if (!isRecord(delivery)) return scrubValue(delivery);
+  const rules = listForDisk(delivery.rules, rule => keptForDisk(rule, STEER_RULE_KEPT));
+  return withValues(scrubValueBut(delivery, DELIVERY_KEPT), { rules, conflict: keptForDisk(delivery.conflict, CONFLICT_KEPT) });
+}
+
+/** A sample as the ledger keeps it: what `SAMPLE_KEPT` names, its metadata with `SAMPLE_METADATA_KEPT`, as written. */
+function sampleForDisk(item: unknown): unknown {
+  if (!isRecord(item)) return scrubValue(item);
+  return withValues(scrubValueBut(item, SAMPLE_KEPT), { metadata: keptForDisk(item.metadata, SAMPLE_METADATA_KEPT) });
+}
+
+/**
+ * A code-rule call's line as the ledger keeps it: what `CALL_LINE_KEPT` names as written, its effect with what
+ * `EFFECT_KEPT` names as written, and each preimage under its path as written, in its ledger form (`preimageForDisk`);
+ * every other string scrubbed.
+ */
+function callLineForDisk(line: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const effect = keptForDisk(line.effect, EFFECT_KEPT);
+  const preimages = valuesForDisk(line.preimages, preimageForDisk);
+  return withValues(scrubValueBut(line, CALL_LINE_KEPT), { effect, preimages });
+}
+
+/**
+ * One preimage as the ledger keeps it: one with a text in its ledger form (`ledgerPreimage`), judged on that text
+ * alone, whatever its other fields hold: the text whole, every other string scrubbed, or, where it holds a secret, only
+ * its SHA-256 and size, never a redacted text, which a rewind would put back as the file. One without a text is
+ * scrubbed whole.
+ */
+function preimageForDisk(preimage: unknown): unknown {
+  if (!isRecord(preimage) || typeof preimage.text !== "string") return scrubValue(preimage);
+  // A text the session found in a file named like one holding secrets is withheld whatever it holds (`secretTarget`).
+  const { withheld } = ledgerPreimage(preimage.secretTarget === true ? { text: preimage.text, secretTarget: true } : { text: preimage.text });
+  return withheld === undefined ? scrubValueBut(preimage, PREIMAGE_KEPT) : { withheld };
+}
+
+/** What a closed session owes as the ledger keeps it: each steer and finding in its form (`owedPlaceForDisk`). */
+function owedLineForDisk(line: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const steers = listForDisk(line.steers, owedPlaceForDisk);
+  const findings = listForDisk(line.findings, owedPlaceForDisk);
+  return withValues(scrubValueBut(line, OWED_LINE_KEPT), { steers, findings });
+}
+
+/**
+ * An owed steer or finding as the ledger keeps it: its `scope` as written, what each file held under the file's path
+ * as written, and what identifies its finding, as the audit store keeps a violation's (`VIOLATION_IDENTITY`); every
+ * other string scrubbed.
+ */
+function owedPlaceForDisk(place: unknown): unknown {
+  if (!isRecord(place)) return scrubValue(place);
+  const digests = valuesForDisk(place.digests, scrubValue);
+  const violation = keptForDisk(place.violation, VIOLATION_IDENTITY);
+  const formed = { digests, delivery: deliveryForDisk(place.delivery), violation, source: keptForDisk(place.source, SOURCE_KEPT) };
+  return withValues(scrubValueBut(place, OWED_PLACE_KEPT), formed);
+}
+
+/** What a watermarks line keeps out of the walk: its assignments, which take their own form (`assignmentForDisk`). */
+const WATERMARKS_LINE_KEPT: ReadonlySet<"assignments"> = new Set(["assignments"] as const);
+/**
+ * What an assignment keeps out of the walk: its id and the content it marks, as written, which a session opened again
+ * reads back, and its watermark, which takes its own form (`WATERMARK_KEPT`).
+ */
+const ASSIGNMENT_KEPT: ReadonlySet<keyof WatermarkAssignment> = new Set(["id", "target", "watermark"] satisfies Array<keyof WatermarkAssignment>);
+/** What a watermark keeps as written: the names that say which mark it is, and whose it is, which a rule matches by. */
+const WATERMARK_KEPT: ReadonlySet<keyof Watermark> = new Set(["namespace", "key", "owner"] satisfies Array<keyof Watermark>);
+
+/**
+ * A line of a session's `watermarks.jsonl` as its store writes it: each assignment's id and target and its watermark's
+ * namespace, key and owner as written, every other string scrubbed (a mark's value and provenance among them).
+ */
+function watermarksLineForDisk(line: unknown): unknown {
+  if (!isRecord(line)) return scrubValue(line);
+  return withValues(scrubValueBut(line, WATERMARKS_LINE_KEPT), { assignments: listForDisk(line.assignments, assignmentForDisk) });
+}
+
+/** One watermark assignment as `watermarksLineForDisk` keeps it. */
+function assignmentForDisk(assignment: unknown): unknown {
+  if (!isRecord(assignment)) return scrubValue(assignment);
+  return withValues(scrubValueBut(assignment, ASSIGNMENT_KEPT), { watermark: keptForDisk(assignment.watermark, WATERMARK_KEPT) });
+}
+
+/** `value` with its own keys in `kept` as it holds them, every other string scrubbed; scrubbed whole when no record. */
+function keptForDisk(value: unknown, kept: ReadonlySet<string>): unknown {
+  return isRecord(value) ? scrubValueBut(value, kept) : scrubValue(value);
+}
+
+/**
+ * `record` with each value in the form `form` gives it, under its key as written: the path of a file, which a session
+ * opened again reads. Scrubbed whole when it is no record; `record` itself when nothing changes.
+ */
+function valuesForDisk(record: unknown, form: (value: unknown) => unknown): unknown {
+  if (!isRecord(record)) return scrubValue(record);
+  const entries = Object.entries(record);
+  const stored = entries.map(([key, value]) => [key, form(value)] as const);
+  return stored.every(([, value], index) => value === entries[index]![1]) ? record : Object.fromEntries(stored);
+}
+
+/** `list` with each item in the form `form` gives it; scrubbed whole when it is no list. `list` itself when nothing changes. */
+function listForDisk(list: unknown, form: (item: unknown) => unknown): unknown {
+  if (!Array.isArray(list)) return scrubValue(list);
+  const stored = list.map((item: unknown) => form(item));
+  return stored.every((item, index) => item === list[index]) ? list : stored;
+}
+
+/** `record` with `values` laid over it, each under its key; `record` itself when each is the value it holds there. */
+function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const changed = Object.entries(values).filter(([key, value]) => value !== record[key]);
+  return changed.length === 0 ? record : { ...record, ...Object.fromEntries(changed) };
+}
+
+export const CursorToolCallsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
+export type KeptCall = z.infer<typeof CursorToolCallsSchema>[number];
+
+export const CursorTranscriptStateSchema = z.object({
+  path: z.string().nullable(),
+  offset: z.number().int().nonnegative(),
+  latestAssistantText: z.string(),
+  nativeTextMode: z.boolean(),
+}).strict();
+export type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+
+/** What Cursor's tool-call file keeps of each call as written: the digest of its tool and input, and Cursor's id for it. */
+const TOOL_CALL_KEPT: ReadonlySet<keyof KeptCall> = new Set(["key", "toolUseId"] satisfies Array<keyof KeptCall>);
+/**
+ * What Cursor's transcript mark keeps as written: the transcript's path, which the next hook compares with Cursor's,
+ * and the agent's last reply, which the hook that reads the turn's end gives as its text for the rules that check it
+ * there, and which Cursor keeps in its own transcript file (docs/threat-model.md).
+ */
+const TRANSCRIPT_MARK_KEPT: ReadonlySet<keyof CursorTranscriptState> = new Set(
+  ["path", "latestAssistantText"] satisfies Array<keyof CursorTranscriptState>,
+);
+
+/** The session ledger, `<session>/events.jsonl` (`ledgerLineForDisk`). */
+export const SESSION_LEDGER: LineStore = listed({
+  kind: "lines", folder: "session", file: "events.jsonl", noun: "session ledger", form: ledgerLineForDisk,
+});
+/** The session's watermark assignments, a line for each revision (`watermarksLineForDisk`). */
+export const WATERMARKS: LineStore = listed({
+  kind: "lines", folder: "session", file: "watermarks.jsonl", noun: "watermarks file", form: watermarksLineForDisk,
+});
+/**
+ * The steers a hook holds for its agent's next context event: each one as the ledger stores a delivery
+ * (`deliveryForDisk`), every other string scrubbed. The hook keeps the original, so a steer delivered now carries its
+ * text whole; one held for a later event goes out as it was written here.
+ */
+export const HELD_STEERS: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json", noun: "held steer file",
+  form: (steers: unknown) => listForDisk(steers, deliveryForDisk),
+});
+/** That a Cursor cloud session's start was sent, and the session-start note it still owes the model: every string scrubbed. */
+export const CURSOR_CLOUD_START: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json.cloud-start", noun: "Cursor cloud start file", form: scrubValue<unknown>,
+});
+/** The ids of Codex's shell patch calls waiting for their result, kept as written; anything else in the list scrubbed. */
+export const CODEX_PATCH_CALLS: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".patches", noun: "Codex patch call file",
+  form: (calls: unknown) => listForDisk(calls, id => (typeof id === "string" ? id : scrubValue(id))),
+});
+/** A Cursor session's open tool calls: each call's `TOOL_CALL_KEPT` as written, every other string scrubbed. */
+export const CURSOR_TOOL_CALLS: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json.calls", noun: "Cursor tool call file",
+  form: (calls: unknown) => listForDisk(calls, call => keptForDisk(call, TOOL_CALL_KEPT)),
+});
+/**
+ * How far a hook read a Cursor session's transcript: what `TRANSCRIPT_MARK_KEPT` names as written, every other string
+ * scrubbed. Syncs before the rename so a crash after it does not leave a partial mark.
+ */
+export const CURSOR_TRANSCRIPT_MARK: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json.transcript", noun: "Cursor transcript mark",
+  form: (mark: unknown) => keptForDisk(mark, TRANSCRIPT_MARK_KEPT),
+  syncBeforeRename: true,
+});
+/** That a Claude Code session started a command in the background: the file's being there is the record. */
+export const CLAUDE_BACKGROUND_MARK: FixedStore = listed({
+  kind: "fixed", folder: "held", file: ".json.background", noun: "Claude Code background mark", text: "",
+});
+/** The records folder's `.gitignore`, `*`: every account recording there may read it, so it is `0644`. */
+export const RECORDS_GITIGNORE: FixedStore = listed({
+  kind: "fixed", folder: "records", file: ".gitignore", noun: "records .gitignore",
+  text: "# Created by Rerail: session records stay out of Git.\n*\n", mode: 0o644,
+});
+
+/**
+ * The stores a session's writers and `rerail scrub` share. The `session-records` check keeps calls to the ledger
+ * file writers in this module. TypeScript rejects fresh literals and spreads as stores: they lack `ListedStore`'s
+ * protected mark.
+ */
+export const SESSION_RECORD_STORES: readonly RecordStore[] = [
+  SESSION_LEDGER, WATERMARKS, HELD_STEERS, CURSOR_CLOUD_START, CODEX_PATCH_CALLS, CURSOR_TOOL_CALLS, CURSOR_TRANSCRIPT_MARK,
+  CLAUDE_BACKGROUND_MARK, RECORDS_GITIGNORE,
+];
+
+/** Where the next line of a JSON-lines record file goes: after a newline its last line lacks, or over a write cut short. */
+export interface JsonlAppendState {
+  prefix: "" | "\n";
+  truncateTo: number | null;
+}
+
+/**
+ * Appends `value` to the file of `store` at `path` as one line in the store's form, through a descriptor that follows
+ * no symlink, in a folder checked as `makeLedgerFolder` checks it, first cutting off a last line a write left unfinished
+ * (`truncateTo`) through a descriptor of its own: on Windows one opened to append may only append, and its truncate
+ * fails with EPERM.
+ */
+export async function appendRecordLine(store: LineStore, path: string, value: unknown, state: JsonlAppendState): Promise<void> {
+  await makeLedgerFolder(dirname(path));
+  if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
+  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+  try {
+    await handle.appendFile(`${state.prefix}${JSON.stringify(store.form(value))}\n`, "utf8");
+  } finally {
+    await handle.close();
+  }
+  state.prefix = "";
+  state.truncateTo = null;
+}
+
+/** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
+async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
+  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_CREAT);
+  try {
+    await handle.truncate(bytes);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Replaces the file at `path` with the store's disk form, syncing first if the store requires it. */
+export async function writeRecord(store: WholeStore, path: string, value: unknown): Promise<void> {
+  const text = JSON.stringify(store.form(value));
+  const directory = dirname(path);
+  if (store.syncBeforeRename) {
+    await makeLedgerFolder(directory);
+    await replaceFile(path, text, { mode: 0o600 });
+  } else {
+    await writeLedgerFile(path, directory, text);
+  }
+}
+
+/** Writes the file of `store` at `path` whole with the store's own text (`writeLedgerFile`). */
+export async function writeFixedRecord(store: FixedStore, path: string): Promise<void> {
+  await writeLedgerFile(path, dirname(path), store.text, store.mode);
+}
+
+/**
+ * Opens the file of `store` at `path` with `flags` (`openLedgerFile`), for `rerail scrub`, which rewrites each of its
+ * lines in place in the store's form (`scrubbedRecordLine`).
+ */
+export async function openRecordLines(store: LineStore, path: string, flags: number): Promise<FileHandle> {
+  if (!path.endsWith(store.file)) throw new Error(`${path} is no ${store.noun}`);
+  return await openLedgerFile(path, flags);
+}
+
+/**
+ * A line of a file of `store` as `rerail scrub` writes it back: its value in the store's form, so a text under a key
+ * this build does not know, or one a damaged byte or a hand edit renamed or added, is scrubbed as any other is.
+ * Undefined when the value stays as it is, or the line is no JSON.
+ */
+export function scrubbedRecordLine(store: LineStore, line: string): string | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  const stored = store.form(value);
+  return stored === value ? undefined : JSON.stringify(stored);
+}
