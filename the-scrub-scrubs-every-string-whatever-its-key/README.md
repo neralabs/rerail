@@ -1,6 +1,6 @@
 # Scrub: a secret under any key its store does not keep goes
 
-For [pull request #1447](https://github.com/neralabs/rerail/pull/1447), head f4bd015828. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/the-scrub-scrubs-every-string-whatever-its-key`, not opened yet, head 5489f8c029. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1447](https://github.com/neralabs/rerail/pull/1447), head f4b
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 466 lines in 11 files: 0 ship, 249 run in every test run, 217 are tests and text | Person approves. A raw-text check in src/cli/, a high-risk path. | Nothing. No CI run at this head yet. | 3 |
+| 639 lines in 11 files: 0 ship, 252 run in every test run, 387 are tests and text | Person approves. A raw-text check in src/cli/, a high-risk path. | Nothing. No CI run at this head yet. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -77,11 +77,12 @@ Nothing merges first: it holds today's `main` 328864acf9; one draft conflicts on
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 3 not verified</summary>
+<details><summary><b>8. What is not covered</b>: 4 not verified</summary>
 
-1. **A key renamed to an identity name** of a violation keeps its secret, as the issue's note said.
-2. **A file path holding a secret** is redacted in a ledger line: after a restart, an open call of that file is not checked again, and its owed steer counts as stale.
-3. **macOS** never ran.
+1. **A value under an identity name** of a violation or a failure is kept as written, a secret a hand edit puts there included; a case pins each name.
+2. **A held-steers file that is no JSON** is left as it is and not counted, as at main; the next hook of that session drops it.
+3. **A file path holding a secret** is redacted in a ledger line: after a restart, an open call of that file is not checked again, and its owed steer counts as stale.
+4. **macOS** never ran.
 
 </details>
 
@@ -95,13 +96,13 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | The three changed test files over `main` 328864acf9's source | 120 passed, 8 failed (the new cases). |
-| Linux x64 | The same files and `steer-strategy.test.ts` at this head | 151 passed. |
-| Linux x64 | Thirteen mutants, each alone | Twelve fail a case; the preimage read twice fails none, as designed. |
-| Linux x64 | Main's record scrubs against the head's, 576 texts at 32 places | No span main redacted is kept. |
-| Windows 11 | The three changed test files at the head, and over `main`'s source | 125 passed; over main, 8 failed (the new cases). |
-| Windows 11 | Each changed test file beside its shard neighbours, 30 rounds | 30 of 30 for each changed file. |
+| Linux x64 | The three changed test files at this head | 134 passed. |
+| Linux x64 | The same files over `main` 328864acf9's source | 123 passed, 11 failed (new cases). |
+| Linux x64 | Six mutants of the last commit's lines, each alone | Each fails its one case. |
+| Linux x64 | The 140 test files that reach `hook-adapter.ts`, at this head | 3,517 passed, 45 skipped. |
+| Windows 11 | The three changed test files at this head, and over the earlier head | 131 passed; over the earlier head, 1 failed (the new case). |
+| Windows 11 | Each changed test file beside its shard neighbours, 30 rounds | 30 of 30, 245 passed a round. |
 
-**Sources.** The branch at f4bd015828 and its diff against `main` 328864acf9, read on 4 December 2026. The description for the runs.
+**Sources.** The branch at 5489f8c029 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
