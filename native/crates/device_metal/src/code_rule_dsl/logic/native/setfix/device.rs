@@ -3930,6 +3930,9 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
     // A wave holds its strata's buffers to the level's end: with the budget's headroom gone (the wave's own leases
     // count, `device_bytes_left`), this stratum runs in a submission of its own, whose buffers go back when it ends.
+    // Idle pooled buffers count there as held, so room is made of them first: buffers other work left idle (a
+    // stratum run before, another lane's) are not the wave's spent budget.
+    rerail_accel::gpu::shared::trim_idle_for(headroom());
     if mj::device_bytes_left() < headroom() {
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "strata run apart: the wave's budget was spent", 1);
         #[cfg(feature = "test-hooks")]
@@ -5458,6 +5461,9 @@ fn tally(rep: &mut Report, done: &mj::Done) {
     rep.room_remaps += done.room_remaps;
     rep.maps_grown += done.maps_grown;
     rep.taken += done.taken;
+    rep.chained += done.chained[0];
+    rep.chained_groups += done.chained[1];
+    rep.chained_one += done.chained[2];
     rep.programs += done.programs;
     if done.launch_items != 0 {
         rep.launch_items = if rep.launch_items == 0 { done.launch_items } else { rep.launch_items.min(done.launch_items) };
