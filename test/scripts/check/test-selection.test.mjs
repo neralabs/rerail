@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { engineSources, isEngineInput } from "../../../scripts/check/ci/engine-inputs.mjs";
-import { affected, namedPaths, names, outputs, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
+import { affected, namedPaths, names, outputs, SETUP, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
 import { fixturesPath } from "../../support/oracles.ts";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 import { assignShards, platformTimes, runMs } from "../../support/shards/shard-split.ts";
@@ -102,7 +102,7 @@ describe("affected", () => {
 describe("the import closures", () => {
   /**
    * test-selection.mjs's `closures` over an empty folder, with esbuild's `build` given and a `stop` that records its
-   * calls. The setup files are not in the folder, so they name nothing and one build answers.
+   * calls. The setup files are not in the folder, so they name nothing and only the entries given are built.
    */
   async function withEsbuild(build) {
     const stop = vi.fn(async () => {});
@@ -134,6 +134,20 @@ describe("the import closures", () => {
     );
     await expect(failed.closures(["a.test.ts"])).rejects.toThrow("The service was stopped");
     expect(failed.stop).toHaveBeenCalledOnce();
+  });
+
+  // A build returns every entry's whole bundle at once: built together, every test file's came to about 480 MB and
+  // the service to about 6 GB.
+  it("bundle at most 50 entries a build, and keep each entry's closure", async () => {
+    const build = vi.fn(async ({ entryPoints }) => ({
+      metafile: { inputs: {}, outputs: Object.fromEntries(entryPoints.map((entry) => [`out/${entry}.js`, { entryPoint: entry, inputs: { [entry]: {}, "src/lib.ts": {} }, imports: [] }])) },
+    }));
+    const { closures } = await withEsbuild(build);
+    const entries = Array.from({ length: 120 }, (_, i) => `test/t${i}.test.ts`);
+    const { closure } = await closures(entries);
+    expect(build.mock.calls.map(([options]) => options.entryPoints.length)).toEqual([50, 50, 22]);
+    expect(new Set(build.mock.calls.flatMap(([options]) => options.entryPoints))).toEqual(new Set([...entries, ...SETUP]));
+    for (const entry of entries) expect(closure.get(entry)).toEqual(new Set([entry, "src/lib.ts", ...SETUP]));
   });
 });
 
