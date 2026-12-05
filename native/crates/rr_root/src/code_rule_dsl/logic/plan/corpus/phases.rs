@@ -2844,7 +2844,7 @@ pub fn sources(
         let _s = crate::code_rule_dsl::logic::profile::span(|| "phase 1's frame, its reads checked".into());
         let summary = super::Summary::decode(&kept.summary);
         let changes = match summary {
-            Some(summary) => super::changes_of(&[], &[], Some(&handed), root, typing, &options, &kept.reads, Some(summary))?,
+            Some(summary) => super::base::changes_of_with_loads(&[], &[], Some(&handed), root, typing, &options, &kept.reads, Some(summary))?,
             None => None,
         };
         if let Some(changed_from_reads) = changes {
@@ -2862,7 +2862,7 @@ pub fn sources(
             let new_by_path: rustc_hash::FxHashMap<&str, &str> = files.iter().map(|(p, _, _, c)| (p.as_str(), c.as_str())).collect();
             let mut old_by_rel: rustc_hash::FxHashMap<&str, String> = rustc_hash::FxHashMap::default();
             for (k, p, d) in &kept.reads {
-                if k == "doc" && !d.is_empty() {
+                if (k == "doc" || k == "load") && !d.is_empty() {
                     old_by_rel.insert(strip_root(root_prefix.as_deref(), p), d.clone());
                 }
             }
@@ -3146,7 +3146,7 @@ fn try_patch_python_phase_one(
     let new_image = builder.finish();
     let mut reads = kept.reads.clone();
     for (k, p, d) in &mut reads {
-        if k == "doc" {
+        if k == "doc" || k == "load" {
             let rel = root_prefix.and_then(|pre| p.strip_prefix(pre)).unwrap_or(p.as_str());
             if let Some(&new_c) = changed_new.get(rel) {
                 *d = new_c.to_owned();

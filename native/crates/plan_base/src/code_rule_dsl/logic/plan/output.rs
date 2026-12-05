@@ -467,6 +467,11 @@ impl Rows {
     /// The rows of their parts as `texts` and `row` give them (a memo entry's): columns typed `types`, `count` rows
     /// of values flat, a text column's each an index of `texts`.
     pub fn of_parts(types: Vec<u8>, vals: Vector<i64>, texts: Vec<String>, count: usize) -> Result<Rows, String> {
+        let texts: Vec<Box<str>> = texts.into_iter().map(String::into_boxed_str).collect();
+        Self::of_boxed_parts(types, vals, texts, count)
+    }
+    /// Like [`Self::of_parts`], taking pre-boxed strings directly to avoid an intermediate `Vec<String>` copy.
+    pub fn of_boxed_parts(types: Vec<u8>, vals: Vector<i64>, texts: Vec<Box<str>>, count: usize) -> Result<Rows, String> {
         let k = types.len();
         if (k == 0 && !vals.is_empty()) || (k > 0 && vals.len() != k * count) {
             return Err(format!("{} values, not {count} rows of {k}", vals.len()));
@@ -474,7 +479,6 @@ impl Rows {
         if let Some(c) = (0..k).find(|&c| types[c] == col::TEXT && (0..count).any(|i| !(0..texts.len() as i64).contains(&vals[i * k + c]))) {
             return Err(format!("a text of column {c} out of its texts"));
         }
-        let texts: Vec<Box<str>> = texts.into_iter().map(String::into_boxed_str).collect();
         // The texts are found by content only once a row is pushed (`text_id`).
         Ok(Rows { types, vals, texts, ids: hashbrown::HashTable::new(), bare: if k == 0 { count } else { 0 } })
     }

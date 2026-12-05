@@ -919,102 +919,107 @@ impl StageDigests {
         let twin_ids = (!self.twins.is_empty())
             .then(|| image::atoms_of(image, &|r| self.twins.contains(r), atoms))
             .transpose()?;
-        let mut by_export: Vec<(&str, [u8; 32])> = Vec::new();
-        let mut key_buf: Vec<u8> = Vec::new();
-        let mut ranges: Vec<(u32, u32)> = Vec::new();
-        for (rel, id) in ids {
-            let Some(exports) = self.reach.get(rel) else { continue };
-            let mut h = Sha256::new();
-            h.update(b"rerail.corpus-local-identity-stages/v1\0");
-            h.update(id);
-            for export in exports {
-                let digest = if let Some(&(_, d)) = by_export.iter().find(|&&(e, _)| e == export.as_str()) {
-                    d
-                } else {
-                    let mut eh = Sha256::new();
-                    eh.update(b"rerail.stage-rows-of-a-file/v1\0");
-                    if let Some(w) = self.whole.get(export.as_str()) {
-                        eh.update(w);
-                    }
-                    for (probe, (e, by)) in self.probes.iter().filter(|(_, (e, _))| e == export) {
-                        let _ = e;
-                        key_buf.clear();
-                        ranges.clear();
-                        if self.twins.contains(probe) {
-                            let Some((_, prel)) = image.relations().find(|(n, _)| n.strip_prefix("r:") == Some(probe.as_str())) else {
-                                continue;
-                            };
-                            let tids = twin_ids.as_ref().expect("resolved for twins");
-                            let types = prel.types();
-                            ranges.reserve(prel.rows);
-                            for i in 0..prel.rows {
-                                let start = key_buf.len() as u32;
-                                for c in 1..prel.width {
-                                    let v = prel.col(c)[i];
-                                    let val = match types[c] {
-                                        col::TEXT => tids.of(v)?,
-                                        col::PATH => rerail_blocks::located::path(
-                                            tids.of(i64::from(rerail_blocks::located::path_atom(v)))?,
-                                            rerail_blocks::located::path_steps(v),
-                                        ),
-                                        _ => v,
-                                    };
-                                    key_bytes(&mut key_buf, None, val);
+        thread_local! {
+            static PROBE_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        }
+        PROBE_SCRATCH.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let (key_buf, ranges) = &mut *guard;
+            let mut by_export: Vec<(&str, [u8; 32])> = Vec::new();
+            for (rel, id) in ids {
+                let Some(exports) = self.reach.get(rel) else { continue };
+                let mut h = Sha256::new();
+                h.update(b"rerail.corpus-local-identity-stages/v1\0");
+                h.update(id);
+                for export in exports {
+                    let digest = if let Some(&(_, d)) = by_export.iter().find(|&&(e, _)| e == export.as_str()) {
+                        d
+                    } else {
+                        let mut eh = Sha256::new();
+                        eh.update(b"rerail.stage-rows-of-a-file/v1\0");
+                        if let Some(w) = self.whole.get(export.as_str()) {
+                            eh.update(w);
+                        }
+                        for (probe, (e, by)) in self.probes.iter().filter(|(_, (e, _))| e == export) {
+                            let _ = e;
+                            key_buf.clear();
+                            ranges.clear();
+                            if self.twins.contains(probe) {
+                                let Some((_, prel)) = image.relations().find(|(n, _)| n.strip_prefix("r:") == Some(probe.as_str())) else {
+                                    continue;
+                                };
+                                let tids = twin_ids.as_ref().expect("resolved for twins");
+                                let types = prel.types();
+                                ranges.reserve(prel.rows);
+                                for i in 0..prel.rows {
+                                    let start = key_buf.len() as u32;
+                                    for c in 1..prel.width {
+                                        let v = prel.col(c)[i];
+                                        let val = match types[c] {
+                                            col::TEXT => tids.of(v)?,
+                                            col::PATH => rerail_blocks::located::path(
+                                                tids.of(i64::from(rerail_blocks::located::path_atom(v)))?,
+                                                rerail_blocks::located::path_steps(v),
+                                            ),
+                                            _ => v,
+                                        };
+                                        key_bytes(key_buf, None, val);
+                                    }
+                                    ranges.push((start, key_buf.len() as u32));
                                 }
-                                ranges.push((start, key_buf.len() as u32));
+                            } else {
+                                let Some((_, prel)) = image.relations().find(|(n, _)| n.strip_prefix("o:") == Some(probe.as_str())) else {
+                                    continue;
+                                };
+                                let types = prel.types();
+                                ranges.reserve(prel.rows);
+                                for i in 0..prel.rows {
+                                    let start = key_buf.len() as u32;
+                                    for c in 1..prel.width {
+                                        let v = prel.col(c)[i];
+                                        if types[c] == col::TEXT {
+                                            let s = image
+                                                .checked_string(v as u32)
+                                                .map_err(|err| StoreError::Invalid(format!("a corpus memo entry {err}")))?;
+                                            key_bytes(key_buf, Some(s), 0);
+                                        } else {
+                                            key_bytes(key_buf, None, v);
+                                        }
+                                    }
+                                    ranges.push((start, key_buf.len() as u32));
+                                }
                             }
-                        } else {
-                            let Some((_, prel)) = image.relations().find(|(n, _)| n.strip_prefix("o:") == Some(probe.as_str())) else {
-                                continue;
-                            };
-                            let types = prel.types();
-                            ranges.reserve(prel.rows);
-                            for i in 0..prel.rows {
-                                let start = key_buf.len() as u32;
-                                for c in 1..prel.width {
-                                    let v = prel.col(c)[i];
-                                    if types[c] == col::TEXT {
-                                        let s = image
-                                            .checked_string(v as u32)
-                                            .map_err(|err| StoreError::Invalid(format!("a corpus memo entry {err}")))?;
-                                        key_bytes(&mut key_buf, Some(s), 0);
-                                    } else {
-                                        key_bytes(&mut key_buf, None, v);
+                            ranges.sort_unstable_by(|&(a1, b1), &(a2, b2)| {
+                                key_buf[a1 as usize..b1 as usize].cmp(&key_buf[a2 as usize..b2 as usize])
+                            });
+                            ranges.dedup_by(|(a1, b1), (a2, b2)| {
+                                key_buf[*a1 as usize..*b1 as usize] == key_buf[*a2 as usize..*b2 as usize]
+                            });
+                            eh.update(probe.as_bytes());
+                            for &(a, b) in ranges.iter() {
+                                let k = &key_buf[a as usize..b as usize];
+                                eh.update(k);
+                                if let Some(ds) = by.get(k) {
+                                    for row in ds.as_slice() {
+                                        eh.update(row);
                                     }
                                 }
-                                ranges.push((start, key_buf.len() as u32));
+                                eh.update([0xff]);
                             }
                         }
-                        ranges.sort_unstable_by(|&(a1, b1), &(a2, b2)| {
-                            key_buf[a1 as usize..b1 as usize].cmp(&key_buf[a2 as usize..b2 as usize])
-                        });
-                        ranges.dedup_by(|(a1, b1), (a2, b2)| {
-                            key_buf[*a1 as usize..*b1 as usize] == key_buf[*a2 as usize..*b2 as usize]
-                        });
-                        eh.update(probe.as_bytes());
-                        for &(a, b) in &ranges {
-                            let k = &key_buf[a as usize..b as usize];
-                            eh.update(k);
-                            if let Some(ds) = by.get(k) {
-                                for row in ds.as_slice() {
-                                    eh.update(row);
-                                }
-                            }
-                            eh.update([0xff]);
-                        }
-                    }
-                    let d: [u8; 32] = eh.finalize().into();
-                    by_export.push((export.as_str(), d));
-                    d
-                };
-                h.update(digest);
+                        let d: [u8; 32] = eh.finalize().into();
+                        by_export.push((export.as_str(), d));
+                        d
+                    };
+                    h.update(digest);
+                }
+                let final_id: [u8; 32] = h.finalize().into();
+                if !has_covered(covered_words(&final_id)) {
+                    return Ok(false);
+                }
             }
-            let final_id: [u8; 32] = h.finalize().into();
-            if !has_covered(covered_words(&final_id)) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 }
 
