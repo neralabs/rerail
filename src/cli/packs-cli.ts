@@ -191,7 +191,7 @@ function worktreeLines(home: string, checkoutRoot: string): string[] {
   const directory = worktreeRulesDirectory(checkoutRoot);
   const notRunning = rules.length === 0 ? undefined : notRunningLine(home, checkoutRoot);
   return [
-    `This worktree's own rules, in ${clean(directory)} (pack ${WORKTREE_PACK_ID}, here only): ${rules.length}`,
+    `This repository's own rules, in ${clean(directory)} (pack ${WORKTREE_PACK_ID}): ${rules.length}`,
     ...(notRunning === undefined ? [] : [notRunning]),
     ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode})`),
     ...catalog.skipped.slice(installed.skipped.length)

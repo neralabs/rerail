@@ -86,13 +86,14 @@ jobs:
       pull-requests: read
       actions: read
       id-token: write
-    # neralabs/reviewer#22's merge commit on main, until Reviewer's release: both refs move to the release tag's
-    # commit, with a `# vX.Y.Z` comment, before this workflow merges. They stay equal (docs/task.md, "Pin a release"):
+    # neralabs/reviewer#26's merge commit on main (the run turns off Claude Code's built-in plugins), until Reviewer's
+    # release: both refs then move to the release tag's commit, with a `# vX.Y.Z` comment, and sync-pins.mjs marks this
+    # caller versioned. Dependabot moves no pin without that comment. They stay equal (docs/task.md, "Pin a release"):
     # npm run check:pins checks it, and npm run deps:sync brings reviewer_ref along after Dependabot moves `uses:`
     # (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/task.yml@8f79eace7677917d0e35c20a0fce0df1b192e45c
+    uses: neralabs/reviewer/.github/workflows/task.yml@32442c1a763dde50fed602d7b3018341ab38326b
     with:
-      reviewer_ref: 8f79eace7677917d0e35c20a0fce0df1b192e45c
+      reviewer_ref: 32442c1a763dde50fed602d7b3018341ab38326b
       task_file: .github/release-prep.md
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
       provider: bedrock
@@ -101,6 +102,9 @@ jobs:
       aws_role_arn: ${{ vars.RELEASE_PREP_AWS_ROLE_ARN }}
       environment: release-prep
       max_turns: 800
+      # The model run's spending cap. A run that reaches it fails and exports nothing. Full and entries passes check
+      # every entry since the stable release (an early full pass cost about $181); an incremental run cost about $8.45.
+      max_budget_usd: ${{ (github.event.inputs.full == 'true' || github.event.inputs.entries == 'true') && '250' || '20' }}
       # `inputs` is null on a workflow_run, and Reviewer takes only an object. The task file's env turns full, entries
       # and promote into RELEASE_PREP_FULL, _ENTRIES and _PROMOTE for the plan step.
       inputs_json: ${{ toJSON(github.event.inputs || fromJSON('{}')) }}

@@ -220,9 +220,10 @@ declare module "*/ui/state.js" {
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
   export function matches(stored: object): boolean;
+  export function editIsCopy(stored: object): boolean;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
-  export interface RuleGroup { name: string; all: Array<{ rule: { id: string } }> }
+  export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
   export function ruleSections(): Array<{ key: string; kind: "mine" | "pack" | "legacy"; groups: RuleGroup[] }>;
 }
 
@@ -267,6 +268,7 @@ declare module "*/ui/settings-writes.js" {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
     setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
+    setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, labelOf: (switched: number) => string, failed?: string): Promise<void>;
   };
 }
 
@@ -295,6 +297,7 @@ declare module "*/ui/pack-model.js" {
   export const PAGE_FILTERS: ReadonlyArray<readonly [string, string]>;
   export const PAGE_SORTS: ReadonlyArray<readonly [string, string]>;
   export function pageRiskFilters(rules: readonly Stored[]): Array<[string, string]>;
+  export function pageWhereFilters(rules: readonly Stored[]): Array<[string, string]>;
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];
@@ -399,8 +402,8 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export function askPrompt(rule: AskRule, intent: AskIntent): string;
   export function agentSeesPrompt(id: string, text: string): string;
   export const LOG_NOTE: string;
-  export function askHint(rule: { fromPack: boolean }): string;
-  export function agentSeesHint(rule: { fromPack: boolean; log: boolean }): string;
+  export function askHint(rule: { copy: boolean }): string;
+  export function agentSeesHint(rule: { copy: boolean; log: boolean }): string;
   export function fmtDay(t: number | null | undefined): string;
   export interface LibraryAttachment { sourceKind: "library_rule"; sourceId: string; folder: string }
   export function libraryAttachments(stored: object): LibraryAttachment[];
@@ -441,6 +444,8 @@ declare module "*/ui/first-open.js" {
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
   export function rulesOnSource(packCount: number, mineCount: number): string;
+  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; repoRules: boolean };
+  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; repoRules: boolean }): { to: string; label: string };
   export const LIVE_MINUTES: number;
   export function liveState(session: { endedAt: number | null; startedAt: number; lastEventAt: number | null }, now: number): "live" | "stale" | null;
 }
