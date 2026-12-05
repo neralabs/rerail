@@ -395,7 +395,10 @@ mod native {
         }
     }
 
-    /// Emits a tight native loop executing all fused in-place `ops` over `FlatChunk`'s 4×64-bit `live` words.
+    /// Emits a SIMD-aware native loop executing all fused in-place `ops` over `FlatChunk`'s 4×64-bit `live` words:
+    /// - **Dense words (`popcnt(word) >= 16`)**: branchless `I64X2` SIMD loop processing 4 lanes per iteration
+    ///   (2× `I64X2` NEON/SSE2 vectors) and packing surviving bits via `vhigh_bits`.
+    /// - **Sparse words (`popcnt(word) < 16`)**: `ctz` bit-skip scalar loop touching only active lanes.
     /// Returns an `I32` `Value` holding the total number of surviving live lanes across the chunk.
     fn emit_fused_ops_body(
         f: &mut FunctionBuilder<'_>,
@@ -410,30 +413,92 @@ mod native {
 
         let kept_var = f.declare_var(types::I64);
         let zero64 = f.ins().iconst(types::I64, 0);
+        let one64 = f.ins().iconst(types::I64, 1);
+        let neg1_64 = f.ins().iconst(types::I64, -1);
         f.def_var(kept_var, zero64);
 
+        let zero_v = f.ins().splat(types::I64X2, zero64);
+        let all_ones_v = f.ins().splat(types::I64X2, neg1_64);
+
         let m_var = f.declare_var(types::I64);
+        let k_var = f.declare_var(types::I64);
         let out_mask_var = f.declare_var(types::I64);
-        let one64 = f.ins().iconst(types::I64, 1);
 
         for wi in 0..LIVE_WORDS {
             let word_off = off_live + (wi * 8) as i32;
             let word = f.ins().load(types::I64, flags, chunk_ptr, word_off);
             let is_zero = f.ins().icmp_imm(IntCC::Equal, word, 0);
 
-            let word_body = f.create_block();
+            let word_check = f.create_block();
+            let dense_blk = f.create_block();
+            let sparse_blk = f.create_block();
+            let word_store = f.create_block();
             let word_done = f.create_block();
-            f.ins().brif(is_zero, word_done, &[], word_body, &[]);
+            f.ins().brif(is_zero, word_done, &[], word_check, &[]);
 
-            f.switch_to_block(word_body);
-            f.seal_block(word_body);
+            f.switch_to_block(word_check);
+            f.seal_block(word_check);
+            let in_cnt = f.ins().popcnt(word);
+            let is_dense = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, in_cnt, 16);
+            f.ins().brif(is_dense, dense_blk, &[], sparse_blk, &[]);
+
+            // --- Dense SIMD path: 4 lanes per iteration (2 x I64X2), zero inner branches ---
+            f.switch_to_block(dense_blk);
+            f.seal_block(dense_blk);
+            f.def_var(k_var, zero64);
+            f.def_var(out_mask_var, zero64);
+            let word_base = if wi == 0 {
+                cols_ptr
+            } else {
+                f.ins().iadd_imm(cols_ptr, (wi * 64 * 8) as i64)
+            };
+
+            let vec_hdr = f.create_block();
+            let vec_body = f.create_block();
+            let vec_finish = f.create_block();
+            f.ins().jump(vec_hdr, &[]);
+
+            f.switch_to_block(vec_hdr);
+            let k_cur = f.use_var(k_var);
+            let k_done = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, k_cur, 64);
+            f.ins().brif(k_done, vec_finish, &[], vec_body, &[]);
+
+            f.switch_to_block(vec_body);
+            f.seal_block(vec_body);
+            let k_bytes = f.ins().ishl_imm(k_cur, 3);
+            let pair0_base = f.ins().iadd(word_base, k_bytes);
+            let pair1_base = f.ins().iadd_imm(pair0_base, 16);
+
+            let b0 = emit_simd_pair(f, pair0_base, ops, all_ones_v, zero_v, zero64, one64, neg1_64);
+            let b1 = emit_simd_pair(f, pair1_base, ops, all_ones_v, zero_v, zero64, one64, neg1_64);
+            let b1_hi = f.ins().ishl_imm(b1, 2);
+            let bits4 = f.ins().bor(b0, b1_hi);
+            let shifted = f.ins().ishl(bits4, k_cur);
+            let prev_mask = f.use_var(out_mask_var);
+            let next_mask = f.ins().bor(prev_mask, shifted);
+            f.def_var(out_mask_var, next_mask);
+
+            let k_next = f.ins().iadd_imm(k_cur, 4);
+            f.def_var(k_var, k_next);
+            f.ins().jump(vec_hdr, &[]);
+
+            f.seal_block(vec_hdr);
+            f.switch_to_block(vec_finish);
+            f.seal_block(vec_finish);
+            let vec_mask = f.use_var(out_mask_var);
+            let masked = f.ins().band(vec_mask, word);
+            f.def_var(out_mask_var, masked);
+            f.ins().jump(word_store, &[]);
+
+            // --- Sparse scalar path: ctz bit-skip loop touching only live lanes ---
+            f.switch_to_block(sparse_blk);
+            f.seal_block(sparse_blk);
             f.def_var(m_var, word);
             f.def_var(out_mask_var, zero64);
 
             let lane_hdr = f.create_block();
             let lane_body = f.create_block();
             let lane_next = f.create_block();
-            let word_store = f.create_block();
 
             f.ins().jump(lane_hdr, &[]);
 
@@ -550,14 +615,15 @@ mod native {
                                 v
                             }
                             ArithOp::Div | ArithOp::Rem => {
-                                // Guard `vb == 0 || (va == i64::MIN && vb == -1)` before `sdiv`/`srem` so we never trap!
-                                let b_zero = f.ins().icmp_imm(IntCC::Equal, vb, 0);
-                                let a_min = f.ins().icmp_imm(IntCC::Equal, va, i64::MIN);
-                                let b_neg1 = f.ins().icmp_imm(IntCC::Equal, vb, -1);
-                                let min_div = f.ins().band(a_min, b_neg1);
-                                let bad = f.ins().bor(b_zero, min_div);
-                                let ok = f.ins().icmp_imm(IntCC::Equal, bad, 0);
-                                branch_keep(f, ok, lane_next);
+                                if !matches!(args[1], KeyPlan::Const(c) if c != 0 && c != -1) {
+                                    let b_zero = f.ins().icmp_imm(IntCC::Equal, vb, 0);
+                                    let a_min = f.ins().icmp_imm(IntCC::Equal, va, i64::MIN);
+                                    let b_neg1 = f.ins().icmp_imm(IntCC::Equal, vb, -1);
+                                    let min_div = f.ins().band(a_min, b_neg1);
+                                    let bad = f.ins().bor(b_zero, min_div);
+                                    let ok = f.ins().icmp_imm(IntCC::Equal, bad, 0);
+                                    branch_keep(f, ok, lane_next);
+                                }
                                 if aop == ArithOp::Div {
                                     f.ins().sdiv(va, vb)
                                 } else {
@@ -608,6 +674,241 @@ mod native {
 
         let total64 = f.use_var(kept_var);
         f.ins().ireduce(types::I32, total64)
+    }
+
+    /// Evaluates all `ops` branchlessly on a contiguous 2-lane `I64X2` vector starting at `pair_base`, returning an
+    /// `I64` whose low 2 bits indicate which of the 2 lanes survived.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_simd_pair(
+        f: &mut FunctionBuilder<'_>,
+        pair_base: Value,
+        ops: &[OpPlan],
+        all_ones_v: Value,
+        zero_v: Value,
+        zero64: Value,
+        one64: Value,
+        neg1_64: Value,
+    ) -> Value {
+        let mut cache: HashMap<usize, Value> = HashMap::new();
+        let mut active = all_ones_v;
+
+        for op in ops {
+            match op {
+                OpPlan::Eq { a, b } => {
+                    let va = load_key_v(f, pair_base, *a, &mut cache);
+                    let vb = load_key_v(f, pair_base, *b, &mut cache);
+                    let m = f.ins().icmp(IntCC::Equal, va, vb);
+                    active = f.ins().band(active, m);
+                }
+                OpPlan::Ne { a, b } => {
+                    let va = load_key_v(f, pair_base, *a, &mut cache);
+                    let vb = load_key_v(f, pair_base, *b, &mut cache);
+                    let m = f.ins().icmp(IntCC::NotEqual, va, vb);
+                    active = f.ins().band(active, m);
+                }
+                OpPlan::Lt { a, b, or_eq } => {
+                    let va = load_key_v(f, pair_base, *a, &mut cache);
+                    let vb = load_key_v(f, pair_base, *b, &mut cache);
+                    let cc = if *or_eq { IntCC::SignedLessThanOrEqual } else { IntCC::SignedLessThan };
+                    let m = f.ins().icmp(cc, va, vb);
+                    active = f.ins().band(active, m);
+                }
+                OpPlan::Doc { a, b, eq } => {
+                    let va = load_key_v(f, pair_base, *a, &mut cache);
+                    let vb = load_key_v(f, pair_base, *b, &mut cache);
+                    let da = f.ins().sshr_imm(va, 32);
+                    let db = f.ins().sshr_imm(vb, 32);
+                    let cc = if *eq { IntCC::Equal } else { IntCC::NotEqual };
+                    let m = f.ins().icmp(cc, da, db);
+                    active = f.ins().band(active, m);
+                }
+                OpPlan::InSet { a, set, want } => {
+                    if set.is_empty() {
+                        if *want {
+                            active = zero_v;
+                        }
+                    } else {
+                        let va = load_key_v(f, pair_base, *a, &mut cache);
+                        let c0 = f.ins().iconst(types::I64, set[0]);
+                        let s0 = f.ins().splat(types::I64X2, c0);
+                        let mut any = f.ins().icmp(IntCC::Equal, va, s0);
+                        for &sv in &set[1..] {
+                            let ci = f.ins().iconst(types::I64, sv);
+                            let si = f.ins().splat(types::I64X2, ci);
+                            let eq = f.ins().icmp(IntCC::Equal, va, si);
+                            any = f.ins().bor(any, eq);
+                        }
+                        if !*want {
+                            any = f.ins().bnot(any);
+                        }
+                        active = f.ins().band(active, any);
+                    }
+                }
+                OpPlan::Let { out, src } => {
+                    let v = load_key_v(f, pair_base, *src, &mut cache);
+                    store_slot_v(f, pair_base, *out, v, &mut cache);
+                }
+                OpPlan::DocOf { out, n, bind } => {
+                    let vn = load_key_v(f, pair_base, *n, &mut cache);
+                    let doc = f.ins().sshr_imm(vn, 32);
+                    if *bind {
+                        store_slot_v(f, pair_base, *out, doc, &mut cache);
+                    } else {
+                        let cur = load_slot_v(f, pair_base, *out, &mut cache);
+                        let m = f.ins().icmp(IntCC::Equal, cur, doc);
+                        active = f.ins().band(active, m);
+                    }
+                }
+                OpPlan::Func { name, args, out, bind, .. } => {
+                    let aop = arith_op(name, args.len()).expect("checked is_jit_step_op");
+                    let va = load_key_v(f, pair_base, args[0], &mut cache);
+                    let vb = load_key_v(f, pair_base, args[1], &mut cache);
+                    let res = match aop {
+                        ArithOp::Add => {
+                            let sum = f.ins().iadd(va, vb);
+                            let x1 = f.ins().bxor(va, sum);
+                            let x2 = f.ins().bxor(vb, sum);
+                            let ovf = f.ins().band(x1, x2);
+                            let ok = f.ins().icmp(IntCC::SignedGreaterThanOrEqual, ovf, zero_v);
+                            active = f.ins().band(active, ok);
+                            sum
+                        }
+                        ArithOp::Sub => {
+                            let diff = f.ins().isub(va, vb);
+                            let x1 = f.ins().bxor(va, vb);
+                            let x2 = f.ins().bxor(va, diff);
+                            let ovf = f.ins().band(x1, x2);
+                            let ok = f.ins().icmp(IntCC::SignedGreaterThanOrEqual, ovf, zero_v);
+                            active = f.ins().band(active, ok);
+                            diff
+                        }
+                        ArithOp::Min => {
+                            let cond = f.ins().icmp(IntCC::SignedLessThan, va, vb);
+                            f.ins().bitselect(cond, va, vb)
+                        }
+                        ArithOp::Max => {
+                            let cond = f.ins().icmp(IntCC::SignedGreaterThan, va, vb);
+                            f.ins().bitselect(cond, va, vb)
+                        }
+                        ArithOp::Mul => {
+                            let a0 = f.ins().extractlane(va, 0);
+                            let b0 = f.ins().extractlane(vb, 0);
+                            let (p0, o0) = f.ins().smul_overflow(a0, b0);
+                            let ok0 = f.ins().select(o0, zero64, neg1_64);
+                            let a1 = f.ins().extractlane(va, 1);
+                            let b1 = f.ins().extractlane(vb, 1);
+                            let (p1, o1) = f.ins().smul_overflow(a1, b1);
+                            let ok1 = f.ins().select(o1, zero64, neg1_64);
+                            let pv = f.ins().splat(types::I64X2, p0);
+                            let pv = f.ins().insertlane(pv, p1, 1);
+                            let okv = f.ins().splat(types::I64X2, ok0);
+                            let okv = f.ins().insertlane(okv, ok1, 1);
+                            active = f.ins().band(active, okv);
+                            pv
+                        }
+                        ArithOp::Div | ArithOp::Rem => {
+                            let const_safe = matches!(args[1], KeyPlan::Const(c) if c != 0 && c != -1);
+                            let a0 = f.ins().extractlane(va, 0);
+                            let b0 = f.ins().extractlane(vb, 0);
+                            let a1 = f.ins().extractlane(va, 1);
+                            let b1 = f.ins().extractlane(vb, 1);
+                            let (q0, q1, okv) = if const_safe {
+                                let q0 = if aop == ArithOp::Div { f.ins().sdiv(a0, b0) } else { f.ins().srem(a0, b0) };
+                                let q1 = if aop == ArithOp::Div { f.ins().sdiv(a1, b1) } else { f.ins().srem(a1, b1) };
+                                (q0, q1, all_ones_v)
+                            } else {
+                                let (q0, ok0) = safe_div_rem_lane(f, aop, a0, b0, zero64, one64, neg1_64);
+                                let (q1, ok1) = safe_div_rem_lane(f, aop, a1, b1, zero64, one64, neg1_64);
+                                let okv = f.ins().splat(types::I64X2, ok0);
+                                let okv = f.ins().insertlane(okv, ok1, 1);
+                                (q0, q1, okv)
+                            };
+                            let qv = f.ins().splat(types::I64X2, q0);
+                            let qv = f.ins().insertlane(qv, q1, 1);
+                            active = f.ins().band(active, okv);
+                            qv
+                        }
+                    };
+                    if *bind {
+                        store_slot_v(f, pair_base, *out, res, &mut cache);
+                    } else {
+                        let cur = load_slot_v(f, pair_base, *out, &mut cache);
+                        let m = f.ins().icmp(IntCC::Equal, cur, res);
+                        active = f.ins().band(active, m);
+                    }
+                }
+                _ => unreachable!("is_jit_step_op checked"),
+            }
+        }
+
+        let hi32 = f.ins().vhigh_bits(types::I32, active);
+        f.ins().uextend(types::I64, hi32)
+    }
+
+    #[inline]
+    fn safe_div_rem_lane(
+        f: &mut FunctionBuilder<'_>,
+        aop: ArithOp,
+        a: Value,
+        b: Value,
+        zero64: Value,
+        one64: Value,
+        neg1_64: Value,
+    ) -> (Value, Value) {
+        let b_zero = f.ins().icmp_imm(IntCC::Equal, b, 0);
+        let a_min = f.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+        let b_neg1 = f.ins().icmp_imm(IntCC::Equal, b, -1);
+        let min_div = f.ins().band(a_min, b_neg1);
+        let bad = f.ins().bor(b_zero, min_div);
+        let safe_b = f.ins().select(bad, one64, b);
+        let q = if aop == ArithOp::Div { f.ins().sdiv(a, safe_b) } else { f.ins().srem(a, safe_b) };
+        let ok = f.ins().select(bad, zero64, neg1_64);
+        (q, ok)
+    }
+
+    #[inline]
+    fn load_slot_v(
+        f: &mut FunctionBuilder<'_>,
+        pair_base: Value,
+        slot: usize,
+        cache: &mut HashMap<usize, Value>,
+    ) -> Value {
+        if let Some(&v) = cache.get(&slot) {
+            return v;
+        }
+        let off = (slot * CHUNK * 8) as i32;
+        let v = f.ins().load(types::I64X2, MemFlags::trusted(), pair_base, off);
+        cache.insert(slot, v);
+        v
+    }
+
+    #[inline]
+    fn load_key_v(
+        f: &mut FunctionBuilder<'_>,
+        pair_base: Value,
+        k: KeyPlan,
+        cache: &mut HashMap<usize, Value>,
+    ) -> Value {
+        match k {
+            KeyPlan::Slot(s) => load_slot_v(f, pair_base, s, cache),
+            KeyPlan::Const(c) => {
+                let sc = f.ins().iconst(types::I64, c);
+                f.ins().splat(types::I64X2, sc)
+            }
+        }
+    }
+
+    #[inline]
+    fn store_slot_v(
+        f: &mut FunctionBuilder<'_>,
+        pair_base: Value,
+        slot: usize,
+        val: Value,
+        cache: &mut HashMap<usize, Value>,
+    ) {
+        let off = (slot * CHUNK * 8) as i32;
+        f.ins().store(MemFlags::trusted(), val, pair_base, off);
+        cache.insert(slot, val);
     }
 
     #[inline]

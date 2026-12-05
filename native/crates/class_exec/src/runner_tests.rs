@@ -1419,7 +1419,8 @@ fn cranelift_jit_tier1_step_and_tier2_cone_parity() {
     let exec_jit = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
 
     // --- Part A: Tier 2 whole-cone JIT including overflow, div-by-zero, i64::MIN / -1, Doc, DocOf, InSet ---
-    let rows_a: Vec<Vec<i64>> = vec![
+    // Include >= 32 rows so word 0 exercises the dense `I64X2` SIMD path (`popcnt >= 16`) alongside edge cases!
+    let mut rows_a: Vec<Vec<i64>> = vec![
         vec![10, 3],
         vec![10, 0],            // div/mod by 0 -> dropped
         vec![i64::MAX, 1],      // add overflow -> dropped
@@ -1429,6 +1430,11 @@ fn cranelift_jit_tier1_step_and_tier2_cone_parity() {
         vec![-15, 4],
         vec![7, 2],
     ];
+    for i in 0..32i64 {
+        rows_a.push(vec![i * 11 - 50, (i % 5) + 1]);
+    }
+    rows_a.push(vec![i64::MIN, 1]); // sub/add safe, div safe
+    rows_a.push(vec![i64::MAX - 2, 4]); // add overflow -> dropped in dense SIMD path!
     let refs_a: Vec<&[i64]> = rows_a.iter().map(Vec::as_slice).collect();
     let spec_a = ComponentSpec {
         name: "jit_tier2_edge".into(),

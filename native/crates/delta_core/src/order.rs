@@ -51,9 +51,50 @@ fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
 }
 
 /// The first position in `from..to` whose print is `p` (`eq`) or is not (`!eq`); `to` if none.
+/// Uses 16-byte SIMD (`NEON` on aarch64, `SSE2` on x86_64) for full 16-byte spans (4 SIMD ops per 64-row fence
+/// bucket) and falls back to 8-byte SWAR for short tails.
 #[inline]
 fn first_print(prints: &[u8], from: usize, to: usize, p: u8, eq: bool) -> usize {
     let mut at = from;
+    #[cfg(target_arch = "aarch64")]
+    {
+        use core::arch::aarch64::{
+            vceqq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vmvnq_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8,
+            vshrn_n_u16,
+        };
+        // SAFETY: NEON is mandatory on all AArch64 targets, and `at + 16 <= to <= prints.len()`.
+        unsafe {
+            let vp = vdupq_n_u8(p);
+            while at + 16 <= to {
+                let v = vld1q_u8(prints.as_ptr().add(at));
+                let cmp = vceqq_u8(v, vp);
+                let cmp = if eq { cmp } else { vmvnq_u8(cmp) };
+                // Pack 16 comparison bytes (0x00 / 0xff) into 16 4-bit nibbles in one u64 (`vshrn_n_u16`).
+                let nibbles = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(cmp))));
+                if nibbles != 0 {
+                    return at + (nibbles.trailing_zeros() as usize >> 2);
+                }
+                at += 16;
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8};
+        // SAFETY: SSE2 is mandatory on all x86_64 targets, and `at + 16 <= to <= prints.len()`.
+        unsafe {
+            let vp = _mm_set1_epi8(p as i8);
+            while at + 16 <= to {
+                let v = _mm_loadu_si128(prints.as_ptr().add(at).cast());
+                let raw = _mm_movemask_epi8(_mm_cmpeq_epi8(v, vp)) as u32;
+                let m = if eq { raw } else { (!raw) & 0xffff };
+                if m != 0 {
+                    return at + m.trailing_zeros() as usize;
+                }
+                at += 16;
+            }
+        }
+    }
     while at < to {
         let w = word(prints, at, to, if eq { !p } else { p });
         let m = if eq { bytes_eq(w, p) } else { !bytes_eq(w, p) & 0x8080_8080_8080_8080 };
