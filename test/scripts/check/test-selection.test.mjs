@@ -1,8 +1,8 @@
 // scripts/check/ci/test-selection.mjs: which unit test files a change can affect, and the shards that run them.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -102,7 +102,8 @@ describe("affected", () => {
 describe("the import closures", () => {
   /**
    * test-selection.mjs's `closures` over an empty folder, with esbuild's `build` given and a `stop` that records its
-   * calls. The setup files are not in the folder, so they name nothing and only the entries given are built.
+   * calls. The folder holds no file, so none names a path to bundle next and one round of builds runs: the entries
+   * given and the setup files.
    */
   async function withEsbuild(build) {
     const stop = vi.fn(async () => {});
@@ -145,9 +146,34 @@ describe("the import closures", () => {
     const { closures } = await withEsbuild(build);
     const entries = Array.from({ length: 120 }, (_, i) => `test/t${i}.test.ts`);
     const { closure } = await closures(entries);
-    expect(build.mock.calls.map(([options]) => options.entryPoints.length)).toEqual([50, 50, 22]);
-    expect(new Set(build.mock.calls.flatMap(([options]) => options.entryPoints))).toEqual(new Set([...entries, ...SETUP]));
+    // Each entry and setup file once, in builds of at most 50 entries, as few builds as that allows.
+    const parts = build.mock.calls.map(([options]) => options.entryPoints);
+    expect(parts.flat().sort()).toEqual([...entries, ...SETUP].sort());
+    expect(Math.max(...parts.map((part) => part.length))).toBeLessThanOrEqual(50);
+    expect(parts).toHaveLength(Math.ceil((entries.length + SETUP.length) / 50));
     for (const entry of entries) expect(closure.get(entry)).toEqual(new Set([entry, "src/lib.ts", ...SETUP]));
+  });
+
+  // esbuild decides which code is live across all the entries of one build, so a batch could in principle change an
+  // entry's closure: here `x.ts` is reached only through a dynamic import in a function `a` never calls and `b` calls.
+  it("give an entry the same closure built alone and built beside another entry", async () => {
+    const files = {
+      "a.test.ts": 'import { now } from "./lib.ts";\nconsole.log(now());\n',
+      "b.test.ts": 'import { later } from "./lib.ts";\nconsole.log(await later());\n',
+      "lib.ts": 'export const now = () => 1;\nexport const later = () => import("./x.ts");\n',
+      "x.ts": "export const x = 1;\n",
+    };
+    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
+    onTestFinished(() => removeFolderSync(root));
+    for (const path of [...SETUP, ...Object.keys(files)]) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), files[path] ?? "");
+    }
+    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
+    const alone = (await closures(root, ["a.test.ts"])).closure;
+    const beside = (await closures(root, ["a.test.ts", "b.test.ts"])).closure;
+    expect(beside.get("b.test.ts")).toContain("x.ts");
+    expect(beside.get("a.test.ts")).toEqual(alone.get("a.test.ts"));
   });
 });
 
