@@ -1223,6 +1223,9 @@ struct Fb<'a, 't> {
     cur: u32,
     defs: HashMap<(u32, u64), V>,
     incomplete: HashMap<u32, Vec<(u64, V)>>,
+    /// A loop's header (unsealed while its body is built) and the variables (`local`'s) its loop writes: one it does
+    /// not is read before the loop, no block parameter (whose value, not yet known, is not `stable`).
+    loop_writes: HashMap<u32, std::collections::HashSet<u64>>,
     phis: HashMap<V, Phi>,
     /// A value replaced by another (a trivial phi's).
     repl: HashMap<V, V>,
@@ -1374,6 +1377,7 @@ impl<'a, 't> Fb<'a, 't> {
             cur: 0,
             defs: HashMap::new(),
             incomplete: HashMap::new(),
+            loop_writes: HashMap::new(),
             phis: HashMap::new(),
             repl: HashMap::new(),
             var_m: HashMap::new(),
@@ -2077,6 +2081,14 @@ impl<'a, 't> Fb<'a, 't> {
                 break self.resolve(d);
             }
             if !self.sealed[x as usize] {
+                if (LOCAL..TEMP).contains(&var)
+                    && self.preds[x as usize].len() == 1
+                    && self.loop_writes.get(&x).is_some_and(|w| !w.contains(&var))
+                {
+                    chain.push(x);
+                    x = self.preds[x as usize][0];
+                    continue;
+                }
                 let p = self.param(x, var);
                 self.incomplete.entry(x).or_default().push((var, p));
                 self.defs.insert((x, var), p);
@@ -2893,6 +2905,7 @@ impl<'a, 't> Fb<'a, 't> {
         if !check && self.agreed_cond(cond) && v.field(cond) & crate::k::SYNC == 0 {
             let first = self.block();
             let exit = self.block();
+            self.note_loop_writes(n, first);
             if k == Kind::Do {
                 self.jump(first);
             } else {
@@ -2934,6 +2947,7 @@ impl<'a, 't> Fb<'a, 't> {
         let top = self.block();
         let first = self.block();
         let exit = self.block();
+        self.note_loop_writes(n, top);
         self.jump(if k == Kind::Do { first } else { top });
         // The test: lanes left, then the condition.
         self.switch_to(top);
@@ -3002,6 +3016,39 @@ impl<'a, 't> Fb<'a, 't> {
         self.write(BRK, sb);
         self.write(CONT, sc);
         Ok(())
+    }
+
+    /// The variables loop `n` (its test, body and step, and the calls they inline) writes, for header block `b`
+    /// (`loop_writes`).
+    fn note_loop_writes(&mut self, n: usize, b: u32) {
+        let mut seen = HashMap::new();
+        let mut written = std::collections::HashSet::new();
+        let (mut whole, mut other) = (HashMap::new(), std::collections::HashSet::new());
+        self.scan(n, self.base, self.region, OWN_BODY, &mut seen, &mut written, &mut whole, &mut other);
+        let mut w: std::collections::HashSet<u64> = written.into_iter().map(|(o, s, _)| local(o, s)).collect();
+        self.inlined_params(n, self.base, self.region, &mut w);
+        self.loop_writes.insert(b, w);
+    }
+
+    /// The parameters (`local`'s) of each call the body at `root` (at `base` in the frame, its region `region`)
+    /// inlines, and of theirs: each written at its call (`inline`).
+    fn inlined_params(&self, root: usize, base: u32, region: u32, out: &mut std::collections::HashSet<u64>) {
+        let v = self.v;
+        for i in root..root + v.size(root) {
+            if v.kind(i) != Kind::Call {
+                continue;
+            }
+            let (body, k) = self.bodies[&v.w(i, 3)];
+            if k != INLINE {
+                continue;
+            }
+            let bp = v.p(body);
+            let at = base + region;
+            for a in 0..bp[6] as usize {
+                out.insert(local(at + bp[7 + 2 * a], M(bp[8 + 2 * a]).bytes()));
+            }
+            self.inlined_params(v.child(body, 0), at, crate::vector::region(bp[2], M(bp[4])), out);
+        }
     }
 
     /// A loop's test of uniform condition `cond`: lanes left and the condition true, to `first`, else to `exit`.
