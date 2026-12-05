@@ -8957,7 +8957,7 @@ pub fn output_rows_parts(
     let mut other_ids: foldhash::HashMap<String, i64> = foldhash::HashMap::new();
     let mut count = 0usize;
     let at = format!("{table}: ");
-    let mut intern_other = |s: String, texts: &mut Vec<String>, other_ids: &mut foldhash::HashMap<String, i64>| -> i64 {
+    let intern_other = |s: String, texts: &mut Vec<String>, other_ids: &mut foldhash::HashMap<String, i64>| -> i64 {
         if let Some(&id) = other_ids.get(&s) {
             return id;
         }
@@ -18679,7 +18679,7 @@ pub mod probe_tests {
         let s = p.encode();
         let rc = rowcode::plain(&s);
         let facts = Analysing::of(&s, &rc, &|_| false, &|c| c == EMPTY);
-        p.edit(facts.edits(rerail_exec::rule::analyse::implied_inverses(&rc.steps, &facts)));
+        p.edit(edits(rerail_exec::rule::analyse::implied_inverses(&rc.steps, &facts)));
         let s = p.encode();
         assert!(matches!(s.steps[5], Step::Unused { .. }), "the inverse of a made part holds");
         // A made part the whole does not hold so (`$m ++ "." ++ $q` tested against `$m ++ "::"`): kept.
@@ -18687,7 +18687,7 @@ pub mod probe_tests {
         let s = p.encode();
         let rc = rowcode::plain(&s);
         let facts = Analysing::of(&s, &rc, &|_| false, &|c| c == EMPTY);
-        p.edit(facts.edits(rerail_exec::rule::analyse::implied_inverses(&rc.steps, &facts)));
+        p.edit(edits(rerail_exec::rule::analyse::implied_inverses(&rc.steps, &facts)));
         let s = p.encode();
         assert!(!matches!(s.steps[5], Step::Unused { .. }), "an inverse that need not hold kept");
     }

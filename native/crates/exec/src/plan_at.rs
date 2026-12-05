@@ -798,6 +798,9 @@ impl<P: PlanAt + ?Sized> crate::rule::RuleFacts for Chaining<'_, P> {
     fn finds(&self, i: usize) -> bool {
         self.a.probes.get(i).is_some_and(|p| p & analyse::PROBE_OUT != 0)
     }
+    fn probe(&self, i: usize) -> u8 {
+        self.a.probes.get(i).copied().unwrap_or(0)
+    }
     fn fused_at(&self, i: usize) -> bool {
         matches!(self.fused.get(i), Some(Some(_)))
     }
