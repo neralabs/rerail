@@ -2059,7 +2059,7 @@ impl CudaComputeQueue {
         for p in &mut params[n..] {
             *p = vec![0];
         }
-        CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops, concurrent: &self.concurrent }
+        CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops }
     }
 
     /// `enqueueCopyFromHost`: the bytes are staged now, and copied into `dst` at `dst_offset` in queue order.
@@ -2304,8 +2304,6 @@ pub struct CudaBindContext<'a> {
     keep: &'a RefCell<Vec<CudaBuffer>>,
     /// The queue's operations, which the launch joins.
     ops: &'a RefCell<Vec<Op>>,
-    /// Whether the queue holds its launches unordered between barriers (`set_concurrent`).
-    concurrent: &'a std::cell::Cell<bool>,
 }
 
 fn words(bytes: &[u8]) -> Vec<u64> {
@@ -2360,10 +2358,6 @@ impl CudaBindContext<'_> {
             params: self.params.clone(),
             name: f.name.clone(),
         });
-        // A serial queue's launches each after the last: a group of its own (`flush` runs a group's launches at once).
-        if !self.concurrent.get() {
-            self.ops.borrow_mut().push(Op::Barrier);
-        }
         Ok(())
     }
 
