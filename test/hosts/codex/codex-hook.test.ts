@@ -1,17 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CallEffect } from "../../../src/engine/index.js";
+import { createHash, randomUUID } from "node:crypto";
 import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
 import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
 import { bindSteerReceipt, hostShell, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
+import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
-import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
