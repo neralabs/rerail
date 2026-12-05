@@ -1,12 +1,11 @@
-import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
@@ -15,12 +14,14 @@ import {
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
-import { watchFileSyncs } from "../support/platform/durable-writes.js";
+import { watchFileCalls, watchPublication } from "../support/platform/durable-writes.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
-// node:fs is spied on, as itself, so a case can see the pre-update copy synced before it is put in place.
-vi.mock("node:fs", { spy: true });
+vi.mock("node:fs", async original => {
+  const { observingFs } = await import("../support/platform/durable-writes.js");
+  return observingFs(await original<typeof import("node:fs")>());
+});
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
 const erase = vi.hoisted(() => ({ failure: undefined as Error | undefined }));
@@ -244,45 +245,33 @@ describe("rerail update", () => {
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     migrate(path);
-    const last = statSync(preUpdateSnapshotPath(path), { bigint: true });
-    const seen = watchFileSyncs(preUpdateSnapshotPath(path));
+    const target = preUpdateSnapshotPath(path);
+    const last = readFileSync(target);
+    const crash = watchPublication(dirname(path), target);
 
     await updateWithSnapshot(updater, path, "3.0.0");
 
-    // A sync of the file the rename then put in place, holding all of the copy, while the last copy still stood there.
-    const placed = statSync(preUpdateSnapshotPath(path), { bigint: true });
-    expect(seen).toContainEqual({ ino: placed.ino, size: placed.size, there: last.ino });
-    expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["after", "before"]);
+    const published = crash.publication();
+    expect(published?.old).toEqual(last);
+    expect(published?.recovered).toEqual(readFileSync(target));
+    expect(repositoryKeys(target)).toEqual(["after", "before"]);
   });
 
-  function writesInPlace(flags: string | number | undefined): boolean {
-    if (typeof flags === "number") {
-      const write = constants.O_WRONLY | constants.O_RDWR;
-      const createOrTruncate = constants.O_CREAT | constants.O_TRUNC;
-      return (flags & write) !== 0 && (flags & createOrTruncate) === 0;
-    }
-    return flags === "r+" || flags === "rs+" || flags === "sr+";
-  }
-
-  function isNewSnapshot(file: Parameters<typeof openSync>[0], folder: string, before: ReadonlySet<string>): boolean {
-    const path = resolve(file instanceof URL ? fileURLToPath(file) : file.toString());
-    if (dirname(path) !== folder || before.has(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
+  function isNewSnapshot(path: string, before: ReadonlySet<string>): boolean {
+    if (before.has(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
     return readFileSync(path).subarray(0, 16).toString() === "SQLite format 3\0";
   }
 
-  /** Refuse the writable reopen of the new SQLite copy, whatever name was chosen for it. */
-  async function refuseNextSyncOpen(databasePath: string): Promise<() => number> {
-    const { openSync: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  /** Refuse opening the staged SQLite copy. The OS decides what access a sync needs. */
+  function refuseSnapshotOpen(databasePath: string): () => boolean {
     const folder = dirname(databasePath);
     const before = new Set(readdirSync(folder).map(name => join(folder, name)));
-    let refused = 0;
-    vi.mocked(openSync).mockImplementation((file, flags, mode) => {
-      if (refused > 0 || !writesInPlace(flags) || !isNewSnapshot(file, folder, before)) return open(file, flags, mode);
-      refused += 1;
-      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${String(file)}'`), { code: "EBUSY" });
-    });
-    onTestFinished(() => {
-      vi.mocked(openSync).mockReset();
+    before.add(preUpdateSnapshotPath(databasePath));
+    let refused = false;
+    watchFileCalls(folder, call => {
+      if (call.kind !== "open" || !isNewSnapshot(call.path, before)) return;
+      refused = true;
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${call.path}'`), { code: "EBUSY" });
     });
     return () => refused;
   }
@@ -290,11 +279,11 @@ describe("rerail update", () => {
   // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
   it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
     const path = await database();
-    const refused = await refuseNextSyncOpen(path);
+    const refused = refuseSnapshotOpen(path);
 
     await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
 
-    expect(refused()).toBe(1);
+    expect(refused()).toBe(true);
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
   });

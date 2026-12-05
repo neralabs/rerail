@@ -1,11 +1,10 @@
-// Spy on filesystem calls that the failure cases need to refuse.
-import { existsSync, linkSync, openSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename as fsRename, stat, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename as fsRename, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FOLDER_REMOVAL_RETRIES,
   linkNewFileSync,
@@ -17,19 +16,26 @@ import {
   replaceFile,
   replaceFileSync,
 } from "../../src/engine/file-replace.js";
-import { refuseFileSyncOnce, refuseFileWriteOnce, watchFileSyncs, watchNewFileContents } from "../support/platform/durable-writes.js";
+import { exclusiveFile, refuseFileOperation, watchFileCalls, watchPublication } from "../support/platform/durable-writes.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
-vi.mock("node:fs", { spy: true });
+vi.mock("node:fs", async original => {
+  const { observingFs } = await import("../support/platform/durable-writes.js");
+  return observingFs(await original<typeof import("node:fs")>());
+});
+vi.mock("node:fs/promises", async original => {
+  const { observingPromises } = await import("../support/platform/durable-writes.js");
+  const fs = observingPromises(await original<typeof import("node:fs/promises")>());
+  return { ...fs, default: fs };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
-  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
 async function scratch(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "rerail-file-replace-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-file-replace-")));
   roots.push(root);
   return root;
 }
@@ -182,12 +188,13 @@ describe("replacing a file after a crash", () => {
   it("syncs the new file before replaceFile renames it over the old one", async () => {
     const root = await scratch();
     const target = join(root, "daemon.json");
-    const seen = watchFileSyncs(target);
+    await writeFile(target, "{\"port\":2}\n");
+    const crash = watchPublication(root, target);
 
     await replaceFile(target, "{\"port\":1}\n", { mode: 0o600 });
 
-    const { ino, size } = statSync(target, { bigint: true });
-    expect(seen).toContainEqual({ ino, size, there: undefined });
+    expect(crash.publication()?.old?.toString()).toBe("{\"port\":2}\n");
+    expect(crash.publication()?.recovered?.toString()).toBe("{\"port\":1}\n");
     expect(await readFile(target, "utf8")).toBe("{\"port\":1}\n");
   });
 
@@ -195,27 +202,27 @@ describe("replacing a file after a crash", () => {
     const root = await scratch();
     const target = join(root, "settings.json");
     await writeFile(target, "old");
-    const old = await stat(target, { bigint: true });
-    const seen = watchFileSyncs(target);
+    const crash = watchPublication(root, target);
 
     const forwardedOptions = { mode: 0o600, sync: false };
     const args: Parameters<typeof replaceFile> = [target, "new", forwardedOptions];
     await replaceFile(...args);
 
-    const placed = await stat(target, { bigint: true });
-    expect(seen).toContainEqual({ ino: placed.ino, size: 3n, there: old.ino });
+    expect(crash.publication()?.old?.toString()).toBe("old");
+    expect(crash.publication()?.recovered?.toString()).toBe("new");
     expect(await readFile(target, "utf8")).toBe("new");
   });
 
   it("syncs the new file before replaceFileSync renames it over the old one", async () => {
     const root = await scratch();
     const target = join(root, "remote.json");
-    const seen = watchFileSyncs(target);
+    await writeFile(target, "{\"remotes\":[\"old\"]}\n");
+    const crash = watchPublication(root, target);
 
     replaceFileSync(target, "{\"remotes\":[]}\n", { mode: 0o600 });
 
-    const { ino, size } = statSync(target, { bigint: true });
-    expect(seen).toContainEqual({ ino, size, there: undefined });
+    expect(crash.publication()?.old?.toString()).toBe("{\"remotes\":[\"old\"]}\n");
+    expect(crash.publication()?.recovered?.toString()).toBe("{\"remotes\":[]}\n");
     expect(readFileSync(target, "utf8")).toBe("{\"remotes\":[]}\n");
   });
 });
@@ -245,36 +252,33 @@ describe("replaceFileSync", () => {
 /** A failure the system gives, with its code, as Node's errors carry it. */
 const failure = (message: string): Error => Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
 
-function refuseLinkOnce(error: Error): void {
-  vi.mocked(linkSync).mockImplementationOnce(() => { throw error; });
-  onTestFinished(() => { vi.mocked(linkSync).mockReset(); });
-}
-
 describe("linkNewFileSync", () => {
   it("does not unlink another file when exclusive sidecar creation is refused", async () => {
     const root = await scratch();
     const target = join(root, "repository-id");
-    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(openSync).mockImplementationOnce((path, flags, mode) => {
-      fs.writeFileSync(path, "not ours");
-      return fs.openSync(path, flags, mode);
+    let planted: string | undefined;
+    watchFileCalls(root, call => {
+      if (call.kind !== "open" && call.kind !== "write") return;
+      if (call.path === target || planted !== undefined || !exclusiveFile(call.flags)) return;
+      planted = call.path;
+      writeFileSync(planted, "not ours", { flag: "wx" });
     });
 
     expect(() => linkNewFileSync(target, "git:1\n", 0o600)).toThrow(expect.objectContaining({ code: "EEXIST" }));
-    const [remaining] = readdirSync(root);
-    expect(remaining).toMatch(/^repository-id\..+\.tmp$/u);
-    expect(readFileSync(join(root, remaining ?? ""), "utf8")).toBe("not ours");
+    expect(planted).toBeDefined();
+    expect(readdirSync(root).map(file => join(root, file))).toEqual([planted]);
+    expect(readFileSync(planted ?? root, "utf8")).toBe("not ours");
     expect(existsSync(target)).toBe(false);
   });
 
   it("syncs its new file to the disk before it links the file in where no file is there, and leaves only that file", async () => {
     const root = await scratch();
     const target = join(root, "repository-id");
-    const durableContents = watchNewFileContents(target);
+    const crash = watchPublication(root, target);
 
     linkNewFileSync(target, "git:1\n", 0o600);
 
-    expect(durableContents()).toBe("git:1\n");
+    expect(crash.publication()?.recovered?.toString()).toBe("git:1\n");
     expect(readFileSync(target, "utf8")).toBe("git:1\n");
     expect(readdirSync(root)).toEqual(["repository-id"]);
   });
@@ -305,14 +309,14 @@ describe("linkNewFileSync", () => {
   });
 
   it.for([
-    ["writing", "ENOSPC: no space left on device", refuseFileWriteOnce],
-    ["making durable", "EIO: i/o error", refuseFileSyncOnce],
-    ["linking", "EPERM: operation not permitted, link", refuseLinkOnce],
-  ] as const)("throws a failure while %s, puts no file in place and removes its new file", async ([, message, refuse]) => {
+    ["writing", "ENOSPC: no space left on device", "write"],
+    ["making durable", "EIO: i/o error", "flush"],
+    ["linking", "EPERM: operation not permitted, link", "publish"],
+  ] as const)("throws a failure while %s, puts no file in place and removes its new file", async ([, message, operation]) => {
     const root = await scratch();
     const target = join(root, "repository-id");
     const error = failure(message);
-    refuse(error);
+    refuseFileOperation(root, operation, error);
 
     expect(() => linkNewFileSync(target, "git:1\n", 0o600)).toThrow(error);
     expect(readdirSync(root)).toEqual([]);
@@ -332,24 +336,23 @@ describe("placeFileSync", () => {
 
   it("syncs a file another writer made to the disk before it moves the file over the one at its path", async () => {
     const { root, target, staged } = await copies();
-    const last = statSync(target, { bigint: true });
-    const seen = watchFileSyncs(target);
+    const crash = watchPublication(root, target);
 
     placeFileSync(staged, target);
 
-    // A sync of the file the rename then put in place, holding all of its text, while the last copy still stood there.
-    const placed = statSync(target, { bigint: true });
-    expect(seen).toContainEqual({ ino: placed.ino, size: 8n, there: last.ino });
+    expect(crash.publication()?.old?.toString()).toBe("last copy");
+    expect(crash.publication()?.recovered?.toString()).toBe("new copy");
     expect(readFileSync(target, "utf8")).toBe("new copy");
     expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
   });
 
   it("puts the file in place unsynced when its sync fails, rather than lose a file another writer made", async () => {
     const { root, target, staged } = await copies();
-    refuseFileSyncOnce(failure("EIO: i/o error, fsync"));
+    const refused = refuseFileOperation(root, "flush", failure("EIO: i/o error, fsync"));
 
     placeFileSync(staged, target);
 
+    expect(refused()).toBe(true);
     expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
     expect(readFileSync(target, "utf8")).toBe("new copy");
   });
@@ -357,8 +360,7 @@ describe("placeFileSync", () => {
   it("throws the rename's failure, keeps the file at its path and removes the one it was given", async () => {
     const { root, target, staged } = await copies();
     const refused = failure("EXDEV: cross-device link not permitted, rename");
-    vi.mocked(renameSync).mockImplementationOnce(() => { throw refused; });
-    onTestFinished(() => { vi.mocked(renameSync).mockReset(); });
+    refuseFileOperation(root, "publish", refused);
 
     expect(() => placeFileSync(staged, target)).toThrow(refused);
     expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);

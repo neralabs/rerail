@@ -10,7 +10,7 @@ import {
   readRemoteAddress,
   resolveCloneId,
 } from "../../../src/engine/catalog/repository-identity.js";
-import { refuseFileSyncOnce, refuseFileWriteOnce, watchNewFileContents } from "../../support/platform/durable-writes.js";
+import { refuseFileOperation, watchPublication } from "../../support/platform/durable-writes.js";
 import { linkFolder, symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
@@ -21,7 +21,8 @@ type FailingCall = "openSync" | "readSync";
 /** When set, the next call it names throws this error, as the system (a code) or a fault (none) would. */
 const failing = vi.hoisted(() => ({ next: undefined as { readonly call: FailingCall; readonly error: Error } | undefined }));
 vi.mock("node:fs", async importOriginal => {
-  const fs = await importOriginal<typeof import("node:fs")>();
+  const { observingFs } = await import("../../support/platform/durable-writes.js");
+  const fs = observingFs(await importOriginal<typeof import("node:fs")>());
   const fail = (call: FailingCall): void => {
     const next = failing.next;
     if (next?.call !== call) return;
@@ -125,25 +126,27 @@ describe("clone identity files", () => {
   ] as const)("makes the whole id durable before its name appears for %s", (kind, parts) => {
     const root = folder();
     if (kind === "a Git clone") execFileSync("git", ["init", "-q"], { cwd: root });
-    const durableContents = watchNewFileContents(join(root, ...parts));
+    const target = join(root, ...parts);
+    const crash = watchPublication(root, target);
 
     const { cloneId } = resolveCloneId(root);
 
-    expect(durableContents()).toBe(`${cloneId}\n`);
+    expect(crash.publication()?.hadTarget).toBe(false);
+    expect(crash.publication()?.recovered?.toString()).toBe(`${cloneId}\n`);
     expect(readCloneId(root)).toBe(cloneId);
   });
 
   // Nothing in Rerail removes a file left beside the id file later.
   it.for([
-    ["writing", "ENOSPC: no space left on device", refuseFileWriteOnce],
-    ["making durable", "EIO: i/o error", refuseFileSyncOnce],
-  ] as const)("throws a failure while %s a clone's new id and leaves no file of it in .git", ([, message, refuse]) => {
+    ["writing", "ENOSPC: no space left on device", "write"],
+    ["making durable", "EIO: i/o error", "flush"],
+  ] as const)("throws a failure while %s a clone's new id and leaves no file of it in .git", ([, message, operation]) => {
     const root = folder();
     execFileSync("git", ["init", "-q"], { cwd: root });
     const gitDir = join(root, ".git");
     const before = readdirSync(gitDir).sort();
     const error = Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
-    refuse(error);
+    refuseFileOperation(gitDir, operation, error);
 
     expect(() => resolveCloneId(root)).toThrow(error);
     expect(readdirSync(gitDir).sort()).toEqual(before);

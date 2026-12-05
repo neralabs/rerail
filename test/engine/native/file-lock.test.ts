@@ -1,20 +1,30 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCKS_DIR, withHomeLock, type LockHolder, type LockRequest } from "../../../src/engine/native/file-lock.js";
 import { loadNativeBinding, type NativeBinding } from "../../../src/engine/native/native.js";
 import { processState } from "../../../src/engine/process-liveness.js";
-import { watchFileSyncs } from "../../support/platform/durable-writes.js";
+import { onlyFileIn, refuseFileOperation, watchPublication } from "../../support/platform/durable-writes.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { raceForLock, raceSize, sourceModule } from "../../support/processes/lock-race.js";
 
-vi.mock("node:fs", { spy: true });
-vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:fs", async original => {
+  const { observingFs } = await import("../../support/platform/durable-writes.js");
+  const fs = observingFs(await original<typeof import("node:fs")>());
+  const rmSync = vi.fn(fs.rmSync);
+  return { ...fs, rmSync, default: { ...fs.default, rmSync } };
+});
+vi.mock("node:fs/promises", async original => {
+  const { observingPromises } = await import("../../support/platform/durable-writes.js");
+  const fs = observingPromises(await original<typeof import("node:fs/promises")>());
+  const calls = { ...fs, rm: vi.fn(fs.rm), unlink: vi.fn(fs.unlink) };
+  return { ...calls, default: calls };
+});
 const { rm: realRm, unlink: realUnlink } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
 const homes: string[] = [];
@@ -26,7 +36,7 @@ afterEach(async () => {
 });
 
 async function temporaryHome(): Promise<string> {
-  const home = await mkdtemp(join(tmpdir(), "rerail-file-lock-"));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "rerail-file-lock-")));
   homes.push(home);
   return home;
 }
@@ -224,19 +234,29 @@ describe("the folder lock, without the engine", () => {
     expect(readdirSync(join(home, LOCKS_DIR))).toEqual([]);
   });
 
-  it("syncs its holder's record to the disk before the rename moves the record's folder in as the lock", async () => {
+  it("leaves a readable holder record if the lock folder survives a crash just after publication", async () => {
     const home = await temporaryHome();
-    const seen = watchFileSyncs(folderOf(home));
+    const folder = folderOf(home);
+    const crash = watchPublication(join(home, LOCKS_DIR), folder, onlyFileIn);
 
-    const placed = await withHomeLock(home, withoutEngine, async () => {
-      const [owner = ""] = readdirSync(folderOf(home));
-      return await stat(join(folderOf(home), owner), { bigint: true });
+    await withHomeLock(home, withoutEngine, async () => {
+      const published = crash.publication();
+      const live = readFileSync(onlyFileIn(folder) ?? folder, "utf8");
+      expect(published?.hadTarget).toBe(false);
+      expect(published?.recovered?.toString()).toBe(live);
+      expect(JSON.parse(live)).toEqual({ pid: process.pid, since: expect.any(String) });
     });
+  });
 
-    // A sync or a datasync of the owner file the lock's folder then held, holding all of its text, while no lock folder
-    // stood there yet: without it a power cut just after the rename can leave the record empty, and every later taker
-    // then reads the lock as held by an unknown holder and answers busy until a person removes the folder.
-    expect(seen).toContainEqual({ ino: placed.ino, size: placed.size, there: undefined });
+  it("does not publish a lock or start the guarded work if making the holder record durable fails", async () => {
+    const home = await temporaryHome();
+    const error = Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+    refuseFileOperation(join(home, LOCKS_DIR), "flush", error);
+    const work = vi.fn(async () => "ran");
+
+    await expect(withHomeLock(home, withoutEngine, work)).rejects.toBe(error);
+    expect(work).not.toHaveBeenCalled();
+    expect(readdirSync(join(home, LOCKS_DIR))).toEqual([]);
   });
 
   it("takes over the lock of a holder whose process is gone", async () => {
