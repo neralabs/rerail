@@ -2018,6 +2018,15 @@ fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
         let kept = std::fs::read_to_string(&at).unwrap_or_default();
         assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
     }
+    let kl = super::vector::vectorize(&p, p.kernel("label_leaves").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let rust = super::rs::kernel_for(&p, &kl, 8, Target::Wasm).unwrap_or_else(|e| panic!("label_leaves_wasm_w8: {}", e.0));
+    assert!(rust.contains(&format!("use {}::*;", Target::Wasm.prelude_module(8).unwrap())), "label_leaves_wasm_w8: not the library's prelude");
+    let at = format!("{}/../ukl_rust/src/label_leaves_wasm_w8.rs", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("UKL_RS_WRITE").is_some() {
+        std::fs::write(&at, &rust).unwrap();
+    }
+    let kept = std::fs::read_to_string(&at).unwrap_or_default();
+    assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
 }
 
 /// Spike: `f16_parent`'s look-back kernel (no barrier) as Rust at 8 lanes, as checked in.

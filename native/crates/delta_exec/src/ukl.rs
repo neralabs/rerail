@@ -234,9 +234,9 @@ DELTA_LANES(square_map)
     )
 }
 
-/// The CPU's targets (decision 0747): each one's name (`ukl-delta-rust`'s), its module in rerail-ukl-rust, and its
-/// group (one SIMD group: NEON's two registers, AVX2's ymm, AVX-512's zmm).
-pub const CPU_TARGETS: [(&str, &str, u32); 3] = [("neon", "delta", 8), ("avx2", "delta_avx2", 8), ("avx512", "delta_avx512", 16)];
+/// The CPU's targets (decisions 0747, 0753): each one's name (`ukl-delta-rust`'s), its module in rerail-ukl-rust,
+/// and its group (one SIMD group: NEON's two registers, AVX2's ymm, AVX-512's zmm, wasm SIMD128's two v128s).
+pub const CPU_TARGETS: [(&str, &str, u32); 4] = [("neon", "delta", 8), ("avx2", "delta_avx2", 8), ("avx512", "delta_avx512", 16), ("wasm", "delta_wasm", 8)];
 
 /// The CPU device's programs for groups of `group`: each operation module's source, then the tests' samples (`square`,
 /// `cube`), each as `program_text` makes it. What rerail-ukl-rust's files are the Rust of (`ukl-sources`).
