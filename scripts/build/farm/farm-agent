@@ -24,6 +24,12 @@ From the daemon:
 - {"op": "remove", "id", "root", "files"}: removes each of `files` (a path: its `seen`, as
   `unlisted` named it) while it is still that file the daemon wrote, and the directories that
   leaves empty, up to `root`'s copy. Replies {"op": "removed", "id", "paths"}: those removed.
+- {"op": "git", "id", "url", "commit", "files"}: `files` lists [path, blob, mtime_ns, mode] of a checkout
+  whose content is the blob's in `commit`, a commit on GitHub (`url`, read anonymously). The agent fetches
+  that commit (one, shallow) into its own store (GIT, the farm's: refs/farm/<commit>, started again past
+  GIT_KEEP commits) unless it has it, and writes each file as `put` would. Replies {"op": "gitted", "id",
+  "done", "why"}: the paths written, and why none or not all were. Over a slow link, a checkout new to
+  this host comes so, not over the link (mirror.py, `from_git`).
 - {"op": "same", "id", "files"}: `files` maps paths of this host's own (a crate in its cargo
   registry, at the path it has on the build machine too) to their sha256 there. Replies {"op":
   "same?", "id", "differ"}: those missing or different here. Only read: a compile then reads that
@@ -214,6 +220,62 @@ def put(header, payload):
         raise OSError(e.errno, "setxattr failed", kept)
     os.chmod(tmp, header.get("mode", 0o644) & 0o7777)
     os.replace(tmp, kept)
+
+
+GIT = os.path.join(FARM, "git.noindex")
+GIT_KEEP = 40
+git_lock = threading.Lock()
+
+
+def from_git(header):
+    """The `git` op: writes the files that are as they are in a commit on GitHub from that commit."""
+    done, why = [], None
+    commit = header["commit"]
+    try:
+        with git_lock:
+            run = lambda *a, **kw: subprocess.run(["git", "-C", GIT, *a], capture_output=True, **kw)
+            if os.path.isdir(GIT) and run("cat-file", "-e", commit + "^{commit}").returncode != 0:
+                kept = run("for-each-ref", "--format=%(refname)", "refs/farm/").stdout.split()
+                if len(kept) >= GIT_KEEP:
+                    import shutil
+                    shutil.rmtree(GIT)  # the farm's own store, and nothing else: it starts again
+            if not os.path.isdir(GIT):
+                os.makedirs(FARM, exist_ok=True)
+                subprocess.run(["git", "init", "-q", "--bare", GIT], check=True, capture_output=True)
+            if run("cat-file", "-e", commit + "^{commit}").returncode != 0:
+                r = run("-c", "protocol.version=2", "fetch", "-q", "--depth=1", "--no-tags", header["url"], commit, timeout=800)
+                if r.returncode != 0:
+                    why = f"git fetch failed: {r.stderr.decode(errors='replace').strip()[-300:]}"
+                else:
+                    run("update-ref", f"refs/farm/{commit}", commit)
+        if why is None:
+            cat = subprocess.Popen(["git", "-C", GIT, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            try:
+                for path, blob, mtime_ns, mode in header["files"]:
+                    cat.stdin.write(blob.encode() + b"\n")
+                    cat.stdin.flush()
+                    line = cat.stdout.readline().split()
+                    if len(line) != 3 or line[1] != b"blob":
+                        continue
+                    data = cat.stdout.read(int(line[2]))
+                    cat.stdout.read(1)
+                    try:
+                        put({"path": path, "mtime_ns": mtime_ns, "mode": mode}, data)
+                    except OSError as e:
+                        # As a put that fails: every later run fails (code 70), and the daemon drops this agent.
+                        print(f"farm-agent: {path}: {e}", file=sys.stderr, flush=True)
+                        refused.append(f"{path} ({e})")
+                        why = f"{path}: {e}"
+                        break
+                    done.append(path)
+            finally:
+                cat.stdin.close()
+                cat.wait()
+            if why is None and len(done) < len(header["files"]):
+                why = f"{len(header['files']) - len(done)} blobs not in the commit"
+    except (OSError, subprocess.SubprocessError) as e:
+        why = f"{type(e).__name__}: {e}"
+    send({"op": "gitted", "id": header["id"], "done": done, "why": why})
 
 
 def has_tag(path):
@@ -1692,7 +1754,7 @@ def clean(target, source, relax_home):
 os.makedirs(ROOT, exist_ok=True)
 def unpacked(job):
     """The job with its large texts (`farm.agent_exec`: the cleaner, the GPU guard, the cache's tool)
-    decompressed: a host's shell takes the command as one argument, at most 128 KB on Linux."""
+    decompressed."""
     import base64, zlib
     for k, v in list(job.items()):
         if isinstance(v, str) and v.startswith("z:"):
@@ -1700,8 +1762,10 @@ def unpacked(job):
     return job
 
 
+# `exec` and `free` read their job from the input's next line, after this script's text (`farm.on_host`):
+# never from the command line, whose size can make ssh's multiplexing fail.
 if sys.argv[1:2] == ["exec"]:
-    run_command(unpacked(json.loads(sys.argv[2])))
+    run_command(unpacked(json.loads(inp.readline())))
 if sys.argv[1:2] == ["fetch"]:
     # One file of a test-remote command's target directory, to stdout (`--fetch`): a program the
     # host built, for this Mac to run. Only a file inside that target directory.
@@ -1720,7 +1784,7 @@ if sys.argv[1:2] == ["fetch"]:
     os._exit(0)
 if sys.argv[1:2] == ["free"]:
     os.setpriority(os.PRIO_PROCESS, 0, 19)
-    free_space(json.loads(sys.argv[2]))
+    free_space(json.loads(inp.readline()))
     sys.stdout.flush()
     os._exit(0)
 if under_mount(ROOT):
@@ -1741,6 +1805,9 @@ while True:
             refused.append(f"{header['path']} ({e})")
     elif header["op"] == "run":
         threading.Thread(target=run, args=(header,), daemon=True).start()
+    elif header["op"] == "git":
+        # A thread of its own: the fetch takes seconds to minutes, and compiles' puts go on meanwhile.
+        threading.Thread(target=from_git, args=(header,), daemon=True).start()
     elif header["op"] == "same":
         send({"op": "same?", "id": header["id"], "differ": [p for p, h in header["files"].items() if sha(p) != h]})
     elif header["op"] == "unlisted":

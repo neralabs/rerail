@@ -42,22 +42,59 @@ thread_local! {
     pub static LINEAR_CHILDREN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A node of a file, by its byte range and kind: a binding's site, value or annotation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A node of a file, by its byte range and kind: a binding's site, value or annotation. `id`, its number in the
+/// document it was read from (design "Reference Graph in One Sweep", T4), finds it in one step where that document's
+/// numbers address nodes, checked against the range and kind; it is no part of what the reference names (`eq`).
+#[derive(Clone, Copy, Debug)]
 pub struct NodeRef {
     pub start: u32,
     pub end: u32,
     pub kind: u16,
+    pub id: u32,
+}
+
+impl PartialEq for NodeRef {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end, self.kind) == (other.start, other.end, other.kind)
+    }
 }
 
 impl NodeRef {
-    pub fn of<D: Doc>(node: &Node<'_, D>) -> Self {
+    pub fn of<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(node: &S) -> Self {
         let range = node.range();
         Self {
             start: range.start as u32,
             end: range.end as u32,
             kind: node.kind_id(),
+            id: u32::try_from(node.node_id()).unwrap_or(u32::MAX),
         }
+    }
+
+    /// `find` over any reader of the tree (`Syntax`: ast-grep's nodes, or a tape's read directly, whose preorder is
+    /// by start byte and is searched by bisection). An empty range is only ever the root's, as `find`'s descent
+    /// enters only children of nonempty range.
+    pub fn locate<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(&self, root: &S) -> Option<S> {
+        let (start, end) = (self.start as usize, self.end as usize);
+        if start >= end {
+            let range = root.range();
+            return (range.start == start && range.end == end && root.kind_id() == self.kind).then(|| root.clone());
+        }
+        self.by_number(root).or_else(|| root.locate(start, end, self.kind))
+    }
+
+    /// The node by its number, where it names the node `Syntax::locate` finds for a nonempty range: of this range
+    /// and kind, in `root`'s subtree, and the outermost such (two nodes of one nonempty range nest). `None` where the
+    /// document's numbers address no nodes, or the number does not check.
+    pub fn by_number<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(&self, root: &S) -> Option<S> {
+        let node = root.node_at(self.id as usize)?;
+        let range = node.range();
+        (self.start < self.end
+            && range.start == self.start as usize
+            && range.end == self.end as usize
+            && node.kind_id() == self.kind
+            && (node.node_id() == root.node_id()
+                || !node.parent().is_some_and(|parent| parent.range() == range && parent.kind_id() == self.kind)))
+            .then_some(node)
     }
 
     #[cfg(any(test, feature = "test-hooks"))]

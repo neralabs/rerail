@@ -342,6 +342,57 @@ fn a_built_text_keys_a_later_probe_by_its_atom() {
     ran(class_site::Mode::Check);
 }
 
+/// `split_dot(q, m, x)`'s split at the last "." (`$q = @cat($m, $x)`, `@contains($x, ".") = 0`: `Step::Split::last`)
+/// past a scan, by class: each part a text made of the whole (`Make::LastDot`). Its parts only looked up (a probe of
+/// `p` by both), made into the head, one compared with a constant, one no step reads (`rf_walk`'s `split_dot(p, p2,
+/// _)`), one a later function reads. Wholes with no ".", a "." first (no row), several, and one last (an empty second part). The class's rows are
+/// the walk's, and the check (each class held to the walk at each call) passes.
+#[test]
+fn a_split_at_the_last_dot_runs_by_its_class_in_each_form_of_its_parts() {
+    let dot = hex(".");
+    let forms = [
+        ("looked up", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\npos P v1 v2\nhead v0"), "s"),
+        ("made", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v1 v2"), "ss"),
+        ("compared", format!("cat v0 x:{} v2\ntest contains v2 x:{dot} 0\nhead v0 v2", hex("m3")), "ss"),
+        ("one unread", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v0 v1"), "ss"),
+        // A part read by a later function (`py_qlast`'s `@rr_strlen(m)`): bound by the split.
+        ("read by a function", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nfunc rr_strlen v3 v1\nlt v3 i:3\nhead v1 v2"), "ss"),
+    ];
+    for (what, rest, cols) in forms {
+        let ran = |mode: class_site::Mode| {
+            class_site::with_mode(mode, || {
+                let db = connection();
+                crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+                let w: Vec<String> = (0..300)
+                    .flat_map(|i| [format!("('m{}.x{}')", i % 7, i % 11), format!("('a{i}')"), format!("('.h{i}')"), format!("('p{i}.q.r{}')", i % 5), format!("('t{}.')", i % 13)])
+                    .collect();
+                let p: Vec<String> = (0..7).flat_map(|m| (0..11).filter(move |x| (m + x) % 2 == 0).map(move |x| format!("('m{m}', 'x{x}')"))).chain((0..300).filter(|i| i % 3 == 0).map(|i| format!("('p{i}.q', 'r{}')", i % 5))).collect();
+                db.execute_batch(&format!("CREATE TEMP TABLE w (c0); INSERT INTO w VALUES {}; CREATE TEMP TABLE p (c0, c1); INSERT INTO p VALUES {}; CREATE TEMP TABLE h0 (c0, c1); CREATE TEMP TABLE h1 (c0);", w.join(", "), p.join(", "))).unwrap();
+                let (wt, pt) = (format!("t:x:{}:{}:s", hex("temp.w"), hex("c0")), format!("t:x:{}:{}:ss", hex("temp.p"), hex("c0, c1")));
+                let rule = format!("pos {wt} v0\n{}", rest.replace("pos P", &format!("pos {pt}")));
+                let head = if cols == "s" { "h1" } else { "h0" };
+                let spec = ["name split".to_owned(), format!("rel {head} {cols} empty"), format!("seed 0 {}", hex(&rule))].join("\n");
+                open(&db, &spec).unwrap();
+                run(&db, "split", 0).unwrap();
+                let classes: u64 = class_runs(&db, "split").unwrap().iter().sum();
+                close(&db, "split").unwrap();
+                let text = |c: &str| format!("CASE typeof({c}) WHEN 'integer' THEN sym_text({c}) ELSE {c} END");
+                let second = if cols == "s" { "''".to_owned() } else { text("c1") };
+                let rows: Vec<(String, String)> = db.prepare(&format!("SELECT {}, {second} FROM temp.{head} ORDER BY 1, 2", text("c0"))).unwrap()
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+                (rows, classes)
+            })
+        };
+        let (walked, _) = ran(class_site::Mode::Off);
+        assert!(!walked.is_empty(), "{what}: the walk made rows");
+        assert!(!walked.iter().any(|(a, b)| a.starts_with(".h") || b.starts_with(".h")), "{what}: a \".\" first splits into no row");
+        let (by_class, classes) = ran(class_site::Mode::On);
+        assert_eq!(by_class, walked, "{what}: the class's rows are the walk's");
+        assert!(classes > 0, "{what}: the rule ran by its class");
+        ran(class_site::Mode::Check);
+    }
+}
+
 /// A closure over edges that repeat under labels no rule reads (`e3(a, b, label)`, each edge under three labels):
 /// `lp(x, z) :- lp(x, y), e3(y, z, _), x != z`. The class passes over a candidate equal on the columns the rule reads
 /// to the one before it (`Ordered::repeat`): it makes the walk's rows from fewer bindings, and the walk passes over
@@ -929,6 +980,55 @@ fn a_rest_leading_with_filters_of_its_rows_runs_by_its_class_over_the_batch() {
         assert_eq!(cc, wc, "its steps' counts are the walk's, the leading filters' too");
         assert!(wc[0][1] < wc[0][0], "a leading filter dropped bindings: {wc:?}");
     }
+}
+
+/// A keyed closure's rests leading with negations keyed by the row's slots (rf_head_open's `!kind(h, …)` twice)
+/// run by their class over the batch of rows: a scan of the bindings with no filter (`Kind::Bindings`), each binding
+/// tested by the negations' anti-joins, then the probe by the slots they kept. Its rows and its steps' counts are the
+/// walk's.
+#[test]
+fn a_rest_leading_with_negations_of_its_rows_runs_by_its_class_over_the_batch() {
+    let run_as = |mode: class_site::Mode| {
+        class_site::with_mode(mode, || {
+            let db = connection();
+            let seeds: Vec<String> = (0..400).map(|i| format!("({}, {})", (i * 7919) % 97, i % 40)).collect();
+            let edges = (0..60i64).map(|i| format!("({i}, {})", (i * 13 + 1) % 60)).collect::<Vec<_>>().join(", ");
+            let ones = |m: i64| (0..100i64).filter(|i| i % m == 0).map(|i| format!("({i})")).collect::<Vec<_>>().join(", ");
+            db.execute_batch(&format!(
+                "CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {edges};\nCREATE TABLE b(c0); INSERT INTO b VALUES {};\nCREATE TABLE c(c0); INSERT INTO c VALUES {};\nCREATE TABLE lead(c0, c1);",
+                seeds.join(", "),
+                ones(3),
+                ones(7)
+            ))
+            .unwrap();
+            let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
+            let one = |t: &str| format!("t:b:{}:{}:i", hex(t), hex("c0"));
+            let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
+            let walk = format!("pos d0 v0 v1\nneg {} v1\nneg {} v0\npos {} v1 v2\nhead v0 v2", one("b"), one("c"), src("e"));
+            open(&db, &format!("name lead\nrel lead ii empty\nseed 0 {}\njoin 0 0 {}", hex(&seed), hex(&walk))).unwrap();
+            run(&db, "lead", 0).unwrap();
+            let rests: Vec<(Vec<[u64; 2]>, u64)> = {
+                let comp = component(&db, "lead").unwrap();
+                let comp = comp.lock().unwrap();
+                let form = comp.form.as_ref().expect("the closure's form");
+                form.joins().into_iter().filter(|&(_, _, what)| what == "keyed probe").map(|(j, _, _)| (j.counts.iter().map(|c| [c[0].get(), c[1].get()]).collect(), j.class_runs.get())).collect()
+            };
+            close(&db, "lead").unwrap();
+            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT * FROM lead").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            (rows, rests)
+        })
+    };
+    let (walked, walks) = run_as(class_site::Mode::Off);
+    let (classed, classes) = run_as(class_site::Mode::On);
+    assert!(walked.len() > 400, "the walk made rows past its seeds: {}", walked.len());
+    assert_eq!(classed, walked, "the class's rows are the walk's");
+    assert_eq!(walks.len(), 1, "one keyed rest");
+    let ((wc, wruns), (cc, cruns)) = (&walks[0], &classes[0]);
+    assert_eq!(*wruns, 0, "walked with classes off");
+    assert!(*cruns > 0, "the rest ran by its class: {classes:?}");
+    assert_eq!(cc, wc, "its steps' counts are the walk's, the negations' too");
+    assert!(wc[0][1] < wc[0][0] && wc[1][1] < wc[1][0], "each negation dropped bindings: {wc:?}");
 }
 
 /// A first scan a later comparison ranges, of an input laid in the ranged column's order, reads only the range's

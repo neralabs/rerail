@@ -9,7 +9,7 @@ pub(crate) trait RustLinks {
     /// function behind two `cfg`s), a trait's method (the call dispatches), a path no function
     /// gives (a constructor of another file, a function pointer) and any path of a crate a summary
     /// names opaque (a `#[path]` module: its files do not tell its module paths) are open.
-    fn link_rust(&self, name: &Name, followed: &mut Vec<Name>) -> Link;
+    fn link_rust(&self, name: &LinkId, followed: &mut Vec<LinkId>) -> Link;
 }
 
 impl RustLinks for Graph {
@@ -18,8 +18,8 @@ impl RustLinks for Graph {
     /// function behind two `cfg`s), a trait's method (the call dispatches), a path no function
     /// gives (a constructor of another file, a function pointer) and any path of a crate a summary
     /// names opaque (a `#[path]` module: its files do not tell its module paths) are open.
-    fn link_rust(&self, name: &Name, followed: &mut Vec<Name>) -> Link {
-        let root = Name::new(name.family(), crate::code_rule_dsl::calls::rust::crate_root(name.text()));
+    fn link_rust(&self, name: &LinkId, followed: &mut Vec<LinkId>) -> Link {
+        let root = self.names.intern(self.names.family(*name), crate::code_rule_dsl::calls::rust::crate_root(self.names.text(*name)));
         let opaque = self.opaque.contains_key(&root);
         followed.push(root);
         if opaque {

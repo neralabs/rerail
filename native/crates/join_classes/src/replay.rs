@@ -6,7 +6,7 @@
 use crate::capture::{Capture, HeadCol};
 
 use crate::class::{Part, SLOTS};
-use crate::device::{ARITH, CONST, CPO_CAT, CPO_DOT, CPO_MADE, CPO_NONE, CPO_SYM, CPT_BETWEEN, CPT_CAT, CPT_COPY, CPT_DIGITS, CPT_DOT, CPT_FOUND_OR_NONE, CPT_REPLACE, ClassPart, DOC, NONE, SLOT};
+use crate::device::{ARITH, CONST, CPO_CAT, CPO_DOT, CPO_MADE, CPO_NONE, CPO_SYM, CPT_BETWEEN, CPT_CAT, CPT_COPY, CPT_DIGITS, CPT_DOT, CPT_FOUND_OR_NONE, CPT_LASTDOT_AFTER, CPT_LASTDOT_BEFORE, CPT_REPLACE, ClassPart, DOC, NONE, SLOT};
 use crate::parts::{AggSetup, Collect, Collecting, Dead, EmitSetup, FilterSetup, Group, GroupRead, MapSetup, OneRun, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
 use rerail_jp_part::{AggKeyed, Keyed};
 use crate::rowprog::{Bind, Read, RowProg, Src};
@@ -200,6 +200,7 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
                     CPT_COPY => Make::Copy,
                     CPT_CAT | CPT_DOT => Make::Cat { dot: p.tmake == CPT_DOT, y: opnd(p, 1).ok_or("a cat of no Y")? },
                     CPT_BETWEEN => Make::Between { y: opnd(p, 1).ok_or("between of no Y")?, z: opnd(p, 2).ok_or("between of no Z")? },
+                    CPT_LASTDOT_BEFORE | CPT_LASTDOT_AFTER => Make::LastDot { after: p.tmake == CPT_LASTDOT_AFTER },
                     CPT_REPLACE => Make::LitReplace { y: opnd(p, 1).ok_or("a replace of no Y")?, z: opnd(p, 2).ok_or("a replace of no Z")? },
                     CPT_DIGITS => {
                         let [_, num, w, _] = p.topnd[1];

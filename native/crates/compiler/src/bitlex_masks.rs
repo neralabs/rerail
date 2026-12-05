@@ -71,6 +71,7 @@
 //!   a constant, or a carried operation whose state runs on. `next` cleans its operand with
 //!   `within` when it is dirty.
 
+use rerail_context::CarriedExt;
 use crate::block::{BlockOp, BlockProgram, ClassTable};
 use crate::{bitlex_prove, bitlex_tier2, grammar};
 use ::bitlex::syntax::{Arg, Expr, NExpr, Stmt, TokenElem};
@@ -2251,7 +2252,7 @@ impl Lowering {
             // where it is known).
             type Asked = Vec<(Vec<u8>, Option<(bool, bitlex_prove::Budget)>)>;
             let ahead: Vec<Vec<Asked>> = rerail_context::on_cores(|| items
-                .par_iter()
+                .par_iter().carried()
                 .map(|xs| {
                     let mut values = Vec::new();
                     for x in xs {
@@ -2348,7 +2349,7 @@ impl Lowering {
         let tables = &self.program.tables;
         let texts: Vec<Vec<u8>> = xs.iter().map(|x| bitlex_prove::question(&ops, tables, &self.program.rounds, x.v, x.d, "plain first")).collect();
         let budgets: Vec<Option<bitlex_prove::Budget>> = texts.iter().map(|t| (!self.proofs.known.contains_key(&bitlex_prove::key_of(t))).then(|| self.proofs.work.child())).collect();
-        let found: Vec<Option<ByteSet>> = rerail_context::on_cores(|| xs.par_iter().zip(&budgets).map(|(x, work)| work.as_ref().map(|w| if w.left() == 0 { [!0; 4] } else { bitlex_prove::first_bytes_in(w, &ops, tables, x.v, x.d) })).collect());
+        let found: Vec<Option<ByteSet>> = rerail_context::on_cores(|| xs.par_iter().carried().zip(&budgets).map(|(x, work)| work.as_ref().map(|w| if w.left() == 0 { [!0; 4] } else { bitlex_prove::first_bytes_in(w, &ops, tables, x.v, x.d) })).collect());
         let mut out = Vec::with_capacity(xs.len());
         for ((text, found), work) in texts.into_iter().zip(found).zip(&budgets) {
             if let Some(w) = work {
@@ -2405,7 +2406,7 @@ impl Lowering {
         let rounds = &self.program.rounds;
         let apart = &self.apart;
         let texts: Vec<Option<(Vec<u8>, bitlex_prove::Key)>> = rerail_context::on_cores(|| xs
-            .par_iter()
+            .par_iter().carried()
             .map(|x| {
                 (!bitlex_prove::never_by_shape(&ops, apart, x.v)).then(|| {
                     let text = bitlex_prove::question_given(&ops, tables, rounds, x.v, x.d, &asker, prover.given());
@@ -2454,7 +2455,7 @@ impl Lowering {
         let (t1, c1) = (std::time::Instant::now(), process_cpu());
         let longest = std::sync::atomic::AtomicU64::new(0);
         let (answers, found): (Vec<bool>, Vec<Vec<Vec<u8>>>) = rerail_context::on_cores(|| {
-            xs.par_iter()
+            xs.par_iter().carried()
                 .zip(&budgets)
                 .map(|(x, work)| {
                     let t = std::time::Instant::now();

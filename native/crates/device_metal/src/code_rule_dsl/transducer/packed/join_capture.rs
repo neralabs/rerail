@@ -422,7 +422,10 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
     let mut unbound_in: Vec<(usize, usize, u64, Vec<(usize, usize)>)> = Vec::new();
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "text" | "counts" | "lease" | "block")) {
+    // Not the program's items or phases: their records are u32 words alone (`[u32; 4]`), never an address, but a pair
+    // of them may fall in a region at a multiple of 2^32 (a reservation's piece: a hold at 120 << 32, which an item's
+    // phase and segment 120 read as one word fell in).
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "lease" | "text" | "counts" | "block" | "items" | "phases")) {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);

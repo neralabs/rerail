@@ -29,6 +29,198 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+/// `join-lab cones <capture> [--program N] [--cone N|exit,exit | --all] [--engines sqlite,pg,pg-spike] [--repeat N]
+/// [--pg SOCKETDIR:PORT] [--sql] [--counts] [--keep FILE] [--corpus DIR] [--engine-cpu PROFILE]`: without `--cone`, the program's cones; with it, the cone
+/// run by each engine, its rows checked against the run's, best of `--repeat`; with `--all`, every cone of the
+/// program so, a line each (what the lab cannot run, why). Its SQL, plans and results under `<capture>/lab/`.
+fn cones_main(args: &[String]) -> Result<(), String> {
+    use rerail_join_lab::cones::Capture;
+    let dir = std::path::PathBuf::from(args.first().ok_or("a capture's directory")?);
+    let mut cap = Capture::read(&dir)?;
+    // Each node's text from the corpus the run read, where the run's reads hold none (`Capture::with_corpus`).
+    if let Some(corpus) = flag(args, "--corpus") {
+        let added = cap.with_corpus(std::path::Path::new(corpus))?;
+        eprintln!("{added} node texts from the corpus's sources");
+    }
+    let program = flag(args, "--program").map(|s| s.parse::<usize>().map_err(|e| e.to_string())).transpose()?;
+    if args.iter().any(|a| a == "--all") {
+        let p = program.unwrap_or(0);
+        let mut all = String::from("cone\tfound\trelations\texits\trerail_ms\tengine\tcpu_ms\twall_ms\trows\tcheck\n");
+        let rerail = flag(args, "--engine-cpu").map(engine_cpu).transpose()?.unwrap_or_default();
+        let cones: Vec<(usize, String, Vec<String>, Vec<String>)> = cap.programs.get(p).ok_or("no such program")?.cones.clone();
+        for (n, found, exits, rels) in cones {
+            // The engine's CPU making the cone's relations (`--engine-cpu`), its joins' by head.
+            let mine: f64 = rels.iter().filter_map(|r| rerail.get(r.as_str())).sum();
+            let ms = if rerail.is_empty() { "-".to_owned() } else { format!("{:.2}", mine * 1e3) };
+            let head = format!("{n}\t{found}\t{}\t{}\t{ms}", rels.len(), exits.join(" "));
+            match one_cone(args, &cap, &dir, p, &n.to_string(), false) {
+                Ok(lines) => {
+                    for l in lines {
+                        all.push_str(&format!("{head}\t{l}\n"));
+                    }
+                }
+                Err(e) => all.push_str(&format!("{head}\t-\t-\t-\t-\tnot run: {}\n", e.chars().take(200).collect::<String>())),
+            }
+        }
+        print!("{all}");
+        return std::fs::write(dir.join("lab").join(format!("all-{p}.tsv")), &all).map_err(|e| e.to_string());
+    }
+    let Some(cone) = flag(args, "--cone") else {
+        for (i, p) in cap.programs.iter().enumerate() {
+            println!("program {i}: {} cones; outputs {}", p.cones.len(), p.outputs.chars().take(120).collect::<String>());
+            if program == Some(i) {
+                for (n, found, exits, rels) in &p.cones {
+                    println!("  cone {n} {found}: {} relations, exits {}", rels.len(), exits.join(" "));
+                }
+            }
+        }
+        return Ok(());
+    };
+    // The program: the one named, else the first holding the cone.
+    let p = match program {
+        Some(p) => p,
+        None => (0..cap.programs.len()).find(|&p| cap.plan(p, cone).is_ok()).ok_or_else(|| format!("no program holds cone {cone}"))?,
+    };
+    let lines = one_cone(args, &cap, &dir, p, cone, true)?;
+    println!("engine\tcpu_ms\twall_ms\trows\tcheck");
+    for l in lines {
+        println!("{l}");
+    }
+    Ok(())
+}
+
+/// The engine's join CPU by head relation (seconds), from a profile's `heads.tsv` (`RERAIL_PROFILE`):
+/// a doc-keyed head (`_rr_dk`) as its relation.
+fn engine_cpu(dir: &str) -> Result<std::collections::HashMap<String, f64>, String> {
+    let dir = std::path::Path::new(dir);
+    // The run's table holds its phases' runs' heads too (`joins: phase …`).
+    let files = [dir.join("heads.tsv")];
+    let mut out = std::collections::HashMap::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        for l in text.lines().skip(1) {
+            let c: Vec<&str> = l.split('\t').collect();
+            if let [_, head, cpu, ..] = c.as_slice()
+                && let Ok(cpu) = cpu.parse::<f64>()
+            {
+                *out.entry(head.strip_suffix("_rr_dk").unwrap_or(head).to_owned()).or_insert(0.0) += cpu;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Cone `cone` of program `p` run by each engine: a line each (engine, CPU, wall, rows, check); `say` prints the plan's
+/// parts and the counts.
+fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::path::Path, p: usize, cone: &str, say: bool) -> Result<Vec<String>, String> {
+    use rerail_join_lab::cones::{self, Dialect};
+    let plan = cap.plan(p, cone)?;
+    let repeat: usize = flag(args, "--repeat").map_or(Ok(5), str::parse::<usize>).map_err(|e| e.to_string())?;
+    let engines: Vec<&str> = flag(args, "--engines").unwrap_or("sqlite,pg,pg-spike").split(',').collect();
+    let work = dir.join("lab").join(plan.exits.join(",").chars().take(80).collect::<String>());
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let mut bases = cones::base_tables(cap, p, &plan);
+    // `cat`'s splits, where a rule splits (`cat_split`): their parts' symbols with the capture's.
+    let (split_syms, splits) = cones::cat_splits(&cap.sym_texts);
+    let splitting = plan.sql(Dialect::Sqlite, false).is_ok_and(|s| s.statement.contains("cat_split") || s.before.iter().any(|b| format!("{b:?}").contains("cat_split")));
+    // The node reads a rule calls (`b_fn_NAME`): the run's reads, loaded as their tables.
+    if let Ok(s) = plan.sql(Dialect::Sqlite, false) {
+        let text = format!("{} {:?}", s.statement, s.before);
+        for (at, _) in text.match_indices("b_fn_") {
+            let name: String = text[at + 5..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if let Some((k, rows)) = cap.file(&format!("fn.{name}")) {
+                bases.entry(format!("b_fn_{name}")).or_insert((k, rows));
+            }
+        }
+    }
+    let mut syms = if splitting {
+        bases.insert("cat_split".into(), (3, splits));
+        split_syms
+    } else {
+        cap.sym_texts.clone()
+    };
+    // The facts' globs as regexes, where a rule globs on Postgres (`glob_rx`).
+    if plan.sql(Dialect::Postgres, false).is_ok_and(|s| s.statement.contains("glob_rx") || format!("{:?}", s.before).contains("glob_rx")) {
+        let rows = cones::glob_regexes(cap, p, &mut syms);
+        bases.insert("glob_rx".into(), (2, rows));
+    }
+    let syms = &syms;
+    if say {
+        let comps: Vec<String> = plan.comps.iter().map(|c| format!("{}{:?}{}", c.rels.join("+"), c.kind, if c.before { " (before)" } else { "" })).collect();
+        println!("program {p}, cone {cone}: {} relations (+{} pulled in), exits {}", plan.relations.len(), plan.rules.len() - plan.relations.len(), plan.exits.join(" "));
+        println!("  bases: {}", plan.sources.iter().filter(|(_, s)| !matches!(s, cones::Source::Cone)).map(|(r, s)| format!("{r}={s:?}")).collect::<Vec<_>>().join(" "));
+        println!("  components: {}", comps.join(", "));
+    }
+    let mut lines = Vec::new();
+    let mut table = String::from("engine\tcpu_ms\twall_ms\trows\tcheck\n");
+    for e in engines {
+        let d = if e == "sqlite" { Dialect::Sqlite } else { Dialect::Postgres };
+        let counting = args.iter().any(|a| a == "--counts") && e == "sqlite";
+        let mut unchecked = Vec::new();
+        let mut steps = counting;
+        let mut ran = Err(String::new());
+        for _ in 0..2 {
+        ran = (|| -> Result<cones::Ran, String> {
+            let sql = plan.sql(d, steps)?;
+            let mut text = String::new();
+            for s in &sql.before {
+                match s {
+                    cones::Step::Exec(x) => text.push_str(&format!("{x};\n")),
+                    cones::Step::Rounds { body, until_empty } => text.push_str(&format!("-- rounds until {} hold no row:\n{};\n", until_empty.join(", "), body.join(";\n"))),
+                }
+            }
+            text.push_str(&format!("{};\n", sql.statement));
+            std::fs::write(work.join(format!("{e}.sql")), &text).map_err(|x| x.to_string())?;
+            if say && args.iter().any(|a| a == "--sql") {
+                println!("{text}");
+            }
+            let want = cones::expected(cap, &plan, sql.width)?;
+            unchecked.clone_from(&want.unchecked);
+            if e == "sqlite" {
+                let tables: Vec<String> = if counting { plan.rules.keys().map(|r| cones::table(&plan, r)).collect() } else { Vec::new() };
+                cones::run_sqlite(&sql, &bases, syms, &want, repeat, &tables, flag(args, "--keep").map(std::path::Path::new))
+            } else {
+                let (host, port) = flag(args, "--pg").ok_or("--pg SOCKETDIR:PORT")?.rsplit_once(':').ok_or("--pg SOCKETDIR:PORT")?;
+                let pg = cones::Pg { host: host.into(), port: port.into(), db: "postgres".into(), work: work.join("pg") };
+                pg.load(&bases, syms)?;
+                let settings = if e == "pg-spike" { "SET enable_nestloop = off; SET enable_mergejoin = off;" } else { "" };
+                pg.run(e, settings, &sql, &want, repeat)
+            }
+        })();
+        // SQLite expands each reference to a CTE in place: a cone whose expansion passes its compile-time bounds (1000
+        // levels deep, 65535 references to a table; past them, a CTE is lost: "no such table") runs as steps, each
+        // component a table, made in order.
+        let too_big = |x: &str| x.contains("nested too deep") || x.contains("too many references") || x.contains("no such table: r_");
+        if steps || !matches!(&ran, Err(x) if e == "sqlite" && too_big(x)) {
+            break;
+        }
+        steps = true;
+        }
+        let line = match ran {
+            Ok(r) => {
+                if say {
+                    for ((t, n), rel) in r.counts.iter().zip(plan.rules.keys()) {
+                        let run = cap.rows(rel, plan.arity[rel]).map_or("-".to_owned(), |(f, rows)| format!("{} ({f})", rows.len()));
+                        println!("  {t}: {n} rows; the run's {run}");
+                    }
+                }
+                std::fs::write(work.join(format!("{e}.plan")), &r.plan).map_err(|x| x.to_string())?;
+                let mut not = if unchecked.is_empty() { String::new() } else { format!(" (unchecked, never held: {})", unchecked.join(" ")) };
+                if steps && !counting {
+                    not.push_str(" (as steps: too deep for one statement)");
+                }
+                format!("{e}\t{:.2}\t{:.2}\t{}\t{}{not}", r.cpu * 1e3, r.wall * 1e3, r.rows, r.wrong.as_deref().unwrap_or("ok"))
+            }
+            Err(x) => format!("{e}\t-\t-\t-\tfailed: {}", x.chars().take(300).collect::<String>()),
+        };
+        table.push_str(&line);
+        table.push('\n');
+        lines.push(line);
+    }
+    std::fs::write(work.join("results.tsv"), &table).map_err(|x| x.to_string())?;
+    Ok(lines)
+}
+
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
@@ -107,6 +299,13 @@ fn main() {
     // engines call (the device's pipelines) read their values from it.
     let _run = rerail_context::within(rerail_context::Shared::on(&rerail_context::Machine::new()));
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("cones") {
+        if let Err(e) = cones_main(&args[1..]) {
+            eprintln!("join-lab cones: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let Some(cmd) = args.first().map(String::as_str) else { usage() };
     let Some(target) = args.get(1) else { usage() };
     let only = flag(&args, "--only");

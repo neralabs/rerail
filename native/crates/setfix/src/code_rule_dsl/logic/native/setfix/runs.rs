@@ -306,6 +306,20 @@ impl Sorted {
         self.own.push((lo, hi, cols.into()));
     }
 
+    /// Rows `lo..hi` recorded as they lie, their writer having put them in no order (a device's lot it could not
+    /// sort): a run on `cols` where a row falls below the one before it (AD-015, as `Laid::stated` records a loader's).
+    /// Read, never sorted.
+    pub(super) fn note_as_they_lie<D: RowData + ?Sized>(&mut self, data: &D, k: usize, cols: &[usize], lo: u32, hi: u32) {
+        let mut r0 = lo;
+        for id in lo + 1..hi {
+            if cmp_ids(data, k, cols, id - 1, id).is_gt() {
+                self.note(data, k, cols, r0, id);
+                r0 = id;
+            }
+        }
+        self.note(data, k, cols, r0, hi);
+    }
+
     /// Every range, `base`'s then `own`'s, each given to `f` (lo, hi, its columns) until it says to stop.
     fn each(&self, f: &mut dyn FnMut(u32, u32, &[usize])) {
         if let Some(p) = &self.base {

@@ -155,10 +155,9 @@ pub(in crate::code_rule_dsl) const ROW_FIND_NONE: u32 = 1 << 11;
 pub(in crate::code_rule_dsl) const ROW_FIND_TEXT: u32 = 1 << 12;
 
 /// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`), else named by the host
-/// (`RERAIL_TEXT_HEADS=named`); read once.
+/// (`RERAIL_TEXT_HEADS=named`): the run's switch (a test's own runs may set it, `switches::set`), read as a run plans.
 pub(in crate::code_rule_dsl) fn found_heads() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named"))
+    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named")
 }
 pub(in crate::code_rule_dsl) const TEXTFN_LOWER: u32 = 0;
 pub(in crate::code_rule_dsl) const TEXTFN_HEAD: u32 = 1;
@@ -637,8 +636,9 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         let buffers: Vec<&Buffer> = views.buffers.iter().collect();
         pass.use_read(&buffers);
         pass.use_read_fixed(&views.fixed.iter().collect::<Vec<&Buffer>>());
+        // The batch's 16z cache, at its lease's start.
         for cache in views.caches.iter().filter_map(|c| c.buffer.as_ref()) {
-            pass.use_read_write(cache);
+            pass.use_cache(cache, 0);
         }
     };
     let set = Words::zeroed(BIT_WORDS).map_err(|e| format!("{e:?}: the axis's set"))?;
@@ -897,8 +897,9 @@ impl DevRel {
             let buffers: Vec<&Buffer> = v.buffers.iter().collect();
             pass.use_read(&buffers);
             pass.use_read_fixed(&v.fixed.iter().collect::<Vec<&Buffer>>());
+            // The batch's 16z cache, at its lease's start.
             for cache in v.caches.iter().filter_map(|c| c.buffer.as_ref()) {
-                pass.use_read_write(cache);
+                pass.use_cache(cache, 0);
             }
         }
         if let Some(set) = &self.has {
@@ -1919,6 +1920,25 @@ struct Canon {
 const CANON_START: usize = 1 << 12;
 const CANON_HEADER: usize = 16;
 
+/// A canonical place's word claimed in a dispatch (its stamp, where plain data is not shared within one: `canon_text`),
+/// whose text's offset and one is in the place's word of the offsets after the places.
+const CANON_STAMPED: u32 = 1 << 31;
+
+/// The words of a canonical table's place: its own, and where plain data is not shared within a dispatch, its
+/// offset's after the places (`canon_text`'s other form).
+fn canon_words() -> usize {
+    if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
+}
+
+/// A program's chain's stamp (`ProgP::stamp`, `ctl[5]`): its dispatches' stamps are it and their numbers, none another
+/// chain's since the counter last wrapped, and never 0. Read where plain data is not shared within a dispatch alone.
+fn chain_stamp(dispatches: u32) -> u32 {
+    // state: bookkeeping (the stamps the process's chains used)
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let at = NEXT.fetch_add(dispatches.saturating_add(2), std::sync::atomic::Ordering::Relaxed);
+    at.max(1)
+}
+
 /// A canonical text's hash (`canon_text`'s): FNV-1a of its bytes, 32 bits.
 fn canon_hash(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
@@ -1946,6 +1966,13 @@ impl Canon {
     fn place(&self, i: usize) -> *mut u32 {
         // SAFETY: place `i` below `places()`, mapped.
         unsafe { self.words().add(CANON_HEADER / 4 + i) }
+    }
+
+    /// Place `i`'s text's offset and one (0: none), its stamp's offset where a dispatch claimed it (`CANON_STAMPED`).
+    fn entry(&self, i: usize) -> usize {
+        // SAFETY: place `i` and its offset's word, below `places()`, mapped; between launches.
+        let e = unsafe { *self.place(i) };
+        if e & CANON_STAMPED != 0 { unsafe { *self.place(self.places() + i) as usize } } else { e as usize }
     }
 }
 
@@ -2088,10 +2115,11 @@ impl Arena {
         // At most a place a text of four bytes or more (its length is four), twice over.
         let most = (text_arena_max() / 2).next_power_of_two().max(CANON_START);
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
-        let reserved = reserve(device, CANON_HEADER + 4 * most, CANON_HEADER + 4 * CANON_START, true)?;
+        let k = canon_words();
+        let reserved = reserve(device, CANON_HEADER + 4 * k * most, CANON_HEADER + 4 * k * CANON_START, true)?;
         let canon = Canon { reserved: Arc::new(reserved) };
-        // SAFETY: its first places' bytes, mapped; nothing uses the table yet.
-        unsafe { std::ptr::write_bytes(canon.words(), 0, CANON_HEADER / 4 + CANON_START) };
+        // SAFETY: its first places' bytes (and their offsets'), mapped; nothing uses the table yet.
+        unsafe { std::ptr::write_bytes(canon.words(), 0, CANON_HEADER / 4 + k * CANON_START) };
         canon.set_header(0, (CANON_START - 1) as u32);
         arena.canon = Some(canon);
         Ok(arena)
@@ -2110,8 +2138,7 @@ impl Arena {
         let h = canon_hash(bytes) as usize;
         for probe in 0..=mask {
             let i = (h + probe) & mask;
-            // SAFETY: place `i`, below the table's places; no command buffer is using it.
-            let e = unsafe { *c.place(i) } as usize;
+            let e = c.entry(i);
             if e == 0 {
                 unsafe { *c.place(i) = at as u32 + 1 };
                 c.set_header(1, c.header(1) + 1);
@@ -2135,14 +2162,15 @@ impl Arena {
 
     /// Its canonical table placed again in `places` places (mapped further), every text in it. Between launches.
     fn canon_regrow(&self, c: &Canon, places: usize) -> Result<bool, Error> {
-        if !c.reserved.map(CANON_HEADER + 4 * places).map_err(|_| Error::BackendCapacity)? {
+        let k = canon_words();
+        if !c.reserved.map(CANON_HEADER + 4 * k * places).map_err(|_| Error::BackendCapacity)? {
             return Ok(false);
         }
         let old = c.places();
         // The table's offsets, placed again at once.
-        let texts: Vec<usize> = (0..old).map(|i| unsafe { *c.place(i) } as usize).filter(|&e| e != 0).collect();
-        // SAFETY: the places mapped now; no command buffer is using the table.
-        unsafe { std::ptr::write_bytes(c.place(0), 0, places) };
+        let texts: Vec<usize> = (0..old).map(|i| c.entry(i)).filter(|&e| e != 0).collect();
+        // SAFETY: the places (and their offsets') mapped now; no command buffer is using the table.
+        unsafe { std::ptr::write_bytes(c.place(0), 0, k * places) };
         c.set_header(0, (places - 1) as u32);
         c.set_header(1, 0);
         c.set_header(2, 0);
@@ -3541,6 +3569,7 @@ impl Batch {
         let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
         self.program.resident.extend(atoms.resident_buffers());
         atoms.resident_in(self.open()?);
+        self.open()?.use_cache(&cache.cache.0, cache.cache.1);
         let mut job = Job::new(JobKind::Row, format, stage);
         job.reads_placed(left, &[(0, CAP_IN)]);
         job.makes_placed(out, &[(0, CAP_OUT)]);
@@ -5025,7 +5054,9 @@ impl Batch {
         }
         r.ctl.set(1, 0);
         self.done.launch_items = if self.done.launch_items == 0 { dispatches } else { self.done.launch_items.min(dispatches) };
-        let args: Vec<u8> = [nphases as u32, kit.dispatches, kit.end, 0].iter().flat_map(|w| w.to_ne_bytes()).collect();
+        // `ProgP`: its phases, its chain's dispatches, its end, its chain's stamp (the capture's too).
+        let prog_args = [nphases as u32, kit.dispatches, kit.end, chain_stamp(kit.dispatches)];
+        let args: Vec<u8> = prog_args.iter().flat_map(|w| w.to_ne_bytes()).collect();
         let text = self.arena.as_ref().filter(|_| kit.text.is_some()).map(|a| a.buffer());
         let table = self.arena.as_ref().filter(|_| kit.table.is_some()).and_then(|a| a.canon_buffer());
         // Its own submission: what is open committed first, so the chain is one launch alone.
@@ -5058,7 +5089,7 @@ impl Batch {
                     table: table.as_ref(),
                     uses,
                     format: kit.format,
-                    args: [nphases as u32, kit.dispatches, kit.end, 0],
+                    args: prog_args,
                     offsets: offsets.clone(),
                 };
                 super::join_capture::before(cfg, &kit.labels, &reached)
@@ -5652,6 +5683,24 @@ struct Slot {
     buffer: Buffer,
 }
 
+impl Slot {
+    /// Buffer `b`, whose first byte is byte `off` of block `d`, bound as the whole buffer it is a range of (a pool
+    /// region's lease is a range of its region's): every reference into the block then resolves inside the bound
+    /// buffer. Its range alone would not hold the block's other leases, and a backend whose range is a buffer of its
+    /// own (OpenCL's sub-buffer) reaches nothing past it: the join program's size scripts parked forever there, the
+    /// arena's top in another lease of the block than the one bound.
+    fn whole(d: u32, off: u64, b: &Buffer) -> Slot {
+        match off.checked_sub(b.offset()) {
+            Some(start) => {
+                let w = b.whole();
+                Slot { d, off: start, len: w.length(), buffer: w }
+            }
+            // A whole that begins before its block: the range, as it is.
+            None => Slot { d, off, len: b.length(), buffer: b.clone() },
+        }
+    }
+}
+
 impl Binds {
     /// The blocks of `bufs` (each block by its descriptor, its longest wrap bound), and of the references `named`
     /// names that none of them holds: host memory the CPU device reads where it lies (a view's directory read on the
@@ -5669,8 +5718,7 @@ impl Binds {
             // at an offset from that buffer's first byte, never before it, which a backend binding the range alone
             // (an OpenCL sub-buffer) could not reach.
             let (d, off) = rerail_blocks::descriptor::split(reference(b)?);
-            let whole = b.whole();
-            slots.push(Slot { d, off: u64::from(off) - b.offset(), len: whole.length(), buffer: whole });
+            slots.push(Slot::whole(d, u64::from(off), b));
         }
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::UnsupportedBackend)?;
         // Host memory of a block, by a reference into it, wrapped in place for the CPU device.
@@ -5771,9 +5819,10 @@ impl Binds {
     /// place, its row written again. No record changes: each names the block, not the wrap.
     fn rewrap(&mut self, at: u64, new: &Buffer) -> Result<(), Error> {
         let (d, off) = rerail_blocks::descriptor::split(at);
+        let w = Slot::whole(d, u64::from(off), new);
         for s in self.slots.iter_mut() {
-            if s.d == d && s.off == u64::from(off) {
-                (s.len, s.buffer) = (new.length(), new.clone());
+            if s.d == d && s.off == w.off {
+                (s.len, s.buffer) = (w.len, w.buffer.clone());
             }
         }
         self.write_row();

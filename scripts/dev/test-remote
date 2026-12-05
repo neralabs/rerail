@@ -178,22 +178,24 @@ def stopped_guests(need):
     return out
 
 
-# A link this slow costs minutes a send (a remote site's tunnel, about 4 MB/s); the LAN's hosts,
-# reached over this Mac's Wi-Fi or a 100 Mbit hop at 10-40 MB/s, send a checkout's changes in
-# seconds, and count as fast.
-FAST_MBPS = 8
-
-
 def tier(host):
-    """Where `host` stands before its free slots and cores count: 0, a link of FAST_MBPS or more
-    through ssh (the health probe's measure) to another machine; 1, a slower one; 2, a VM on this
-    Mac (a command there loads the machine it was meant to spare)."""
+    """Where `host` stands before its free slots and cores count: 0, a fast link (`farm.slow_link`:
+    farm.FAST_MBPS or more through ssh, the best of the last hour's) to another machine; 1, a slow one
+    (the tailnet from elsewhere, through another host, a cloud host); 2, a VM on this Mac (a command
+    there loads the machine it was meant to spare)."""
     base = farm.shared_base(host)
     if (base.get("guest") or {}).get("on") == "local":
         return 2
-    # The best of the last hour's measurements (`mbps_best`), not the last one: load only lowers it.
-    h = farm.health(host)
-    return 0 if (h.get("mbps_best") or h.get("mbps") or 0) >= FAST_MBPS else 1
+    return 1 if farm.slow_link(farm.health(host)) else 0
+
+
+# A `--tree` that would take longer than this to go over the chosen host's link is named before it goes.
+TREE_WARN_SECONDS = 30
+
+
+def tree_bytes(trees):
+    return sum(os.lstat(os.path.join(d, f)).st_size for t in trees for d, _, fs in os.walk(t) for f in fs
+               if os.path.isfile(os.path.join(d, f)))
 
 
 def wait_for_guest(host):
@@ -434,7 +436,7 @@ def fetch(host, paths):
         part = dest + ".fetching"
         with open(part, "wb") as out:
             r = subprocess.run(farm.ssh(host["name"], farm.on_host("farm-agent") + " fetch " + shlex.quote(farm.key(CHECKOUT)) + " " + shlex.quote(rel), "test"),
-                               stdout=out, stderr=subprocess.PIPE, text=False, timeout=600)
+                               input=farm.on_host_input("farm-agent"), stdout=out, stderr=subprocess.PIPE, text=False, timeout=600)
         if r.returncode != 0:
             os.remove(part)
             return f"{rel}: {r.stderr.decode(errors='replace').strip()[-300:] or 'exit ' + str(r.returncode)}"
@@ -492,9 +494,18 @@ def main(argv):
     linux = farm.host_os(host) == "linux"
     windows = farm.host_os(host) == "windows"
     kind = " (Linux: a Linux build and run)" if linux else " (Windows: a Windows build and run)" if windows else ""
-    short = farm.health(host).get("short")
+    health = farm.health(host)
+    short = health.get("short")
     if short:
         say(f"{name}: {short}")
+    if farm.slow_link(health):
+        # Said, so that a caller sends nothing large there itself (the farm's README, "Changing places").
+        say(f"{name}: {farm.link_text(health)}; a checkout new to it comes from GitHub, only its changes over the link")
+        mbps = max(farm.link_mbps(health) or 0, 0.1)
+        size = tree_bytes(trees) if trees else 0
+        if size and size / (mbps * (1 << 20)) > TREE_WARN_SECONDS:
+            say(f"{name}: --tree sends what the host lacks of {size >> 20} MB: up to {size / (mbps * (1 << 20)):.0f} s over this link. "
+                "Inputs that are on GitHub are better fetched by the command on the host; or name a host on a fast link (status)")
     if use.sends:
         reply = mirror.compile({"host": name, "since": started, "roots": roots, "files": [], "verify": True,
                                 "run": {"cwd": "/", "argv": ["true"], "dirs": [], "outputs": [], "depinfo": None, "env": {}}})
@@ -528,8 +539,13 @@ def main(argv):
            "max_target_gb": host.get("max_target_gb", farm.config()["max_target_gb"])}
     if windows:
         job["windows"] = True
-    remote = farm.agent_exec(job)
+    remote, start = farm.agent_exec(job)
     proc = subprocess.Popen(farm.ssh(name, remote, "test"), stdin=subprocess.PIPE)
+    try:
+        proc.stdin.write(start)
+        proc.stdin.flush()
+    except OSError:
+        pass  # ssh failed: its exit status says so
     try:
         code = proc.wait()
     except KeyboardInterrupt:

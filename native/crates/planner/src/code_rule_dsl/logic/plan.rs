@@ -569,6 +569,9 @@ pub struct Run<'a, 'b> {
     keyless: HashSet<String>,
     /// Relations held only by the native set engine (`program`) until `materialize`.
     native_rels: BTreeSet<String>,
+    /// The values the run's cross-file cone executors made, by executor and reads (`forms::CrossFormCall::values`),
+    /// shared with its strands; held while one is made, so it is made once.
+    cone_values: Arc<std::sync::Mutex<Vec<(String, Arc<dyn std::any::Any + Send + Sync>)>>>,
     /// SPIKE: the session's tree where it holds no syntax batch (`spike_strata::Tree::bare`): the relations
     /// `spike_eval` holds for its strata, its strands' too.
     spike_bare: Arc<std::sync::OnceLock<Arc<spike_strata::Tree>>>,
@@ -1157,7 +1160,19 @@ impl<'a> Run<'a, '_> {
             held.push(if *skip == 0 { source } else { Arc::new(Past { of: source, skip: *skip }) });
         }
         let mut out = forms::FormRows::new(width);
-        if calls.iter().any(|(_, k)| k.as_ref().is_none_or(|k| !k.is_empty())) {
+        // A cross-file cone's executor's exit, in the run's cross part: no batch, every file's rows read.
+        let crossed = {
+            let db = &self.db;
+            let texts = |atoms: &[i64]| super::native::symbol_texts(db, atoms).map_err(|e| e.to_string());
+            let _span = super::profile::span(|| format!("form {name}: {rel}"));
+            let values = Arc::clone(&self.cone_values);
+            let mut values = values.lock().unwrap_or_else(|p| p.into_inner());
+            let mut call = forms::CrossFormCall { reads: &held, args, texts: &texts, values: &mut values };
+            form.cross_rows(&mut call, &mut out)
+        };
+        if let Some(r) = crossed {
+            r.map_err(|e| Error::Plan(format!("{rel}: form {name}: {e}")))?;
+        } else if calls.iter().any(|(_, k)| k.as_ref().is_none_or(|k| !k.is_empty())) {
             let source = vtab::bound_source(self.db, "node").ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs bound syntax facts")))?;
             let batch = source.python_batch().ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs a syntax batch")))?;
             // A form within a pass's nodes reads the batches they lie in: the chunk's, and each tape value's admitted
@@ -2914,6 +2929,7 @@ impl<'a> Run<'a, '_> {
         Ok(Strand(Run {
             db,
             model,
+            cone_values: Arc::clone(&self.cone_values),
             views: Arc::clone(&self.views),
             made: HashSet::new(),
             device_views: HashSet::new(),
@@ -8575,7 +8591,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, specd: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }

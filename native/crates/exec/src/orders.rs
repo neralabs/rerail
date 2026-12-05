@@ -456,31 +456,85 @@ pub struct Seen {
 #[derive(Clone, Default)]
 pub struct Reads(BTreeMap<(String, usize, Vec<usize>), Seen>);
 
-/// The chunks that froze each relation (`freeze_builds`), read or not, by its id (`frozen_id`). A record of its own,
-/// as small as a record can be: every stratum's close writes it. Kept in `Reads`, keyed by name, before a stratum's
-/// records were layers (`filed::Snapshot::with` copied each record a layer wrote), its copies cost the all corpus 11 G
-/// cycles in the allocator and 4.6 s of CPU.
+/// The chunks that froze each relation (`freeze_builds`), read or not, by name and width. Never layered (read as the
+/// run filed it): every stratum's close writes it.
 #[derive(Clone, Default)]
-pub struct Frozen(Vec<u32>);
+pub struct Frozen(rustc_hash::FxHashMap<(String, usize), u32>);
 
 impl profile::filed::Filed for Frozen {
+    /// Read as the run filed it (`read_run`) or as its own stratum wrote it: never as layers.
+    const LAYERED: bool = false;
     fn absorb(&mut self, later: &Self) {
-        if self.0.len() < later.0.len() {
-            self.0.resize(later.0.len(), 0);
-        }
-        for (a, b) in self.0.iter_mut().zip(&later.0) {
-            *a += b;
+        for (k, n) in &later.0 {
+            *self.0.entry(k.clone()).or_default() += n;
         }
     }
 }
 
-/// A relation's index in `Frozen`, by name and width: the run's names numbered as first frozen. Any numbering serves
-/// (the record's counts are by relation whatever its number).
-fn frozen_id(name: &str, k: usize) -> usize {
-    static IDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, usize), usize>>> = std::sync::LazyLock::new(Default::default);
-    let mut ids = IDS.lock().unwrap();
-    let next = ids.len();
-    *ids.entry((name.to_owned(), k)).or_insert(next)
+/// What the join search prices a relation's reads by (`read_price`, the design "The Order Planner", P5), as its last
+/// freeze left it: its width, its rows, the columns its rows lie in order on, and whether a producer of the run writes
+/// it. Keyed by name alone, its width in the entry: the search asks about every keyed step (1.1 M asks on the all
+/// corpus, 5% of them a relation here), and a miss is a lookup by the name as it is. Never layered: read as the run
+/// filed it.
+#[derive(Clone, Default)]
+pub struct Shapes(rustc_hash::FxHashMap<String, (usize, u64, Vec<usize>, bool)>);
+
+impl profile::filed::Filed for Shapes {
+    /// Read as the run filed it (`read_run`): never as layers.
+    const LAYERED: bool = false;
+    fn absorb(&mut self, later: &Self) {
+        self.0.extend(later.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+}
+
+/// Records `name`'s shape (`Shapes`) at its freeze: `k` columns, `rows` rows lying in order on `lead`, a producer's or
+/// not; what the next chunks' join search prices its reads by (`read_price`).
+pub fn shape(name: &str, k: usize, rows: u64, lead: &[usize], produced: bool) {
+    profile::filed::write(|r: &mut Shapes| {
+        r.0.insert(name.to_owned(), (k, rows, lead.to_vec(), produced));
+    });
+}
+
+/// The design "The Order Planner", P5: a keyed read's price for the join search, in CPU ns past what the search takes
+/// a probe to cost (a block hash index's, `BLOCK_PROBE_NS`), or `None` where it has none (the planner off; a relation
+/// no earlier chunk froze; no key). `name` (`k` columns) probed by `cols`, `probes` times, finding `out` rows: its
+/// probes and whole-key tests (the search counts its rows out already) in the form its open would make: the one
+/// planned for the earlier chunks' read of the key where they read it; else in place where its rows lie on the key,
+/// else a block hash index made at its first probe (P4: a read with no record takes today's shape). Its make with it,
+/// whether earlier chunks read the key or not: a form is made at a freeze because chunks read its key (P4), so an order
+/// that stops reading it stops its make. Made free where read before, the order that ran first kept its key's form
+/// free and every other order paid its own: `public_route` (`all`) took the scan of 300 k `public_candidate` rows and a
+/// probe of `public_best_len` by a key read before (its block, 32 ms at the freeze, unpriced) over its probe of
+/// `public_candidate` by a key never read (its block, the same 32 ms, priced).
+///
+/// Priced as the open makes it, not as the cheapest form for this read: an unread key on three columns of
+/// `dead_traits` (80 k rows) priced as an order (42 ns a row) against the block its open makes (109) gave its reader a
+/// 5 ms saving that no run makes, and an order the run ran slower.
+pub fn read_price(name: &str, k: usize, cols: &[usize], probes: f64, out: f64) -> Option<f64> {
+    if !planner_on() || cols.is_empty() {
+        return None;
+    }
+    let set = set_of(cols);
+    let (rows, lies, produced) = profile::filed::read_run(|run: Option<&Shapes>| {
+        let (_, rows, lead, produced) = run?.0.get(name).filter(|e| e.0 == k)?;
+        let lies = lead.len() >= set.len() && set.iter().all(|c| lead[..set.len()].contains(c));
+        Some((*rows as f64, lies, *produced))
+    })?;
+    let seen = recorded(name, k, &set);
+    let read = Read { rows, cols: set.len() as u32, probes, found: out, tests: if set.len() == k { probes } else { 0.0 }, class: seen.map_or(0.0, |s| s.class as f64 / s.probes.max(1) as f64), distinct: rows * set.len() as f64, lies, produced: produced && waves_on() };
+    let form = match seen {
+        Some(s) => access::cheapest(&read_of(s, set.len(), rows * set.len() as f64, lies, produced)).0,
+        None if lies => Form::InPlace,
+        None => Form::Block,
+    };
+    let p = access::form_parts(form, &read)?;
+    Some(p.make + p.probes + p.tested - probes * access::BLOCK_PROBE_NS)
+}
+
+/// Whether the run has `name`'s shape (`k` columns) as this chunk began: a relation an earlier chunk froze, its reads
+/// priced by `read_price`. The join search prices a body's probes only where every derived relation it reads has one.
+pub fn has_shape(name: &str, k: usize) -> bool {
+    planner_on() && profile::filed::read_run(|run: Option<&Shapes>| run.and_then(|r| r.0.get(name)).is_some_and(|e| e.0 == k))
 }
 
 impl Seen {
@@ -496,6 +550,8 @@ impl Seen {
 }
 
 impl profile::filed::Filed for Reads {
+    /// Read as the run filed it (`read_run`) or as its own stratum wrote it: never as layers.
+    const LAYERED: bool = false;
     fn absorb(&mut self, later: &Self) {
         for (key, s) in &later.0 {
             self.0.entry(key.clone()).or_default().add(s);
@@ -503,32 +559,23 @@ impl profile::filed::Filed for Reads {
     }
 }
 
-/// The read `key` over the layers filed when this chunk began (its own writes left out), summed as `absorb` would sum
-/// them, without a copy of any layer.
-fn layered_read(key: &(String, usize, Vec<usize>)) -> Option<Seen> {
-    profile::filed::read_parts(|base: &[&Reads], _own: Option<&Reads>| {
-        base.iter().filter_map(|l| l.0.get(key)).fold(None, |all: Option<Seen>, s| {
-            let mut all = all.unwrap_or_default();
-            all.add(s);
-            Some(all)
-        })
-    })
+/// The read `key` as the run had filed it when this chunk began: the chunks' before it (`filed::read_run`, one record,
+/// no layer walked: `recorded` asks at every read's open). Summing it over a stratum's layers cost the all corpus 20 G
+/// cycles in searches of each layer, and the layers past the first are this chunk's own strata's writes, which the
+/// plan does not read (a chunk's plan is the chunks' before it).
+fn filed_read(key: &(String, usize, Vec<usize>)) -> Option<Seen> {
+    profile::filed::read_run(|run: Option<&Reads>| run.and_then(|r| r.0.get(key).copied()))
 }
 
-/// Each of `rels`' reads (by its index, name and width) over the layers filed when this chunk began, summed by key set.
-fn layered_reads_of<'a>(rels: impl Iterator<Item = (usize, &'a str, usize)>) -> Vec<(usize, Vec<usize>, Seen)> {
-    let rels: Vec<(usize, &str, usize)> = rels.collect();
-    profile::filed::read_parts(|base: &[&Reads], _own: Option<&Reads>| {
+/// Each of `rels`' reads (its index in them, name and width) as the run had filed them when this chunk began, by key
+/// set.
+fn filed_reads_of<'a>(rels: impl Iterator<Item = (usize, &'a str, usize)>) -> Vec<(usize, Vec<usize>, Seen)> {
+    profile::filed::read_run(|run: Option<&Reads>| {
+        let Some(run) = run else { return Vec::new() };
         let mut out = Vec::new();
-        for &(i, name, k) in &rels {
-            let mut by: BTreeMap<&Vec<usize>, Seen> = BTreeMap::new();
-            for layer in base {
-                let from = (name.to_owned(), k, Vec::new());
-                for ((_, _, cols), seen) in layer.0.range(from..).take_while(|((n, kk, _), _)| n == name && *kk == k) {
-                    by.entry(cols).or_default().add(seen);
-                }
-            }
-            out.extend(by.into_iter().map(|(cols, seen)| (i, cols.clone(), seen)));
+        for (i, name, k) in rels {
+            let from = (name.to_owned(), k, Vec::new());
+            out.extend(run.0.range(from..).take_while(|((n, kk, _), _)| n == name && *kk == k).map(|((_, _, cols), seen)| (i, cols.clone(), *seen)));
         }
         out
     })
@@ -564,7 +611,7 @@ pub fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64, test:
 
 /// The read of `name` (`k` columns) by `cols` over the chunks filed when this one began: `None` where none read it so.
 fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
-    layered_read(&(name.to_owned(), k, set_of(cols))).filter(|s| s.chunks > 0 && s.probes > 0)
+    filed_read(&(name.to_owned(), k, set_of(cols))).filter(|s| s.chunks > 0 && s.probes > 0)
 }
 
 /// Why a read's form was not built at its relation's freeze, as its reader makes it (P4): the earlier chunks' record
@@ -606,6 +653,8 @@ pub fn planner_on() -> bool {
 struct Written(std::collections::BTreeSet<(String, usize, Vec<usize>)>);
 
 impl profile::filed::Filed for Written {
+    /// Read as the run filed it (`read_run`) or as its own stratum wrote it: never as layers.
+    const LAYERED: bool = false;
     fn absorb(&mut self, later: &Self) {
         self.0.extend(later.0.iter().cloned());
     }
@@ -735,7 +784,7 @@ pub fn writes(rels: &[Produced<'_>]) -> Vec<ProducerWrite> {
         return Vec::new();
     }
     let mut out: Vec<ProducerWrite> = Vec::new();
-    for (i, cols, seen) in layered_reads_of(rels.iter().enumerate().filter(|(_, r)| r.k > 0).map(|(i, r)| (i, r.name, r.k))) {
+    for (i, cols, seen) in filed_reads_of(rels.iter().enumerate().filter(|(_, r)| r.k > 0).map(|(i, r)| (i, r.name, r.k))) {
         if seen.probes == 0 {
             continue;
         }
@@ -768,19 +817,15 @@ pub fn freeze_builds(frozen: &[(&str, usize)]) -> Vec<(usize, Vec<usize>)> {
     if !planner_on() || frozen.is_empty() {
         return Vec::new();
     }
-    let ids: Vec<usize> = frozen.iter().map(|&(name, k)| frozen_id(name, k)).collect();
     // This chunk froze each: a chunk of each relation (its reads' share of them, the next chunks').
     profile::filed::write(|r: &mut Frozen| {
-        for &id in &ids {
-            if r.0.len() <= id {
-                r.0.resize(id + 1, 0);
-            }
-            r.0[id] = 1;
+        for &(name, k) in frozen {
+            r.0.insert((name.to_owned(), k), 1);
         }
     });
-    let counts: Vec<u32> = profile::filed::read_parts(|base: &[&Frozen], _own: Option<&Frozen>| ids.iter().map(|&id| base.iter().filter_map(|b| b.0.get(id)).sum()).collect());
+    let counts: Vec<u32> = profile::filed::read_run(|run: Option<&Frozen>| frozen.iter().map(|&(name, k)| run.and_then(|r| r.0.get(&(name.to_owned(), k)).copied()).unwrap_or(0)).collect());
     // Each read made in every chunk that froze its relation: else made at its first probe, where a chunk reads it.
-    layered_reads_of(frozen.iter().enumerate().map(|(i, &(name, k))| (i, name, k)))
+    filed_reads_of(frozen.iter().enumerate().map(|(i, &(name, k))| (i, name, k)))
         .into_iter()
         .filter(|(i, cols, s)| s.probes > 0 && !cols.is_empty() && s.chunks >= counts[*i])
         .map(|(i, cols, _)| (i, cols))

@@ -1,0 +1,13 @@
+// A 16z block found in the rolling cache, or decoded into it (`clif_z_block`), in the cache's form where plain data
+// is not shared within a dispatch: no fence, no wait, an entry of the invocation's own on a miss.
+#include <ukl/reads/tape_z.h>
+
+UKL_DEFINE_KERNEL(explorer, cache_block,
+                  ROBUFFER, uint8_t,  t,   "[n]",
+                  ROBUFFER, uint32_t, v,   "[64]",
+                  RWBUFFER, uint8_t,  zc,  "[n]",
+                  RWBUFFER, uint32_t, out, "[n]",
+                  GID0,     uint32_t, i,   )
+{
+    out[i] = (uint32_t)clif_z_block(t, v, zc, i);
+}

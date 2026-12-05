@@ -289,8 +289,10 @@ fn wave_job(db: &crate::code_rule_dsl::facts::vtab::Db<'_>, specs: Vec<super::Pl
 /// The loop's thread helping the stream while it waits: only while no worker serves it. The loop's thread retires
 /// what ends and issues what that makes ready; a job it ran held both until the job ended (9.5 s of the rules over
 /// `all`'s critical paths, of 38.9 s). With workers serving, it sleeps until a job ends (`Stream::pause`).
+/// A worker started but not yet taken up by any thread does not serve yet: the loop's thread, one of the pool's, runs
+/// the pool's jobs then (`Stream::help_unless_served`), or with every pool thread in such a wait none took it up.
 fn loop_help(stream: &Stream<'_, '_>) -> bool {
-    stream.serving() == 0 && stream.help()
+    stream.help_unless_served()
 }
 
 /// Whether strata are issued ahead at all (`RERAIL_STRANDS=off`: the serial loop).

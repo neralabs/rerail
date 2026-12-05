@@ -81,6 +81,8 @@ struct State<'s> {
     queue: Mutex<Vec<Queued<'s>>>,
     /// Workers serving the stream now.
     serving: AtomicUsize,
+    /// Of `serving`, the workers started that no thread of the pool has taken up yet.
+    starting: AtomicUsize,
     /// The measured start latency of a worker, in nanoseconds (a decaying minimum: the module's note).
     latency: AtomicU64,
     board: Arc<Scoreboard>,
@@ -201,7 +203,8 @@ impl<'s> State<'s> {
 
 /// A host stream open on the executor ([`Executor::stream`]).
 pub struct Stream<'s, 'e> {
-    scope: &'e rayon::Scope<'s>,
+    /// Its workers start here, each in the run of the thread that starts it (`CoresScope::spawn`).
+    scope: rerail_context::CoresScope<'e, 's>,
     state: Arc<State<'s>>,
 }
 
@@ -322,10 +325,12 @@ impl<'s> Stream<'s, '_> {
                 return;
             }
             st.serving.fetch_add(1, Ordering::AcqRel);
+            st.starting.fetch_add(1, Ordering::AcqRel);
             st.workers.fetch_add(1, Ordering::Relaxed);
             let state = Arc::clone(st);
             let started = Instant::now();
             self.scope.spawn(move |_| {
+                state.starting.fetch_sub(1, Ordering::AcqRel);
                 let ns = started.elapsed().as_nanos() as u64;
                 let old = state.latency.load(Ordering::Relaxed);
                 // A decaying minimum: a start that waited for a busy pool's thread measures the queue, not the cost
@@ -430,6 +435,23 @@ impl<'s> Stream<'s, '_> {
         self.state.serving.load(Ordering::Acquire)
     }
 
+    /// The help of a waiter that leaves the stream's jobs to its workers while one serves it (`plan::issue`'s strata
+    /// loop, decision 0730 §8): with none serving, [`Stream::help`]; with a worker started that no thread has taken
+    /// up, one of the pool's jobs on this thread when it is one of the pool's ([`help_once`]); else none.
+    ///
+    /// A worker started is a job in the pool's queue, on the starting thread's own deque when that is one of the
+    /// pool's, and it serves the stream only once a thread takes it. Waiters that run none of the pool's jobs while
+    /// any worker served held every thread of the pool, each its own stream's worker queued behind it: the partial
+    /// runs' tests, run 6 at once over 3 threads, hung 2 to 3 runs in 10 (gdb: each thread in `retire_at`'s pause,
+    /// inside a nested run's stratum loop). Helped here, the worker runs on the waiter's thread: inside a stream's job
+    /// it claims nothing and ends, and the waiter, with none serving, runs the job itself.
+    pub fn help_unless_served(&self) -> bool {
+        if self.serving() == 0 {
+            return self.help();
+        }
+        self.state.starting.load(Ordering::Acquire) > 0 && on_pool() && help_once()
+    }
+
     pub fn counts(&self) -> StreamCounts {
         let st = &self.state;
         StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed), nested: st.nested.load(Ordering::Relaxed), held_cores: st.held_cores.load(Ordering::Relaxed), held_load: st.held_load.load(Ordering::Relaxed), held_others: st.held_others.load(Ordering::Relaxed), held_full: st.held_full.load(Ordering::Relaxed), slowdown_mean: st.slowdown_ppm.load(Ordering::Relaxed) as f64 * 1e-6 / st.held_load.load(Ordering::Relaxed).max(1) as f64, held_by: { let mut by = st.held_by.lock().unwrap_or_else(|p| p.into_inner()).clone(); by.sort_by_key(|f| std::cmp::Reverse(f.1)); by }, held_floor: st.held_floor.load(Ordering::Relaxed), held_latency: st.held_latency.load(Ordering::Relaxed), gave: st.gave.load(Ordering::Relaxed), floor_mean: st.floor_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, queued_mean: st.queued_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, latency: st.latency.load(Ordering::Relaxed) as f64 * 1e-9 }
@@ -440,12 +462,13 @@ impl Executor {
     /// Runs `f` with a host stream named `name` open (a scope: its jobs may borrow what outlives the call). Jobs still
     /// queued when `f` returns (its caller waited for none of them: an error left early) are dropped unrun.
     pub fn stream<'s, R>(&self, name: &'static str, f: impl FnOnce(&Stream<'s, '_>) -> R) -> R {
-        rerail_context::cores_scope(|scope: &rayon::Scope<'s>| {
+        rerail_context::cores_scope(|scope: &rerail_context::CoresScope<'_, 's>| {
             let streams = Arc::clone(&self.streams);
             let state = Arc::new(State {
                 name,
                 queue: Mutex::new(Vec::new()),
                 serving: AtomicUsize::new(0),
+                starting: AtomicUsize::new(0),
                 latency: AtomicU64::new(0),
                 board: self.board(),
                 next: AtomicU64::new(0),
@@ -470,7 +493,7 @@ impl Executor {
                 want: streams.open(),
                 streams,
             });
-            let stream = Stream { scope, state: Arc::clone(&state) };
+            let stream = Stream { scope: *scope, state: Arc::clone(&state) };
             let r = f(&stream);
             // Unwaited jobs are not run: their workers find nothing left to claim.
             for j in std::mem::take(&mut *state.queue.lock().unwrap_or_else(|p| p.into_inner())) {
@@ -619,6 +642,48 @@ mod tests {
             s.wait(h)
         });
         assert!(got.is_err());
+    }
+
+    /// Every other thread of the pool busy, a pool thread's stream starts a worker for its job (far above the floor):
+    /// the worker waits in this thread's own deque, and no other thread takes it. A waiter that helps only while no
+    /// worker serves (`help_unless_served`) runs it here; one that ran nothing while the worker was counted serving
+    /// waited for ever (the partial runs' tests hung so, every pool thread in a strata loop's wait).
+    #[test]
+    fn a_waiter_runs_its_streams_worker_that_no_thread_took_up() {
+        use std::sync::atomic::AtomicBool;
+        let exec = Executor::with(vec![Arc::new(crate::exec::CpuBackend::default())]);
+        let others = threads().saturating_sub(1);
+        let (busy, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        for _ in 0..others {
+            let (busy, release) = (Arc::clone(&busy), Arc::clone(&release));
+            rerail_context::cores_spawn(move || {
+                busy.fetch_add(1, Ordering::AcqRel);
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
+            });
+        }
+        let t = Instant::now();
+        while busy.load(Ordering::Acquire) < others && t.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let got = rerail_context::on_cores(|| {
+            exec.stream("held", |s| {
+                let h = s.submit(10.0, || 9);
+                let t = Instant::now();
+                while !s.done(&h) && t.elapsed().as_secs() < 10 {
+                    if !s.help_unless_served() {
+                        s.pause(s.ended(), 1e-3);
+                    }
+                }
+                let (done, workers) = (s.done(&h), s.counts().workers);
+                (done.then(|| s.wait(h).unwrap()), workers)
+            })
+        });
+        release.store(true, Ordering::Release);
+        assert_eq!(busy.load(Ordering::Acquire), others, "the pool's other threads were all busy");
+        assert_eq!(got.0, Some(9), "the waiter ran its stream's job ({} workers started)", got.1);
+        assert_eq!(got.1, 1, "a worker was started for the job, and taken up by the waiter's help");
     }
 
     /// A job still queued when the stream's caller returns (it left early, on an error) is dropped unrun: it leaves the

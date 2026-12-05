@@ -4,6 +4,7 @@
 //! calls `xFilter` with the batch token. The first call executes the packed backend and stores its
 //! normalized relation. No host callback or semantic matcher can be registered here.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::super::language::Family;
 use super::super::transducer::packed::{
     Error as PackedError, ExecutionBackend, PlanId, Program, execute_planned,
@@ -425,7 +426,7 @@ impl PackedDemand {
         let matches = crate::code_rule_dsl::logic::profile::on_cores(|| {
             range
                 .clone()
-                .into_par_iter()
+                .into_par_iter().carried()
                 .map(crate::code_rule_dsl::logic::profile::carried("demand walks (pool)", |file| {
                     let tape = &self.files[file];
                     let mut frames = Frames::default();
@@ -730,7 +731,7 @@ impl PackedDemand {
         );
         let sizes = crate::code_rule_dsl::logic::profile::on_cores(|| {
             (0..self.files.len())
-                .into_par_iter()
+                .into_par_iter().carried()
                 .map(crate::code_rule_dsl::logic::profile::carried("demand workspace sizes (pool)", |file| {
                     packed_workspace_size(&self.programs, &self.files[file..=file], &self.anchors[file..=file], &self.result_limits).ok()
                 }))

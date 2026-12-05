@@ -1,6 +1,7 @@
 //! File evaluation: jobs run serially or on the worker pool, regex clauses, tape parsing, and AST
 //! clause evaluation under the match budget.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::crossfile::{CrossFileConsumer, CrossFileScheduler};
 use super::documents;
 use super::persisted::{candidate_catalog, restore_persisted_file, result_context};
@@ -231,7 +232,7 @@ pub(super) fn run_jobs(jobs: &mut Vec<Job>, context: &JobContext<'_>) -> Result<
         // Each job in the run under way here (a pool thread that takes one holds none: decision 0442).
         let carry = crate::code_rule_dsl::logic::profile::carry();
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            jobs.into_par_iter()
+            jobs.into_par_iter().carried()
                 .map_init(BTreeMap::new, |grammars, job| {
                     let _in = carry.enter("evaluate job");
                     work(job, grammars)
@@ -351,8 +352,8 @@ pub(super) fn run_jobs(jobs: &mut Vec<Job>, context: &JobContext<'_>) -> Result<
         // Each job in the run under way here (a pool thread that takes one holds none: decision 0442).
         let carry = crate::code_rule_dsl::logic::profile::carry();
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            jobs.into_par_iter()
-                .zip(storage_times.into_par_iter())
+            jobs.into_par_iter().carried()
+                .zip(storage_times.into_par_iter().carried())
                 .map_init(BTreeMap::new, |grammars, job| {
                     let _in = carry.enter("evaluate job");
                     work(job, grammars)

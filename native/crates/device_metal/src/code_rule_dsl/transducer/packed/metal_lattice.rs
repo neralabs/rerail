@@ -63,14 +63,18 @@ pub(in crate::code_rule_dsl) fn solve(system: &System<'_>) -> Result<Solved, Err
         _ => 2,
     });
     let state = state.collect::<Vec<_>>();
-    let words = n.div_ceil(32);
-    let mut queued = vec![0_u32; words];
+    // Queued: a bit a cell, or where plain data is not shared within a launch, a word a cell, the launch it is
+    // queued for (`lattice.uglykl`): the first, 1.
+    let shares = rerail_accel::gpu::shared::join_shares_within_dispatch();
+    let mut queued = vec![0_u32; if shares { n.div_ceil(32) } else { n }];
     let mut initial = Vec::new();
     for cell in 0..n {
         if system.seeds[cell] != BOT {
             for &dependent in &outs[out_start[cell] as usize..out_start[cell + 1] as usize] {
-                if queued[dependent as usize / 32] & 1 << (dependent % 32) == 0 {
-                    queued[dependent as usize / 32] |= 1 << (dependent % 32);
+                let d = dependent as usize;
+                let (word, bit) = if shares { (d / 32, 1 << (d % 32)) } else { (d, 1) };
+                if queued[word] & bit == 0 {
+                    queued[word] |= bit;
                     initial.push(dependent);
                 }
             }
@@ -117,6 +121,7 @@ pub(in crate::code_rule_dsl) fn solve(system: &System<'_>) -> Result<Solved, Err
         .iter()
         .fold((0u64, 0u64), |(m, r), b| if b.made { (m + b.byte_length() as u64, r) } else { (m, r + b.byte_length() as u64) });
     let (stats, state, raw) = (stats.read::<u32>(4), state.read::<u32>(n), values.read::<i64>(n));
+    // A state of 1 (a claim never published) is the shared form's alone, and none is left at the end.
     let values = state.iter().zip(raw).map(|(&state, value)| match state {
         0 => BOT,
         3 => TOP,

@@ -245,6 +245,54 @@ impl<'f> Keys<'f> {
     }
 }
 
+/// Texts in one buffer, each its offset's (a document's granules' keys, `path_keyed`'s, or their base texts,
+/// `DocPaths::granule_texts`'): one allocation for all of them, not one a text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Texts {
+    text: String,
+    at: Vec<u32>,
+}
+
+impl Texts {
+    /// `n` texts of `bytes` bytes in all, to come.
+    pub fn with_capacity(n: usize, bytes: usize) -> Self {
+        let mut at = Vec::with_capacity(n + 1);
+        at.push(0);
+        Texts { text: String::with_capacity(bytes), at }
+    }
+
+    pub fn len(&self) -> usize {
+        self.at.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Text `i`.
+    pub fn get(&self, i: usize) -> &str {
+        &self.text[self.at[i] as usize..self.at[i + 1] as usize]
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    /// Appends one text, its parts `parts` one after another.
+    pub fn push(&mut self, parts: &[&str]) {
+        parts.iter().for_each(|t| self.text.push_str(t));
+        self.at.push(self.text.len() as u32);
+    }
+}
+
+impl<'a> FromIterator<&'a str> for Texts {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(it: I) -> Self {
+        let mut t = Texts::with_capacity(0, 0);
+        it.into_iter().for_each(|s| t.push(&[s]));
+        t
+    }
+}
+
 /// Appends `s`.
 fn put(out: &mut FrameVec<'_, u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
@@ -366,6 +414,152 @@ fn number_in(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: Op
     unreachable!("a document folded whole fits")
 }
 
+/// A document's granules as node paths read them (decision 0722; `Projected::path_keyed`): each one's start, its
+/// subtree's end and its parent granule, tape ids, in preorder of the starts. Nothing of a node: a node's granule is
+/// searched among the starts, as `Table::granule_of`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PathCut {
+    starts: Vec<u32>,
+    ends: Vec<u32>,
+    parents: Vec<u32>,
+}
+
+impl PathCut {
+    /// The innermost granule whose subtree holds tape node `x`, its start included (`None` outside the document's).
+    pub fn granule_of(&self, x: u32) -> Option<usize> {
+        let mut g = self.starts.partition_point(|&s| s <= x).checked_sub(1)?;
+        while self.ends[g] <= x {
+            let up = self.parents[g];
+            if up == u32::MAX {
+                return None;
+            }
+            g = up as usize;
+        }
+        Some(g)
+    }
+    /// Granule `g`'s start (a tape node) and its parent granule (`None` for the root's).
+    pub fn start_up(&self, g: usize) -> (u32, Option<usize>) {
+        (self.starts[g], (self.parents[g] != u32::MAX).then_some(self.parents[g] as usize))
+    }
+    /// The granules: their count.
+    pub fn granules(&self) -> usize {
+        self.starts.len()
+    }
+    fn of_table(t: &Table) -> PathCut {
+        PathCut { starts: t.starts().to_vec(), ends: t.ends().to_vec(), parents: t.parents().to_vec() }
+    }
+}
+
+/// Language `tag`'s `GPlan`: each kind code's granule flags, for format 17's writer's granule list (TS-002,
+/// `g17::set_g_planner`).
+pub fn g_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::GPlan> {
+    let d = Dialect::new(tag).ok()?;
+    Some(rerail_tape_format::f16::g17::GPlan { flags: (0..d.names.len()).map(|k| d.granule_kind(k as u16) & (DEF | WRAPPER | BODY | OWNER)).collect() })
+}
+
+/// The granules node paths are read by and their keys (`Table::keys`, TS-002): the tape's granule list and keys made
+/// a granule at a time (`granule_cut`) where it holds one, else `number_keyed`'s.
+pub fn path_keyed(p: &Projected, dialect: &Dialect) -> (PathCut, Texts) {
+    granule_cut(p, dialect).unwrap_or_else(|| table_cut(p, dialect))
+}
+
+/// `number_keyed`'s cut, as node paths read it.
+pub fn table_cut(p: &Projected, dialect: &Dialect) -> (PathCut, Texts) {
+    let (t, k) = number_keyed(p, dialect);
+    (PathCut::of_table(&t), k.iter().map(String::as_str).collect())
+}
+
+/// `path_keyed`'s cut from the tape's granule list (format 17's writer's, `g17::e_list`): the starts and parents read,
+/// each end its start's subtree's, the keys made a granule at a time, each granule's nested ones from the parent links.
+/// No node of the document is walked. `None` for a tape without the list, a document with no node, or one whose
+/// granules would fold (more than the slots).
+pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Texts)> {
+    if p.len() == 0 {
+        return None;
+    }
+    let f = p.f();
+    let n = f.held_g_len()?;
+    let (starts, parents): (Vec<u32>, Vec<u32>) = {
+        let mut st = Vec::with_capacity(n + 1);
+        let mut up = Vec::with_capacity(n + 1);
+        st.push(p.node(0));
+        up.push(u32::MAX);
+        for k in 0..n {
+            let (x, q) = f.held_g(k);
+            st.push(x);
+            up.push(q);
+        }
+        (st, up)
+    };
+    let g = starts.len();
+    let ends: Vec<u32> = starts.iter().map(|&x| f.subtree_end(x)).collect();
+    // Each granule's nested ones, in order (`first[g]..first[g + 1]` of `kids`).
+    let mut first = vec![0u32; g + 1];
+    for &q in &parents[1..] {
+        first[q as usize + 1] += 1;
+    }
+    for i in 0..g {
+        first[i + 1] += first[i];
+    }
+    let mut kids = vec![0u32; g.saturating_sub(1)];
+    let mut fill = first.clone();
+    for (i, &q) in parents.iter().enumerate().skip(1) {
+        kids[fill[q as usize] as usize] = i as u32;
+        fill[q as usize] += 1;
+    }
+    // Would they fold: each granule's nodes (its subtree's, less its nested granules'), its continuations.
+    let r = p.ranks();
+    let sub = |i: usize| r.rank(Item::Node, ends[i]) - r.rank(Item::Node, starts[i]);
+    let continued: u32 = (0..g).map(|i| {
+        let n = sub(i) - kids[first[i] as usize..first[i + 1] as usize].iter().map(|&k| sub(k as usize)).sum::<u32>();
+        n.saturating_sub(1) / INDEX
+    }).sum();
+    if g as u32 - 1 + continued > GRANULE_SLOTS {
+        return None;
+    }
+    let keys = frame::op(|fr| {
+        let seen = fr.zeroed::<[u32; 3]>((2 * g).next_power_of_two());
+        let mask = seen.len() - 1;
+        let mut keys = Keys::new(fr, g, 64 * g);
+        keys.end();
+        for i in 1..g {
+            let parent = parents[i] as usize;
+            let from = keys.text.len();
+            let (a, b) = (keys.at[parent] as usize, keys.at[parent + 1] as usize);
+            keys.text.resize(from + (b - a), 0);
+            keys.text.copy_within(a..b, from);
+            put(&mut keys.text, "/");
+            put(&mut keys.text, dialect.name(f, starts[i]));
+            put(&mut keys.text, ":");
+            let nested = &kids[first[i] as usize..first[i + 1] as usize];
+            name(p, dialect, starts[i], &mut |each| nested.iter().for_each(|&k| each(starts[k as usize])), &mut keys.text);
+            let base = &keys.text[from..];
+            let mut h = rustc_hash::FxHasher::default();
+            std::hash::Hasher::write(&mut h, base);
+            let mut s = std::hash::Hasher::finish(&h) as usize & mask;
+            let ord = loop {
+                let e = &mut seen[s];
+                if e[0] == 0 {
+                    *e = [from as u32 + 1, base.len() as u32, 1];
+                    break 0;
+                }
+                let (at, len) = (e[0] as usize - 1, e[1] as usize);
+                if keys.text[at..at + len] == *base {
+                    e[2] += 1;
+                    break e[2] - 1;
+                }
+                s = (s + 1) & mask;
+            };
+            put(&mut keys.text, "#");
+            put_dec(&mut keys.text, ord);
+            keys.end();
+        }
+        // Out of the frame in one copy: the text and its offsets.
+        Texts { text: String::from_utf8(keys.text.to_vec()).expect("a granule's key is text"), at: keys.at.to_vec() }
+    });
+    Some((PathCut { starts, ends, parents }, keys))
+}
+
 /// Bits of an order key's index inside its granule; the rest are its run's rank (`order`).
 const ORDER_INDEX_BITS: u32 = rerail_clif::ids::ORDER_INDEX_BITS;
 
@@ -474,7 +668,16 @@ fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold) -> Cut<'
         put(&mut keys.text, "/");
         put(&mut keys.text, kind(l));
         put(&mut keys.text, ":");
-        name(p, dialect, &of, &up, &starts, i, &mut keys.text);
+        name(p, dialect, p.node(l as u32), &mut |each| {
+            // A nested granule's start whose parent is in this one: local ids are in preorder, the subtree's those
+            // ranked below its end.
+            let until = p.ranks().rank(Item::Node, p.f().subtree_end(p.node(l as u32))) as usize;
+            for x in l + 1..until {
+                if of[x] as usize != i && of[up[x] as usize] as usize == i {
+                    each(p.node(x as u32));
+                }
+            }
+        }, &mut keys.text);
         let base = &keys.text[from..];
         let mut h = rustc_hash::FxHasher::default();
         std::hash::Hasher::write(&mut h, base);
@@ -499,11 +702,10 @@ fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold) -> Cut<'
     Cut { of, starts, keys, up, at: fr.vec(), slots: fr.vec() }
 }
 
-/// Writes granule `g`'s name into `out`: what it defines or binds, an import's text, or its own text's digest.
-fn name(p: &Projected, dialect: &Dialect, of: &[u32], up: &[u32], starts: &[u32], g: usize, out: &mut FrameVec<'_, u8>) {
+/// Writes the name of the granule starting at tape node `id` into `out`: what it defines or binds, an import's text,
+/// or its own text's digest (`nested` gives each nested granule's start, in order, to cut out).
+fn name(p: &Projected, dialect: &Dialect, id: u32, nested: &mut dyn FnMut(&mut dyn FnMut(u32)), out: &mut FrameVec<'_, u8>) {
     let f = p.f();
-    let l = starts[g];
-    let id = p.node(l);
     let kind = dialect.name(f, id);
     // A wrapper is named by its definition, or by the declaration it exports.
     let inner = |want: fn(&str) -> bool| f.children(id).iter().copied().find(|&c| f.named(c) && want(dialect.name(f, c)));
@@ -542,7 +744,7 @@ fn name(p: &Projected, dialect: &Dialect, of: &[u32], up: &[u32], starts: &[u32]
         // A Vue file's template, script and style: by kind and ordinal (no name).
         return;
     }
-    own_digest(p, of, up, starts, g, out);
+    own_digest(p, id, nested, out);
 }
 
 /// Writes the names a declaration binds into `out`: its declarators' names, or an assignment's targets, joined by
@@ -596,25 +798,18 @@ fn bound(f: FactsIn<'_>, dialect: &Dialect, id: u32, out: &mut FrameVec<'_, u8>)
 
 /// Writes a digest of granule `g`'s own text into `out`: its source with each nested granule cut out (standing for
 /// its kind), 16 hex digits.
-fn own_digest(p: &Projected, of: &[u32], up: &[u32], starts: &[u32], g: usize, out: &mut FrameVec<'_, u8>) {
+fn own_digest(p: &Projected, id: u32, nested: &mut dyn FnMut(&mut dyn FnMut(u32)), out: &mut FrameVec<'_, u8>) {
     use sha2::{Digest, Sha256};
     let f = p.f();
-    let l = starts[g] as usize;
-    let id = p.node(l as u32) as usize;
-    let (start, end) = (f.start(id as u32) as usize, f.end(id as u32) as usize);
+    let (start, end) = (f.start(id) as usize, f.end(id) as usize);
     let mut h = Sha256::new();
     let mut at = start;
-    // Local ids are in preorder: the subtree's are those ranked below its end.
-    let until = p.ranks().rank(Item::Node, f.subtree_end(id as u32)) as usize;
-    for x in l + 1..until {
-        // A nested granule's start whose parent is in this one: cut it out.
-        if of[x] as usize != g && of[up[x] as usize] as usize == g {
-            let c = p.node(x as u32) as usize;
-            h.update(&f.source.as_bytes()[at..f.start(c as u32) as usize]);
-            h.update([0]);
-            at = f.end(c as u32) as usize;
-        }
-    }
+    // Each nested granule cut out.
+    nested(&mut |c| {
+        h.update(&f.source.as_bytes()[at..f.start(c) as usize]);
+        h.update([0]);
+        at = f.end(c) as usize;
+    });
     h.update(&f.source.as_bytes()[at.min(end)..end]);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     for b in &h.finalize()[..8] {

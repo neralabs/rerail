@@ -11,6 +11,21 @@
 // needed (its length) and the host launches again with the room grown: the only host work besides the binding.
 
 #include <ukl/chain.h>
+// A join class's parts run where plain data is shared within a dispatch (Metal, CUDA, OpenCL, the CPU: `UKL_SHARE`,
+// `<ukl/msg.h>`), never on WebGPU: a stage's finisher is the last group of its dispatch (`cp_chain_last`).
+#if !UKL_SHARE
+#error "a join class's parts need plain data shared within a dispatch (UKL_SHARE)"
+#endif
+// One thread of a group, after the group's writes and a barrier: counts the group finished (`done`) and says whether
+// it is the last of `groups` groups, its dispatch's finisher (`<ukl/chain.h>`'s `ukl_chain_count` where data is
+// shared): the share's release before the count, the finisher's acquire after it.
+UKL_INLINE bool cp_chain_last(UKL_GLOBAL uint32_t* done, uint32_t groups)
+{
+    ukl_share_release();
+    if (ukl_atomic_add(done, 1u) + 1u != groups) return false;
+    ukl_share_acquire();
+    return true;
+}
 #include <ukl/blocks.h>
 #include <ukl/rel_far.h>
 
@@ -1290,7 +1305,7 @@ UKL_DEFINE_KERNEL(classes, class_index,
     }
     // The stage's end: its finisher moves the chain to the next stage with groups (the host sized them all).
     ukl_tg_barrier();
-    if (l == 0u && ukl_chain_finish(&iw[IW_DONE + stage], iw[IW_GRID + 4u * stage])) {
+    if (l == 0u && cp_chain_last(&iw[IW_DONE + stage], iw[IW_GRID + 4u * stage])) {
         uint32_t next = stage + 1u;
         while (next < IW_STAGES && iw[IW_GRID + 4u * next] == 0u) next++;
         if (next < IW_STAGES) ukl_atomic_store(&iw[IW_STAGE], next);
@@ -1531,7 +1546,7 @@ UKL_DEFINE_KERNEL(classes, class_sort,
     }
     // The stage's end: its finisher (the last of the stage's groups) moves the chain on.
     ukl_tg_barrier();
-    if (l == 0u && ukl_chain_finish(&sw[SW_DONE + stage], sw[SW_GRID + 4u * stage])) cs_next(sw, stage);
+    if (l == 0u && cp_chain_last(&sw[SW_DONE + stage], sw[SW_GRID + 4u * stage])) cs_next(sw, stage);
 }
 #endif
 
@@ -1548,13 +1563,15 @@ UKL_DEFINE_KERNEL(classes, class_sort,
 
 // How a made text is made (`text::Make`): X whole, a cat of X and Y (dotted where X is not empty, or not), X between
 // Y and Z (`str_between`), Y's every place in X by Z (`sql_replace`), a number's digits (Y's first read, zero-padded
-// to Y's second's width where it has one).
+// to Y's second's width where it has one), X before or after its last "." (`split_dot`'s parts).
 #define CPT_COPY 0u
 #define CPT_CAT 1u
 #define CPT_DOT 2u
 #define CPT_BETWEEN 3u
 #define CPT_REPLACE 4u
 #define CPT_DIGITS 5u
+#define CPT_LASTDOT_BEFORE 6u
+#define CPT_LASTDOT_AFTER 7u
 // An operand's kind (`text::Opnd`): a symbol, a cat of two (`str_concat`'s, or dotted: `cat`'s), a made text; none.
 #define CPO_SYM 0u
 #define CPO_CAT 1u
@@ -1855,6 +1872,21 @@ UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
         from = ly;
         n = lx - ly - lz;
         len = n;
+    } else if (m == CPT_LASTDOT_BEFORE || m == CPT_LASTDOT_AFTER) {
+        // Before its last "." ("" where it has none) or after it (X whole where it has none); no row where X's first
+        // byte is its last "." (`text::Make::LastDot`).
+        bool dot = false;
+        uint32_t d = 0u;
+        for (uint32_t i = lx; i > 0u && !dot; i--) {
+            if (cp_txt_byte(x, i - 1u) == (uint8_t)'.') {
+                dot = true;
+                d = i - 1u;
+            }
+        }
+        if (dot && d == 0u) return false;
+        from = m == CPT_LASTDOT_AFTER && dot ? d + 1u : 0u;
+        n = m == CPT_LASTDOT_AFTER ? lx - from : (dot ? d : 0u);
+        len = n;
     } else if (m == CPT_REPLACE) {
         places = cp_places(x, lx, y, ly);
         len = lx - places * ly + places * lz;
@@ -1921,7 +1953,7 @@ UKL_INLINE int64_t cp_canon(UKL_GLOBAL uint32_t* tx, CPB b, uint32_t len) {
         r[4u + k] = b[k];
         h = (h ^ (uint32_t)b[k]) * 0x01000193u;
     }
-    ukl_fence_device();
+    ukl_share_release();
     UKL_GLOBAL uint32_t* t = tx + 4;
     for (uint32_t p = 0u; p < CP_CANON_PROBES && p < slots; p++) {
         uint32_t i = (h + p) & (slots - 1u);
@@ -2833,14 +2865,14 @@ UKL_INLINE void cp_lat_merge(CPP p, CPB h, UKL_GLOBAL const int64_t* q, UKL_GLOB
     cp_insert(p, row, v, maps, rnd, false, false);
 }
 
-// The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next
+// The phase's end, each group's: the last group of its dispatch to finish (`cp_chain_last`) sizes the next
 // phase's from its queue's length (at most its room) and sets the phase; past the last, or a queue empty, the chain
 // ends. Every thread calls it.
 UKL_INLINE void cp_finish(UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL int64_t* q, uint32_t phase, uint32_t nphases, uint32_t l) {
     ukl_tg_barrier();
     if (l != 0u) return;
     uint32_t groups = ctl[CTL_GRID + 4u * phase];
-    if (!ukl_chain_finish(&ctl[CTL_DONE + phase], groups)) return;
+    if (!cp_chain_last(&ctl[CTL_DONE + phase], groups)) return;
     uint32_t next = phase + 1u;
     if (next >= nphases) return;
     // The queue this phase filled: where it lies in the pool and what it holds there; the head moved past it, and

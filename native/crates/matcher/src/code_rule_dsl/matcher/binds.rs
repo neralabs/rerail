@@ -316,7 +316,7 @@ fn pragma_variable(table: &ScopeTable, name: &str, fragments_only: bool) -> Opti
         let mut current = Some(*scope);
         while let Some(index) = current {
             let scope = &table.scopes[index as usize];
-            if scope.bindings.contains_key(name) {
+            if table.bindings.of(index, name).is_some() {
                 return Some(index);
             }
             current = scope.parent;

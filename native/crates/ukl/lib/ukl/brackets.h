@@ -38,6 +38,8 @@
 
 #pragma once
 #include <ukl/backend.h>
+// The fence between groups (`ukl_share_fence`): `<ukl/msg.h>`'s alone.
+#include <ukl/msg.h>
 #include <ukl/lex_pool.h>
 #include <ukl/token.h>
 
@@ -180,9 +182,9 @@ UKL_INLINE void ukl_b_refuse(UKL_PRIVATE const UklB* r, uint32_t at)
 UKL_INLINE bool ukl_b_meet(UKL_PRIVATE const UklB* r, uint32_t x)
 {
     uint32_t epoch = UKL_B_M(r)[UKL_LEX_EPOCH];
-    ukl_fence_device();
+    ukl_share_fence();
     bool last = ukl_atomic_exchange(&r->meet[x], epoch) == epoch;
-    ukl_fence_device();
+    ukl_share_fence();
     return last;
 }
 

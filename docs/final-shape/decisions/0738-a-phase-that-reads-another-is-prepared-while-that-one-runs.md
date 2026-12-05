@@ -137,3 +137,15 @@ Two causes were fixed:
 
 Measured with decision 0765 (both needed: with the panics alone, one run in four was refused by
 `RERAIL_SQL_STRICT`); see there.
+
+## A session's run takes its session after its phases (2026-12-03)
+
+A session's run (decision 0063) holds its session for the run, and its phases, run beside its preparation, are the
+session's runs too, each holding it in turn. The run took its session after it started its phases, and waited for
+them where it first read their rows, still holding it: where the preparation reached the session before a phase did,
+each waited for the other. A slower cut (`RERAIL_CUT_CHECK`, decision 0729) or a different build's timing hung
+`a_contexts_staged_read_is_made_again_on_an_edit` at 600 s. Now a session's run waits for its phases before it takes
+its session (`session::would_hold`); outside a session nothing changes. A session's run gives up no overlap it had:
+where its phases took the session first, which was every run that passed, it waited for them there all the same. The
+session's and stage tests pass under `RERAIL_CUT_CHECK=1` and `RERAIL_SPLIT_CHECK=1`, and the session test with
+`RERAIL_FARM_LOCAL=1` in its environment.

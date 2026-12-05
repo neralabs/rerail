@@ -426,6 +426,9 @@ impl rule::RuleFacts for Facts<'_> {
     fn finds(&self, i: usize) -> bool {
         self.j.probes.get(i).is_some_and(|p| p & super::PROBE_OUT != 0)
     }
+    fn probe(&self, i: usize) -> u8 {
+        self.j.probes.get(i).copied().unwrap_or(0)
+    }
     fn fused_at(&self, i: usize) -> bool {
         self.j.fused_at(i).is_some()
     }
@@ -1372,6 +1375,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                            TMake::LastDot { after } => Make::LastDot { after },
                         };
                         let m = MadeTextSetup::new(atoms, book, op(x), make, to);
                         Part::MadeText(match (found, none) {
@@ -1876,12 +1880,16 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             // walk's whose first step reads none (no rows known, `led` not).
             return Spent { work: work(&counts, &parts), left: cut.then_some(None), done: 0, led: false };
         };
-        // The rows it left, in the order it read them: a list's (its cut's order on `left_by`), or ascending.
-        let left_ids: Vec<u32> = match listed {
-            Some(ids) => ids[at as usize..].to_vec(),
-            None => (lo + at..hi).collect(),
+        // The rows it left, in the order it read them: a list's (its cut's order on `left_by`), or ascending. Listed
+        // only where it was cut: under a budget it was listed after every run, cut or not (decision 0206 sets a
+        // probe's budget before each of its runs).
+        let left_ids = || -> Vec<u32> {
+            match listed {
+                Some(ids) => ids[at as usize..].to_vec(),
+                None => (lo + at..hi).collect(),
+            }
         };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, left_by.clone())));
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids(), left_by.clone())));
         Spent { work: work(&counts, &parts), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     let outs = step_outs(&parts, &kinds, &spans, &counts, steps, runs.get().max(1));
@@ -2036,6 +2044,9 @@ pub(super) fn mode() -> Mode {
         return m;
     }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_SETFIX_CLASS").as_deref() {
+        // The cone baseline lab's capture reads the walk's steps (`cone_capture`: a node read's text as the walk makes
+        // it): a captured run walks, as `off`.
+        _ if super::cone_capture::dir().is_some() => Mode::Off,
         Ok("off") => Mode::Off,
         Ok("check") => Mode::Check,
         _ => Mode::On,
@@ -2654,6 +2665,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                             TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                            TMake::LastDot { after } => Make::LastDot { after },
                         };
                         let p = ClassPart::made_text(op(x), make, to, found)?;
                         if none { p.or_none() } else { p }
@@ -2685,6 +2697,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             // A string join (`TextPart::StrJoin`, the walk's `Step::StrJoin`): its relation probed by the binding's keys
             // as an aggregate's is, its matches' (by..., x) distinct and in order, x's texts joined (`cp_strjoin`).
             Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q] => {
+                // The device's part compares its value with a slot's register: a slot bound before the first step (a
+                // recheck's head, `preset`) is a constant no register holds.
+                if test && preset_of(to).is_some() {
+                    return Err("a function's value compared with a slot bound before the first step");
+                }
                 use rerail_join_classes::text::Opnd;
                 let Step::StrJoin { src, keys, tests, x, by, sep, .. } = step else { return Err("a string join's part of no string join") };
                 let (mut cols, prog) = prog_of(keys, &[], tests);
@@ -2729,6 +2746,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             // Any other function (`TextPart::Func`): its device form (`caps::device_fn`), of the row's values, a made
             // text's its place in the arena.
             Kind::Func if let Some(TextPart::Func { to, found, test, made }) = plan.texts[q] => {
+                // The device's part compares its value with a slot's register: a slot bound before the first step (a
+                // recheck's head, `preset`) is a constant no register holds.
+                if test && preset_of(to).is_some() {
+                    return Err("a function's value compared with a slot bound before the first step");
+                }
                 use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
                 use rerail_join_classes::device::{NumFn, TextFn};
                 use rerail_join_classes::text::Opnd;

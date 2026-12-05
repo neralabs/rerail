@@ -7,6 +7,15 @@
 use super::{InRel, Rel};
 use crate::code_rule_dsl::logic::access::Form;
 pub(super) use rerail_exec::orders::{note, orders_arm, planner_on, waves_unshared, why_unbuilt};
+/// The join search's price of a keyed read, by the form its open would make (P5, `orders::read_price`), and whether a
+/// relation has the shape it is priced by.
+pub use rerail_exec::orders::{has_shape, read_price};
+
+/// Records `name`'s shape as a freeze would (`orders::shape`): `rows` rows lying in order on `lead`, a producer's or not.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn shape_for_tests(name: &str, k: usize, rows: u64, lead: &[usize], produced: bool) {
+    rerail_exec::orders::shape(name, k, rows, lead, produced);
+}
 
 /// Counts a read's form as served, by name (the run's profile).
 fn count(what: &str) {
@@ -54,6 +63,10 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
     if frozen.is_empty() {
         return 0;
     }
+    // What the next chunks' join search prices each one's reads by (`orders::read_price`, P5).
+    for r in &frozen {
+        rerail_exec::orders::shape(r.name.get().expect("named"), r.k, r.len() as u64, &r.lying_lead(), !r.base);
+    }
     // The reads the order planner builds at this freeze (`orders::freeze_builds`).
     let names: Vec<(&str, usize)> = frozen.iter().map(|r| (r.name.get().expect("named").as_str(), r.k)).collect();
     let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = rerail_exec::orders::freeze_builds(&names).into_iter().map(|(i, cols)| (frozen[i], cols)).collect();
@@ -69,7 +82,8 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
     }
     let _span = crate::code_rule_dsl::logic::profile::span(|| "freeze: the reads' planned forms built (P4)".into());
     use rayon::prelude::*;
-    let made: Vec<std::sync::Arc<super::Csr>> = rerail_context::on_cores(|| jobs.par_iter().filter_map(|(rel, cols)| super::access::as_ahead(|| {
+    use rerail_context::CarriedExt;
+    let made: Vec<std::sync::Arc<super::Csr>> = rerail_context::on_cores(|| jobs.par_iter().carried().filter_map(|(rel, cols)| super::access::as_ahead(|| {
         let ix = rel.index(cols);
         if ix.ordered.is_some() {
             let _ = ix.runs(rel);

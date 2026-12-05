@@ -10,6 +10,7 @@
 //! fact family per clause (`partitions`) and `statistics` keeps the terminal matches' row estimate (the most rows of
 //! one clause), as kept facts of the store, where the next drive's demand relations read it (`ContentStore::terminal_estimate`).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use crate::code_rule_dsl::logic::sql::select::Source;
 use super::owner::Lease;
@@ -548,7 +549,7 @@ impl Wave {
         // Each clause's item in the caller's run (decision 0442): a pool thread that takes it reads the run's records.
         let carry = crate::code_rule_dsl::logic::profile::carry();
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            sets.into_par_iter()
+            sets.into_par_iter().carried()
                 .enumerate()
                 .map(|(clause, set)| {
                     let _in = carry.enter("candidates.clause");

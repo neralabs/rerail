@@ -21,6 +21,11 @@ rerail-ukl-rust = { path = "../ukl_rust" }
 # A capture's blocks mapped back (`Block::map_file`), and reservations for its own buffers (`mem`).
 rerail-blocks = { path = "../blocks" }
 zstd = "=0.14.4"
+# The cone baseline lab's SQLite (`cones`), the engine's pin and features (one compile of it for both).
+rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
+# The cone baseline lab's regex functions in SQLite (`cones`), the engine's.
+regex = "=1.13.1"
+globset = "=0.4.21"
 # The thread's CPU clock (`profile`).
 libc = "0.2.189"
 # The binary's codes' directory a view's home names (decision 0697), and the hash a capture's digests are.

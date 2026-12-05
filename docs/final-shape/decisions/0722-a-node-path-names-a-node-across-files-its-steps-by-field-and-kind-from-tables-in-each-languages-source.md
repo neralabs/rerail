@@ -56,10 +56,14 @@ cross-file rules need the same as soon as they name nodes.
    `_clause`, `_function`; `consequence` is `then`, `alternative` `else`, `condition` `cond`, `arguments` `args`,
    `parameters` `params`, `return_type` `returns`, `type_parameters` `tparams`), and the language's own labels. A
    name holding `. / # :` or a space is backquoted. Labels change how a path reads, never the word.
-5. **Anchors are shared and canonical.** A node whose steps would pass 31 bits is put under its deepest ancestor
-   within 16 bits of its base, and that ancestor is the anchor, a base of its own (an atom of its parent base and its
-   steps); every overflowing node below shares it. A node has one base, the nearest anchor or granule start. Where
-   anchors go depends only on the granule's subtree.
+5. **Anchors are canonical, and of a node's own chain** (amended 2026-12-03, by the user: "spike it", then "go
+   ahead"). Down a node's chain from its granule's start, where its steps from its base would pass 31 bits, its
+   deepest ancestor within 16 bits of that base becomes an anchor, a base of its own (an atom of its parent base and
+   its steps); again until its steps fit. Overflowing nodes below the same ancestors compute the same anchors, so they
+   share them. A node whose steps fit is never moved onto an anchor another node needed: a path depends only on its
+   own chain and its parents' children, so an edit deep in a granule leaves its shallow nodes' paths as they were.
+   (Before: an anchor was placed from the whole granule's subtree, and every node below it took it as its base; a
+   path needed a walk of its whole granule, kept a granule at a time, 2.2 s of the dead-code program's run on `all`.)
 6. **0677 is amended: a `node_path` may cross into the cross-file part.** It names a place in a document by its
    granule's key and steps, which do not move when the file's node ids do. The check lets a `node_path` column and
    `@node_path(n)`'s value through, and still refuses every other value made from a node (`@to_string(n)`, `n + 0`,
@@ -118,12 +122,15 @@ does not have at run time). Both cost no stability, and both made paths shorter.
 2. **The codec** (facts, `vtab/syntax/paths.rs`, `DocPaths`), over a whole projection of a document (a narrowed one
    cuts its granules over fewer nodes). Keys are the numbering's own cut again (`granules::Table::keys`: the table
    keeps how far it folded); a base's text is the document's path, a tab and the key; an anchor's, its base's text,
-   `\t@`, its steps in hex and their count. Each parent's steps are made once, in one pass, the first time a path
-   passes it (`Steps`), and a step is read back by its bits, which are prefix free among siblings; a granule's anchors
-   are placed once, measured by the same coding. The interning is the caller's (`Atoms`). Tests:
+   `\t@`, its steps in hex and their count. A path is made from its own chain (§5 as amended): each step from its
+   parent's children, read for that child (`step_to`), its anchors placed by the steps' lengths down the chain
+   (`chain_cuts`), nothing kept; a step is read back by its bits, which are prefix free among siblings (`Steps`, a
+   parent's, made as a path is decoded). A path costs its parents' children: every child of a parent of `n` asked is
+   `n` squared, which no rule run asks (the dead-code program on `all`: 4.4 siblings read a step, no parent over
+   1,000 reached). The interning is the caller's (`Atoms`). Tests:
    `a_node_path_decodes_to_its_node_in_every_language` (every node the paths reach in Python, TypeScript, Rust, PHP, C,
    Go, Java, SQL and JSON decodes to itself, a word a node; a 300-deep expression and a 70,000-element list are placed
-   under anchors; 0.27 s), `an_edit_in_one_function_leaves_another_functions_paths` (a statement inserted in `f`, a
+   under anchors, the list's first, middle and last elements), `an_edit_in_one_function_leaves_another_functions_paths` (a statement inserted in `f`, a
    function added before `g`: `g`'s paths are the same words).
    - Fixed with item 3: anchor placement kept an earlier sibling's branch in its chain, so a step's length came out
      as no coding and every path of a file was put under anchors (a round trip held: encode and decode read the same

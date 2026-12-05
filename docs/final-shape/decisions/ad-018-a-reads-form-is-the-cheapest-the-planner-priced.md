@@ -183,9 +183,60 @@ trial's `filed_reads` absorbed every layer into a copy of `Reads` at each read's
 corpus, pinned, three runs each, findings identical to this branch's before the merge in both arms: user CPU today
 85.88 to 86.39 s (117 to 121 before the merge), planned 92.08 to 92.46: the planned arm is 6 s slower than today's.
 
+The 6 s was the planner's records read and filed as that branch's layers, not its forms (both arms' probes differed
+by milliseconds):
+- **Read as the run filed them** (`filed::read_run`, the snapshot's first layer): summed over a stratum's layers at
+  every read's open, the reads cost 20 G cycles in searches of each layer. The layers past the first are the chunk's
+  own strata's writes, which a chunk's plan does not read. Planned 89.0 s.
+- **Never layered** (`Filed::LAYERED`, false for `Reads`, `Frozen`, `Written`): a chunk's layers are filed one by one
+  (`Snapshot::with`), each a copy of the record map and its layers' shared counts, and the planner's records, written
+  in most strata, made most strata a layer: 6 G cycles in contended reference counts. Their writes reach the run when
+  their chunk is filed. Planned 85.52 to 85.72 s, today 85.46 to 85.75: level.
+
 After the merge, the prices must be measured again with the labs and the run's spikes: that branch's class probe
 (Group asked a chunk's hashes at once, `HashedRows`, repeats passed over) changes what a class's read costs by form.
 That branch's first-order planning (`plan_orders`, priced in rows · log2 rows) and this record's prices (ns) meet at
 P4's first-order choice, which is to be priced in this record's units.
+
+## P5: readers re-planned
+
+The join search prices each probe of a derived relation by the form its open would make for its key
+(`serving::read_price`), past what it took every probe to cost before (a block hash index's probe, nothing made). One
+round: a chunk's plans read the run's record as the chunk began (`read_run`), as P4's forms do.
+
+- **The record** (`serving::Shapes`, filed at each freeze, never layered): a relation's rows, the columns its rows lie
+  on (`lying_lead`), and whether a producer writes it.
+- **The form** is the one its open makes (`Csr`'s open): the form planned for the earlier chunks' read of the key
+  where they read it; else in place where the rows lie on the key; else a block hash index made at its first probe
+  (P4: no record, today's shape). Its make is in the price whether the key was read before or not.
+- **The search** (`plan_search::search`, `read_work`): the greedy step (`step_all`) and the subset search add the
+  probes' price, in its units (`access::PROBE_NS`). A body's probes are priced only where every derived relation it
+  reads has a shape (`has_shape`); otherwise the body is planned as before. A step's price may fall below the search's
+  (a form's whole-key tests); the plan's total stays 0 or more for its callers.
+
+Three prices the run disproved, each found by the spike of the orders the price changed and the strata that ran slower
+(planned with and without the price on the all corpus, a Linux farm host, pinned):
+- **The cheapest form for the read**, not the open's: an unread key on three columns of `dead_traits` (80 k rows)
+  priced as an order (42 ns a row) against the block its open makes (109) gave its reader a 5 ms saving no run makes.
+- **Free where no shape was known**: `flowd(o, n) :- flow0(n), dead_traits(n, _, _, _, "method", _, _), ...` was
+  ordered to scan `dead_traits` and probe `flow0` (its own stratum's, no shape, priced as free) to save a block's make
+  on `dead_traits` (6 ms): `flow0`'s stratum ran 0.17 s slower (0.34 s today).
+- **The make free where the key was read before**: a form is made at a freeze because chunks read its key (P4), so an
+  order that stops reading it stops its make. Free, the order that ran first kept its key's form free and every other
+  order paid its own: `public_route` scanned 300 k `public_candidate` rows to probe `public_best_len` by a key read
+  before (its block, 32 ms at the freeze, unpriced) over a probe of `public_candidate` by a key never read (the same
+  32 ms, priced).
+
+The search asks 1.1 M prices a run (5% of them of a relation with a shape); asked and dropped, they cost nothing
+measurable (84.82 s against 85.06 to 85.40 with none).
+
+Tests (`plan::search_tests`): `a_reader_with_two_join_orders_takes_the_one_whose_probes_are_in_place` (with `r`'s
+shape, from `u` with `r` read in place by `x`, not from the smaller `v` with a block of `r` made by `y`);
+`a_body_reading_a_relation_with_no_shape_is_planned_as_with_no_price`.
+
+Measured, all corpus, pinned, findings identical in every run. With and without the price, interleaved: user CPU
+85.94, 87.73, 86.68 s against 85.38, 88.07, 87.66; the strata's CPU 0.27 s less with it. Today's arm against the planned, interleaved: today 86.05, 86.01, 85.89 s,
+planned 86.19, 86.37, 85.92 (0.03 to 0.36 s above today's in each pair, 0.18 on average: within the runs' spread, on one
+side of it); in sequence, today 85.23 to 85.55, planned 85.82 to 86.27.
 
 Pending: P6, against f72c9f8328 (before AD-015's producer rule).

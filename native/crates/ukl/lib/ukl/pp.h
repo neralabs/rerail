@@ -14,6 +14,7 @@
 #define PP_GLOBAL UKL_GLOBAL
 #endif
 #define CLIF_VIEW_SPACE UKL_GLOBAL
+#include <ukl/reads/doc_view.h>
 #include <ukl/reads/view_doc.h>
 #include <ukl/reads/tape.h>
 #include <ukl/bits.h>

@@ -1,0 +1,16 @@
+// The rolling cache's reads that the CLIF builder writes (`<ukl/reads/relation.h>`: an open lookup and its completion,
+// a lookup that fills), in their form where plain data is not shared within a dispatch.
+#include <ukl/reads/relation.h>
+
+UKL_DEFINE_KERNEL(explorer, verdict,
+                  RWBUFFER, uint8_t,  t,    "[n]",
+                  ROBUFFER, uint64_t, keys, "[n]",
+                  RWBUFFER, uint32_t, out,  "[n]",
+                  GID0,     uint32_t, i,    )
+{
+    uint64_t e = clif_cache_open(t, 0ul, keys[i], 64u);
+    if ((e & 3ul) == 1ul)
+        out[i] = clif_cache_done(t, 0ul, e);
+    else
+        out[i] = (uint32_t)clif_verdict_entry(t, 0ul, keys[i], 1u);
+}

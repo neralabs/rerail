@@ -8,8 +8,8 @@ use crate::code_rule_dsl::value::python::{Prefix, prefix};
 use ast_grep_core::{Doc, Node};
 
 /// Decodes a Python `string` or `concatenated_string` node as `str`, recording spans.
-pub fn decode_python<D: Doc>(node: &Node<'_, D>) -> Decode {
-    let parts: Vec<Node<'_, D>> = match node.kind().as_ref() {
+pub fn decode_python<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(node: &S) -> Decode {
+    let parts: Vec<S> = match node.kind().as_ref() {
         "string" => vec![node.clone()],
         "concatenated_string" => node
             .children()

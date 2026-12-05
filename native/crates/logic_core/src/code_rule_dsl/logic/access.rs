@@ -382,11 +382,32 @@ impl Prices for ClassPrices {
 /// their prices (`WalkPrices`, `ClassPrices`); `None` where it cannot serve the read (in place where the rows lie in
 /// no order the key leads, a wave's order where no producer of the run writes the relation).
 pub fn form_ns(form: Form, r: &Read) -> Option<f64> {
-    form_ns_by(form, r, &WalkPrices, &ClassPrices)
+    form_parts(form, r).map(|p| p.make + p.probes + p.rows + p.tested)
 }
 
 /// `form_ns`, the walk's share of the read at `walk`'s prices and a class's at `class`'s.
 pub fn form_ns_by(form: Form, r: &Read, walk: &dyn Prices, class: &dyn Prices) -> Option<f64> {
+    form_parts_by(form, r, walk, class).map(|p| p.make + p.probes + p.rows + p.tested)
+}
+
+/// A form's price of a read (`form_ns`), in its parts, CPU ns: its make; its probes; the rows found past each probe's
+/// first; its whole-key tests' price past their probes'. The join search prices a step's read by its probes and tests
+/// (it counts the rows out as work already) and by its make where its order would make the form (P5).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FormNs {
+    pub make: f64,
+    pub probes: f64,
+    pub rows: f64,
+    pub tested: f64,
+}
+
+/// `form_ns`, in its parts.
+pub fn form_parts(form: Form, r: &Read) -> Option<FormNs> {
+    form_parts_by(form, r, &WalkPrices, &ClassPrices)
+}
+
+/// `form_parts`, at `walk`'s prices and a class's at `class`'s.
+pub fn form_parts_by(form: Form, r: &Read, walk: &dyn Prices, class: &dyn Prices) -> Option<FormNs> {
     let cols = f64::from(r.cols.max(1));
     let past = (r.found - r.probes).max(0.0);
     // Its make.
@@ -415,7 +436,7 @@ pub fn form_ns_by(form: Form, r: &Read, walk: &dyn Prices, class: &dyn Prices) -
         Form::Bitmaps => 0.0,
         _ => r.rows * SORTED_HASH_ROW_NS + tests * ((1.0 - share) * wt + share * ct),
     };
-    Some(make + probes + rows + tested)
+    Some(FormNs { make, probes, rows, tested })
 }
 
 /// The cheapest form of `read`, and its price (ties to the earlier in `Form::ALL`).

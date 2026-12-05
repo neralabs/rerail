@@ -12,6 +12,7 @@ import hmac
 import hashlib
 import json
 import os
+import re
 import secrets
 import select
 import socket
@@ -110,8 +111,20 @@ class Host:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                      stderr=rotated(farm.state("mirror", f"{name}.err")))
         self.w, self.r = self.proc.stdin, self.proc.stdout
+        if command is None:
+            try:
+                # The agent's text, first on its input (farm.on_host).
+                self.w.write(farm.on_host_input("farm-agent"))
+                self.w.flush()
+            except OSError:
+                pass  # ssh failed: the read below finds the stream closed
         self.transport = "ssh"
-        if farm.config().get("tcp", True) and os.environ.get("RERAIL_FARM_TCP", "1") != "0":
+        through = farm.link_path(name).get("path", "")
+        if through.startswith("via "):
+            # Reached through another host (`connect --via`): the agent would connect back to that
+            # host's address, not to here. ssh carries the stream.
+            log(f"{name}: mirror over ssh: reached {through.replace('via', 'through')}")
+        elif farm.config().get("tcp", True) and os.environ.get("RERAIL_FARM_TCP", "1") != "0":
             self.over_tcp()
         self.lock = threading.Lock()
         self.sent = {}
@@ -230,6 +243,33 @@ class Host:
     def run(self, job):
         return self.ask(dict(job, op="run"))
 
+    def from_git(self, root, todo):
+        """Has the host write `todo`'s files of the checkout `root` that are as they are in a commit on
+        GitHub from that commit, fetched there (farm-agent's `git`), instead of sending them over a slow
+        link. Marks those written as sent; the rest go as usual. Returns how many it wrote."""
+        base = git_base(root)
+        if base is None:
+            return 0
+        url, commit, blobs, changed = base
+        stats, files = dict(todo), []
+        for p, st in todo:
+            rel = os.path.relpath(p, root)
+            entry = blobs.get(rel)
+            if entry and rel not in changed and entry[0] in ("100644", "100755"):
+                files.append([p, entry[1], st[0], st[2]])
+        if len(files) < GIT_MIN_FILES:
+            return 0
+        started = time.time()
+        reply = self.ask({"op": "git", "url": url, "commit": commit, "files": files}, timeout=GIT_TIMEOUT)
+        done = (reply or {}).get("done") or []
+        with self.lock:
+            for p in done:
+                self.sent[p] = list(stats[p][:2])
+        size = sum(stats[p][1] for p in done) >> 20
+        log(f"{self.name}: {len(done)} of {len(files)} files ({size} MB) of {root} from GitHub at {commit[:10]} in "
+            f"{time.time() - started:.1f} s" + (f"; {reply['why']}" if (reply or {}).get("why") else "" if reply else "; no reply"))
+        return len(done)
+
     def prune(self, root, listed):
         """Removes from the host's copy of the checkout `root` the files the mirror wrote there that
         this machine no longer has: a file the checkout deleted (Q63), which the incremental sends
@@ -288,7 +328,7 @@ class Host:
                     f.write(payload)
                 os.replace(tmp, to)
                 waiting.setdefault("files", {})[path] = to
-            elif header["op"] in ("done", "had", "same?", "unlisted!", "removed"):
+            elif header["op"] in ("done", "had", "same?", "unlisted!", "removed", "gitted"):
                 waiting = self.waiting.get(header["id"])
                 if waiting:
                     waiting["result"] = header
@@ -363,6 +403,61 @@ def digest(path):
         return digests[path][1]
     except OSError:
         return None
+
+
+# ---- From GitHub (farm 73; README, "Changing places: how a host is reached")
+#
+# A checkout new to a host (or after its copy was cleaned) is its whole tree: 12,000 files, about 330 MB.
+# Over a slow link (the tailnet from elsewhere, a cloud host) that is minutes, for files GitHub already
+# has. When the files a job still has to send would take longer than GIT_SECONDS over the host's link,
+# the host fetches the commit the checkout is based on (its merge-base with its upstream: on GitHub)
+# and writes the files that are as they are in it from there; what differs (the checkout's own edits,
+# its unpushed commits, untracked files) goes over the link as before.
+GIT_SECONDS = 15
+GIT_MIN_BYTES = 32 << 20
+GIT_MIN_FILES = 200
+GIT_TIMEOUT = 900
+bases = {}
+
+
+def git(checkout, *args):
+    out = subprocess.run(["git", "-C", checkout, *args], capture_output=True, timeout=60)
+    return out.stdout.decode(errors="replace") if out.returncode == 0 else None
+
+
+def github_url(checkout):
+    """`origin`'s URL as anonymous HTTPS, when it is a GitHub repository (the hosts have no keys of
+    their own), else None."""
+    url = (git(checkout, "remote", "get-url", "origin") or "").strip()
+    m = re.match(r"(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return f"https://github.com/{m.group(1)}" if m else None
+
+
+def git_base(checkout):
+    """(url, commit, {path: (mode, blob)}, {paths that differ here}) for `checkout`, kept LIST_SECONDS
+    while its HEAD stays; None when it has no GitHub origin or no commit known to be there."""
+    head = (git(checkout, "rev-parse", "HEAD") or "").strip()
+    cached = bases.get(checkout)
+    if cached and cached[0] == head and time.time() - cached[1] < LIST_SECONDS:
+        return cached[2]
+    url, base = github_url(checkout), None
+    if url and head:
+        for upstream in ("@{upstream}", "origin/HEAD", "origin/main"):
+            base = (git(checkout, "merge-base", "HEAD", upstream) or "").strip() or None
+            if base:
+                break
+    result = None
+    if base:
+        blobs = {}
+        for entry in (git(checkout, "ls-tree", "-r", "-z", base) or "").split("\0"):
+            meta, _, path = entry.partition("\t")
+            words = meta.split()
+            if path and len(words) == 3 and words[1] == "blob":
+                blobs[path] = (words[0], words[2])
+        changed = set((git(checkout, "diff", "--name-only", "-z", "--no-renames", base) or "").split("\0")) - {""}
+        result = (url, base, blobs, changed)
+    bases[checkout] = (head, time.time(), result)
+    return result
 
 
 def tree(root):
@@ -489,6 +584,13 @@ def run_job(job):
         for p in job.get("files", []):
             h.sent.pop(p, None)
         h.learn([p for p, _ in files])
+        todo = [(p, st) for p, st in files if h.sent.get(p) != list(st[:2])]
+        size, mbps = sum(st[1] for _, st in todo), farm.link_mbps(health)
+        # 0: the probe's 10 s were not enough to measure it (a relayed path): as slow as it gets.
+        if size >= GIT_MIN_BYTES and mbps is not None and size / (max(mbps, 0.1) * (1 << 20)) > GIT_SECONDS:
+            for root, kind in job["roots"]:
+                if kind == "checkout":
+                    h.from_git(root, [(p, st) for p, st in todo if p.startswith(root + "/")])
         for path, st in files:
             h.put(path, st)
         # A test command reads the checkout as it is here: what it deleted goes there too. A compile

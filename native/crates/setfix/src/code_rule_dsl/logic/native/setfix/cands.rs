@@ -364,37 +364,6 @@ mod spike_walk {
 #[allow(clippy::too_many_arguments)]
 fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
     let _kind = rerail_prof::work::doing(rerail_prof::work::PROBE);
-    // SPIKE (`RERAIL_ANSWERS`): a held relation's candidates by key, kept by the step (`answers::Table`); the key's
-    // first ask searches and keeps them.
-    if last.answers.on()
-        && let Src::In(r, x) = src
-        && !key.is_empty()
-        && within.is_none()
-        && j.src_in(r, x).0.view.is_none()
-    {
-        let rel = j.src_in(r, x).0;
-        note_ask(last, key, within);
-        let stamp = answers::Stamp::of(rel);
-        if let Some(a) = last.answers.get(stamp, key) {
-            return (Rows::In(rel), Cands::Shared(a));
-        }
-        let (rows, cands) = searched(j, src, store, key, keys, hints, last, need, within, stream);
-        let mut ids = Vector::new();
-        cands.any(|id| { ids.push(id); false });
-        if ids.len() > answers::MOST {
-            last.answers.too_many();
-            return (rows, Cands::Owned(ids));
-        }
-        let a = Arc::new(ids);
-        last.answers.put(key, a.clone());
-        return (rows, Cands::Shared(a));
-    }
-    note_ask(last, key, within);
-    searched(j, src, store, key, keys, hints, last, need, within, stream)
-}
-
-/// Measured (`repeats_on`): an ask of step state `last` by `key` within `within`.
-fn note_ask(last: &mut LastProbe, key: &[i64], within: Within) {
     // Measured (`repeats_on`): the ask's key against the step's earlier ones; a range's bounds are part of it. A scan
     // (no key), within a range or not, is classed by the rows it reads (`KeysSeen::row`): its runs read other rows.
     if let Some(ks) = last.keys_seen.as_deref_mut() {
@@ -406,11 +375,6 @@ fn note_ask(last: &mut LastProbe, key: &[i64], within: Within) {
             _ => ks.key(key),
         }
     }
-}
-
-/// `candidates`, searched.
-#[allow(clippy::too_many_arguments)]
-fn searched<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
     match src {
         Src::In(rel, ix) => {
             let (rel, ix) = j.src_in(rel, ix);
@@ -640,14 +604,19 @@ pub(super) struct Asked {
     last: LastProbe,
     /// Measured (`repeats_on`): its step's asks against its earlier ones (`KeysSeen`).
     keys_seen: Option<Box<KeysSeen>>,
-    /// SPIKE (`RERAIL_LOOKS=on`): the step's lookups' answers by key (`look`).
-    looks: answers::Table<answers::Look>,
+    /// Whether repeats are measured (`repeats_on`), read at its first test: it is asked for every row.
+    repeats: Option<bool>,
 }
 
 impl Asked {
+    /// `repeats_on`, read once.
+    fn repeats(&mut self) -> bool {
+        *self.repeats.get_or_insert_with(repeats_on)
+    }
+
     /// Measured (`repeats_on`): its step's `KeysSeen`, made at its first ask (`step`, one of `j`'s steps).
     fn measured(&mut self, j: &JoinRule, step: &Step) -> Option<&mut KeysSeen> {
-        if !repeats_on() { return None }
+        if !self.repeats() { return None }
         if self.keys_seen.is_none() {
             self.keys_seen = j.steps.iter().position(|s| std::ptr::eq(s, step)).and_then(|at| KeysSeen::of(j, at));
         }
@@ -671,7 +640,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
     }
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
-    if repeats_on() {
+    if asked.repeats() {
         let key = std::mem::take(&mut asked.key);
         if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
         asked.key = key;
@@ -835,14 +804,6 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
     run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (mut none, mut one) = (0u64, 0u64);
     let (mut hs, mut found) = ([0u64; 64], [(0u32, 0u32); 64]);
-    // SPIKE (`RERAIL_CHUNK_SHARE=on`): a row whose key an earlier row of the chunk asked takes that row's answer
-    // (`first`: each key's first row by its hash; `answer`: a first row's hit), searched once a chunk.
-    let share = answers::chunk_share();
-    thread_local!(static FIRST: std::cell::RefCell<rustc_hash::FxHashMap<u64, u32>> = Default::default());
-    let mut answer: [Option<u32>; rowcode::CHUNK] = [None; rowcode::CHUNK];
-    let mut shared = 0u64;
-    FIRST.with_borrow_mut(|first| {
-    first.clear();
     for (w, slot) in alive.iter_mut().enumerate().take(n.div_ceil(64)) {
         let (base, live) = (w * 64, *slot);
         let mut m = live;
@@ -855,31 +816,10 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
                 (0..by.len()).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, value(columns, q, base + r)))
             };
         }
-        // The rows whose key an earlier row asked (`dup`, each with that row in `from`): not searched.
-        let (mut dup, mut from) = (0u64, [0u32; 64]);
-        if share {
-            let mut m = live;
-            while m != 0 {
-                let b = m.trailing_zeros() as usize;
-                m &= m - 1;
-                let r = base + b;
-                match first.entry(hs[b]) {
-                    std::collections::hash_map::Entry::Vacant(e) => { e.insert(r as u32); }
-                    std::collections::hash_map::Entry::Occupied(e) => {
-                        let r0 = *e.get() as usize;
-                        if (0..by.len()).all(|q| value(columns, q, r) == value(columns, q, r0)) {
-                            dup |= 1 << b;
-                            from[b] = r0 as u32;
-                        }
-                    }
-                }
-            }
-        }
-        let search = live & !dup;
         if let Some(h) = hash {
-            h.candidates_word(&hs, search, &mut found);
+            h.candidates_word(&hs, live, &mut found);
         }
-        let (mut pass, mut m) = (0u64, search);
+        let (mut pass, mut m) = (0u64, live);
         while m != 0 {
             let b = m.trailing_zeros() as usize;
             m &= m - 1;
@@ -900,7 +840,6 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
                 let row = rel.at(id as usize);
                 ix.cols.iter().enumerate().all(|(q, &c)| row.at(c) == value(columns, q, r)) && tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0))
             });
-            answer[r] = hit;
             if hit.is_some() { one += 1 } else { none += 1 }
             if hit.is_some() != neg {
                 pass |= 1 << b;
@@ -913,35 +852,7 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
                 }
             }
         }
-        // A shared row: its first row's answer, and its looked-up values copied from that row.
-        let mut m = dup;
-        while m != 0 {
-            let b = m.trailing_zeros() as usize;
-            m &= m - 1;
-            let (r, r0) = (base + b, from[b] as usize);
-            if let Some(ks) = seen.as_deref_mut() {
-                ks.hashed(hs[b]);
-            }
-            let hit = answer[r0];
-            answer[r] = hit;
-            shared += 1;
-            if hit.is_some() { one += 1 } else { none += 1 }
-            if hit.is_some() != neg {
-                pass |= 1 << b;
-                columns[verdict][r] = 1;
-                if hit.is_some() && lookup {
-                    for &(k, _) in looks {
-                        columns[k][r] = columns[k][r0];
-                    }
-                }
-            }
-        }
         *slot = pass;
-    }
-    });
-    if share {
-        crate::code_rule_dsl::prof::count("chunk share: rows asked", (one + none) as usize);
-        crate::code_rule_dsl::prof::count("chunk share: rows answered by an earlier row", shared as usize);
     }
     Some((none, one))
 }
@@ -1026,7 +937,7 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
     };
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
-    if repeats_on() {
+    if asked.repeats() {
         let key = std::mem::take(&mut asked.key);
         if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
         asked.key = key;
@@ -1034,24 +945,6 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
     let need = binds.iter().fold(0u64, |m, &(c, _)| m | 1 << c) | keys.iter().fold(0u64, |m, &(c, _)| m | 1 << c) | tests.iter().fold(0u64, |m, &(c, c0)| m | 1 << c | 1 << c0);
     if let Src::In(rel, _) = src && j.bound(rel).view.is_some() {
         super::run_counts().keyed_looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    // SPIKE (`RERAIL_ANSWERS`, with `RERAIL_LOOKS=on`): the step's answers by key (`answers::Look`), kept in its own
-    // table: a key asked again binds what its first ask bound, no row searched or read. Else its candidates' table
-    // (`candidates`, `answers::Ids`).
-    if answers::mode() != answers::Mode::Off && !asked.last.answers.on()
-        && let Some(at) = j.steps.iter().position(|s| std::ptr::eq(s, step))
-        && table_step(j, at)
-    {
-        asked.last.answers = answers::Table::of(&j.answers[at]);
-        if answers::looks() { asked.looks = answers::Table::of(&j.looks[at]); }
-    }
-    let stamp = match src { Src::In(r, x) if asked.looks.on() && j.src_in(r, x).0.view.is_none() => Some(answers::Stamp::of(j.src_in(r, x).0)), _ => None };
-    if let Some(stamp) = stamp && let Some(a) = asked.looks.get(stamp, &asked.key) {
-        let Some(vals) = a else { return false };
-        for (&(c, _), &v) in binds.iter().zip(vals.iter()) {
-            out[c] = v;
-        }
-        return true;
     }
     let (rows, cands) = candidates(j, src, store, &asked.key, keys, &mut asked.hints, &mut asked.last, need, None, true);
     let mut found = false;
@@ -1065,10 +958,6 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
         found = true;
         true
     });
-    if stamp.is_some() {
-        let a: answers::Look = found.then(|| binds.iter().map(|&(c, _)| out[c]).collect());
-        asked.looks.put(&asked.key.clone(), a);
-    }
     found
 }
 

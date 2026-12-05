@@ -3308,6 +3308,9 @@ struct ClassStratum {
     /// Each head's relation's first order, where its launch sorts its rows into it (`HeadRun::sort`): every column, a
     /// set head's (no fold), of no made texts (named after the launch, a text's value is no symbol yet).
     sorts: Vec<Option<Vec<u32>>>,
+    /// Each head's first order where its rules make texts (every column, no fold): sorted into it on the device once
+    /// the host has named them (`name_class_texts`, then `sort_head`), so its rows lie in an order (AD-015).
+    named_sorts: Vec<Option<Vec<u32>>>,
     /// The indexes its launch builds (`ClassIndexes`), and each rule's builds (`RuleRun::indexes`).
     indexes: ClassIndexes,
     builds: Vec<Vec<rerail_join_classes::device::IndexBuild>>,
@@ -3488,15 +3491,18 @@ impl ClassStratum {
         let most = cs.iter().map(|(k, ..)| rules[*k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize).collect();
         let atoms = class_atoms(cs.iter().any(|c| c.1.texts), names)?;
         let automata = cs.iter().any(|c| c.1.automata || c.1.kept).then(|| (crate::code_rule_dsl::text::automata::automata(), Arc::clone(&names.atoms)));
-        let sorts = heads.iter().map(|(h, ..)| {
+        // Each head's first order where it is sorted on the device: by its launch, or, where its rules make texts, once
+        // they are named (`named_sorts`).
+        let (sorts, named_sorts): (Vec<Option<Vec<u32>>>, Vec<Option<Vec<u32>>>) = heads.iter().map(|(h, ..)| {
             let rel = &store.rels[*h];
             let order = rel.first_order();
             let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
             let made = cs.iter().any(|(k, c, _)| rules[*k].2 == *h && !c.made.is_empty());
-            (whole && !made && !rel.folds() && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
-        }).collect();
+            let order = (whole && !rel.folds() && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect::<Vec<u32>>());
+            if made { (None, order) } else { (order, None) }
+        }).unzip();
         let views = cs.iter().map(|(_, c, _)| view_binds(c)).collect::<Result<_, String>>()?;
-        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms), sorts, indexes, builds, views })
+        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms), sorts, named_sorts, indexes, builds, views })
     }
 
     /// Its rules and heads as the device runs them.
@@ -3519,7 +3525,7 @@ impl ClassStratum {
         if self.cs.iter().any(|(_, c, _)| view_misread(c)) {
             return Err("a 16z block found no room in its batch's cache".into());
         }
-        let ClassStratum { cs, heads, store_atoms, sorts, of: self_of, .. } = self;
+        let ClassStratum { cs, heads, store_atoms, sorts, named_sorts, of: self_of, .. } = self;
         #[cfg(feature = "test-hooks")]
         let sorts_of: HashMap<usize, Vec<u32>> = heads.iter().zip(&sorts).filter_map(|((h, ..), s)| Some((*h, s.clone()?))).collect();
         #[cfg(not(feature = "test-hooks"))]
@@ -3550,7 +3556,7 @@ impl ClassStratum {
         count("rules run as their classes", cs.len() as u64);
         count("launches", u64::from(ran.launches));
         count("head rows written", rep.rows);
-        for (((h, part, hb, _), &n), sorted) in heads.into_iter().zip(&ran.rows).zip(ran.sorted.iter().copied().chain(std::iter::repeat(false))) {
+        for ((((h, part, hb, _), &n), sorted), named_order) in heads.into_iter().zip(&ran.rows).zip(ran.sorted.iter().copied().chain(std::iter::repeat(false))).zip(named_sorts) {
             // The rows the run claimed, the part's own (`written` takes them from none).
             hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
             drop(hb);
@@ -3564,12 +3570,30 @@ impl ClassStratum {
                 let arena = ran.arena.as_ref().ok_or("a head of made texts of a launch with no arena")?;
                 rep.made += name_class_texts(arena, &part, n as usize, &cols, &store_atoms)? as u64;
             }
-            // Sorted into its relation's first order by its launch (`HeadRun::sort`): taken as they lie, nothing sorted.
-            if sorted {
+            // A head of made texts, named now: sorted into its first order where its rows lie, by a pass of its own
+            // (`sort_head`), as a launch sorts a head of none.
+            let named = match named_order {
+                Some(order) if n > 0 => {
+                    let hb = part.in_block(0);
+                    let done = rerail_join_classes::device::sort_head(&hb.facts.block, hb.relation(), &order)?;
+                    drop(hb);
+                    if done {
+                        count("heads of made texts sorted on the device once named", 1);
+                    }
+                    done.then_some(order)
+                }
+                _ => None,
+            };
+            // Sorted into its relation's first order by its launch (`HeadRun::sort`) or once named: taken as they lie,
+            // nothing sorted on the host.
+            if sorted || named.is_some() {
                 count("heads sorted on the device", 1);
                 rep.sorted_heads += 1;
                 #[cfg(feature = "test-hooks")]
-                lies_in_order(&part, n, sorts_of.get(&h).ok_or("a head sorted with no order")?)?;
+                lies_in_order(&part, n, match &named {
+                    Some(order) => order,
+                    None => sorts_of.get(&h).ok_or("a head sorted with no order")?,
+                })?;
                 fresh[h].place_in_order(super::Placed::Part(part));
             } else {
                 fresh[h].place(super::Placed::Part(part), None);
