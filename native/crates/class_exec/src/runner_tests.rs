@@ -875,3 +875,346 @@ fn fused_multi_stratum_cones_discover_stream_recurse_and_match_per_stratum() {
     let want2: BTreeSet<Vec<i64>> = [vec![3], vec![5], vec![6], vec![9]].into_iter().collect();
     assert_eq!(run2.exit_rows("big"), want2);
 }
+
+/// Release-mode benchmark comparing:
+/// 1. Generic chunk runner vs AOT `BUILT` fast-path on a 25k-row 3-way join + anti-join.
+/// 2. Per-stratum execution vs Fused multi-stratum cones (`ConeGraph::discover` + `fuse_specs` + `Streamed`/`Local`
+///    + AOT `BUILT`) on a 4-stratum chain (30k rows), a 4-stratum diamond (20k rows), and a mixed recursive cone.
+/// Run with: `nice -n 19 cargo test -p rerail-class-exec --lib --release bench_aot_vs_generic_and_fused_cones -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_aot_vs_generic_and_fused_cones() {
+    use rerail_exec::cones::{ConeGraph, StratumNode, fuse_specs};
+    use std::time::Instant;
+
+    fn median_ms(mut samples: Vec<f64>) -> f64 {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        samples[samples.len() / 2]
+    }
+
+    // --- Workload 1: 25,000-row Join + Anti-Join (BUILT shape) ---
+    let n1 = 25_000i64;
+    let mut a_rows = Vec::with_capacity(n1 as usize);
+    let mut b_rows = Vec::with_capacity(n1 as usize);
+    let mut c_rows = Vec::new();
+    for i in 0..n1 {
+        a_rows.push(vec![i, i % 5_000]);
+        b_rows.push(vec![i % 5_000, i * 3 + 1]);
+        if i % 4 == 0 {
+            c_rows.push(vec![i]);
+        }
+    }
+    let ar: Vec<&[i64]> = a_rows.iter().map(Vec::as_slice).collect();
+    let br: Vec<&[i64]> = b_rows.iter().map(Vec::as_slice).collect();
+    let cr: Vec<&[i64]> = c_rows.iter().map(Vec::as_slice).collect();
+
+    let join1 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+        JoinItem::Atom { neg: true, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+    ]);
+    let cs1 = ComponentSpec {
+        name: "w1".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join1.encode(), est: Est(rerail_blocks::vector![100_000.0]) },
+        ],
+    };
+    let enc1 = cs1.encode();
+    let mut base_run1 = TestRun::new();
+    base_run1.add_rel("a", 2, &ar, vec![(0, ar.len() as u32, vec![0, 1])], true);
+    base_run1.add_rel("b", 2, &br, vec![], true);
+    base_run1.add_rel("c", 1, &cr, vec![(0, cr.len() as u32, vec![0])], true);
+    let planned1 = plan_component(&enc1, &mut base_run1, CLASS_LIMITS).expect("plan1");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+
+    let mut t_gen = Vec::new();
+    let mut t_aot = Vec::new();
+    let mut gen_n = 0usize;
+    let mut aot_n = 0usize;
+    for iter in 0..6 {
+        // Generic (AOT off)
+        crate::aot::set_enabled(false);
+        base_run1.exits.clear();
+        let mut prep = exec.prepare(&planned1.as_comp_plan()).expect("prep");
+        let t0 = Instant::now();
+        assert!(matches!(prep.run(&mut base_run1).expect("run"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        gen_n = base_run1.exits["out"].n;
+        if iter > 0 {
+            t_gen.push(ms);
+        }
+
+        // AOT BUILT (AOT on)
+        crate::aot::set_enabled(true);
+        crate::aot::reset_aot_hits();
+        base_run1.exits.clear();
+        let mut prep = exec.prepare(&planned1.as_comp_plan()).expect("prep");
+        let t0 = Instant::now();
+        assert!(matches!(prep.run(&mut base_run1).expect("run"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        aot_n = base_run1.exits["out"].n;
+        assert!(crate::aot::aot_hits() > 0, "AOT should fire");
+        if iter > 0 {
+            t_aot.push(ms);
+        }
+    }
+    assert_eq!(gen_n, aot_n, "W1 parity mismatch");
+    let m_gen = median_ms(t_gen);
+    let m_aot = median_ms(t_aot);
+    println!(
+        "[W1 25k 3-way join+anti] rows={gen_n} | generic={m_gen:.2} ms | AOT_BUILT={m_aot:.2} ms | speedup={:.2}x",
+        m_gen / m_aot
+    );
+
+    // --- Workload 2: 4-stratum chain (30,000 rows, 3 Streamed internals) ---
+    // s0: m1(x, y) :- p0(x, y), x < 28000.
+    // s1: m2(x, z) :- m1(x, y), p1(y, z).
+    // s2: m3(x, z) :- m2(x, z), !bad(x).
+    // s3: out(x, z) :- m3(x, z), p2(z, _).
+    let n2 = 30_000i64;
+    let p0_v: Vec<Vec<i64>> = (0..n2).map(|i| vec![i, i % 10_000]).collect();
+    let p1_v: Vec<Vec<i64>> = (0..10_000i64).map(|i| vec![i, (i * 7) % 12_000]).collect();
+    let p2_v: Vec<Vec<i64>> = (0..6_000i64).map(|i| vec![i * 2, i]).collect();
+    let bad_v: Vec<Vec<i64>> = (0..n2).step_by(3).map(|i| vec![i]).collect();
+    let p0_r: Vec<&[i64]> = p0_v.iter().map(Vec::as_slice).collect();
+    let p1_r: Vec<&[i64]> = p1_v.iter().map(Vec::as_slice).collect();
+    let p2_r: Vec<&[i64]> = p2_v.iter().map(Vec::as_slice).collect();
+    let bad_r: Vec<&[i64]> = bad_v.iter().map(Vec::as_slice).collect();
+
+    let s0 = ComponentSpec {
+        name: "s0".into(),
+        lines: vec![
+            SLine::Rel { name: "m1".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p0".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(28_000), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![28_000.0]),
+            },
+        ],
+    };
+    let s1 = ComponentSpec {
+        name: "s1".into(),
+        lines: vec![
+            SLine::Rel { name: "m2".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("m1".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("p1".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![28_000.0]),
+            },
+        ],
+    };
+    let s2 = ComponentSpec {
+        name: "s2".into(),
+        lines: vec![
+            SLine::Rel { name: "m3".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("m2".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: true, src: Source::Native("bad".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![19_000.0]),
+            },
+        ],
+    };
+    let s3 = ComponentSpec {
+        name: "s3".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("m3".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("p2".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![10_000.0]),
+            },
+        ],
+    };
+
+    let enc_strata = [s0.encode(), s1.encode(), s2.encode(), s3.encode()];
+    let leaving: BTreeSet<String> = ["out".to_owned()].into_iter().collect();
+    let nodes = vec![
+        StratumNode { id: 0, heads: vec!["m1".into()], reads: vec!["p0".into()], fusable: true },
+        StratumNode { id: 1, heads: vec!["m2".into()], reads: vec!["m1".into(), "p1".into()], fusable: true },
+        StratumNode { id: 2, heads: vec!["m3".into()], reads: vec!["m2".into(), "bad".into()], fusable: true },
+        StratumNode { id: 3, heads: vec!["out".into()], reads: vec!["m3".into(), "p2".into()], fusable: true },
+    ];
+    let cones = ConeGraph::discover(&nodes, &leaving);
+    assert_eq!(cones.len(), 1);
+    let fused = fuse_specs("chain4", &[&s0, &s1, &s2, &s3], &leaving).expect("fuse");
+    assert_eq!(fused.roles, vec![HeadRole::Streamed, HeadRole::Streamed, HeadRole::Streamed, HeadRole::Exit]);
+    let enc_fused = fused.spec.encode();
+
+    let make_run2 = || {
+        let mut r = TestRun::new();
+        r.add_rel("p0", 2, &p0_r, vec![(0, p0_r.len() as u32, vec![0, 1])], true);
+        r.add_rel("p1", 2, &p1_r, vec![(0, p1_r.len() as u32, vec![0, 1])], true);
+        r.add_rel("p2", 2, &p2_r, vec![(0, p2_r.len() as u32, vec![0, 1])], true);
+        r.add_rel("bad", 1, &bad_r, vec![(0, bad_r.len() as u32, vec![0])], true);
+        r
+    };
+
+    let mut t_per = Vec::new();
+    let mut t_fused = Vec::new();
+    let mut per_rows = BTreeSet::new();
+    let mut fused_rows = BTreeSet::new();
+    crate::aot::set_enabled(true);
+    for iter in 0..6 {
+        // Per-stratum execution (materializing m1, m2, m3 between strata)
+        let mut r = make_run2();
+        let t0 = Instant::now();
+        for (si, es) in enc_strata.iter().enumerate() {
+            let p = plan_component(es, &mut r, CLASS_LIMITS).expect("plan s");
+            let mut prep = exec.prepare(&p.as_comp_plan()).expect("prep s");
+            assert!(matches!(prep.run(&mut r).expect("run s"), Ran::Done));
+            // Expose published exit as input for next stratum (matching planner's Held::publish_derived).
+            let name = ["m1", "m2", "m3", "out"][si];
+            if si < 3 {
+                let held = Arc::new(r.exits.remove(name).unwrap());
+                r.rels.insert(name.to_owned(), held);
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            per_rows = r.exit_rows("out");
+        } else {
+            t_per.push(ms);
+        }
+
+        // Fused multi-stratum cone (m1, m2, m3 all Streamed -> ZERO intermediate materialization!)
+        let mut r2 = make_run2();
+        let t0 = Instant::now();
+        let pf = plan_component_with_roles(&enc_fused, &mut r2, CLASS_LIMITS, Some(&fused.roles)).expect("plan f");
+        let mut prep = exec.prepare(&pf.as_comp_plan()).expect("prep f");
+        assert!(matches!(prep.run(&mut r2).expect("run f"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert!(!r2.exits.contains_key("m1") && !r2.exits.contains_key("m2") && !r2.exits.contains_key("m3"));
+        if iter == 0 {
+            fused_rows = r2.exit_rows("out");
+        } else {
+            t_fused.push(ms);
+        }
+    }
+    assert_eq!(per_rows, fused_rows, "W2 parity mismatch");
+    let m_per = median_ms(t_per);
+    let m_fused = median_ms(t_fused);
+    println!(
+        "[W2 30k 4-stratum chain (3 Streamed, generic fused)] rows={} | per_stratum={m_per:.2} ms | fused_cone={m_fused:.2} ms | speedup={:.2}x",
+        per_rows.len(),
+        m_per / m_fused
+    );
+
+    // --- Workload 3: 3-stratum cone collapsing into ONE monomorphic AOT BUILT class ---
+    // s0: k1(x, z) :- p0(x, y), p1(y, z).        (Streamed)
+    // s1: k2(x, w) :- k1(x, z), p2(z, w).        (Streamed)
+    // s2: out(x, w) :- k2(x, w), !bad(x).        (Exit)
+    // Inlined chain: Scan<OneRun>,Probe<Search<KeyLed>>,Probe<Search<KeyLed>>,Anti<Search<KeyLed>> (in BUILT!)
+    let w3_s0 = ComponentSpec {
+        name: "w3_s0".into(),
+        lines: vec![
+            SLine::Rel { name: "k1".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p0".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("p1".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![30_000.0]),
+            },
+        ],
+    };
+    let w3_s1 = ComponentSpec {
+        name: "w3_s1".into(),
+        lines: vec![
+            SLine::Rel { name: "k2".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k1".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("p2".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![15_000.0]),
+            },
+        ],
+    };
+    let w3_s2 = ComponentSpec {
+        name: "w3_s2".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k2".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: true, src: Source::Native("bad".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![10_000.0]),
+            },
+        ],
+    };
+    let enc_w3 = [w3_s0.encode(), w3_s1.encode(), w3_s2.encode()];
+    let fused_w3 = fuse_specs("w3_built_cone", &[&w3_s0, &w3_s1, &w3_s2], &leaving).expect("fuse w3");
+    let enc_w3_fused = fused_w3.spec.encode();
+
+    let mut t3_per = Vec::new();
+    let mut t3_fused = Vec::new();
+    let mut w3_per_rows = BTreeSet::new();
+    let mut w3_fused_rows = BTreeSet::new();
+    for iter in 0..6 {
+        let mut r = make_run2();
+        let t0 = Instant::now();
+        for (si, es) in enc_w3.iter().enumerate() {
+            let p = plan_component(es, &mut r, CLASS_LIMITS).expect("plan w3");
+            let mut prep = exec.prepare(&p.as_comp_plan()).expect("prep w3");
+            assert!(matches!(prep.run(&mut r).expect("run w3"), Ran::Done));
+            let name = ["k1", "k2", "out"][si];
+            if si < 2 {
+                let held = Arc::new(r.exits.remove(name).unwrap());
+                r.rels.insert(name.to_owned(), held);
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            w3_per_rows = r.exit_rows("out");
+        } else {
+            t3_per.push(ms);
+        }
+
+        let mut r2 = make_run2();
+        crate::aot::reset_aot_hits();
+        let t0 = Instant::now();
+        let pf = plan_component_with_roles(&enc_w3_fused, &mut r2, CLASS_LIMITS, Some(&fused_w3.roles)).expect("plan w3f");
+        let mut prep = exec.prepare(&pf.as_comp_plan()).expect("prep w3f");
+        assert!(matches!(prep.run(&mut r2).expect("run w3f"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(crate::aot::aot_hits(), 1, "entire 3-stratum fused cone must run as ONE monomorphic AOT BUILT class!");
+        if iter == 0 {
+            w3_fused_rows = r2.exit_rows("out");
+        } else {
+            t3_fused.push(ms);
+        }
+    }
+    assert_eq!(w3_per_rows, w3_fused_rows, "W3 parity mismatch");
+    let m3_per = median_ms(t3_per);
+    let m3_fused = median_ms(t3_fused);
+    println!(
+        "[W3 30k 3-stratum cone -> 1 AOT BUILT class] rows={} | per_stratum={m3_per:.2} ms | fused_cone_AOT={m3_fused:.2} ms | speedup={:.2}x",
+        w3_per_rows.len(),
+        m3_per / m3_fused
+    );
+}

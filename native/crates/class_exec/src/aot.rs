@@ -9,7 +9,7 @@
 //! `HeadDelta` probes) returns `Ok(false)` immediately so the generic/JIT chunk runner executes it.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rerail_exec::local::LocalOrder;
 use rerail_exec::pipeline::{
@@ -29,6 +29,12 @@ use rerail_logic_core::code_rule_dsl::facts::rows::Rows;
 use crate::runner::{ConeRuntimeCtx, run_steps};
 
 static AOT_HITS: AtomicU64 = AtomicU64::new(0);
+static AOT_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Enables or disables AOT `BUILT` fast-path dispatch (enabled by default; toggleable for A/B benchmarks).
+pub fn set_enabled(on: bool) {
+    AOT_ENABLED.store(on, Ordering::Relaxed);
+}
 
 /// Total number of pipeline executions dispatched through pre-compiled monomorphic `BUILT` classes.
 pub fn aot_hits() -> u64 {
@@ -202,6 +208,9 @@ pub fn try_run_built<R: RunAt + ?Sized>(
     pi: usize,
     jit: &dyn JitRegistry,
 ) -> anyhow::Result<bool> {
+    if !AOT_ENABLED.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     let p = &ctx.plan.pipelines[pi];
     if p.ops.is_empty() || p.ops.len() > STEPS_MOST || p.nslots > SLOTS {
         return Ok(false);
@@ -318,6 +327,20 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                             if let Some(idx_num) = grp {
                                 (ProbePlanKind::Group { inp_idx, idx_num }, "Group")
                             } else if single_lying_answers(rel, &key_cols) {
+                                // Ensure fence keys (`FENCE = 64` stride) are built once for this lying run.
+                                let fences_slot = &mut ctx.input_lying_fences[inp_idx];
+                                if fences_slot.is_empty() {
+                                    let (rlo, rhi, ref ord) = rel.lying[0];
+                                    let c0 = ord[0];
+                                    let nrun = (rhi - rlo) as usize;
+                                    let mut f = Vec::with_capacity(nrun.div_ceil(rerail_blocks::order::FENCE));
+                                    let mut pos = 0usize;
+                                    while pos < nrun {
+                                        f.push(rel.rows.get(rlo + pos as u32, c0));
+                                        pos += rerail_blocks::order::FENCE;
+                                    }
+                                    fences_slot.push(f);
+                                }
                                 (ProbePlanKind::InputLying { inp_idx }, "Search<KeyLed>")
                             } else {
                                 // Ensure/sync a fenced key-led `LocalOrder` on this input.
@@ -656,7 +679,8 @@ fn build_keyed<'a, R: RunAt + ?Sized>(
             let rel = &ctx.inputs[inp_idx];
             let (lo, hi, ref ord) = rel.lying[0];
             let perm = make_perm(ord, key_cols).ok_or_else(|| anyhow::anyhow!("perm mismatch"))?;
-            let run = Run { ids: Ids::Rows(lo, hi), fences: &[], prints: &[], printed: 0 };
+            let fences: &[i64] = ctx.input_lying_fences[inp_idx].first().map_or(&[], Vec::as_slice);
+            let run = Run { ids: Ids::Rows(lo, hi), fences, prints: &[], printed: 0 };
             let read = KeyLedRead::new(run, ord.clone(), perm, all_cols, segs_of(&rel.rows), Dead::bits(&rel.dead));
             let probe = ProbeSetup::over(KeyLedSearch(read), kv, prog);
             Keyed::Search(match carry {

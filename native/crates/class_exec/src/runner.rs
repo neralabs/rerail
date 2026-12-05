@@ -55,6 +55,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub inputs: Vec<Arc<HeldRel>>,
     /// Lazy fallback `LocalOrder` cache per input (only built if an input probe has no in-block index or `lying` order).
     pub input_orders: Vec<Vec<LocalOrder>>,
+    /// Lazy per-input `lying`-run fence arrays (`FENCE = 64` stride over each run's leading column) for fast binary search.
+    pub input_lying_fences: Vec<Vec<Vec<i64>>>,
     pub locals: LocalRels,
 }
 
@@ -66,8 +68,9 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
             inputs.push(rel);
         }
         let input_orders = vec![Vec::new(); inputs.len()];
+        let input_lying_fences = vec![Vec::new(); inputs.len()];
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
-        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, locals })
+        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals })
     }
 }
 
@@ -96,8 +99,9 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
         inputs.push(rel);
     }
     let input_orders = vec![Vec::new(); inputs.len()];
+    let input_lying_fences = vec![Vec::new(); inputs.len()];
     let locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
-    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, locals };
+    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals };
 
     // Whole-cone JIT fast path (only when fresh, no gates/requests).
     if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
@@ -853,14 +857,14 @@ fn probe_source<R: RunAt + ?Sized>(
             }
         }
         ProbeSrc::Input(inp_idx) => {
-            let rel = Arc::clone(&ctx.inputs[inp_idx]);
+            let rel = &ctx.inputs[inp_idx];
             if rel.view.is_some() {
-                probe_held_view(&rel, key_cols, key_vals, matches);
+                probe_held_view(rel, key_cols, key_vals, matches);
                 return;
             }
             if key_cols.is_empty() {
                 for id in 0..rel.n as u32 {
-                    if !is_dead(&rel, id) {
+                    if !is_dead(rel, id) {
                         matches.push(id);
                     }
                 }
@@ -880,17 +884,27 @@ fn probe_source<R: RunAt + ?Sized>(
             // Fast path 2: Group (block hash index in block).
             if form == Form::Group && rel.ndead == 0 {
                 if let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) {
-                    let c16: Vec<u16> = key_cols.iter().map(|&c| c as u16).collect();
+                    let mut c16_stack = [0u16; 8];
+                    let c16_dyn: Vec<u16>;
+                    let c16: &[u16] = if key_cols.len() <= 8 {
+                        for (i, &c) in key_cols.iter().enumerate() {
+                            c16_stack[i] = c as u16;
+                        }
+                        &c16_stack[..key_cols.len()]
+                    } else {
+                        c16_dyn = key_cols.iter().map(|&c| c as u16).collect();
+                        &c16_dyn
+                    };
                     let r = ib.relation();
-                    if r.find_index_from(&c16, 0, ib.rows).is_some() {
-                        let (iter, _) = rerail_blocks::relation::own_matching(r, &c16, key_vals);
+                    if r.find_index_from(c16, 0, ib.rows).is_some() {
+                        let (iter, _) = rerail_blocks::relation::own_matching(r, c16, key_vals);
                         matches.extend(iter);
                         return;
                     }
                 }
             }
-            // Fast path 3: In-place key-led binary search over recorded `lying` runs (handles `SearchKeyLed`,
-            // `MergeKeyLed`, `RunsKeyLed` with ZERO index building!).
+            // Fast path 3: Fenced key-led binary search over recorded `lying` runs (handles `SearchKeyLed`,
+            // `MergeKeyLed`, `RunsKeyLed` with ZERO index sorting!).
             if matches!(form, Form::SearchKeyLed | Form::MergeKeyLed | Form::RunsKeyLed | Form::Ranged)
                 && !rel.lying.is_empty()
                 && rel.lying.iter().all(|(_, _, ord)| ord.len() >= key_cols.len() && key_cols.iter().all(|c| ord[..key_cols.len()].contains(c)))
@@ -902,18 +916,41 @@ fn probe_source<R: RunAt + ?Sized>(
                     ok
                 }) && covered == rel.n as u32;
                 if all_covered {
-                    for &(rlo, rhi, ref ord) in &rel.lying {
+                    let fences_slot = &mut ctx.input_lying_fences[inp_idx];
+                    if fences_slot.is_empty() {
+                        fences_slot.reserve(rel.lying.len());
+                        for &(rlo, rhi, ref ord) in &rel.lying {
+                            let c0 = ord[0];
+                            let nrun = (rhi - rlo) as usize;
+                            let mut f = Vec::with_capacity(nrun.div_ceil(rerail_blocks::order::FENCE));
+                            let mut pos = 0usize;
+                            while pos < nrun {
+                                f.push(rel.rows.get(rlo + pos as u32, c0));
+                                pos += rerail_blocks::order::FENCE;
+                            }
+                            fences_slot.push(f);
+                        }
+                    }
+                    for (ri, &(rlo, rhi, ref ord)) in rel.lying.iter().enumerate() {
                         let ord_k = &ord[..key_cols.len()];
                         let mut kv = [0i64; 8];
                         for (pos, &oc) in ord_k.iter().enumerate() {
                             let sp = key_cols.iter().position(|&c| c == oc).unwrap_or(0);
                             kv[pos] = key_vals[sp];
                         }
-                        let a = partition_point_range(rlo, rhi, |id| cmp_rows(&rel.rows, id, ord_k, &kv[..key_cols.len()]) == Ordering::Less);
-                        let b = partition_point_range(a, rhi, |id| cmp_rows(&rel.rows, id, ord_k, &kv[..key_cols.len()]) == Ordering::Equal);
-                        for id in a..b {
-                            if !is_dead(&rel, id) {
-                                matches.push(id);
+                        let nrun = (rhi - rlo) as usize;
+                        let (flo, fhi) = rerail_blocks::order::fence_span(&fences_slot[ri], nrun, kv[0]);
+                        let wlo = rlo + flo as u32;
+                        let whi = rlo + fhi as u32;
+                        let a = partition_point_range(wlo, whi, |id| cmp_rows(&rel.rows, id, ord_k, &kv[..key_cols.len()]) == Ordering::Less);
+                        let b = partition_point_range(a, whi, |id| cmp_rows(&rel.rows, id, ord_k, &kv[..key_cols.len()]) == Ordering::Equal);
+                        if rel.ndead == 0 {
+                            matches.extend(a..b);
+                        } else {
+                            for id in a..b {
+                                if !is_dead(rel, id) {
+                                    matches.push(id);
+                                }
                             }
                         }
                     }
@@ -951,7 +988,7 @@ fn probe_source<R: RunAt + ?Sized>(
             }
             ord.probe(&rel.rows, &kv[..key_cols.len()], None, matches);
             if rel.ndead > 0 {
-                matches.retain(|&id| !is_dead(&rel, id));
+                matches.retain(|&id| !is_dead(rel, id));
             }
         }
     }
@@ -1051,8 +1088,20 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
     neg: bool,
     chunk: &mut FlatChunk,
 ) {
-    let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    let mut key_vals = vec![0i64; keys.len()];
+    let nk = keys.len();
+    let mut kc_stack = [0usize; 8];
+    let kc_dyn: Vec<usize>;
+    let key_cols: &[usize] = if nk <= 8 {
+        for (i, &(c, _)) in keys.iter().enumerate() {
+            kc_stack[i] = c;
+        }
+        &kc_stack[..nk]
+    } else {
+        kc_dyn = keys.iter().map(|&(c, _)| c).collect();
+        &kc_dyn
+    };
+    let mut kv_stack = [0i64; 8];
+    let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
     let mut matches = Vec::new();
     let mut probes = 0u64;
     let mut found_total = 0u64;
@@ -1065,11 +1114,12 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
             let b = m.trailing_zeros() as usize;
             m &= m - 1;
             let lane = base + b;
+            let key_vals: &mut [i64] = if nk <= 8 { &mut kv_stack[..nk] } else { &mut kv_dyn[..nk] };
             for (ki, &(_, kp)) in keys.iter().enumerate() {
                 key_vals[ki] = eval_key(chunk, lane, kp);
             }
             probes += 1;
-            probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches);
+            probe_source(ctx, src, form, key_cols, key_vals, &mut matches);
             let mut matched = false;
             for &id in &matches {
                 let ok = tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b))
@@ -1086,7 +1136,7 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
         }
         chunk.live[wi] = out_mask;
     }
-    observe_probe(ctx, src, &key_cols, probes, found_total, true);
+    observe_probe(ctx, src, key_cols, probes, found_total, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1104,8 +1154,20 @@ fn exec_probe_join<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
 ) -> anyhow::Result<()> {
     let nslots = ctx.plan.pipelines[pi].nslots;
-    let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    let mut key_vals = vec![0i64; keys.len()];
+    let nk = keys.len();
+    let mut kc_stack = [0usize; 8];
+    let kc_dyn: Vec<usize>;
+    let key_cols: &[usize] = if nk <= 8 {
+        for (i, &(c, _)) in keys.iter().enumerate() {
+            kc_stack[i] = c;
+        }
+        &kc_stack[..nk]
+    } else {
+        kc_dyn = keys.iter().map(|&(c, _)| c).collect();
+        &kc_dyn
+    };
+    let mut kv_stack = [0i64; 8];
+    let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
     let mut matches = Vec::new();
     let mut child = ChunkBuf::new(nslots);
     let mut out_lane = 0usize;
@@ -1119,11 +1181,12 @@ fn exec_probe_join<R: RunAt + ?Sized>(
             let b = m.trailing_zeros() as usize;
             m &= m - 1;
             let lane = base + b;
+            let key_vals: &mut [i64] = if nk <= 8 { &mut kv_stack[..nk] } else { &mut kv_dyn[..nk] };
             for (ki, &(_, kp)) in keys.iter().enumerate() {
                 key_vals[ki] = eval_key(chunk, lane, kp);
             }
             probes += 1;
-            probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches);
+            probe_source(ctx, src, form, key_cols, key_vals, &mut matches);
             for &id in &matches {
                 if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
                     continue;
@@ -1148,7 +1211,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
             }
         }
     }
-    observe_probe(ctx, src, &key_cols, probes, found_total, false);
+    observe_probe(ctx, src, key_cols, probes, found_total, false);
     if out_lane > 0 {
         run_steps(ctx, pi, op_idx + 1, child.as_chunk_mut(), jit)?;
     }

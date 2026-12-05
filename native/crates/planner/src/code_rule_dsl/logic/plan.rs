@@ -4427,9 +4427,10 @@ impl<'a> Run<'a, '_> {
     /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
     /// signatures & unfit/unbuilt counts), then setfix.
     fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
-        let exec_on = rerail_prof::code_rule_dsl::logic::profile::setting(|| {
-            matches!(std::env::var("RERAIL_CLASS_EXEC").as_deref(), Ok("on" | "1" | "true"))
-        });
+        let exec_on = matches!(
+            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").as_deref(),
+            Ok("on" | "1" | "true")
+        );
         let class_exec = if exec_on {
             let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
             // `add_answers` in planner currently delivers request answers into setfix's component map; keep
@@ -8866,9 +8867,10 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Under kept strata (a session's cross part), only the strata that certainly run are issued (`load_early`). Not
     // in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
-    let cone_exec_on = rerail_prof::code_rule_dsl::logic::profile::setting(|| {
-        matches!(std::env::var("RERAIL_CONE_EXEC").as_deref(), Ok("on" | "1" | "true"))
-    });
+    let cone_exec_on = matches!(
+        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_EXEC").as_deref(),
+        Ok("on" | "1" | "true")
+    );
     let mut board = (!cone_exec_on && issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
     // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): fuses 2+ eligible strata into one
     // `ClassExecutor` cone with `Streamed` / `Local` / `Exit` head roles.

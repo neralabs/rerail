@@ -734,6 +734,60 @@ impl ConePlan {
             }
         }
 
+        // Collapse single-producer `SinkPlan::Stream` chains directly into ONE flat `PipelinePlan` via slot remapping:
+        // turns multi-stratum streamed cones (e.g. `s0 -> s1 -> s2 -> s3`) into a single pipeline with zero
+        // inter-pipeline `ChunkBuf` re-packing, making the entire fused chain eligible for monomorphic AOT `BUILT`
+        // dispatch and whole-chain JIT!
+        loop {
+            let mut merged_any = false;
+            let mut direct_refs = vec![0usize; pipelines.len()];
+            for p in &pipelines {
+                if let SinkPlan::Stream { consumer, .. } = p.sink {
+                    direct_refs[consumer] += 1;
+                }
+            }
+            for pi in 0..pipelines.len() {
+                let (consumer, out, target_binds, target_consts, target_tests) = match &pipelines[pi].sink {
+                    SinkPlan::Stream { consumer, out, target_binds, target_consts, target_tests }
+                        if direct_refs[*consumer] == 1 && *consumer != pi =>
+                    {
+                        (*consumer, out.clone(), target_binds.clone(), target_consts.clone(), target_tests.clone())
+                    }
+                    _ => continue,
+                };
+                if pipelines[pi].delta.is_some() || pipelines[consumer].delta.is_some() {
+                    continue;
+                }
+                if !out.iter().all(|t| matches!(t, TermPlan::Slot(_))) {
+                    continue;
+                }
+                if let Some(inlined) = inline_stream_consumer(
+                    &pipelines[pi],
+                    &pipelines[consumer],
+                    &out,
+                    &target_binds,
+                    &target_consts,
+                    &target_tests,
+                ) {
+                    pipelines[pi] = inlined;
+                    // Clear the now-dead consumer's sink so it holds no dangling Stream refs.
+                    pipelines[consumer].ops.clear();
+                    pipelines[consumer].step_digests.clear();
+                    pipelines[consumer].sink = SinkPlan::Head {
+                        head: pipelines[consumer].head,
+                        out: Vec::new(),
+                        emit: Emit::Collect,
+                    };
+                    streamed_consumers[consumer] = true;
+                    merged_any = true;
+                    break;
+                }
+            }
+            if !merged_any {
+                break;
+            }
+        }
+
         // Helper: collect all head indices read along a root pipeline's `SinkPlan::Stream` chain, and its final head.
         let chain_deps_and_head = |root: usize| -> (Vec<usize>, usize) {
             let mut deps = Vec::new();
@@ -891,6 +945,176 @@ impl ConePlan {
     }
 }
 
+/// Inlines a single-producer streamed `consumer` pipeline directly onto the tail of `producer` by remapping
+/// `consumer`'s slots onto `producer`'s output slots (plus fresh slots for consumer-bound variables).
+fn inline_stream_consumer(
+    producer: &PipelinePlan,
+    consumer: &PipelinePlan,
+    out: &[TermPlan],
+    target_binds: &[(usize, usize)],
+    target_consts: &[(usize, i64)],
+    target_tests: &[(usize, usize)],
+) -> Option<PipelinePlan> {
+    // Build slot mapping for every consumer slot `0..consumer.nslots`.
+    let mut slot_map: Vec<Option<usize>> = vec![None; consumer.nslots];
+    for &(col, c_slot) in target_binds {
+        let TermPlan::Slot(p_slot) = *out.get(col)? else {
+            return None;
+        };
+        if let Some(prev) = slot_map.get(c_slot).copied().flatten() {
+            if prev != p_slot {
+                return None;
+            }
+        }
+        if c_slot >= slot_map.len() {
+            return None;
+        }
+        slot_map[c_slot] = Some(p_slot);
+    }
+    let mut next_slot = producer.nslots;
+    for entry in &mut slot_map {
+        if entry.is_none() {
+            *entry = Some(next_slot);
+            next_slot += 1;
+        }
+    }
+    let map_slot = |s: usize| -> usize { slot_map[s].expect("mapped") };
+    let map_key = |k: KeyPlan| -> KeyPlan {
+        match k {
+            KeyPlan::Slot(s) => KeyPlan::Slot(map_slot(s)),
+            KeyPlan::Const(v) => KeyPlan::Const(v),
+        }
+    };
+    let map_range = |r: RangePlan| -> RangePlan {
+        RangePlan {
+            col: r.col,
+            lo: r.lo.map(|(k, inc)| (map_key(k), inc)),
+            hi: r.hi.map(|(k, inc)| (map_key(k), inc)),
+        }
+    };
+    let out_slot = |col: usize| -> Option<KeyPlan> {
+        match *out.get(col)? {
+            TermPlan::Slot(s) => Some(KeyPlan::Slot(s)),
+            TermPlan::Const(v) => Some(KeyPlan::Const(v)),
+            TermPlan::Cat(..) => None,
+        }
+    };
+
+    let mut ops = producer.ops.clone();
+    // Emit any constant/equality checks that `consumer`'s leading Scan had.
+    for &(col, val) in target_consts {
+        ops.push(OpPlan::Eq { a: out_slot(col)?, b: KeyPlan::Const(val) });
+    }
+    for &(a, b) in target_tests {
+        ops.push(OpPlan::Eq { a: out_slot(a)?, b: out_slot(b)? });
+    }
+
+    // Append consumer's ops[1..] with all slots remapped.
+    for op in consumer.ops.iter().skip(1) {
+        let mapped = match op {
+            OpPlan::Scan { .. } => return None,
+            OpPlan::Probe { src, form, keys, binds, tests, range, neg, semi } => OpPlan::Probe {
+                src: *src,
+                form: *form,
+                keys: keys.iter().map(|&(c, k)| (c, map_key(k))).collect(),
+                binds: binds.iter().map(|&(c, s)| (c, map_slot(s))).collect(),
+                tests: tests.clone(),
+                range: range.map(map_range),
+                neg: *neg,
+                semi: *semi,
+            },
+            OpPlan::Eq { a, b } => OpPlan::Eq { a: map_key(*a), b: map_key(*b) },
+            OpPlan::Ne { a, b } => OpPlan::Ne { a: map_key(*a), b: map_key(*b) },
+            OpPlan::Lt { a, b, or_eq } => OpPlan::Lt { a: map_key(*a), b: map_key(*b), or_eq: *or_eq },
+            OpPlan::Doc { a, b, eq } => OpPlan::Doc { a: map_key(*a), b: map_key(*b), eq: *eq },
+            OpPlan::InSet { a, set, want } => OpPlan::InSet { a: map_key(*a), set: set.clone(), want: *want },
+            OpPlan::Let { out, src } => OpPlan::Let { out: map_slot(*out), src: map_key(*src) },
+            OpPlan::DocOf { out, n, bind } => OpPlan::DocOf { out: map_slot(*out), n: map_key(*n), bind: *bind },
+            OpPlan::Cat { out, a, b, bind } => {
+                OpPlan::Cat { out: map_slot(*out), a: map_key(*a), b: map_key(*b), bind: *bind }
+            }
+            OpPlan::Split { whole, a, b, ka, kb, last } => OpPlan::Split {
+                whole: map_key(*whole),
+                a: a.map(map_slot),
+                b: b.map(map_slot),
+                ka: map_key(*ka),
+                kb: map_key(*kb),
+                last: *last,
+            },
+            OpPlan::Func { name, args, kinds, texts, out, bind } => OpPlan::Func {
+                name: name.clone(),
+                args: args.iter().map(|&k| map_key(k)).collect(),
+                kinds: kinds.clone(),
+                texts: *texts,
+                out: map_slot(*out),
+                bind: *bind,
+            },
+            OpPlan::TextTest { op, s, p, want } => {
+                OpPlan::TextTest { op: op.clone(), s: map_key(*s), p: map_key(*p), want: *want }
+            }
+            OpPlan::Agg { src, form, keys, tests, col, kind, out, bind, bound } => OpPlan::Agg {
+                src: *src,
+                form: *form,
+                keys: keys.iter().map(|&(c, k)| (c, map_key(k))).collect(),
+                tests: tests.clone(),
+                col: *col,
+                kind: *kind,
+                out: map_slot(*out),
+                bind: *bind,
+                bound: bound.map(|(k, inc)| (map_key(k), inc)),
+            },
+            OpPlan::StrJoin { src, keys, tests, x, by, sep, out, bind } => OpPlan::StrJoin {
+                src: *src,
+                keys: keys.iter().map(|&(c, k)| (c, map_key(k))).collect(),
+                tests: tests.clone(),
+                x: *x,
+                by: by.clone(),
+                sep: *sep,
+                out: map_slot(*out),
+                bind: *bind,
+            },
+        };
+        ops.push(mapped);
+    }
+
+    let map_term = |t: TermPlan| -> TermPlan {
+        match t {
+            TermPlan::Slot(s) => TermPlan::Slot(map_slot(s)),
+            TermPlan::Const(v) => TermPlan::Const(v),
+            TermPlan::Cat(a, b) => TermPlan::Cat(map_slot(a), map_slot(b)),
+        }
+    };
+    let sink = match &consumer.sink {
+        SinkPlan::Head { head, out, emit } => SinkPlan::Head {
+            head: *head,
+            out: out.iter().copied().map(map_term).collect(),
+            emit: *emit,
+        },
+        SinkPlan::Stream { consumer: next_c, out, target_binds, target_consts, target_tests } => SinkPlan::Stream {
+            consumer: *next_c,
+            out: out.iter().copied().map(map_term).collect(),
+            target_binds: target_binds.clone(),
+            target_consts: target_consts.clone(),
+            target_tests: target_tests.clone(),
+        },
+    };
+
+    Some(
+        PipelinePlan {
+            id: producer.id,
+            rule: producer.rule,
+            head: consumer.head,
+            delta: None,
+            nslots: next_slot,
+            ops,
+            step_digests: Vec::new(),
+            sink,
+            digest: 0,
+        }
+        .finalize(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1032,8 +1256,9 @@ mod tests {
         let planned = plan_component_with_roles(&cs.encode(), &mut at, limits, Some(&[HeadRole::Streamed, HeadRole::Exit])).expect("plan");
         let cone = ConePlan::from_comp_plan("cone_stream", &planned.as_comp_plan()).expect("cone plan");
         assert_eq!(cone.heads[0].role, HeadRole::Streamed);
-        assert!(matches!(cone.pipelines[0].sink, SinkPlan::Stream { consumer: 1, .. }), "producer streams to consumer 1");
-        assert!(matches!(cone.pipelines[1].ops[0], OpPlan::Scan { src: ScanSrc::Streamed, .. }), "consumer scans streamed chunk");
+        // Single-producer streamed head `mid` is inlined directly into pipeline 0: `[Scan(a), Probe(b)] -> Head(out)`!
+        assert_eq!(cone.pipelines[0].ops.len(), 2, "inlined stream chain has Scan + Probe");
+        assert!(matches!(cone.pipelines[0].sink, SinkPlan::Head { head: 1, .. }), "inlined producer emits directly to exit head 1");
         assert_eq!(cone.stages, vec![ConeStage::Acyclic { roots: vec![0] }]);
         assert_ne!(cone.digest, 0);
         assert_eq!(cone.pipelines[0].step_digests.len(), cone.pipelines[0].ops.len());
