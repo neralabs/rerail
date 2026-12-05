@@ -760,8 +760,9 @@ fn content_digests(
         let is_agg = rname.starts_with("rr_h_agg_");
         let mut h = sha2::Sha256::new();
         if rule_texts[r.index()].is_empty() {
-            // A base relation: its name is its content (a stage's copy by the relation's name, `staged_…__NAME`).
-            h.update(unstaged(rname).as_bytes());
+            // A base relation: its name is its content (a stage's copy by the relation's name, `staged_…__NAME`,
+            // and a transduced kind-set base `rr_{near_child,nearest,inside,has}_<ks>` by its kind-set digest).
+            h.update(canonical_base_name(rname, &ks_digests).as_bytes());
         }
         let mut texts: Vec<String> = rule_texts[r.index()]
             .iter()
@@ -773,7 +774,8 @@ fn content_digests(
                     }
                     let x = *by_name.get(name)?;
                     if rule_texts[x.index()].is_empty() && !copies.contains_key(name) && !named(copied(name)) {
-                        return (unstaged(name) != name).then(|| unstaged(name));
+                        let c = canonical_base_name(name, &ks_digests);
+                        return (c != name).then_some(c);
                     }
                     (mine == NONE || comp[x.index()] != mine).then(|| format!("rr_d{:016x}", out[x.index()]))
                 })
@@ -914,6 +916,20 @@ fn copied(name: &str) -> &str {
         Some((h, rest)) if h.bytes().all(|b| b.is_ascii_hexdigit()) => rest,
         _ => name,
     }
+}
+
+/// Canonicalize a base relation's name: strip stage-hash prefix and replace any transduced kind-set suffix
+/// (`rr_{near_child,nearest,inside,has}_<ks>`) with the kind set's content digest.
+fn canonical_base_name(name: &str, ks_digests: &std::collections::HashMap<&str, String>) -> String {
+    let u = unstaged(name);
+    for prefix in ["rr_near_child_", "rr_nearest_", "rr_inside_", "rr_has_"] {
+        if let Some(rest) = u.strip_prefix(prefix)
+            && let Some(canon) = ks_digests.get(rest)
+        {
+            return format!("{prefix}{canon}");
+        }
+    }
+    u
 }
 
 /// A stage's copy's name (`staged_<hash>__NAME`) without the stage's hash, which differs from program to program:
