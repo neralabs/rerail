@@ -1,7 +1,7 @@
 // scripts/check/check-owned-builtins.mjs: each built-in that one module owns is reached only through that module.
 
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { LEFT_OUT, ownedBuiltinProblems, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
@@ -64,15 +64,34 @@ const OWNED = {
   "test/a.ts": 'import { spawn } from "node:child_process";\n',
 };
 
+const LINK_MEMBERS = {
+  "fs": [["link"], ["linkSync"]],
+  "node:fs": [["link"], ["linkSync"]],
+  "fs/promises": [["link"]],
+  "node:fs/promises": [["link"]],
+};
+
+function moduleMembers(id) {
+  const row = rule(id);
+  if (id === "file-link") return Object.entries(LINK_MEMBERS);
+  return row.modules.map(module => [id === "file-place" ? "./engine/file-replace.js" : module, row.names]);
+}
+
+function exceptedUse(id, path) {
+  if (id === "file-link") return 'import { linkSync } from "node:fs";\nlinkSync("id.tmp", "id");\n';
+  const from = posix.relative(posix.dirname(path), "src/engine/file-replace.js");
+  const module = from.startsWith("../") ? from : `./${from}`;
+  return `import { renameWithRetrySync } from "${module}";\nrenameWithRetrySync("old", "new");\n`;
+}
+
 describe("check-owned-builtins", () => {
   describe.each(Object.keys(COVERED))("the %s rule", (id) => {
     const forms = Object.keys(FORMS).filter(form => id !== "file-place" || !["default import", "getBuiltinModule"].includes(form));
     it.each(forms)("finds its names reached through %s, from every module it names", (form) => {
-      const row = rule(id);
       const missed = [];
-      for (const module of row.modules) {
-        for (const path of row.names) {
-          const { text, line } = FORMS[form](id === "file-place" ? "./engine/file-replace.js" : module, path);
+      for (const [module, names] of moduleMembers(id)) {
+        for (const path of names) {
+          const { text, line } = FORMS[form](module, path);
           const found = ownedBuiltinProblems([{ path: COVERED[id], text }]).filter(problem => problem.rule === id).map(problem => problem.line);
           if (found.join() !== String(line)) missed.push(`${module} ${path.join(".")}: lines [${found.join()}], expected ${line}\n${text}`);
         }
@@ -163,14 +182,11 @@ describe("check-owned-builtins", () => {
       for (const [path, reason] of Object.entries(files)) {
         expect(existsSync(join(root, path)), path).toBe(true);
         expect(reason, path).not.toBe("");
-        expect(rule(id).covers(path), path).toBe(false);
+        expect(ownedBuiltinProblems([{ path, text: exceptedUse(id, path) }]), path).toEqual([]);
       }
+      const neighbour = "src/runtime/remote-outbox.ts";
+      expect(rules(ownedBuiltinProblems([{ path: neighbour, text: exceptedUse(id, neighbour) }]))).toEqual([`${neighbour}:1:${id}`]);
     }
-    const linker = 'import { linkSync } from "node:fs";\nlinkSync("id.tmp", "id");\n';
-    expect(rules(ownedBuiltinProblems([
-      { path: "src/runtime/remote-config.ts", text: linker },
-      { path: "src/runtime/remote-outbox.ts", text: linker },
-    ]))).toEqual(["src/runtime/remote-outbox.ts:1:file-link"]);
   });
 
   it("covers every module of the API, where a caller's folder is resolved and looked for in its checkout", () => {

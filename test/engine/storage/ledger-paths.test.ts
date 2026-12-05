@@ -28,15 +28,15 @@ describe("writeLedgerFile", () => {
     const record = join(folder, "held-steers.json");
     await writeLedgerFile(record, folder, "[]");
     const old = await stat(record, { bigint: true });
-    const seen = watchFileSyncs(record);
+    const durableWrites = watchFileSyncs(record);
     const steers = JSON.stringify([{ sessionId: "s1", mechanism: "additionalContext", content: "Log through the repository's logger." }]);
 
     await writeLedgerFile(record, folder, steers);
 
-    // A new file took the old record's place without a sync.
-    expect((await stat(record, { bigint: true })).ino).not.toBe(old.ino);
+    const placed = await stat(record, { bigint: true });
+    expect(placed.ino).not.toBe(old.ino);
     expect(await readFile(record, "utf8")).toBe(steers);
-    expect(seen).toEqual([]);
+    expect(durableWrites).toEqual([]);
   });
 
   it("keeps a session record 0600 under a umask that clears the owner's read bit, so Rerail can still read it", async ({ skip }) => {

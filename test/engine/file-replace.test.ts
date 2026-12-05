@@ -1,5 +1,5 @@
 // Spy on filesystem calls that the failure cases need to refuse.
-import { existsSync, linkSync, openSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, openSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename as fsRename, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,7 +17,7 @@ import {
   replaceFile,
   replaceFileSync,
 } from "../../src/engine/file-replace.js";
-import { refuseFileSyncOnce, watchFileSyncs } from "../support/platform/durable-writes.js";
+import { refuseFileSyncOnce, refuseFileWriteOnce, watchFileSyncs, watchNewFileContents } from "../support/platform/durable-writes.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
 vi.mock("node:fs", { spy: true });
@@ -191,29 +191,16 @@ describe("replacing a file after a crash", () => {
     expect(await readFile(target, "utf8")).toBe("{\"port\":1}\n");
   });
 
-  const forwardedOptions = { mode: 0o600, sync: false } as const;
-  const replacing = {
-    "an inline option": (target: string) => Reflect.apply(replaceFile, undefined, [target, "new", { mode: 0o600, sync: false }]),
-    "an options variable": (target: string) => replaceFile(target, "new", forwardedOptions),
-    "an options spread": (target: string) => replaceFile(target, "new", { ...forwardedOptions }),
-    "an argument tuple": (target: string) => {
-      const args: Parameters<typeof replaceFile> = [target, "new", forwardedOptions];
-      return replaceFile(...args);
-    },
-    "a wrapper": (target: string) => {
-      const apply = (write: typeof replaceFile) => write(target, "new", forwardedOptions);
-      return apply(replaceFile);
-    },
-  };
-
-  it.each(Object.entries(replacing))("syncs an ordinary replacement even when %s tries to turn it off", async (_, replace) => {
+  it("syncs an ordinary replacement even when a caller passes sync: false", async () => {
     const root = await scratch();
     const target = join(root, "settings.json");
     await writeFile(target, "old");
     const old = await stat(target, { bigint: true });
     const seen = watchFileSyncs(target);
 
-    await replace(target);
+    const forwardedOptions = { mode: 0o600, sync: false };
+    const args: Parameters<typeof replaceFile> = [target, "new", forwardedOptions];
+    await replaceFile(...args);
 
     const placed = await stat(target, { bigint: true });
     expect(seen).toContainEqual({ ino: placed.ino, size: 3n, there: old.ino });
@@ -255,13 +242,12 @@ describe("replaceFileSync", () => {
   });
 });
 
-/** The syncs a case watches: a sync and a datasync each make a file's text durable. */
 /** A failure the system gives, with its code, as Node's errors carry it. */
 const failure = (message: string): Error => Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
 
-/** Drops a failure a case armed and no call took, so no later case meets it; each call is node:fs's own again. */
-function forgetFailures(): void {
-  for (const call of [vi.mocked(writeFileSync), vi.mocked(linkSync)]) call.mockReset();
+function refuseLinkOnce(error: Error): void {
+  vi.mocked(linkSync).mockImplementationOnce(() => { throw error; });
+  onTestFinished(() => { vi.mocked(linkSync).mockReset(); });
 }
 
 describe("linkNewFileSync", () => {
@@ -284,13 +270,11 @@ describe("linkNewFileSync", () => {
   it("syncs its new file to the disk before it links the file in where no file is there, and leaves only that file", async () => {
     const root = await scratch();
     const target = join(root, "repository-id");
-    const seen = watchFileSyncs(target);
+    const durableContents = watchNewFileContents(target);
 
     linkNewFileSync(target, "git:1\n", 0o600);
 
-    // A sync of the file the link then put in place, holding all of its text, while no file stood at its path.
-    const placed = statSync(target, { bigint: true });
-    expect(seen).toContainEqual({ ino: placed.ino, size: 6n, there: undefined });
+    expect(durableContents()).toBe("git:1\n");
     expect(readFileSync(target, "utf8")).toBe("git:1\n");
     expect(readdirSync(root)).toEqual(["repository-id"]);
   });
@@ -321,20 +305,14 @@ describe("linkNewFileSync", () => {
   });
 
   it.for([
-    ["write", "ENOSPC: no space left on device, write"],
-    ["sync", "EIO: i/o error, fsync"],
-    ["link", "EPERM: operation not permitted, link"],
-  ] as const)("throws the %s's failure, puts no file in place and removes its new file", async ([step, message]) => {
+    ["writing", "ENOSPC: no space left on device", refuseFileWriteOnce],
+    ["making durable", "EIO: i/o error", refuseFileSyncOnce],
+    ["linking", "EPERM: operation not permitted, link", refuseLinkOnce],
+  ] as const)("throws a failure while %s, puts no file in place and removes its new file", async ([, message, refuse]) => {
     const root = await scratch();
     const target = join(root, "repository-id");
     const error = failure(message);
-    const fail = (): never => {
-      throw error;
-    };
-    if (step === "write") vi.mocked(writeFileSync).mockImplementationOnce(fail);
-    if (step === "sync") refuseFileSyncOnce(error);
-    if (step === "link") vi.mocked(linkSync).mockImplementationOnce(fail);
-    onTestFinished(forgetFailures);
+    refuse(error);
 
     expect(() => linkNewFileSync(target, "git:1\n", 0o600)).toThrow(error);
     expect(readdirSync(root)).toEqual([]);

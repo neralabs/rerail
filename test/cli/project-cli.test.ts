@@ -1,9 +1,10 @@
-import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
@@ -198,7 +199,7 @@ describe("rerail update", () => {
     directories.push(root);
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const path = join(root, "rerail.sqlite");
+    const path = join(realpathSync(root), "rerail.sqlite");
     const created = openRerailDatabase(path);
     created.$client.exec("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('before', 'before', 0, 0)");
     created.$client.close();
@@ -263,12 +264,20 @@ describe("rerail update", () => {
     return flags === "r+" || flags === "rs+" || flags === "sr+";
   }
 
-  /** Refuses a writable open of the staged copy, without refusing the open that creates it. */
-  async function refuseNextSyncOpen(staged: string): Promise<() => number> {
+  function isNewSnapshot(file: Parameters<typeof openSync>[0], folder: string, before: ReadonlySet<string>): boolean {
+    const path = resolve(file instanceof URL ? fileURLToPath(file) : file.toString());
+    if (dirname(path) !== folder || before.has(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
+    return readFileSync(path).subarray(0, 16).toString() === "SQLite format 3\0";
+  }
+
+  /** Refuse the writable reopen of the new SQLite copy, whatever name was chosen for it. */
+  async function refuseNextSyncOpen(databasePath: string): Promise<() => number> {
     const { openSync: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const folder = dirname(databasePath);
+    const before = new Set(readdirSync(folder).map(name => join(folder, name)));
     let refused = 0;
     vi.mocked(openSync).mockImplementation((file, flags, mode) => {
-      if (file !== staged || !writesInPlace(flags) || refused > 0) return open(file, flags, mode);
+      if (refused > 0 || !writesInPlace(flags) || !isNewSnapshot(file, folder, before)) return open(file, flags, mode);
       refused += 1;
       throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${String(file)}'`), { code: "EBUSY" });
     });
@@ -281,7 +290,7 @@ describe("rerail update", () => {
   // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
   it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
     const path = await database();
-    const refused = await refuseNextSyncOpen(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`);
+    const refused = await refuseNextSyncOpen(path);
 
     await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
 
@@ -290,16 +299,24 @@ describe("rerail update", () => {
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
   });
 
+  function filesApartFromLiveJournal(path: string): string[] {
+    const folder = dirname(path);
+    // SQLite can leave these files after reading the live database. They are not staged copies.
+    return readdirSync(folder).map(name => join(folder, name))
+      .filter(file => file !== `${path}-wal` && file !== `${path}-shm`).sort();
+  }
+
   // An update that finds nothing newer, or fails, must not replace the copy taken before the last version change.
   it.each(["2.0.0", "broken"])("keeps the copy of the last version change through a later update to %s", async channel => {
     const path = await database();
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     migrate(path);
+    const before = filesApartFromLiveJournal(path);
     await updateWithSnapshot(updater, path, channel).catch(() => undefined);
     expect(updater.current).toBe("2.0.0");
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
-    expect(existsSync(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`)).toBe(false);
+    expect(filesApartFromLiveJournal(path)).toEqual(before);
   });
 
   it("copies nothing when there is no database yet", async () => {
@@ -318,7 +335,7 @@ describe("rerail update", () => {
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
-    mkdirSync(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`);
+    writeFileSync(path, "not a SQLite database\n");
     await expect(updateWithSnapshot(updater, path, "3.0.0")).resolves.toMatchObject({ changed: true, current: { version: "3.0.0" } });
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(false);
     expect(vi.mocked(process.stderr.write)).toHaveBeenCalledWith(expect.stringContaining(`rerail: could not copy ${path} before the update:`));
