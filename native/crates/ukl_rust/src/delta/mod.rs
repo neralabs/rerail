@@ -67,9 +67,6 @@ mod shared_58;
 mod shared_59;
 mod shared_60;
 mod shared_61;
-mod shared_62;
-mod shared_63;
-mod shared_64;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -351,7 +348,7 @@ pub const PROGRAMS: [u64; 12] = [
     0x37e7975d380b5bb4, // semi
     0xaa1883dafbbd3c82, // k0
     0x8e1480b41dc7a070, // intern
-    0x91033cb8534f718d, // trace
+    0xe3ffca566cf91330, // trace
     0x15c0e3094430bc70, // house
     0xbcbfa09211dd929e, // chains
     0x49827ca4b2a91a38, // wave
@@ -454,7 +451,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0x91033cb8534f718d => vec![
+        0xe3ffca566cf91330 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),

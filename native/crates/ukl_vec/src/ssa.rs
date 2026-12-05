@@ -378,7 +378,7 @@ pub const CALL_LANES_APART: u8 = 1;
 pub const CALL_LANES_SAME: u8 = 2;
 pub const CALL_ALL_SAME: u8 = 4;
 /// The most rounds of versions for calls' uniform arguments (`build`'s `sites`).
-const SITE_ROUNDS: usize = 3;
+const SITE_ROUNDS: usize = 5;
 
 /// A call's node as a site of `Fb::assumed` (its version for uniform arguments), apart from a condition's node.
 const SITE: usize = 1 << 40;

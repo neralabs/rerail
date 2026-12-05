@@ -1846,7 +1846,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
     /* the freeze, the header */                                                                                    \
     ITEMS(op##_seal) return 1u; }                                                                                   \
     DELTA_LANES(op##_seal) {                                                                                        \
-        DELTA_ITEM(k);                                                                                              \
+        DELTA_ONE_ITEM(k);                                                                                          \
         TR;                                                                                                         \
         if (CONS && U32(s.runs, RUNS_NEEDED_AT) != 0u) refuse(w, TRACE_REFUSED_OUTGREW);                            \
         if (!refused(w)) phase_freeze(s, out);                                                                      \
