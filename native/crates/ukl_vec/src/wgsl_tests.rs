@@ -1129,6 +1129,22 @@ fn print_wgsl() {
 /// Each binds `words`, `bad` and `round` at buffers 0, 1 and 2 (naga's the buffers' byte sizes at 3), its group 256
 /// threads.
 #[test]
+fn tile_mma_as_wgsl() {
+    let k = written("tile_mma");
+    assert!(k.wgsl.contains("struct ukl_mma_c_f32"));
+    assert!(k.wgsl.contains("fn ukl_mma_f16"));
+    assert!(k.wgsl.contains("fma("));
+}
+
+#[test]
+fn follow_as_wgsl() {
+    let k = written("follow");
+    assert!(k.wgsl.contains("fn ukl_block8_in"));
+    assert!(k.wgsl.contains("read_blk_u32_0"));
+    assert!(k.wgsl.contains("switch (slot)"));
+}
+
+#[test]
 #[ignore]
 fn handoff_as_metal() {
     let Ok(dir) = std::env::var("HANDOFF_OUT") else { return };
