@@ -284,6 +284,9 @@ pub struct Func {
     pub wants: Vec<(u32, u32, Vec<bool>)>,
     /// Its arguments whose being each lane's own its build asked (`Fb::distinct`, of a mask of at most one lane's).
     pub asks: Vec<bool>,
+    /// The functions with a uniform-pointer version it calls with pointers in lanes that may be one (none each lane's
+    /// own: `Fb::distinct`). One no call of which, in any kernel, is such tests nothing (`build_with`'s `apart`).
+    pub same_calls: Vec<u32>,
 }
 
 /// A kernel's SSA: its functions, the kernel's first.
@@ -426,7 +429,7 @@ struct Phi {
 /// `data` is the program's constant memory (`Program::data`): a scalar of it a kernel loads is its value. Empty, every
 /// load of it is a load.
 pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool) -> R<Ssa> {
-    build_with(vt, data, names, called, &|_| None, &|_| false)
+    build_with(vt, data, names, called, &|_| None, &|_| false, &|_| false)
 }
 
 /// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
@@ -754,8 +757,9 @@ fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out:
 /// `build`, each called function's arguments' uniformity `joined` (by its program's id) where it says: the join of
 /// every kernel's calls of it (`call_uniformity`), so its function is built alike in each of them (a library's). A
 /// function `inside` says (a library's, which the compiler may inline) tests in its version with pointers in lanes
-/// whether they are one, and calls its uniform version then (`Fb::function`), rather than each call.
-pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool) -> R<Ssa> {
+/// whether they are one, and calls its uniform version then (`Fb::function`), rather than each call; but one `apart`
+/// says (no call of which, in any kernel, passes pointers that may be one: `Func::same_calls`) tests nothing.
+pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool, apart: &dyn Fn(u32) -> bool) -> R<Ssa> {
     let v = View::new(vt);
     let n = v.len();
     let mut exits = vec![false; n];
@@ -816,6 +820,7 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
     }
     let inside: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(_, &b)| inside(v.w(b, 1))).map(|(k, _)| k).collect();
+    let apart: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(k, &b)| inside.contains(&k) && apart(v.w(b, 1))).map(|(k, _)| k).collect();
     // Built in rounds: each call that passed a uniform value where its callee takes lanes (`Func::wants`) calls, in
     // the next, a version of the callee taking it uniform (`sites`; one version for each callee and such arguments,
     // `site_uni`), built after the callee's other versions, before their callers. Until no call wants another, or
@@ -878,6 +883,7 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
             b.ver = at;
             b.one_of = Some(&one_of);
+            b.apart.clone_from(&apart);
             b.versions = &versions;
             b.one_entry = one_entry;
             b.distinct_args.clone_from(&distinct_args);
@@ -1234,6 +1240,11 @@ struct Fb<'a, 't> {
     distinct_args: Vec<bool>,
     /// The arguments `distinct` was asked of (`Func::asks`).
     asks: std::cell::RefCell<Vec<bool>>,
+    /// `Func::same_calls`.
+    same_calls: Vec<u32>,
+    /// The functions of `inside` no call passes pointers that may be one (`build_with`'s `apart`): their version in
+    /// lanes tests nothing (only one running lane would find them one).
+    apart: HashSet<usize>,
     /// The last mask `one_of_lane` asked `one_lane` of, and its answer.
     one_memo: (V, bool),
     /// The loops a `break` or `continue` leaves, innermost last (a `switch` and an inlined call's body, which a
@@ -1331,6 +1342,8 @@ impl<'a, 't> Fb<'a, 't> {
             one_entry: false,
             distinct_args: Vec::new(),
             asks: std::cell::RefCell::new(Vec::new()),
+            same_calls: Vec::new(),
+            apart: HashSet::new(),
             one_memo: (NONE, false),
             loops: Vec::new(),
             entry_vals: HashMap::new(),
@@ -1818,6 +1831,8 @@ impl<'a, 't> Fb<'a, 't> {
         let i = self.insts[self.resolve(x) as usize];
         match i.op {
             O::Lane => true,
+            // A frame variable's address in lanes: each lane's place, its stride apart.
+            O::FrameAddr => i.shape == Shape::Lanes && i.b != 0,
             O::Arg if i.shape == Shape::Lanes => {
                 let mut asks = self.asks.borrow_mut();
                 if asks.len() <= i.a as usize {
@@ -2347,7 +2362,7 @@ impl<'a, 't> Fb<'a, 't> {
         // no structure to return: where every running lane's pointers are the first's, that version's call, the
         // test once here rather than at each call.
         let exit = match self.uniform.get(&(k as usize)) {
-            Some(&one) if !self.kernel && !ret.is_agg() && self.inside.contains(&(k as usize)) => {
+            Some(&one) if !self.kernel && !ret.is_agg() && self.inside.contains(&(k as usize)) && !self.apart.contains(&(k as usize)) => {
                 let s0 = self.cur();
                 let mut differ = None;
                 let mut ones = xs.clone();
@@ -3580,6 +3595,14 @@ impl<'a, 't> Fb<'a, 't> {
             }
         };
         self.site = n;
+        // A pointer each lane's own (`distinct`): the lanes' pointers are never one where two run. Asked of no
+        // argument (`asks`): an answer for this call alone.
+        let asked = self.asks.borrow().clone();
+        let apart = lanes.iter().any(|&a| self.distinct(xs[a], &mut ONE_LANE_STEPS.clone()));
+        *self.asks.borrow_mut() = asked;
+        if !apart && !lanes.is_empty() && self.uniform.contains_key(&k) {
+            self.same_calls.push(k as u32);
+        }
         let r = match self.uniform.get(&k) {
             // Each pointer uniform here: the version for it.
             Some(&one) if lanes.is_empty() => {
@@ -3589,7 +3612,7 @@ impl<'a, 't> Fb<'a, 't> {
             }
             // The version in lanes tests whether they are one itself (`function`), returning no structure.
             Some(_) if !m.is_agg() && self.inside.contains(&k) => self.call_to(k, &xs, rm, rs, advance),
-            Some(&one) if !lanes.is_empty() => {
+            Some(&one) if !lanes.is_empty() && !apart => {
                 // Each pointer in lanes the same in every running lane (each lane's equal to the first's): the
                 // version of the callee with them uniform, else the callee.
                 let s0 = self.cur();
@@ -4170,7 +4193,8 @@ impl<'a, 't> Fb<'a, 't> {
             blocks.iter().filter_map(|b| b.insts.last()).map(|&t| insts[t as usize]).filter(|i| i.op == O::Ret && i.a != NONE).map(|i| insts[i.a as usize].shape).max().unwrap_or(Shape::Uniform)
         };
         let asks = self.asks.take();
-        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks };
+        let same_calls = std::mem::take(&mut self.same_calls);
+        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);

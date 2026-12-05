@@ -73,6 +73,9 @@ pub struct Lib {
     calls: HashSet<(String, usize)>,
     /// Each library function's arguments' uniformity, every kernel's calls joined.
     uniform: HashMap<(String, usize), Vec<bool>>,
+    /// The functions some kernel calls with pointers in lanes that may be one (`ssa::Func::same_calls`): the others'
+    /// versions in lanes test nothing (`ssa::build_with`'s `apart`).
+    same: HashSet<(String, usize)>,
 }
 
 /// A function of a program by its name and arity: what names it alike in every program of the kernels together.
@@ -163,7 +166,8 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
         for b in v.children(0).skip(1) {
             own.push((key(prog, v.w(b, 1)), (0, 0), calls_in(b)));
         }
-        Ok::<_, Error>((ssa.funcs[0].made, calls_in(v.children(0).next().expect("the kernel's body")), own))
+        let same: Vec<(String, usize)> = ssa.funcs.iter().flat_map(|f| f.same_calls.iter().map(|&c| key_of(&ssa.funcs[c as usize]))).collect();
+        Ok::<_, Error>((ssa.funcs[0].made, calls_in(v.children(0).next().expect("the kernel's body")), own, same))
     });
     // Each function's own values (and the values its build made) and calls, its largest version's, and every call of
     // it: each kernel's, and each function's once.
@@ -171,8 +175,10 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
     let mut funcs: HashMap<Key, ((usize, usize), Calls)> = HashMap::new();
     let mut sites: Calls = HashMap::new();
     let mut tops: Vec<(usize, Calls)> = Vec::new();
+    let mut same: HashSet<Key> = HashSet::new();
     for got in made {
-        let (made, kernel, own) = got?;
+        let (made, kernel, own, s) = got?;
+        same.extend(s);
         for (key, &n) in &kernel {
             *sites.entry(key.clone()).or_default() += n;
         }
@@ -271,7 +277,7 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
             }
         }
     }
-    Ok(Lib { calls, uniform })
+    Ok(Lib { calls, uniform, same })
 }
 
 /// Kernel `k` of program `prog` as Rust at `w` lanes on target `t`, alone: its own library (`library`).
@@ -295,7 +301,8 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
     // The functions built alike for every kernel (`ssa::build_with`'s `inside`): the library's, and, where the
     // kernels share their functions' text (`one_group`), the declared calls too.
     let shared = |id: u32| in_lib(id) || (one_group && declared(id));
-    let mut ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id), &joined, &shared);
+    let apart = |id: u32| !lib.same.contains(&key(prog, id));
+    let mut ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id), &joined, &shared, &apart);
     // Too large to compile still: its own large functions calls too, the bound lowered until it fits.
     if matches!(&ssa, Err(e) if e.0.contains("too large to compile")) {
         let c = lib_candidates(&k.tape, &declared);
@@ -303,7 +310,7 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
         let values: HashMap<&str, usize> = all.funcs[1..].iter().map(|f| (f.name.as_str(), f.insts.len())).collect();
         for &least in &LARGE_VALUES {
             let big: HashSet<u32> = c.keys().copied().filter(|&id| values.get(prog.funcs[id as usize].name.as_str()).is_some_and(|&n| n > least)).collect();
-            ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id) || big.contains(&id), &joined, &shared);
+            ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id) || big.contains(&id), &joined, &shared, &apart);
             if !matches!(&ssa, Err(e) if e.0.contains("too large to compile")) {
                 break;
             }
@@ -501,7 +508,19 @@ impl<'a> Mo<'a> {
         self.out += "/// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the\n/// group's threadgroup memory, the kernel's arguments.\n#[derive(Clone, Copy)]\npub(super) struct Cx<'a> {\n\tpub(super) l: &'a Launch,\n\tpub(super) lid0: u32,\n\tpub(super) fp: *mut u8,\n\tpub(super) tg: *mut u8,\n\tpub(super) argv: *const *const u8,\n}\n\n";
         // The functions the SSA calls, then the kernel's versions (each chunk's, every lane's).
         // Each function printed again while a value it folded into its use needs a variable after all (`Fp::n`).
-        for id in 1..ssa.funcs.len() {
+        // Only those its versions reach: a version a round of the build made that no call chose in the end, or one only
+        // its function's test of whether its lanes' pointers are one called, which no longer makes it, is not printed.
+        let mut reached = vec![false; ssa.funcs.len()];
+        let mut todo: Vec<&Func> = vec![&ssa.funcs[0], &ssa.full];
+        while let Some(f) = todo.pop() {
+            for i in &f.insts {
+                if i.op == O::Call && !reached[i.a as usize] {
+                    reached[i.a as usize] = true;
+                    todo.push(&ssa.funcs[i.a as usize]);
+                }
+            }
+        }
+        for id in (1..ssa.funcs.len()).filter(|&id| reached[id]) {
             let mut keep = HashSet::new();
             let text = loop {
                 let mut fp = Fp::new(self, &ssa.funcs[id], Role::Callee(id));
