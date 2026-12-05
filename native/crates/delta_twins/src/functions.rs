@@ -123,6 +123,10 @@ functions! {
     /// The text's Unicode NFKC (`unicode-normalization`'s `nfkc`, the main engine's): each character's compatibility
     /// decomposition, its combining marks in canonical order, then composed (`nfkc`'s tables).
     Nfkc = "nfkc"(Text) -> Text;
+    /// CPython 3.13's `repr` of the text as a `str` (`rerail-cpython`'s `str_repr`, the main engine's): `'` quotes
+    /// unless it holds `'` and no `"`; the quote and `\\` escaped, `\t \n \r`, other controls and DEL as `\xhh`, a
+    /// character `str.isprintable` rejects (`printable`) as `\xhh`, `\uhhhh` or `\Uhhhhhhhh`.
+    PyRepr = "py_repr"(Text) -> Text;
 }
 
 impl F {
@@ -592,6 +596,10 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             nfkc(t[0], out);
             text
         }
+        F::PyRepr => {
+            py_repr(t[0], out);
+            text
+        }
         F::Sha256 => {
             for b in sha256(t[0].as_bytes()) {
                 let _ = write!(out, "{b:02x}");
@@ -942,6 +950,7 @@ pub mod unicode;
 // The twins hold no `static` (the crate's rules): its tables are constants, read where used.
 #[allow(clippy::large_const_arrays)]
 pub mod nfkc;
+pub mod printable;
 
 /// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).
 fn in_ranges(r: &[(u32, u32)], c: char) -> bool {
@@ -1209,6 +1218,48 @@ fn nfkc(s: &str, out: &mut Out<'_>) {
     if let Some(x) = st {
         out.push_char(x);
     }
+}
+
+// ---- Python's `repr` -------------------------------------------------------------------------------------------------
+
+/// Whether CPython 3.13's `str.isprintable` holds of `p` (`printable::NOT_PRINTABLE`'s ranges hold the others).
+fn py_printable(p: u32) -> bool {
+    let i = printable::NOT_PRINTABLE.partition_point(|r| r.1 < p);
+    printable::NOT_PRINTABLE.get(i).is_none_or(|r| r.0 > p)
+}
+
+/// `repr(s)` of a `str` (`F::PyRepr`; `rerail-cpython`'s `str_repr`).
+fn py_repr(s: &str, out: &mut Out<'_>) {
+    let (single, double) = s.chars().fold((false, false), |(a, b), c| (a || c == '\'', b || c == '"'));
+    let quote = if single && !double { '"' } else { '\'' };
+    out.push_char(quote);
+    for c in s.chars() {
+        let p = c as u32;
+        match p {
+            _ if c == quote || c == '\\' => {
+                out.push_char('\\');
+                out.push_char(c);
+            }
+            0x09 => out.push_str("\\t"),
+            0x0a => out.push_str("\\n"),
+            0x0d => out.push_str("\\r"),
+            0..0x20 | 0x7f => {
+                let _ = write!(out, "\\x{p:02x}");
+            }
+            0x20..0x7f => out.push_char(c),
+            _ if py_printable(p) => out.push_char(c),
+            0x80..=0xff => {
+                let _ = write!(out, "\\x{p:02x}");
+            }
+            0x100..=0xffff => {
+                let _ = write!(out, "\\u{p:04x}");
+            }
+            _ => {
+                let _ = write!(out, "\\U{p:08x}");
+            }
+        }
+    }
+    out.push_char(quote);
 }
 
 #[cfg(test)]

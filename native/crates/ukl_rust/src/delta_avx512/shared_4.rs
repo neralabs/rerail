@@ -1191,50 +1191,6 @@ pub(super) unsafe fn i1232130a5d5eea34(l: &Launch, lid0: u32, k: R<1>, x0: R<2>,
 	return res;
 }
 
-/// `ch_counted`.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i12402d3c3710f54d(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32, x3: u32) -> bool {
-	let mut x4: bool = false;
-	let mut x5: u32 = 0;
-	let mut live = k;
-	let mut res: bool = false;
-	let t0 = i570776b31fa2976f(l, lid0, live, x0, x3);
-	if !(t0) {
-		res = 0i32 != 0;
-		return res;
-	}
-	x4 = 0i32 != 0;
-	x5 = 0u32;
-	't1: loop {
-		if !(x5 < x1) { break; }
-		't2: {
-			let t3 = i570776b31fa2976f(l, lid0, live, x0, x5);
-			let mut t4: bool = !t3;
-			if !t4 {
-				let t5 = i283ec036677bfe17(l, lid0, live, x0, x2, x5);
-				let t6 = i283ec036677bfe17(l, lid0, live, x0, x2, x3);
-				t4 = t5 != t6;
-			}
-			if t4 {
-				break 't2;
-			}
-			let t7 = i79925599841409a7(l, lid0, live, x0, x5);
-			if ((((t7) & (2u32))) != (0u32)) {
-				res = 0i32 != 0;
-				return res;
-			}
-			let t8 = i79925599841409a7(l, lid0, live, x0, x5);
-			if ((((t8) & (1u32))) != (0u32)) {
-				x4 = 1i32 != 0;
-			}
-		}
-		let t9 = x5;
-		x5 = x5.wrapping_add(1u32);
-	}
-	res = x4;
-	return res;
-}
-
 /// `drop_parts_header_items_n`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
@@ -2744,5 +2700,17 @@ pub(super) unsafe fn i15614f7fa05bd2f7(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 		}
 	}
 	res
+}
+
+/// `ch_recursive`.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i156932ced5dfee22(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32, x3: u32) -> bool {
+	let mut x4: u32 = 0;
+	let mut live = k;
+	let mut res: bool = false;
+	x4 = ie0de593ad2e7e87d(l, lid0, live, x0, x2, x3);
+	res = i50227a04a4013d71(l, lid0, live, x0, x1, x2, x4, x4);
+	return res;
 }
 

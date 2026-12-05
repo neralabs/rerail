@@ -1125,7 +1125,7 @@ UKL_RARE bool fl_parse(Ft x, UKL_PRIVATE uint64_t* out) {
 // first, last): Lowercase, Uppercase, Final_Sigma's Case_Ignorable and Cased (Rust's `char` and `str`); 8 to 11 NFKC's
 // (`unicode-normalization`'s): the decompositions (three: the character, where its characters lie in 9, how many),
 // their characters (one), the combining classes' runs (three: first, last, class), the primary composites (three:
-// first, second, composite).
+// first, second, composite); 12 the ranges CPython 3.13's `str.isprintable` rejects (two: first, last).
 UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
     switch (t) {
     case 0u: return UC_LOWER_RUNS[i];
@@ -1139,7 +1139,8 @@ UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
     case 8u: return UC_NK_DECOMP[i];
     case 9u: return UC_NK_CHARS[i];
     case 10u: return UC_NK_CLASS[i];
-    default: return UC_NK_COMPOSE[i];
+    case 11u: return UC_NK_COMPOSE[i];
+    default: return UC_PY_NOT_PRINTABLE[i];
     }
 }
 UKL_INLINE uint32_t uc_count(uint32_t t) {
@@ -1155,7 +1156,8 @@ UKL_INLINE uint32_t uc_count(uint32_t t) {
     case 8u: return UC_NK_DECOMP_N;
     case 9u: return UC_NK_CHARS_N;
     case 10u: return UC_NK_CLASS_N;
-    default: return UC_NK_COMPOSE_N;
+    case 11u: return UC_NK_COMPOSE_N;
+    default: return UC_PY_NOT_PRINTABLE_N;
     }
 }
 // The first entry of table `t` (`w` words each) whose word `at` is `c` or more.
@@ -1447,6 +1449,55 @@ UKL_RARE void fn_nfkc(Ft x, UKL_PRIVATE Fo* o) {
     if (have) fo_char(o, st);
 }
 
+// ---- Python's `repr` (`py_repr`) -------------------------------------------------------------------------------------
+
+// `\` and `esc`, then `p`'s last `digits` hex digits (lower case).
+UKL_INLINE void py_hex(UKL_PRIVATE Fo* o, uint32_t esc, uint32_t p, uint32_t digits) {
+    fo_byte(o, '\\');
+    fo_byte(o, esc);
+    for (uint32_t d = digits; d > 0u; d--) fo_byte(o, fn_hex(p >> (4u * (d - 1u)) & 15u));
+}
+// `repr(x)` of a `str`, as CPython 3.13 makes it (the twin's `py_repr`, rerail-cpython's `str_repr`): `'` quotes unless
+// it holds `'` and no `"`; the quote and `\` escaped, `\t \n \r`, other controls and DEL as `\xhh`, a character
+// `str.isprintable` rejects (table 12) as `\xhh`, `\uhhhh` or `\Uhhhhhhhh`.
+UKL_RARE void fn_py_repr(Ft x, UKL_PRIVATE Fo* o) {
+    bool single = false, dbl = false;
+    for (uint32_t k = 0u; k < x.len;) {
+        uint32_t c = ft_char(x, &k);
+        single = single || c == '\'';
+        dbl = dbl || c == '"';
+    }
+    uint32_t q = single && !dbl ? '"' : '\'';
+    fo_byte(o, q);
+    for (uint32_t k = 0u; k < x.len;) {
+        uint32_t c = ft_char(x, &k);
+        if (c == q || c == '\\') {
+            fo_byte(o, '\\');
+            fo_byte(o, c);
+        } else if (c == 0x09u) {
+            fo_byte(o, '\\');
+            fo_byte(o, 't');
+        } else if (c == 0x0Au) {
+            fo_byte(o, '\\');
+            fo_byte(o, 'n');
+        } else if (c == 0x0Du) {
+            fo_byte(o, '\\');
+            fo_byte(o, 'r');
+        } else if (c < 0x20u || c == 0x7Fu) {
+            py_hex(o, 'x', c, 2u);
+        } else if (c < 0x7Fu || !uc_in(12u, c)) {
+            fo_char(o, c);
+        } else if (c <= 0xFFu) {
+            py_hex(o, 'x', c, 2u);
+        } else if (c <= 0xFFFFu) {
+            py_hex(o, 'u', c, 4u);
+        } else {
+            py_hex(o, 'U', c, 8u);
+        }
+    }
+    fo_byte(o, q);
+}
+
 // ---- the call --------------------------------------------------------------------------------------------------------
 
 // Function `f` of `a` (its signature's kinds, in order): its answer (`FN_NONE`, `FN_NUM` with `*num`, `FN_TEXT` made
@@ -1588,6 +1639,7 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
     case FN_LOWER: uc_lower(t0, o); return FN_TEXT;
     case FN_CONVERT: fn_convert(t0, t1, t2, o); return FN_TEXT;
     case FN_NFKC: fn_nfkc(t0, o); return FN_TEXT;
+    case FN_PY_REPR: fn_py_repr(t0, o); return FN_TEXT;
     default: return FN_NONE;
     }
 }
