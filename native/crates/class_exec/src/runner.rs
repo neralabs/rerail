@@ -95,6 +95,117 @@ impl ConeState {
     }
 }
 
+#[derive(Default, Clone)]
+pub struct MixBuildHasher;
+
+pub struct MixHasher(u64);
+
+impl std::hash::Hasher for MixHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = rerail_blocks::mix(h, i64::from(b));
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.0 = rerail_blocks::mix(self.0, i);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl std::hash::BuildHasher for MixBuildHasher {
+    type Hasher = MixHasher;
+    #[inline]
+    fn build_hasher(&self) -> MixHasher {
+        MixHasher(rerail_blocks::SEED)
+    }
+}
+
+type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
+
+/// Lazy hash index built on demand when probing a `HeldView` whose underlying `vtab::Source` does not expose an
+/// index on any probe key column (e.g., cross-file export tables), turning O(N) per-probe scans into O(1) lookups.
+pub enum ViewHashMap {
+    One(FastMap<i64, Vec<u32>>),
+    Two(FastMap<[i64; 2], Vec<u32>>),
+    Many(FastMap<Vec<i64>, Vec<u32>>),
+}
+
+pub struct ViewHashIndex {
+    pub cols: Vec<usize>,
+    pub map: ViewHashMap,
+}
+
+impl ViewHashIndex {
+    fn build(rel: &HeldRel, view: &HeldView, key_cols: &[usize]) -> Self {
+        let src_cols: Vec<usize> = key_cols.iter().map(|&c| view.cols[c]).collect();
+        let mut row = vec![0i64; src_cols.len()];
+        let mut memo = NO_MEMO;
+        let ids_opt = view.ids();
+        let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
+        let map = match key_cols.len() {
+            1 => {
+                let mut m: FastMap<i64, Vec<u32>> = FastMap::default();
+                for idx in 0..count {
+                    let id = idx as u32;
+                    if is_dead(rel, id) {
+                        continue;
+                    }
+                    let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
+                    view.src.row_at_memo(src_row, &src_cols, &mut row, &mut memo);
+                    m.entry(row[0]).or_default().push(id);
+                }
+                ViewHashMap::One(m)
+            }
+            2 => {
+                let mut m: FastMap<[i64; 2], Vec<u32>> = FastMap::default();
+                for idx in 0..count {
+                    let id = idx as u32;
+                    if is_dead(rel, id) {
+                        continue;
+                    }
+                    let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
+                    view.src.row_at_memo(src_row, &src_cols, &mut row, &mut memo);
+                    m.entry([row[0], row[1]]).or_default().push(id);
+                }
+                ViewHashMap::Two(m)
+            }
+            _ => {
+                let mut m: FastMap<Vec<i64>, Vec<u32>> = FastMap::default();
+                for idx in 0..count {
+                    let id = idx as u32;
+                    if is_dead(rel, id) {
+                        continue;
+                    }
+                    let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
+                    view.src.row_at_memo(src_row, &src_cols, &mut row, &mut memo);
+                    m.entry(row.clone()).or_default().push(id);
+                }
+                ViewHashMap::Many(m)
+            }
+        };
+        ViewHashIndex { cols: key_cols.to_vec(), map }
+    }
+
+    #[inline]
+    fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
+        let hit: Option<&Vec<u32>> = match &self.map {
+            ViewHashMap::One(m) => m.get(&key_vals[0]),
+            ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
+            ViewHashMap::Many(m) => m.get(key_vals),
+        };
+        if let Some(ids) = hit {
+            matches.extend_from_slice(ids);
+        }
+    }
+}
+
 /// C-ABI-visible runtime context passed to whole-cone JIT kernels (`ConeJitFn`) and owned by the generic chunk runner.
 #[repr(C)]
 pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
@@ -105,11 +216,16 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub input_orders: Vec<Vec<LocalOrder>>,
     /// Lazy per-input `lying`-run fence arrays (`FENCE = 64` stride over each run's leading column) for fast binary search.
     pub input_lying_fences: Vec<Vec<Vec<i64>>>,
+    /// Lazy per-input hash indexes for unindexed `HeldView` inputs (e.g. cross-file export tables).
+    pub input_view_indexes: Vec<Vec<ViewHashIndex>>,
     pub locals: LocalRels,
     /// Borrowed pre-compiled fused Tier 1 step-run table (empty when no step JIT is installed).
     pub step_runs: &'a [Vec<Option<(usize, StepJitFn, *mut u8)>>],
     /// Optional row-id window restricting root `Scan`s for morsel / hybrid CPU+GPU execution (`ScanWindow::ALL` = full).
     pub scan_window: ScanWindow,
+    /// True while executing the semi-naive step loop of a `ConeStage::Recursive` stage: `HeadFull` / `HeadDelta`
+    /// reads stay pinned to `loc.round_start` so mid-round emits never trigger repeated full re-sorts.
+    pub in_recursive: bool,
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
@@ -121,6 +237,7 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
         }
         let input_orders = vec![Vec::new(); inputs.len()];
         let input_lying_fences = vec![Vec::new(); inputs.len()];
+        let input_view_indexes = (0..inputs.len()).map(|_| Vec::new()).collect();
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
         Ok(ConeRuntimeCtx {
             plan,
@@ -128,9 +245,11 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
             inputs,
             input_orders,
             input_lying_fences,
+            input_view_indexes,
             locals,
             step_runs: &[],
             scan_window: ScanWindow::ALL,
+            in_recursive: false,
         })
     }
 }
@@ -276,6 +395,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     }
     let input_orders = vec![Vec::new(); inputs.len()];
     let input_lying_fences = vec![Vec::new(); inputs.len()];
+    let input_view_indexes = (0..inputs.len()).map(|_| Vec::new()).collect();
     let (width_cap, width_cut) = at.width_limits();
     let mut locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
     locals.set_row_cap_all(width_cap);
@@ -286,9 +406,11 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         inputs,
         input_orders,
         input_lying_fences,
+        input_view_indexes,
         locals,
         step_runs: step_runs_ref,
         scan_window,
+        in_recursive: false,
     };
     let mut cap_reported: Vec<String> = Vec::new();
 
@@ -412,6 +534,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                     let _ = drain_answers(&mut ctx, heads);
                 }
 
+                ctx.in_recursive = true;
                 loop {
                     let mut ran_any = false;
                     let any_delta = heads.iter().any(|&h| ctx.locals.get(h).is_some_and(|l| l.delta.1 > l.delta.0));
@@ -425,6 +548,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                                 continue;
                             }
                             if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                                ctx.in_recursive = false;
                                 state.locals = ctx.locals;
                                 return Err(e);
                             }
@@ -447,6 +571,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
 
                     // Check request heads for newly produced rows.
                     if let Some(tickets) = check_requests(&mut ctx, &mut state.posted_upto)? {
+                        ctx.in_recursive = false;
                         state.locals = ctx.locals;
                         return Ok(Ran::Asking(tickets));
                     }
@@ -489,6 +614,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                                 for &pi in steps {
                                     if g.after.contains(&plan.pipelines[pi].head) {
                                         if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                                            ctx.in_recursive = false;
                                             state.locals = ctx.locals;
                                             return Err(e);
                                         }
@@ -508,6 +634,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                         }
                     }
                 }
+                ctx.in_recursive = false;
                 state.stage_idx += 1;
                 state.seeded = false;
             }
@@ -607,7 +734,7 @@ fn run_root_pipeline<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, pi: usi
             })?;
         }
         ScanSrc::HeadFull(h) => {
-            let n = ctx.locals.get(h).map_or(0, LocalRel::len);
+            let n = ctx.locals.get(h).map_or(0, |l| if ctx.in_recursive { l.round_start } else { l.len() });
             scan_local_range(ctx, h, 0, n, binds, consts, tests, range, &mut buf, |ctx, chunk| {
                 run_steps(ctx, pi, 1, chunk, jit)
             })?;
@@ -1155,11 +1282,13 @@ fn probe_source<R: RunAt + ?Sized>(
     match src {
         ProbeSrc::HeadFull(h) => {
             let hashed = form == Form::SearchHashLed;
+            let in_rec = ctx.in_recursive;
             if let Some(loc) = ctx.locals.get_mut(h) {
+                let limit = if in_rec { loc.round_start } else { loc.len() };
                 if key_cols.is_empty() {
-                    matches.extend(0..loc.len());
+                    matches.extend(0..limit);
                 } else {
-                    let oi = loc.ensure_order(key_cols, hashed);
+                    let oi = loc.ensure_order_upto(key_cols, hashed, limit);
                     // Reorder `key_vals` to match `loc.orders[oi].cols[..key_cols.len()]`.
                     let ord_cols = &loc.orders[oi].cols[..key_cols.len()];
                     let mut reordered = [0i64; 8];
@@ -1172,7 +1301,8 @@ fn probe_source<R: RunAt + ?Sized>(
                         }
                         &reordered[..key_cols.len()]
                     };
-                    loc.orders[oi].probe(&loc.rows, kv, None, matches);
+                    let id_range = if loc.orders[oi].upto > limit { Some((0, limit)) } else { None };
+                    loc.orders[oi].probe(&loc.rows, kv, id_range, matches);
                 }
                 if loc.ndead > 0 {
                     matches.retain(|&id| !loc.is_dead(id));
@@ -1182,6 +1312,7 @@ fn probe_source<R: RunAt + ?Sized>(
         }
         ProbeSrc::HeadDelta(h) => {
             let hashed = form == Form::SearchHashLed;
+            let in_rec = ctx.in_recursive;
             if let Some(loc) = ctx.locals.get_mut(h) {
                 let delta = loc.delta;
                 if delta.0 >= delta.1 {
@@ -1190,7 +1321,8 @@ fn probe_source<R: RunAt + ?Sized>(
                 if key_cols.is_empty() {
                     matches.extend(delta.0..delta.1);
                 } else {
-                    let oi = loc.ensure_order(key_cols, hashed);
+                    let limit = if in_rec { loc.round_start } else { loc.len() };
+                    let oi = loc.ensure_order_upto(key_cols, hashed, limit);
                     let ord_cols = &loc.orders[oi].cols[..key_cols.len()];
                     let mut reordered = [0i64; 8];
                     let kv: &[i64] = if ord_cols == key_cols {
@@ -1211,10 +1343,12 @@ fn probe_source<R: RunAt + ?Sized>(
             false
         }
         ProbeSrc::Input(inp_idx) => {
-            let rel = &ctx.inputs[inp_idx];
-            if rel.view.is_some() {
-                return probe_held_view(rel, key_cols, key_vals, matches, memo);
+            if ctx.inputs[inp_idx].view.is_some() {
+                let rel = &ctx.inputs[inp_idx];
+                let view_indexes = &mut ctx.input_view_indexes[inp_idx];
+                return probe_held_view(rel, view_indexes, key_cols, key_vals, matches, memo);
             }
+            let rel = &ctx.inputs[inp_idx];
             if key_cols.is_empty() {
                 for id in 0..rel.n as u32 {
                     if !is_dead(rel, id) {
@@ -1257,9 +1391,12 @@ fn probe_source<R: RunAt + ?Sized>(
                 }
             }
             // Fast path 3: Fenced key-led binary search over recorded `lying` runs (handles `SearchKeyLed`,
-            // `MergeKeyLed`, `RunsKeyLed` with ZERO index sorting!).
+            // `MergeKeyLed`, `RunsKeyLed` with ZERO index sorting!). Bounded to small run counts (<= 4) so
+            // cross-file multi-file exports with thousands of per-file runs build a single cached `LocalOrder`
+            // instead of binary-searching every run on every probe.
             if matches!(form, Form::SearchKeyLed | Form::MergeKeyLed | Form::RunsKeyLed | Form::Ranged)
                 && !rel.lying.is_empty()
+                && rel.lying.len() <= 4
                 && rel.lying.iter().all(|(_, _, ord)| ord.len() >= key_cols.len() && key_cols.iter().all(|c| ord[..key_cols.len()].contains(c)))
             {
                 let mut covered = 0u32;
@@ -1349,10 +1486,29 @@ fn probe_source<R: RunAt + ?Sized>(
 }
 
 /// Probes a `HeldView` using `vtab::Source` indexed lookups for both whole views and constant-filtered (`eqs`) views
-/// without materializing `view.ids()` or linearly scanning the source. Returns `true` when `matches` holds raw
-/// `view.src` row ids directly, or `false` when `matches` holds view row indices (fallback over `view.ids()`).
-fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches: &mut Vec<u32>, memo: &mut u32) -> bool {
+/// without materializing `view.ids()`, falling back to a lazy `ViewHashIndex` on `key_cols` so unindexed views (such as
+/// cross-file export tables) answer in O(1) instead of O(N) linear scan. Returns `true` when `matches` holds raw
+/// `view.src` row ids directly, or `false` when `matches` holds view row indices.
+fn probe_held_view(
+    rel: &HeldRel,
+    view_indexes: &mut Vec<ViewHashIndex>,
+    key_cols: &[usize],
+    key_vals: &[i64],
+    matches: &mut Vec<u32>,
+    memo: &mut u32,
+) -> bool {
     let Some(view) = &rel.view else { return false };
+    if key_cols.is_empty() {
+        let ids_opt = view.ids();
+        let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
+        for idx in 0..count {
+            let id = idx as u32;
+            if !is_dead(rel, id) {
+                matches.push(id);
+            }
+        }
+        return false;
+    }
     let ncols = view.cols.len();
     let mut sc_stack = [0usize; 8];
     let sc_dyn: Vec<usize>;
@@ -1370,7 +1526,7 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
     // Probes `view.src` directly via indexed lookup (`lookup_in` / `lookup_columns` / `lookup_eq` / `lookup_each`),
     // avoiding O(N) `view.ids()` materialization and O(N²) linear scans on `field`/`kind`/`nearest` views.
     let direct_src = rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
-    if direct_src && !key_cols.is_empty() {
+    if direct_src {
         // Document-kept lookup when eqs are empty.
         if view.eqs.is_empty()
             && let Some(dc) = view.src.doc_column()
@@ -1448,23 +1604,35 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
                 return true;
             }
         }
+    } else if let Some((ki, &vc)) = key_cols
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| view.src.indexed(src_cols[c]))
+        .min_by_key(|&(_, &c)| view.src.estimated_matches(src_cols[c], false))
+        && let Some(cands) = view.src.lookup(src_cols[vc], &[key_vals[ki]])
+    {
+        if let Some(ids) = view.ids() {
+            for r in cands {
+                let Ok(idx) = ids.binary_search(&(r as u32)) else { continue };
+                let id = idx as u32;
+                if is_dead(rel, id) {
+                    continue;
+                }
+                if key_cols.iter().zip(key_vals).all(|(&c, &v)| view.src.value_memo(r, src_cols[c], memo) == v) {
+                    matches.push(id);
+                }
+            }
+            return false;
+        }
     }
 
-    let mut row_stack = [0i64; 8];
-    let mut row_dyn = if ncols > 8 { vec![0i64; ncols] } else { Vec::new() };
-    let row: &mut [i64] = if ncols <= 8 { &mut row_stack[..ncols] } else { &mut row_dyn[..ncols] };
-    let ids_opt = view.ids();
-    let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
-    for idx in 0..count {
-        if is_dead(rel, idx as u32) {
-            continue;
-        }
-        let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
-        view.src.row_at_memo(src_row, src_cols, row, memo);
-        if key_cols.iter().zip(key_vals).all(|(&c, &v)| row[c] == v) {
-            matches.push(idx as u32);
-        }
-    }
+    let idx = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
+        pos
+    } else {
+        view_indexes.push(ViewHashIndex::build(rel, view, key_cols));
+        view_indexes.len() - 1
+    };
+    view_indexes[idx].probe(key_vals, matches);
     false
 }
 
@@ -1871,10 +2039,10 @@ fn exec_agg<R: RunAt + ?Sized>(
                     continue;
                 }
                 let v = col.map_or(1, |c| read_src_val(ctx, src, id, c, src_rows, &mut memo));
-                if let Some((bv, inc)) = bval {
+                if let Some((bv, strict)) = bval {
                     let ok = match kind {
-                        AggKind::Min => if inc { v >= bv } else { v > bv },
-                        AggKind::Max => if inc { v <= bv } else { v < bv },
+                        AggKind::Min => if strict { v > bv } else { v >= bv },
+                        AggKind::Max => if strict { v < bv } else { v <= bv },
                         _ => true,
                     };
                     if !ok {

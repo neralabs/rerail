@@ -99,6 +99,10 @@ pub struct CompPlan<'a> {
     pub lattice: &'a [Option<Lattice>],
     pub gates: &'a [Gate],
     pub requests: &'a [Request],
+    /// Non-empty when the component spec contains a feature the class executor does not yet execute (`Start::Base`,
+    /// `Start::From`, `Start::Rows`, `Unplanned`, SQL `Probe`, maintain-mode lines, etc.): `ClassExecutor::prepare`
+    /// declines cleanly to setfix rather than silently skipping it.
+    pub unsupported: Option<&'static str>,
 }
 
 /// A lattice's relation (decision 0124, the spec's `lattice` line): its last column the value, joined by the lattice

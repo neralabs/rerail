@@ -1267,6 +1267,32 @@ thread_local! {
     /// A job's keys planned (profiled, `RunPlans::planned_now`), kept as its plans are and taken into the run's as
     /// it ends: written to the run's, every plan of every job took the run's lock exclusively.
     static OWN_PLANNED: std::cell::RefCell<Option<rustc_hash::FxHashSet<PlanKey>>> = const { std::cell::RefCell::new(None) };
+    /// True while planning speculatively (e.g. `try_run_fused_cone`, where downstream cone strata are planned before
+    /// upstream cone heads exist): all plan writes stay in a temporary `OWN_PLANS` map and are discarded on exit,
+    /// never mutating `RunPlans::kept`, `ChunkView`, or `RunPlans::ran`.
+    static SPECULATIVE_PLANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with speculative plan isolation: reads see the current run/view plans as usual, while any plan created,
+/// re-priced, or cleared stays thread-local and is discarded when `f` returns.
+pub fn with_speculative_plans<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard {
+        prev_flag: bool,
+        prev_own: Option<rustc_hash::FxHashMap<PlanKey, Kept>>,
+        prev_planned: Option<rustc_hash::FxHashSet<PlanKey>>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SPECULATIVE_PLANS.with(|s| s.set(self.prev_flag));
+            OWN_PLANS.with(|o| *o.borrow_mut() = self.prev_own.take());
+            OWN_PLANNED.with(|o| *o.borrow_mut() = self.prev_planned.take());
+        }
+    }
+    let prev_flag = SPECULATIVE_PLANS.with(|s| s.replace(true));
+    let prev_own = OWN_PLANS.with(|o| o.borrow_mut().replace(rustc_hash::FxHashMap::default()));
+    let prev_planned = OWN_PLANNED.with(|o| o.borrow_mut().replace(rustc_hash::FxHashSet::default()));
+    let _guard = Guard { prev_flag, prev_own, prev_planned };
+    f()
 }
 
 /// The plan kept for `key` (`RunPlans::find`), this thread's job's first: `None` outside a corpus run.
@@ -1303,6 +1329,14 @@ fn with_ran_of(run: &RunPlans, key: &PlanKey, mut kept: Kept, old: Option<(&[Ste
 /// Clears what `key`'s line did when it last ran (decision 0123 §7: a kept order mispriced is searched, and the new
 /// plan is not held to the old work until its line runs again), in this thread's job's plan and the run's entry.
 pub fn plans_forget_ran(shared: &SharedPlans, key: &PlanKey) {
+    if SPECULATIVE_PLANS.with(|s| s.get()) {
+        OWN_PLANS.with(|o| {
+            if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
+                k.5 = None;
+            }
+        });
+        return;
+    }
     shared.run.ran.lock().insert(*key, None);
     OWN_PLANS.with(|o| {
         if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
@@ -1328,6 +1362,14 @@ pub fn plans_get(key: &PlanKey) -> Option<Kept> {
 /// by every job at once; a new key or a new order in this thread's job's plans (published as it ends), else published
 /// now.
 pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
+    if SPECULATIVE_PLANS.with(|s| s.get()) {
+        OWN_PLANS.with(|o| {
+            if let Some(m) = o.borrow_mut().as_mut() {
+                m.insert(key, kept);
+            }
+        });
+        return;
+    }
     let kept = OWN_PLANS.with(|o| match o.borrow_mut().as_mut() {
         Some(m) if m.contains_key(&key) => {
             let kept = with_ran_of(shared, &key, kept, m.get(&key).map(|k| (&*k.0, k.5)));
@@ -1361,6 +1403,17 @@ pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
 /// Each is a write of its own field, the last writer's: concurrent chunks run the same rules, and one cell for both,
 /// changed by compare-and-swap, retried and copied the entry under that contention (2,774 samples of a cold run).
 pub fn plans_learnt(key: &PlanKey, learnt: Learnt) {
+    if SPECULATIVE_PLANS.with(|s| s.get()) {
+        OWN_PLANS.with(|o| {
+            if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
+                match learnt {
+                    Learnt::Priced(priced) => k.4 = Some(priced),
+                    Learnt::Ran(work) => k.5 = Some(work),
+                }
+            }
+        });
+        return;
+    }
     with_plans(|p| {
         let Some(shared) = p.as_ref() else { return };
         let ran = matches!(learnt, Learnt::Ran(_));
@@ -5281,13 +5334,19 @@ impl Model {
                     placed |= 1 << i;
                 }
                 if b.is_join(l) {
-                    if tail.is_none() && head_vars.is_subset(&bound) {
-                        tail = Some((work, rows));
-                    }
+                    let head_bound = head_vars.is_subset(&bound);
+                    let live = bound.minus(&pinned);
+                    let crossed = !live.is_empty() && b.vars(l).is_disjoint(&live);
                     let (w, out, mode) = step_all(l, rows, &bound).ok_or_else(|| Error::Plan("a kept step cannot run".into()))?;
                     *candidates += 1;
+                    let (prev_work, prev_rows) = (work, rows);
                     work += w;
                     rows = out;
+                    if crossed && (tail.is_some() || head_bound) {
+                        tail = Some((work, rows));
+                    } else if tail.is_none() && head_bound {
+                        tail = Some((prev_work, prev_rows));
+                    }
                     order.push(Step { at: s.at, mode });
                 } else {
                     if !b.ready(l, &bound) {
@@ -5396,14 +5455,20 @@ impl Model {
                     }
                 }
                 let Some((i, w, out, mode)) = best else { break };
-                if tail.is_none() && head_vars.is_subset(&bound) {
-                    tail = Some((work, rows));
-                }
+                let head_bound = head_vars.is_subset(&bound);
+                let live = bound.minus(&pinned);
+                let crossed = !live.is_empty() && b.vars(joins[i]).is_disjoint(&live);
+                let (prev_work, prev_rows) = (work, rows);
                 order.push(Step { at: joins[i], mode });
                 bound.extend(b.vars(joins[i]));
                 let (closed, filtered) = close(&mut order, out, &mut bound, &mut rest);
                 rows = closed;
                 work += w + filtered;
+                if crossed && (tail.is_some() || head_bound) {
+                    tail = Some((work, rows));
+                } else if tail.is_none() && head_bound {
+                    tail = Some((prev_work, prev_rows));
+                }
                 done |= 1 << i;
             }
             (done == full_mask).then_some((witnessed(work, tail, rows), rows, order, bound, rest))
@@ -5757,7 +5822,10 @@ impl Model {
                     // with it (7.1 M rows where 2,455 came), where `kind` first and `doc_role` probed by `@doc` was
                     // as cheap as priced. A cross product multiplies rows no row of the relations it follows vouched
                     // for: priced from a search's rows at least, it is taken only where it is cheap even so.
-                    let crossed = prev != 0 && jmask[i] & *bound == 0;
+                    // A recheck (`Body::with_head_bound`, `pre_bits != 0`) already has its head's variables bound at
+                    // `prev == 0`: a first join sharing none with them is a cross product over every recheck candidate
+                    // and must not be discounted by `witnessed` as if it were a witness of the head.
+                    let crossed = (prev != 0 || pre_bits != 0) && jmask[i] & *bound == 0;
                     let left = if crossed && from.unfounded { from.rows.max(SEARCH_WORK) } else { from.rows };
                     let p = price(i, *bound);
                     let by = match p { Price::Atom(_, _, by, _) => by, _ => "" };
@@ -6818,7 +6886,7 @@ pub fn by_shift(db: &Connection) -> bool {
 /// with what `prev` joined (`bound`), a connected step remains, and `i` or such a step has no size of its own
 /// (`no_size`, by join). `jmask`: each join's variables as bits.
 pub fn unfounded_cross(i: usize, prev: u64, bound: u128, jmask: &[u128], no_size: u64) -> bool {
-    if prev == 0 || jmask[i] & bound != 0 {
+    if (prev == 0 && bound == 0) || jmask[i] & bound != 0 {
         return false;
     }
     let mut connected = 0u64;

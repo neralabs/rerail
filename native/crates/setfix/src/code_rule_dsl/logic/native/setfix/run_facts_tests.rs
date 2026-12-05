@@ -68,6 +68,12 @@ fn a_held_relations_facts_through_the_runs_records_are_its_own() {
     assert!(rec("dead").ndead > 0, "the dead rows");
     assert_eq!(rec("two_parts").rows.parts().count(), 2, "two parts");
     assert!(!rec("in_order").lying.is_empty(), "its recorded order");
+    // A single lying run ordered on a unique column (`in_order` on `[1]`) is measured as one row per key without
+    // requiring a prior setfix `at_most_one` call, so `first_for` / `attr_of` remain fused lookups.
+    let s_in_order = Source::Native("in_order".into());
+    let over_in_order = OverInputs::of(vec![(s_in_order.clone(), &*rels[0].1)]);
+    assert!(rerail_exec::plan_at::PlanAt::one_row(&over_in_order, &s_in_order, &[1]));
+    assert!(!rerail_exec::plan_at::PlanAt::one_row(&over_in_order, &s_in_order, &[0]));
 }
 
 /// A relation replaced in the map is filed again, one dropped from it is dropped, and one the map holds unchanged

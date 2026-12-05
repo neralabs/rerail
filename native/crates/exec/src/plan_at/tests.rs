@@ -591,3 +591,61 @@ fn a_writers_plan_over_the_run() {
     let (w, _) = order_planned(&mut run, &format!("pos {EDGE} v0 v1\nlt v1 i:3\nhead v0 v1"), &heads);
     assert!(matches!(&w.steps[0], Read::Atom { keyed: false, listing: Listing::Led { cols, runs: 1, past: false }, .. } if *cols == vec![1]), "{:?}", w.steps[0]);
 }
+
+/// A projection omitting a per-run constant column (`run_constant_cols`, e.g. `kind` projecting `[1, 2]` from `node`'s
+/// per-document `Order::on(0, &[1])` runs) inherits the remaining column's order without reading or comparing any rows;
+/// and keyed probes of filtered or `made_on_lookup` views skip `lying` so neither `ids()` nor `solved()` is forced.
+#[test]
+fn view_laid_skips_per_run_constant_col_and_lazy_probe_avoids_lying() {
+    use super::held::HeldView;
+    use crate::orders::Listing;
+    use rerail_blocks::order::{Laid, Order};
+
+    struct ConstDocNode;
+    impl vtab::Source for ConstDocNode {
+        fn columns(&self) -> Vec<String> { vec!["d".into(), "n".into(), "k".into()] }
+        fn len(&self) -> usize { 5 }
+        fn estimated_matches(&self, _: usize, _: bool) -> usize { 1 }
+        fn indexed(&self, _: usize) -> bool { true }
+        fn lookup(&self, _: usize, _: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> { None }
+        fn value(&self, _: usize, _: usize) -> i64 { panic!("HeldView::laid must not read/compare rows when run_constant_cols carries the order") }
+        fn laid(&self) -> Laid {
+            let mut l = Laid::no_rows();
+            l.push(3, Order::on(0, &[1]));
+            l.push(2, Order::on(0, &[1]));
+            l
+        }
+        fn run_constant_cols(&self) -> &[usize] { &[0] }
+    }
+
+    let view = HeldView::new(Arc::new(ConstDocNode), rerail_blocks::vector![1, 2], None, Vec::new(), None);
+    let lying = view.lying();
+    assert_eq!(lying.len, 5);
+    assert_eq!(lying.runs, vec![(0, 3, vec![0]), (3, 5, vec![0])]);
+
+    // A keyed probe on a filtered (`ids: true`) or `made_on_lookup` view returns empty `lying` without forcing it.
+    struct LazySource;
+    impl vtab::Source for LazySource {
+        fn columns(&self) -> Vec<String> { vec!["n".into(), "a".into()] }
+        fn len(&self) -> usize { 4 }
+        fn estimated_matches(&self, _: usize, _: bool) -> usize { 1 }
+        fn indexed(&self, _: usize) -> bool { true }
+        fn made_on_lookup(&self) -> bool { true }
+        fn lookup(&self, _: usize, _: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> { None }
+        fn value(&self, _: usize, _: usize) -> i64 { 0 }
+        fn laid(&self) -> Laid { panic!("must not call laid() on a made_on_lookup view probe") }
+    }
+
+    let mut run = Run::of(&[]);
+    let filtered = Source::Native("filt".into());
+    run.views.push((filtered.clone(), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: vec![(1, 7)], ids: true, dead: false, keyed: None }));
+    let rf = read_at(&run, &filtered, &[0], None).expect("filtered view probe");
+    assert_eq!((rf.form, rf.listing), (ReadForm::View, Listing::Rows));
+    assert!(rf.lying.runs.is_empty());
+
+    let lazy = Source::Native("within".into());
+    run.views.push((lazy.clone(), ViewAt { src: Arc::new(LazySource), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false, keyed: None }));
+    let rl = read_at(&run, &lazy, &[1], None).expect("lazy view probe");
+    assert_eq!((rl.form, rl.listing), (ReadForm::View, Listing::Rows));
+    assert!(rl.lying.runs.is_empty());
+}

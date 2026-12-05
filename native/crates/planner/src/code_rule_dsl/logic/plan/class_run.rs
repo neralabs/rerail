@@ -70,17 +70,18 @@ pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {
 }
 
 /// Discovers non-specialized multi-stratum convex cones over `sccs` BEFORE `loads`/`unloads`/`after_last` are
-/// computed, extending `last` and `pinned` for every external relation read by deferred strata so inputs remain loaded
-/// and unreleased until the cone's exit stratum runs.
+/// computed, extending `last` for every external relation (and any held-view base relation) read by deferred strata so
+/// inputs remain loaded and unreleased until the cone's exit stratum runs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn discover_cones(
     f0: Fields<'_>,
     run_vs: &Versions,
     sccs: &super::super::front::Components,
     by_stratum: &[Vec<RuleKey>],
-    views: &HashSet<String>,
+    held_views: &HashSet<String>,
+    stratum_of: &HashMap<&str, usize>,
     last: &mut HashMap<String, usize>,
-    pinned: &mut BTreeSet<String>,
+    pinned: &BTreeSet<String>,
 ) -> (HashSet<usize>, HashMap<usize, FusedCone>) {
     let mut cone_deferred: HashSet<usize> = HashSet::new();
     let mut cone_at_exit: HashMap<usize, FusedCone> = HashMap::new();
@@ -93,7 +94,7 @@ pub(super) fn discover_cones(
             let fusable = !scc.is_empty()
                 && !rules.is_empty()
                 && scc.iter().all(|r| {
-                    !views.contains(r)
+                    !held_views.contains(r)
                         && !f0.produced(r)
                         && !f0.request(r)
                         && !f0.has_facts(r)
@@ -117,11 +118,14 @@ pub(super) fn discover_cones(
                 }
                 for r in &nodes[m].reads {
                     if !cone.internals.contains(r) {
-                        let e = last.entry(r.clone()).or_insert(exit_at);
-                        if *e < exit_at {
-                            *e = exit_at;
+                        last.entry(r.clone()).and_modify(|l| *l = (*l).max(exit_at)).or_insert(exit_at);
+                        if held_views.contains(r)
+                            && let Some(&vi) = stratum_of.get(r.as_str())
+                        {
+                            for base in &nodes[vi].reads {
+                                last.entry(base.clone()).and_modify(|l| *l = (*l).max(exit_at)).or_insert(exit_at);
+                            }
                         }
-                        pinned.insert(r.clone());
                     }
                 }
             }

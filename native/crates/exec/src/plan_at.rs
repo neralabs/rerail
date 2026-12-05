@@ -382,7 +382,10 @@ pub fn read_at<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize], then: Opt
         if v.keyed.is_some_and(|k| cols.contains(&k)) {
             return Some(read(ReadForm::KeyOne, Listing::One, Lies::default()));
         }
-        return Some(read(ReadForm::View, Listing::Rows, at.lying(s).unwrap_or_default()));
+        // Filtered views materialize their ids lazily on first scan (`HeldView::ids`), and `made_on_lookup` sources
+        // (e.g. `Within`, `NearestChild`) stay unmaterialized on probes: avoid forcing either for a keyed probe.
+        let lying = if v.ids || v.src.made_on_lookup() { Lies::default() } else { at.lying(s).unwrap_or_default() };
+        return Some(read(ReadForm::View, Listing::Rows, lying));
     }
     let parts = at.relation(s)?;
     let input = at.input(s)?;
@@ -874,6 +877,11 @@ pub mod catalogue {
     /// Whether function `name` reads a node through the run's long-text nodes.
     pub fn node_read(name: &str) -> bool {
         NODE_READS.contains(&name)
+    }
+
+    /// Whether `eval_func` can evaluate `name` directly (not a node read, and present in the pure function catalogue).
+    pub fn has_func(name: &str) -> bool {
+        !node_read(name) && functions::signature(name).or_else(|| functions::native_call(name)).is_some()
     }
 
     /// The value returned by evaluating a pure catalogue function (`eval_func`).

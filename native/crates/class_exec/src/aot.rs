@@ -330,13 +330,15 @@ fn plan_probe<R: RunAt + ?Sized>(
             )))
         }
         ProbeSrc::HeadFull(h) => {
+            let in_rec = ctx.in_recursive;
             let Some(loc) = ctx.locals.get_mut(h) else {
                 return if empty_short_circuits { Err(true) } else { Ok(None) };
             };
             if loc.k == 0 {
                 return Ok(None);
             }
-            if loc.n == 0 {
+            let limit = if in_rec { loc.round_start } else { loc.n };
+            if limit == 0 {
                 return if empty_short_circuits { Err(true) } else { Ok(None) };
             }
             let ord_idx = if let Some(rc) = range_col {
@@ -345,13 +347,17 @@ fn plan_probe<R: RunAt + ?Sized>(
                 }
                 let mut need = key_cols.to_vec();
                 need.push(rc);
-                let oi = loc.ensure_order(&need, false);
-                if loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
+                let oi = loc.ensure_order_upto(&need, false, limit);
+                if loc.orders[oi].upto > limit || loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
                     return Ok(None);
                 }
                 oi
             } else {
-                loc.ensure_order(key_cols, false)
+                let oi = loc.ensure_order_upto(key_cols, false, limit);
+                if loc.orders[oi].upto > limit {
+                    return Ok(None);
+                }
+                oi
             };
             Ok(Some((
                 ProbePlanKind::LocalOrder { head: h, ord_idx },
@@ -359,13 +365,15 @@ fn plan_probe<R: RunAt + ?Sized>(
             )))
         }
         ProbeSrc::HeadDelta(h) => {
+            let in_rec = ctx.in_recursive;
             let Some(loc) = ctx.locals.get_mut(h) else {
                 return if empty_short_circuits { Err(true) } else { Ok(None) };
             };
-            if loc.k == 0 || loc.delta != (0, loc.n) {
+            let limit = if in_rec { loc.round_start } else { loc.n };
+            if loc.k == 0 || loc.delta != (0, limit) {
                 return Ok(None);
             }
-            if loc.n == 0 {
+            if limit == 0 {
                 return if empty_short_circuits { Err(true) } else { Ok(None) };
             }
             let ord_idx = if let Some(rc) = range_col {
@@ -374,13 +382,17 @@ fn plan_probe<R: RunAt + ?Sized>(
                 }
                 let mut need = key_cols.to_vec();
                 need.push(rc);
-                let oi = loc.ensure_order(&need, false);
-                if loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
+                let oi = loc.ensure_order_upto(&need, false, limit);
+                if loc.orders[oi].upto > limit || loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
                     return Ok(None);
                 }
                 oi
             } else {
-                loc.ensure_order(key_cols, false)
+                let oi = loc.ensure_order_upto(key_cols, false, limit);
+                if loc.orders[oi].upto > limit {
+                    return Ok(None);
+                }
+                oi
             };
             Ok(Some((
                 ProbePlanKind::LocalOrder { head: h, ord_idx },
@@ -441,10 +453,11 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                 if loc.k == 0 {
                     return Ok(false);
                 }
-                if loc.n == 0 {
+                let limit = if ctx.in_recursive { loc.round_start } else { loc.n };
+                if limit == 0 {
                     return Ok(true);
                 }
-                (ScanSrc::HeadFull(h), 0u32, loc.n)
+                (ScanSrc::HeadFull(h), 0u32, limit)
             }
             ScanSrc::HeadDelta(h) => {
                 let Some(loc) = ctx.locals.get(h) else { return Ok(true) };
