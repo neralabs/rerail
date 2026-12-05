@@ -50,6 +50,7 @@ pub mod join_spec;
 pub(crate) mod join_shapes;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use join_shapes::shape_names;
+pub mod class_run;
 pub mod compose;
 pub mod emit;
 pub mod issue;
@@ -4503,16 +4504,7 @@ impl<'a> Run<'a, '_> {
                 Err(_) => return Ok(false),
             }
         };
-        let jit: Arc<dyn rerail_exec::pipeline::JitRegistry> = if matches!(
-            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_JIT").as_deref(),
-            Ok("on" | "1" | "true")
-        ) {
-            rerail_class_exec::jit::CraneliftJit::shared()
-        } else {
-            Arc::new(rerail_exec::pipeline::NoJit)
-        };
-        let mut ce = rerail_class_exec::ClassExecutor::executing(jit);
-        ce.allow_requests = false;
+        let ce = class_run::cone_executor();
         let Ok(mut prep) = rerail_exec::Executor::<Self>::prepare(&ce, &planned.as_comp_plan()) else {
             return Ok(false);
         };
@@ -4527,23 +4519,7 @@ impl<'a> Run<'a, '_> {
     /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
     /// signatures & unfit/unbuilt counts), then setfix.
     fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
-        let exec_on = matches!(
-            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").as_deref(),
-            Ok("on" | "1" | "true")
-        );
-        let class_exec = if exec_on {
-            let jit: Arc<dyn rerail_exec::pipeline::JitRegistry> = if matches!(
-                rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_JIT").as_deref(),
-                Ok("on" | "1" | "true")
-            ) {
-                rerail_class_exec::jit::CraneliftJit::shared()
-            } else {
-                Arc::new(rerail_exec::pipeline::NoJit)
-            };
-            rerail_class_exec::ClassExecutor::executing(jit)
-        } else {
-            rerail_class_exec::ClassExecutor::declining()
-        };
+        let class_exec = class_run::class_executor(true);
         let setfix = Setfix { scc, rules };
         let executors: [&dyn rerail_exec::Executor<Self>; 2] = [&class_exec, &setfix];
         let empty_orders = rerail_exec::OrderPlan::default();
@@ -8874,62 +8850,18 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         pinned.extend(more);
     }
-    let cone_exec_on = matches!(
-        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_EXEC").as_deref(),
-        Ok("on" | "1" | "true")
-    );
-    // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): fuses 2+ eligible strata into one
-    // `ClassExecutor` cone with `Streamed` / `Local` / `Exit` head roles. Discovered BEFORE `loads`/`unloads`/`after_last`
-    // so external inputs read by deferred strata stay loaded and unreleased until the cone's exit stratum runs.
-    let mut cone_deferred: HashSet<usize> = HashSet::new();
-    let mut cone_at_exit: HashMap<usize, rerail_exec::cones::FusedCone> = HashMap::new();
+    let cone_exec_on = class_run::cone_exec_on();
     let mut last = last;
-    if cone_exec_on && maintaining.is_none() && hooks.strata.is_none() && native.contains("program") && run.fx().direct {
-        let nodes: Vec<rerail_exec::cones::StratumNode> = sccs
-            .iter()
-            .enumerate()
-            .map(|(i, scc)| {
-                let rules = &by_stratum[i];
-                let reads = stratum_reads(f0, &run_vs, scc, rules);
-                let fusable = !scc.is_empty()
-                    && !rules.is_empty()
-                    && scc.iter().all(|r| {
-                        !run.views.contains(r)
-                            && !f0.produced(r)
-                            && !f0.request(r)
-                            && !f0.has_facts(r)
-                            && f0.native(r).is_none()
-                            && !f0.gate(r)
-                    });
-                rerail_exec::cones::StratumNode {
-                    id: i,
-                    heads: scc.iter().map(str::to_owned).collect(),
-                    reads: reads.into_iter().collect(),
-                    fusable,
-                }
-            })
-            .collect();
-        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
-        for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
-            if let Some(&exit_at) = cone.strata.last() {
-                for &m in &cone.strata {
-                    if m != exit_at {
-                        cone_deferred.insert(m);
-                    }
-                    for r in &nodes[m].reads {
-                        if !cone.internals.contains(r) {
-                            let e = last.entry(r.clone()).or_insert(exit_at);
-                            if *e < exit_at {
-                                *e = exit_at;
-                            }
-                            pinned.insert(r.clone());
-                        }
-                    }
-                }
-                cone_at_exit.insert(exit_at, cone);
-            }
-        }
-    }
+    let (cone_deferred, mut cone_at_exit) = if cone_exec_on
+        && maintaining.is_none()
+        && hooks.strata.is_none()
+        && native.contains("program")
+        && run.fx().direct
+    {
+        class_run::discover_cones(f0, &run_vs, &sccs, &by_stratum, &run.views, &mut last, &mut pinned)
+    } else {
+        (HashSet::new(), HashMap::new())
+    };
     // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
     // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
     // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.
