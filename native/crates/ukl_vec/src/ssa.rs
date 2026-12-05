@@ -1488,6 +1488,14 @@ struct Fb<'a, 't> {
     /// Each select of a variable's new value in the lanes running and its old in the others, and the lanes that
     /// had the variable at its declaration: where the two are the same lanes, the select is its new value.
     scoped: HashMap<V, V>,
+    /// The variables declared (`decl_cur`'s keys), in order; those declared in a statement list before its last
+    /// statement, a loop, by that loop (`stmts`): none of them is read past it.
+    decls: Vec<(u64, u32)>,
+    dies_with: HashMap<usize, HashSet<(u64, u32)>>,
+    /// The loops being built, innermost last: the variables that die with each (`dies_with`), and its masks of every
+    /// lane still in it (its body's first, its step's). A lane not in such a mask has left the loop and reads none of
+    /// those variables again: `assign` writes one whole under it.
+    loop_scope: Vec<(HashSet<(u64, u32)>, Vec<V>)>,
 }
 
 impl<'a, 't> Fb<'a, 't> {
@@ -1572,6 +1580,9 @@ impl<'a, 't> Fb<'a, 't> {
             decl_cur: HashMap::new(),
             writing: None,
             scoped: HashMap::new(),
+            decls: Vec::new(),
+            dies_with: HashMap::new(),
+            loop_scope: Vec::new(),
         }
     }
 
@@ -2561,7 +2572,14 @@ impl<'a, 't> Fb<'a, 't> {
         // Under every lane still in the function (`live`), the lanes without the new value are gone for good and never
         // read it; but for a result, which they set before they left.
         let live = var != RESULT && var != self.res && { let c = self.cur(); self.live.contains(&c) };
-        let full = self.full() || self.declaring || live;
+        // Under a loop's every lane still in it, a variable that dies with the loop: the lanes without the new value
+        // have left the loop, and never read it.
+        let in_scope = self.writing.is_some_and(|w| {
+            let c = self.cur();
+            let c = self.resolve(c);
+            self.loop_scope.last().is_some_and(|(dying, masks)| dying.contains(&w) && masks.iter().any(|&m| self.resolve(m) == c))
+        });
+        let full = self.full() || self.declaring || live || in_scope;
         let undef = self.insts[old as usize].op == O::Undef;
         let y = if full || undef {
             x
@@ -2771,8 +2789,13 @@ impl<'a, 't> Fb<'a, 't> {
     /// Statements in order, those past one that may exit run only where lanes remain.
     fn stmts(&mut self, kids: &[usize]) -> R<()> {
         let outer = self.skips;
+        let decls = self.decls.len();
         for (k, &c) in kids.iter().enumerate() {
             let more = k + 1 < kids.len();
+            if !more && matches!(self.v.kind(c), Kind::For | Kind::While | Kind::Do) && self.decls.len() > decls {
+                let dying = self.decls[decls..].iter().copied().collect();
+                self.dies_with.insert(c, dying);
+            }
             // The last statement's exits skip what the list's do.
             self.skips = if more { self.exits[c] } else { outer };
             let mark = self.dead.len();
@@ -3059,6 +3082,8 @@ impl<'a, 't> Fb<'a, 't> {
         let (sb, sc) = (self.read(BRK), self.read(CONT));
         let none = self.none();
         self.write(BRK, none);
+        let dying = self.dies_with.remove(&n).unwrap_or_default();
+        self.loop_scope.push((dying, Vec::new()));
         // A uniform condition (with no sync point in it): tested before the loop and at its body's end, the branch
         // back there (no jump to a test at the top each time round).
         if !check && self.agreed_cond(cond) && v.field(cond) & crate::k::SYNC == 0 {
@@ -3079,6 +3104,7 @@ impl<'a, 't> Fb<'a, 't> {
             self.switch_to(first);
             let si = self.cur();
             self.within_mask.insert(si, sl);
+            self.loop_scope.last_mut().expect("a loop").1.push(si);
             self.write(CONT, none);
             let step = self.block();
             self.loops.push(Some((si, exit, step)));
@@ -3089,6 +3115,8 @@ impl<'a, 't> Fb<'a, 't> {
             self.seal(step);
             self.switch_to(step);
             { let rv = self.rv; self.rejoin(si, &[BRK, rv, END]); }
+            let at_step = self.cur();
+            self.loop_scope.last_mut().expect("a loop").1.push(at_step);
             if k == Kind::For && v.kind(kids[2]) != Kind::Empty {
                 match self.any_cur() {
                     None => self.stmt(kids[2])?,
@@ -3113,6 +3141,7 @@ impl<'a, 't> Fb<'a, 't> {
             }
             self.seal(exit);
             self.switch_to(exit);
+            self.loop_scope.pop();
             { let rv = self.rv; self.rejoin(sl, &[rv, END]); }
             self.write(BRK, sb);
             self.write(CONT, sc);
@@ -3166,12 +3195,15 @@ impl<'a, 't> Fb<'a, 't> {
         self.seal(first);
         self.switch_to(first);
         let si = self.cur();
+        self.loop_scope.last_mut().expect("a loop").1.push(si);
         self.write(CONT, none);
         self.loops.push(None);
         let r = self.stmt(body);
         self.loops.pop();
         r?;
         { let rv = self.rv; self.rejoin(si, &[BRK, rv, END]); }
+        let at_step = self.cur();
+        self.loop_scope.last_mut().expect("a loop").1.push(at_step);
         if k == Kind::For && v.kind(kids[2]) != Kind::Empty {
             match self.any_cur() {
                 None => self.stmt(kids[2])?,
@@ -3188,6 +3220,7 @@ impl<'a, 't> Fb<'a, 't> {
         self.seal(top);
         self.seal(exit);
         self.switch_to(exit);
+        self.loop_scope.pop();
         { let rv = self.rv; self.rejoin(sl, &[rv, END]); }
         self.write(BRK, sb);
         self.write(CONT, sc);
@@ -3509,6 +3542,7 @@ impl<'a, 't> Fb<'a, 't> {
                     if declares {
                         let c = self.cur();
                         self.decl_cur.insert(named, c);
+                        self.decls.push(named);
                     }
                     let full = std::mem::replace(&mut self.declaring, declares);
                     let outer = self.writing.replace(named);
