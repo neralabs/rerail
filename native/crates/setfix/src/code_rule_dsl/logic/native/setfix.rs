@@ -10674,7 +10674,7 @@ impl InRel {
                 ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(),
                 tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(),
                 name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(),
-                level: rel.level, stats: rel.stats,
+                level: rel.level, stats: rel.stats, record: None,
             };
         }
         {

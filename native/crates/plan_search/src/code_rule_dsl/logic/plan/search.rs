@@ -5027,7 +5027,7 @@ impl Model {
             {
                 let mut hit = 1.0f64;
                 // The document column a bound node fixes hits where the node does (`doc_fixed`).
-                for &c in &keys {
+                for &c in eff_cols {
                     let TermRef::Var(v) = args[c] else { continue };
                     if c == first && misses_counted.get() >> c.min(63) & 1 != 0 { continue }
                     // A column holds no more distinct values than its relation's rows: where its own are not measured,
