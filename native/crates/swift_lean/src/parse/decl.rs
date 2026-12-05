@@ -100,6 +100,9 @@ impl<'a> P<'a> {
                 match self.kind_at(j) {
                     T::LParen | T::LBracket | T::LBrace => d += 1,
                     T::RParen | T::RBracket | T::RBrace => {
+                        if d <= 0 {
+                            return None;
+                        }
                         d -= 1;
                         if d == 0 {
                             break;
@@ -131,7 +134,14 @@ impl<'a> P<'a> {
         let mut args = self.peek() == T::LParen && self.touching();
         if self.peek() == T::LParen && !self.touching() && !matches!(self.t_text_last(), b"escaping" | b"autoclosure") {
             if matches!(self.word_after_parens(0), w::ASYNC | w::THROWS | w::RETHROWS) {
-                args = self.trial(|p| p.attribute_arguments());
+                let key = self.i;
+                args = if let Some(&cached) = self.attr_args_memo.get(&key) {
+                    cached
+                } else {
+                    let ok = self.trial(|p| p.attribute_arguments());
+                    self.attr_args_memo.insert(key, ok);
+                    ok
+                };
             } else if !self.arrow_after_parens(0) && !matches!(self.t_text_last(), b"Sendable") {
                 return self.refuse();
             }
@@ -387,6 +397,9 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket => d += 1,
                 T::RParen | T::RBracket => {
+                    if d <= 0 {
+                        return 0;
+                    }
                     d -= 1;
                     if d == 0 {
                         return self.word_at(j + 1);
@@ -405,6 +418,9 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket => d += 1,
                 T::RParen | T::RBracket => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return self.kind_at(j + 1) == T::Arrow;

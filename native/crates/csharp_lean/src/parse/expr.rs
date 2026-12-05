@@ -465,7 +465,7 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(j);
                     }
@@ -1120,9 +1120,10 @@ impl<'a> P<'a> {
         let (mut k, mut depth) = (0usize, 0u32);
         loop {
             match self.kind_at(k) {
+                T::Eof => return false,
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
-                T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi | T::Eof if depth == 0 => return false,
+                T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi if depth == 0 => return false,
                 T::Name if depth == 0 && self.is_word_at(k, w::NEW) => {
                     let mut j = k + 1;
                     while self.is_ident_at(j) && self.kind_at(j + 1) == T::Dot {

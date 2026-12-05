@@ -390,7 +390,14 @@ fn a_statement_that_fails_is_one_error_leaf() {
 #[test]
 #[ignore = "the corpus: run by name"]
 fn corpus_edited_tapes_are_the_lean_tapes() {
-    let texts = crate::tests::edited_corpus();
+    let texts = if let Some(dir) = std::env::var_os("RERAIL_RR_CORPUS") {
+        let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        paths.sort();
+        assert!(!paths.is_empty(), "empty Rerail corpus");
+        paths.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect()
+    } else {
+        crate::tests::edited_corpus()
+    };
     let c = compiled().expect("the grammar compiles");
     let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
     let mut native = rerail_compiler::native_ir::lower(&c.program, 0, 0).expect("lowers");

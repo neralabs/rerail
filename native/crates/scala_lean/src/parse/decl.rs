@@ -1204,7 +1204,7 @@ impl P<'_> {
             self.tk(K::TUnderscore)?;
             return Ok(self.close(n));
         }
-        self.pattern_f(f::NONE)
+        self.def_pattern_inner()
     }
 
     /// `type T[A] = U` (`type_definition`: `name`, `type_parameters`, `type`).

@@ -242,7 +242,8 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return self.refuse() };
+                    depth = next;
                     if depth == 0 {
                         break;
                     }
@@ -328,7 +329,8 @@ impl<'a> P<'a> {
                 match t.kind {
                     T::LBracket | T::LParen => depth += 1,
                     T::RBracket | T::RParen => {
-                        depth -= 1;
+                        let Some(next) = depth.checked_sub(1) else { return false };
+                        depth = next;
                         if depth == length {
                             length = usize::MAX;
                         }
@@ -381,7 +383,8 @@ impl<'a> P<'a> {
             match t {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return false };
+                    depth = next;
                     if depth == 0 {
                         break;
                     }
@@ -521,7 +524,8 @@ impl<'a> P<'a> {
                     depth += 1;
                 }
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return false };
+                    depth = next;
                     if depth == 0 {
                         break;
                     }

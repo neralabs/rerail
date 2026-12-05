@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Run LLVM libFuzzer on the production file parsers and their six persisted tape layouts."""
+import argparse
+import collections
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from parser_fuzz.build import ROOT, TEST, build, build_cached
+from parser_fuzz.dictionaries import build_dictionary
+from parser_fuzz.seeds import load_seeds
+
+PRIORITY = ["rr", "python", "json", "java", "rust"]
+INPUT_TIMEOUT_SECONDS = 5
+RSS_LIMIT_MB = 2048
+
+
+def save(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def prepare(base, corpus, resume):
+    seeds = base / "seeds"
+    manifest = [{"sha256": digest, "origin": origin, "bytes": len(data)}
+                for digest, (origin, data) in sorted(corpus.items())]
+    if resume:
+        existing = json.loads((base / "seeds.json").read_text())
+        for row in existing:
+            path = seeds / row["sha256"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+                raise SystemExit(f"Seed contents changed: {path}")
+        existing_by_sha = {row["sha256"]: row for row in existing}
+        added = False
+        for digest, (origin, data) in sorted(corpus.items()):
+            path = seeds / digest
+            if not path.exists():
+                path.write_bytes(data)
+                added = True
+            if digest not in existing_by_sha:
+                existing_by_sha[digest] = {"sha256": digest, "origin": origin, "bytes": len(data)}
+                added = True
+        manifest = [existing_by_sha[k] for k in sorted(existing_by_sha)]
+        if added:
+            save(base / "seeds.json", manifest)
+    else:
+        seeds.mkdir(parents=True)
+        for digest, (_, data) in sorted(corpus.items()):
+            (seeds / digest).write_bytes(data)
+        save(base / "seeds.json", manifest)
+    (base / "corpus").mkdir(exist_ok=True)
+    return manifest
+
+
+def invoke(binary, dialect, base, dest, arguments):
+    dest.mkdir(parents=True)
+    env = dict(os.environ, RERAIL_FUZZ_DIALECT=dialect, RERAIL_FUZZ_FINDINGS=str(dest),
+               RERAIL_LIBFUZZER_ARGS=json.dumps(["fuzz-parsers", *arguments]))
+    with (dest / "libfuzzer.log").open("wb") as log:
+        result = subprocess.run(["nice", "-n", "19", str(binary), "--exact", TEST, "--ignored", "--nocapture"],
+                                env=env, cwd=base, stdout=log, stderr=subprocess.STDOUT)
+    text = (dest / "libfuzzer.log").read_text(errors="replace")
+    summary = dest / "summary.json"
+    counts = json.loads(summary.read_text()) if summary.is_file() else {}
+    if dialect == "json":
+        counts["json_routes"] = {name: status for status, name in re.findall(r"JSON_ROUTE (\w+) ([^\n]+)", text)}
+    progress = [(int(n), int(cov), int(ft)) for n, cov, ft in
+                re.findall(r"#(\d+)\s+\w+\s+cov:\s*(\d+)\s+ft:\s*(\d+)", text)]
+    if progress:
+        counts.update(executions=progress[-1][0], initial_edges=progress[0][1], final_edges=progress[-1][1],
+                      initial_features=progress[0][2], final_features=progress[-1][2])
+    executed = re.search(r"stat::number_of_executed_units:\s*(\d+)", text)
+    if executed:
+        counts["executions"] = int(executed.group(1))
+    if result.returncode or not summary.is_file():
+        counts.update(driver_exit=result.returncode, completed=False)
+        print(f"{dialect} stopped with exit {result.returncode}. Read {dest.name}/libfuzzer.log.",
+              file=sys.stderr, flush=True)
+        return counts
+    if "INFO: Loaded " not in text or not counts["callbacks"]:
+        raise RuntimeError(f"libFuzzer did not load edge counters or run its callback for {dialect}")
+    counts["completed"] = True
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--farm", action="store_true", help="run on the farm and bring the campaign directory back")
+    parser.add_argument("--farm-arch", choices=("arm64", "x86_64"), default="arm64", help="farm CPU architecture")
+    parser.add_argument("--out", type=Path, help="directory for seeds, reusable corpus, findings and logs")
+    parser.add_argument("--dialect", action="append", help="one file dialect or tape per flag; default is all targets, priority dialects first")
+    parser.add_argument("--runs", type=int, default=10000, help="executions per priority or explicitly selected dialect")
+    parser.add_argument("--other-runs", type=int, default=2000, help="executions per remaining dialect in an all-dialect run")
+    parser.add_argument("--seed", type=int, help="libFuzzer random seed (default 19701)")
+    parser.add_argument("--max-len", type=int, help="maximum source bytes (default 2048)")
+    parser.add_argument("--additional-seeds", type=Path, help="additional corpus arranged as DIALECT/FILE")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", action="store_true", help="reuse the saved coverage corpus; keep previous logs")
+    mode.add_argument("--prepare-only", action="store_true", help="materialize seeds without building or running")
+    mode.add_argument("--build-only", action="store_true", help="build and cache the instrumented binary and print its metadata")
+    mode.add_argument("--replay", type=Path, help="replay this input in one selected dialect")
+    mode.add_argument("--continuous", action="store_true", help="start or resume a checkpointed campaign")
+    mode.add_argument("--status", action="store_true", help="show the saved campaign progress")
+    mode.add_argument("--pause", action="store_true", help="stop the campaign after its next checkpoint")
+    mode.add_argument("--triage", action="store_true", help="list deduplicated findings and crash/oom/timeout artifacts")
+    mode.add_argument("--fallbacks", action="store_true", help="report lean-parser fallback rates and coverage velocity")
+    mode.add_argument("--minimize", type=Path, help="delta-debug minimize a reproducer input file for one --dialect")
+    mode.add_argument("--promote", type=Path, help="promote a reproducer input file into fuzz_regressions.jsonl")
+    parser.add_argument("--id", dest="regression_id", help="regression id for --promote")
+    parser.add_argument("--issue", help="short description of the bug for --promote")
+    parser.add_argument("--json", action="store_true", help="emit JSON output for --triage / --fallbacks")
+    parser.add_argument("--all", action="store_true", help="include findings already covered by fuzz_regressions.jsonl in --triage")
+    parser.add_argument("--output-file", type=Path, help="optional output path for --minimize")
+    parser.add_argument("--turn-seconds", type=int, help="fuzzing time per target visit (default 600)")
+    parser.add_argument("--turns", type=int, help="return after this many target visits")
+    parser.add_argument("--import-corpus", type=Path, action="append", help="import a previous campaign's target corpora")
+    parser.add_argument("--binary", type=Path, help="use a prebuilt instrumented fuzzer binary instead of invoking cargo")
+    parser.add_argument("--launchd", action="store_true", help="run this continuous campaign as a macOS user service")
+    args = parser.parse_args()
+    if any(n is not None and n < 1 for n in (args.runs, args.other_runs, args.max_len, args.seed, args.turn_seconds, args.turns)):
+        parser.error("run counts, length and seed must be positive")
+    if args.build_only:
+        _, meta = build_cached(literals=True)
+        print(json.dumps(meta, indent=2))
+        return 0
+    if args.promote:
+        from parser_fuzz import triage
+        if not args.dialect or len(args.dialect) != 1:
+            parser.error("--promote requires exactly one --dialect")
+        if not args.regression_id or not args.issue:
+            parser.error("--promote requires --id and --issue")
+        triage.promote_finding(
+            args.promote,
+            dialect=args.dialect[0],
+            regression_id=args.regression_id,
+            issue=args.issue,
+        )
+        return 0
+    if args.minimize:
+        import tempfile
+        from parser_fuzz import triage
+        if not args.dialect or len(args.dialect) != 1:
+            parser.error("--minimize requires exactly one --dialect")
+        dialect = args.dialect[0]
+        src_path = args.minimize.resolve()
+        if not src_path.is_file():
+            parser.error(f"input file not found: {src_path}")
+        original = src_path.read_bytes()
+        exe, _ = build(literals=dialect.startswith("literal-"))
+        with tempfile.TemporaryDirectory(prefix="rerail-minimize-") as tmp:
+            tmp_dir = Path(tmp)
+            def probe(candidate: bytes):
+                cand = tmp_dir / "cand.input"
+                cand.write_bytes(candidate)
+                dest = tmp_dir / "out"
+                if dest.exists():
+                    for p in dest.iterdir():
+                        p.unlink()
+                else:
+                    dest.mkdir()
+                env = dict(
+                    os.environ,
+                    RERAIL_FUZZ_DIALECT=dialect,
+                    RERAIL_FUZZ_FINDINGS=str(dest),
+                    RERAIL_LIBFUZZER_ARGS=json.dumps(
+                        ["fuzz-parsers", f"-timeout={INPUT_TIMEOUT_SECONDS}", f"-rss_limit_mb={RSS_LIMIT_MB}", str(cand)]
+                    ),
+                )
+                res = subprocess.run(
+                    ["nice", "-n", "19", str(exe), "--exact", TEST, "--ignored", "--nocapture"],
+                    env=env,
+                    cwd=tmp_dir,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if res.returncode != 0:
+                    return ("exit", str(res.returncode))
+                diags = list(dest.glob("*.diagnostic"))
+                if diags:
+                    return triage.classify_and_signature(diags[0].read_text(encoding="utf-8", errors="replace"))
+                return None
+
+            baseline = probe(original)
+            if baseline is None:
+                print("Input does not currently reproduce a failure.", file=sys.stderr)
+                return 1
+            minimized = triage.minimize_bytes(original, lambda data: probe(data) == baseline)
+        dest_file = args.output_file or src_path.with_suffix(".min" + src_path.suffix)
+        dest_file.write_bytes(minimized)
+        print(f"Minimized {len(original)}B -> {len(minimized)}B ({baseline[0]}: {baseline[1]}) -> {dest_file}")
+        return 0
+    if not args.out:
+        parser.error("--out is required")
+    if args.fallbacks:
+        from parser_fuzz import triage
+        if not args.out.is_dir():
+            parser.error("campaign output directory does not exist")
+        return triage.fallback_report(args.out, dialects=args.dialect, as_json=args.json)
+    if args.triage:
+        from parser_fuzz import triage
+        if not args.out.is_dir():
+            parser.error("campaign output directory does not exist")
+        return triage.print_triage(args.out, dialects=args.dialect, include_covered=args.all, as_json=args.json)
+    if not args.continuous and (args.turns or args.turn_seconds or args.import_corpus or args.launchd):
+        parser.error("campaign options require --continuous")
+    if args.launchd and (args.turns or sys.platform != "darwin"):
+        parser.error("--launchd requires macOS and an open-ended campaign")
+    if args.status or args.pause:
+        from parser_fuzz import campaign
+        if not (args.out / campaign.DB).is_file():
+            parser.error("no saved campaign in the output directory")
+        if args.status:
+            campaign.status(args.out)
+        else:
+            (args.out / "pause.request").touch()
+        return 0
+    if args.resume and not args.out.is_dir():
+        parser.error("the output directory for --resume does not exist")
+    args.out.mkdir(parents=True, exist_ok=True)
+    directory = os.open(args.out, os.O_RDONLY)
+    try:
+        try:
+            service = args.continuous and os.environ.get("RERAIL_CAMPAIGN_SERVICE") == "1"
+            fcntl.flock(directory, fcntl.LOCK_EX if service else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("another fuzz run is using the output directory")
+        if args.continuous:
+            import signal
+            from parser_fuzz import campaign
+            def stop(sig, frame):
+                raise KeyboardInterrupt
+            signal.signal(signal.SIGTERM, stop)
+            try:
+                return campaign.run(args, load_seeds)
+            except KeyboardInterrupt:
+                return 0
+        args.seed = args.seed or 19701
+        args.max_len = args.max_len or 2048
+        return run(args, parser)
+    finally:
+        os.close(directory)
+
+
+def run(args, parser):
+    if args.farm:
+        from parser_fuzz import farm
+        return farm.run(args)
+    corpus = load_seeds(args.additional_seeds)
+    dialects = args.dialect or PRIORITY + sorted(set(corpus) - set(PRIORITY))
+    if len(set(dialects)) != len(dialects) or set(dialects) - set(corpus):
+        parser.error("select distinct dialects from " + ", ".join(sorted(corpus)))
+    if args.replay and len(dialects) != 1:
+        parser.error("--replay requires one --dialect")
+    out = args.out.resolve()
+    if not args.resume and out.exists() and any(out.iterdir()):
+        parser.error("use a fresh output directory, or --resume to reuse the corpus")
+    out.mkdir(parents=True, exist_ok=True)
+    manifests = {d: prepare(out / d, corpus[d], args.resume) for d in dialects}
+    if args.prepare_only:
+        print("Prepared", sum(map(len, manifests.values())), "seeds for", len(dialects), "targets.")
+        return 0
+    if args.binary:
+        exe = args.binary.resolve()
+        if not exe.is_file():
+            parser.error(f"fuzzer binary not found: {exe}")
+        metadata = {"binary": str(exe), "prebuilt": True}
+    else:
+        exe, metadata = build(literals=any(d.startswith("literal-") for d in dialects))
+    listing = subprocess.check_output(["nice", "-n", "19", str(exe), "--exact", TEST, "--ignored", "--nocapture"],
+                                      env={**os.environ, "RERAIL_FUZZ_DIALECT": "list"}, text=True)
+    match = re.search(r"FUZZ_TARGETS (\[[^\n]+\])", listing)
+    if not match:
+        raise RuntimeError("The instrumented test binary did not list its targets.")
+    registered = json.loads(match.group(1))
+    if set(registered) != set(corpus):
+        raise SystemExit(f"Seed catalog and parser registry differ: {sorted(set(registered) ^ set(corpus))}")
+    number = max((int(p.stem[4:]) for p in out.glob("run-*.json")), default=0) + 1
+    run = f"run-{number:03d}"
+    revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True, capture_output=True)
+    report = dict(build=metadata, revision=os.environ.get("RERAIL_FUZZ_REVISION") or revision.stdout.strip() or None,
+                  seed=args.seed, max_len=args.max_len, targets={})
+    save(out / (run + ".json"), report)
+    for d in dialects:
+        base = out / d
+        dest = base / run
+        budget = args.runs if args.dialect or d in PRIORITY else args.other_runs
+        options = [f"-seed={args.seed}", f"-max_len={args.max_len}", "-shuffle=0", "-print_final_stats=1",
+                   f"-timeout={INPUT_TIMEOUT_SECONDS}", f"-rss_limit_mb={RSS_LIMIT_MB}",
+                   f"-artifact_prefix={run}/"]
+        if dict_text := build_dictionary(d):
+            (base / "dict.txt").write_text(dict_text, encoding="utf-8")
+            options.append("-dict=dict.txt")
+        args_for_engine = [str(args.replay.resolve())] if args.replay else [f"-runs={budget}", "corpus", "seeds"]
+        counts = invoke(exe, d, base, dest, options + args_for_engine)
+        counts.update(starting_inputs=len(manifests[d]), corpus_files=len(list((base / "corpus").iterdir())),
+                      requested_executions=None if args.replay else budget)
+        if not args.replay and counts["completed"] and counts.get("executions", 0) < budget:
+            raise RuntimeError(f"{d} did not finish its {budget} requested executions: {counts}")
+        if not args.replay:
+            replayed = []
+            for path in sorted(dest.glob("*.input")):
+                check = dest / "replays" / path.stem
+                rel = path.relative_to(base).as_posix()
+                replay = invoke(exe, d, base, check, options + [rel])
+                diag = check / (path.stem + ".diagnostic")
+                same = (replay.get("differences", 0) > 0 and diag.exists() and
+                        diag.read_bytes() == path.with_suffix(".diagnostic").read_bytes())
+                replayed.append({"sha256": path.stem, "was_seed": path.stem in corpus[d], "same_diagnostic": same})
+            counts["replayed"] = replayed
+        report["targets"][d] = counts
+        save(out / (run + ".json"), report)
+        print(d, json.dumps({k: v for k, v in counts.items() if k != "replayed"}), flush=True)
+    if any(not t["completed"] or any(not r["same_diagnostic"] for r in t.get("replayed", ()))
+           for t in report["targets"].values()):
+        return 2
+    return int(any(t["differences"] for t in report["targets"].values()))
+
+
+if __name__ == "__main__":
+    try:
+        status = main()
+    except SystemExit as error:
+        if isinstance(error.code, int):
+            raise
+        print(error.code, file=sys.stderr)
+        status = 2
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        status = 2
+    raise SystemExit(status)

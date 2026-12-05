@@ -176,9 +176,9 @@ impl P<'_> {
                     }
                     self.t.unmark(o);
                     let n = self.close(n);
-                    let r = self.suffixes(m, n);
+                    let r = self.suffixes(m, n)?;
                     self.t.unmark(m);
-                    return r;
+                    return Ok(r);
                 }
                 _ => {}
             }
@@ -320,7 +320,15 @@ impl P<'_> {
                     break;
                 }
                 if self.layout(AFTER_OPERAND)?.is_some_and(|x| matches!(x, Ext::PostfixOp | Ext::PostfixStar)) {
-                    return self.refuse();
+                    if min != 0 || self.right_operand {
+                        return self.refuse();
+                    }
+                    self.take();
+                    self.t.refield(n, f::NONE);
+                    let x = self.t.wrap(m, K::PostfixExpression, f::NONE);
+                    self.leaf(K::OperatorIdentifier, f::NONE)?;
+                    n = self.close(x);
+                    break;
                 }
                 if !nx.nl {
                     return self.refuse();
@@ -358,9 +366,14 @@ impl P<'_> {
             if t.code == op::MINUS && matches!(nx.kind, T::Int | T::Float) && nx.start == t.end {
                 return self.simple();
             }
-            if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket | T::Eof) || nx.kind == T::Op && op::is_reserved(nx.code) {
+            if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
                 // The operator alone (`reduce(_ + _)`'s `+`): an operator name.
                 return self.simple();
+            }
+            if nx.kind == T::Eof {
+                // A bare prefix operator at EOF (e.g. `-\n` or `-//...`) is ambiguous with a
+                // missing operand in tree-sitter-scala: refuse to preserve exact parity.
+                return self.refuse();
             }
             // Type arguments after the operand are the prefix expression's (`!x.is[T]`), or an
             // infix expression's around it.
@@ -489,12 +502,22 @@ impl P<'_> {
             self.take();
         }
         self.tk(K::TColon)?;
-        let c = self.open_field(K::ColonArgument, f::ARGUMENTS);
-        if !eol {
-            self.lambda_parameters(f::LAMBDA_START)?;
-            let code = self.op_at(0);
-            self.tkf(if code == op::QARROW { K::TQFatArrow } else { K::TFatArrow }, f::LAMBDA_START)?;
+        if eol {
+            match self.layout(v::INDENT)? {
+                Some(Ext::Indent) => {
+                    let at = self.take();
+                    let c = self.t.open(K::ColonArgument, f::ARGUMENTS, at);
+                    self.indented_block(f::NONE, at)?;
+                    self.close(c);
+                    return Ok(());
+                }
+                _ => return self.refuse(),
+            }
         }
+        let c = self.open_field(K::ColonArgument, f::ARGUMENTS);
+        self.lambda_parameters(f::LAMBDA_START)?;
+        let code = self.op_at(0);
+        self.tkf(if code == op::QARROW { K::TQFatArrow } else { K::TFatArrow }, f::LAMBDA_START)?;
         match self.layout(v::INDENT)? {
             Some(Ext::Indent) => {
                 let at = self.take();
@@ -742,6 +765,9 @@ impl P<'_> {
             match t.kind {
                 T::LParen | T::LBracket | T::LBrace => d += 1,
                 T::RParen | T::RBracket | T::RBrace => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         prev = true;
@@ -1048,6 +1074,9 @@ impl P<'_> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => d += 1,
                 T::RParen | T::RBracket | T::RBrace => {
+                    if d <= 0 {
+                        return j;
+                    }
                     d -= 1;
                     if d == 0 {
                         return j;

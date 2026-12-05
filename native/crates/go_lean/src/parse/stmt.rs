@@ -97,7 +97,12 @@ impl<'a> P<'a> {
         let t = self.tok();
         match t.kind {
             T::LBrace => return self.block(s),
-            T::Semi => return self.leaf_in(K::EmptyStatement, s),
+            T::Semi => {
+                let n = self.open_in(K::EmptyStatement, s);
+                self.tk(K::EmptyStatement, K::TSemi)?;
+                self.close(n);
+                return Ok(n);
+            }
             T::Name => match t.word {
                 w::CONST | w::VAR | w::TYPE => return self.declaration(s),
                 w::RETURN => {

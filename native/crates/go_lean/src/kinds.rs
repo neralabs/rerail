@@ -312,7 +312,7 @@ pub const KINDS: &[(&str, bool)] = &[
     ("iota", true),
     ("comment", true),
     (";", false),
-    ("\0", false),
+    ("", false),
     ("package", false),
     ("import", false),
     (".", false),
