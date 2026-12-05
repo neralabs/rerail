@@ -183,14 +183,11 @@ pub struct DeviceCopy {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl DeviceCopy {
     /// A copy of `len` bytes on `shared`'s device, in its own memory (`device::alloc_private`: CUDA's and HIP's
-    /// device memory, Metal's private storage), which the host reads none of.
-    /// It reads zero until written, as a new block's host memory does: an upload sends the bytes the block uses, and
-    /// a kernel's claims past them are exact, never zeroed (*Flat Views and Lifecycles* L4). Zeroed by the device.
+    /// device memory, Metal's private storage), which the host reads none of. Handed over as it lies: an upload sends
+    /// the bytes the block uses, a kernel's claims past them are exact (*Flat Views and Lifecycles* L4), and a runs
+    /// block begun in a copy has its index cleared by its first writer (`rerail_delta_exec`'s clear phase).
     pub fn new(shared: &'static rerail_device::shared::Shared, len: usize) -> DeviceCopy {
         let buffer = rerail_device::device::alloc_private(&shared.device, len.max(1));
-        let mut q = rerail_device::device::ComputeQueue::new(&shared.queue);
-        q.enqueue_fill_array::<u8>(&buffer, &0, 0, None);
-        q.flush().await_().unwrap_or_else(|e| panic!("a block's device copy zeroed: {e}"));
         DeviceCopy { shared, buffer, len }
     }
 }
@@ -238,18 +235,14 @@ pub struct DeviceMemory {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl DeviceMemory {
-    /// `len` bytes of `shared`'s device's memory, or `None` where the host does not address it. Zeroed by the device
-    /// (AD-003 A4): it reads zero, as a new block's host memory does, so the block made over it is not dirty
-    /// (`Block::over_with`) and the host writes none of it as the block is allocated; a reference table it holds none
-    /// of refers to nothing until its operation writes one.
+    /// `len` bytes of `shared`'s device's memory, or `None` where the host does not address it. Handed over as it
+    /// lies (AD-003 A4): the block made over it may hold earlier bytes (`Block::holds_earlier`), and each structure in
+    /// it writes the clear state it needs (a runs block's index: its first writer's clear phase).
     pub fn new(shared: &'static rerail_device::shared::Shared, len: usize) -> Option<DeviceMemory> {
         let buffer = rerail_device::device::alloc_uninitialized_array_sync::<u8>(&shared.device, len.max(crate::block::PAGE));
         if buffer.contents().is_null() || !(buffer.contents() as usize).is_multiple_of(64) {
             return None;
         }
-        let mut q = rerail_device::device::ComputeQueue::new(&shared.queue);
-        q.enqueue_fill_array::<u8>(&buffer, &0, 0, None);
-        q.flush().await_().unwrap_or_else(|e| panic!("a block's device memory zeroed: {e}"));
         let len = buffer.length() as usize;
         Some(DeviceMemory { buffer, len })
     }
@@ -259,9 +252,6 @@ impl DeviceMemory {
 impl crate::block::Backing for DeviceMemory {
     fn base(&self) -> *mut u8 {
         self.buffer.contents().cast()
-    }
-    fn reads_zero(&self) -> bool {
-        true
     }
     fn len(&self) -> usize {
         self.len

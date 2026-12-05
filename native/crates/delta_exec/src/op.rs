@@ -945,7 +945,8 @@ impl Runner {
         self.fill_input(dir, id, fill)
     }
 
-    fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+    /// Block `id`, just made, filled by `fill` through a write pin; let go when it cannot be pinned.
+    pub(crate) fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
         let b = dir.block(id).expect("just made");
         let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true);
         match pinned {
@@ -1359,8 +1360,10 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
     if wide.len() > MAX_WIDE {
         return Err(format!("{}: a launch of {} instances, past {MAX_WIDE}", sig.name, wide.len()));
     }
-    // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers.
-    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() || begun { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p)).collect() };
+    // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers. A
+    // device with a domain of its own runs it over copies there, whose memory may hold earlier bytes.
+    let copied = device.is_some_and(|d| d.domain() != 0);
+    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() || begun { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p, copied)).collect() };
     let with: Vec<(&[BlockId], &[u8])> = wide.iter().zip(tailed.iter().map(|p| &p[..]).chain(std::iter::repeat(&[][..]))).map(|(&(s, p), t)| (s, if sig.runs.is_empty() || begun { p } else { t })).collect();
     let wide = &with[..];
     // Items that are not independent run whole and in order, whatever tiling is asked: only an operation that says
@@ -1823,7 +1826,8 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
         (turns, items)
     } else {
         charge_header(sig, dir, first)?;
-        (&turns[1..], &items[1..])
+        let n = if sig.runs.is_empty() { 1 } else { 2 };
+        (&turns[n..], &items[n..])
     };
     for ((p, &n), &m) in v.shape.iter().zip(turns).zip(items) {
         for t in 0..n.max(1) {
@@ -1873,11 +1877,17 @@ fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevi
 /// references (AD-003 A4: `<name>_header`, one item), then its own.
 fn device_phases(sig: &Signature, v: &Version) -> Vec<DevicePhase> {
     let header = sig.has_header().then_some(DevicePhase { name: HEADER, group: false, turns: 1, rounds: false });
-    header.into_iter().chain(v.shape.iter().map(DevicePhase::of)).collect()
+    let clear = (!sig.runs.is_empty()).then_some(DevicePhase { name: CLEAR, group: false, turns: 1, rounds: false });
+    header.into_iter().chain(clear).chain(v.shape.iter().map(DevicePhase::of)).collect()
 }
 
 /// The header phase's name: its kernels are `<name>_header` and `<name>_header_items` (`ukl::header_kernels`).
 pub const HEADER: &str = "header";
+
+/// The clear phase's name, after the header where the operation begins runs blocks: each begun block's index
+/// (`runs_index`) cleared, a word an item, where its memory may hold earlier bytes (the begins' second word); no items
+/// elsewhere. Counted as the header's (the twin clears in its header, `twin_header`).
+pub const CLEAR: &str = "clear";
 
 /// The header phase charged as any phase's turn, and counted in the validation mode (one item; a launch on its first
 /// run, `first`).
@@ -1932,12 +1942,19 @@ fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
                 }
             }
         };
-        rerail_blocks::layer::begin_runs(ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)"), &shape);
+        let dirty = ctx.blocks[r.slot].holds_earlier();
+        let bytes = ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)");
+        rerail_blocks::layer::begin_runs(bytes, &shape);
+        // The clear phase's work (`CLEAR`), on the host's bytes where they may hold earlier ones.
+        if dirty {
+            rerail_blocks::layer::clear_runs_index(bytes);
+        }
     }
 }
 
 /// Where the runs slots' begins lie in a launch's params (AD-003 A4): a word past the operation's params, at 8 bytes,
-/// bit `k` set when the launch writes its `k`th `RUNS` slot's block first. The runner's (`with_begins`).
+/// bit `k` set when the launch writes its `k`th `RUNS` slot's block first; then a word of the begun ones whose index
+/// the clear phase clears (`CLEAR`: their memory may hold earlier bytes). The runner's (`with_begins`).
 pub const fn begins_at(sig: &Signature) -> usize {
     sig.params.size.next_multiple_of(8)
 }
@@ -1952,10 +1969,10 @@ fn block_id_in(sig: &Signature, params: &[u8], field: &str) -> Option<u32> {
 /// The params of an instance of `sig` over `slots`, with its begins (`begins_at`): each runs slot whose block the
 /// directory has not seen begun, and whose shape the launch has (a layer its `RUNS` row names, or a fixed one), is
 /// begun by this launch, its first writer; the directory notes it begun.
-fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
+fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8], copied: bool) -> Vec<u8> {
     let mut p = params.to_vec();
     p.resize(begins_at(sig) + 8, 0);
-    let mut begins = 0u32;
+    let (mut begins, mut clears) = (0u32, 0u32);
     for (k, r) in sig.runs.iter().enumerate() {
         let has = match r.shape {
             RunsShape::Fixed(_) | RunsShape::Like(_) | RunsShape::Rel(_) => true,
@@ -1964,9 +1981,13 @@ fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8
         if has && !dir.begun(slots[r.slot]) {
             dir.set_begun(slots[r.slot]);
             begins |= 1 << k;
+            if copied || dir.block(slots[r.slot]).is_some_and(|b| b.holds_earlier()) {
+                clears |= 1 << k;
+            }
         }
     }
     rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig), begins);
+    rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig) + 4, clears);
     p
 }
 

@@ -145,6 +145,18 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Optio
     for f in &fams {
         fvisit(p, &v, f, &members, &fam_of, &mut fseen, &mut fam_order);
     }
+    // The hot path (`UKL_HOT`): each function declared on it, and what it calls but a rare case (`UKL_COLD`).
+    let mut hot: HashSet<u32> = HashSet::new();
+    let mut todo: Vec<u32> = (0..p.funcs.len() as u32).filter(|&id| p.funcs[id as usize].hot).collect();
+    while let Some(id) = todo.pop() {
+        let f = &p.funcs[id as usize];
+        if f.cold || !hot.insert(id) {
+            continue;
+        }
+        if let Some(n) = f.node {
+            todo.extend((n..n + v.size(n)).filter(|&i| v.kind(i) == Kind::Call).map(|i| v.w(i, 0)));
+        }
+    }
     let mut out = String::from(head);
     let mut sums: HashMap<u32, Summary> = below.map_or_else(HashMap::new, |b| b.sums.clone());
     let mut callees: HashMap<u32, Callee> = below.map_or_else(HashMap::new, |b| b.callees.clone());
@@ -156,25 +168,7 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Optio
         for &id in &members[&fam] {
             let r = Fun::new(p, &v, id, &sums, &callees).and_then(|mut e| e.write().map(|t| (t, e.summary(), std::mem::take(&mut e.globals))));
             match r {
-                Ok((text, mut sum, gs)) => {
-                    // Its lines inlined: its own, and at each call of an inlined callee, that callee's.
-                    let mut lines = text.lines().count();
-                    let body = p.funcs[id as usize].node.expect("a written function's body");
-                    let mut seen = HashSet::new();
-                    for i in body..body + v.size(body) {
-                        if v.kind(i) != Kind::Call || !seen.insert(v.w(i, 0)) {
-                            continue;
-                        }
-                        let c = v.w(i, 0);
-                        if let (Some(cs), Some(ce)) = (sums.get(&c), callees.get(&c))
-                            && cs.always
-                        {
-                            let sites = text.matches(&format!("{}(", ce.name)).count() + text.matches(&format!("{}::<", ce.name)).count();
-                            lines += sites * cs.inlined;
-                        }
-                    }
-                    sum.inlined = lines;
-                    sum.always = lines <= INLINED_LINES;
+                Ok((text, sum, gs)) => {
                     sums.insert(id, sum);
                     texts.push((id, tokens(&text)));
                     globals.extend(gs);
@@ -222,7 +216,9 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Optio
             let mut files: Vec<&str> = g.iter().map(|&m| { let f = &p.funcs[texts[m].0 as usize].file; f.rsplit("/lib/").next().unwrap_or(f) }).collect();
             files.dedup();
             text = text.replacen("(FILES)", &format!("({})", files.join(", ")), 1);
-            if g.iter().all(|&m| sums[&texts[m].0].always) {
+            // A function `#[inline]`, whether a call is inlined the compiler's, by the code each instance simplifies
+            // to; one on the hot path (`UKL_HOT`, and what it calls) `#[inline(always)]` (backend.h).
+            if g.iter().all(|&m| hot.contains(&texts[m].0)) {
                 text = text.replacen("#[inline]\n", "#[inline(always)]\n", 1);
             }
             text = text.replacen("pub unsafe fn NAME<", &format!("pub unsafe fn {name}<{gens}"), 1);
@@ -327,20 +323,11 @@ fn unmark(text: &str) -> String {
 pub type Set = u64;
 pub const LANES: Set = 1 << 63;
 
-/// A function's shapes as its callers see them: its result's, over its parameters'; and its Rust's lines with its
-/// inlined callees' (`inlined`), and whether its callers inline it (`always`).
+/// A function's shapes as its callers see them: its result's, over its parameters'.
 #[derive(Clone, Copy)]
 pub struct Summary {
     pub ret: Set,
-    pub inlined: usize,
-    pub always: bool,
 }
-
-/// The lines (a function's own, and at each of its calls its callee's, where that is inlined) past which a library
-/// function is the compiler's to inline or call (`#[inline]`), as a group kernel's instance is (`rs`'s
-/// `GROUP_INLINED_LINES`, in the kernels' longer Rust); within them it is inlined, as each kernel's own instance was,
-/// its lanes kept in registers through it. Everything inlined everywhere took `rerail-ukl-aot` past 15 minutes to build.
-pub const INLINED_LINES: usize = 600;
 
 /// The shape a set is: `U`, `L`, a parameter's, or their joins.
 fn shape(s: Set) -> String {
@@ -438,6 +425,10 @@ struct Fun<'a> {
     stack: Vec<(String, Scope)>,
     /// Whether the analysis (no text) is running.
     dry: bool,
+    /// The running-lanes conditions that hold every lane where the code being written runs, by name: the function's
+    /// own until a `return` leaves it; one of one value (a `bool`) under the `if m.any()` that guards it; a branch's
+    /// of such a condition on a test of one value. An assignment under one is the value, not a select of the lanes.
+    full: HashMap<String, bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -483,6 +474,7 @@ impl<'a> Fun<'a> {
             tmp: 0,
             stack: Vec::new(),
             dry: true,
+            full: HashMap::new(),
         };
         f.places();
         Ok(f)
@@ -649,7 +641,7 @@ impl<'a> Fun<'a> {
     }
 
     fn summary(&self) -> Summary {
-        Summary { ret: self.ret_set, inlined: 0, always: false }
+        Summary { ret: self.ret_set }
     }
 
     fn line(&mut self, s: impl AsRef<str>) {
@@ -668,8 +660,20 @@ impl<'a> Fun<'a> {
         self.stack.last().map_or("k".into(), |(m, _)| m.clone())
     }
 
+    /// Whether the lanes running here are every lane (`full`).
+    fn is_full(&self) -> bool {
+        self.full.get(&self.cur()).copied().unwrap_or(false)
+    }
+
+    /// Variable `name` given `x` where the lanes running here run: `x` itself where they are every lane, else a
+    /// select of the lanes.
+    fn assign(&self, name: &str, x: &str) -> String {
+        if self.is_full() { format!("{name} = {x}.at();") } else { format!("{name} = {name}.set({}, {x});", self.cur()) }
+    }
+
+    /// The lanes the code here runs for: the caller's (`k`), and the running condition's unless that is every lane.
     fn run(&self) -> String {
-        format!("(k & {})", self.cur())
+        if self.is_full() { "k".into() } else { format!("(k & {})", self.cur()) }
     }
 
     /// The function's Rust: its shapes found (each pass may widen a variable's; they only grow), then written.
@@ -681,6 +685,7 @@ impl<'a> Fun<'a> {
             self.dry = true;
             self.tmp = 0;
             self.stack = vec![("mf".into(), Scope::Function)];
+            self.full = HashMap::from([("mf".to_string(), true)]);
             self.stmt(body, false)?;
             if (self.vars.clone(), self.msets.clone(), self.ret_set, self.frame.clone(), self.temps.clone()) == before {
                 break;
@@ -735,6 +740,7 @@ impl<'a> Fun<'a> {
             }
         }
         self.stack = vec![("mf".into(), Scope::Function)];
+        self.full = HashMap::from([("mf".to_string(), true)]);
         self.stmt(body, false)?;
         if self.ret != M::VOID && !self.ret.is_agg() {
             self.line("res");
@@ -821,11 +827,19 @@ impl<'a> Fun<'a> {
                         self.line(format!("if {r}.any() {{"));
                         self.ind += 1;
                         opened += 1;
+                        // A condition of one value that holds here holds in every lane.
+                        if self.mset(&r) == 0 {
+                            self.full.insert(r, true);
+                        }
                     }
                 }
                 for _ in 0..opened {
                     self.ind -= 1;
                     self.line("}");
+                }
+                if opened > 0 {
+                    // Past the guard, nothing known.
+                    self.full.insert(self.cur(), false);
                 }
             }
             Kind::Expr => {
@@ -852,6 +866,10 @@ impl<'a> Fun<'a> {
                     // `bool`'s, which the compiler follows (a loop's test keeps `k`: its rounds end by what it reads).
                     self.line(format!("if m{mt}.any() {{"));
                     self.ind += 1;
+                    // Every lane where it is one value (held, under its `any`), or its enclosing condition's every
+                    // lane on a test of one value.
+                    let full = self.mset(&format!("m{mt}")) == 0 || (self.is_full() && c.set == 0);
+                    self.full.insert(format!("m{mt}"), full);
                     self.stack.push((format!("m{mt}"), Scope::Branch));
                     self.stmt(v.child(n, j), _in_loop)?;
                     self.stack.pop();
@@ -875,6 +893,7 @@ impl<'a> Fun<'a> {
                 self.ind += 1;
                 self.line("loop {");
                 self.ind += 1;
+                self.full.insert(ml.clone(), false);
                 self.stack.push((ml.clone(), Scope::Loop));
                 let first = format!("f{}", self.t());
                 if kind == Kind::Do {
@@ -901,6 +920,9 @@ impl<'a> Fun<'a> {
                 self.widen(&mi, self.mset(&ml));
                 self.line(format!("{{ let mut {mi}: C<{}, N> = {ml}.at();", shape(self.mset(&mi))));
                 self.ind += 1;
+                // A round's lanes of one value are every lane: it runs where `(k & ml).any()`.
+                let full = self.mset(&mi) == 0;
+                self.full.insert(mi.clone(), full);
                 self.stack.push((mi.clone(), Scope::Round));
                 self.stmt(body, true)?;
                 self.stack.pop();
@@ -931,7 +953,9 @@ impl<'a> Fun<'a> {
                         let run = self.run();
                         self.line(format!("copy::<{}, _, _, _, N>({run}, r, {});", self.ret.bytes(), e.code));
                     } else {
-                        self.line(format!("res = res.set({cur}, {});", e.code));
+                        let _ = &cur;
+                        let l = self.assign("res", &e.code);
+                        self.line(l);
                     }
                 }
                 let b = self.t();
@@ -942,6 +966,8 @@ impl<'a> Fun<'a> {
                 let names: Vec<String> = self.stack[upto..].iter().map(|(m, _)| m.clone()).collect();
                 let leaving = self.mset(&cur);
                 for m in names {
+                    // A condition lanes leave no longer holds every lane.
+                    self.full.insert(m.clone(), false);
                     // A condition lanes of another shape leave is of theirs too.
                     self.widen(&m, leaving);
                     self.line(format!("{m} = ({m} & !{b}).at();"));
@@ -1065,7 +1091,9 @@ impl<'a> Fun<'a> {
                     let cur = self.cur();
                     let t = self.t();
                     self.line(format!("let {t} = {};", val.code));
-                    self.line(format!("v{var} = v{var}.set({cur}, {t});"));
+                    let _ = &cur;
+                    let l = self.assign(&format!("v{var}"), &t);
+                    self.line(l);
                     let s = self.vars[&var].1;
                     return Ok(Ex { code: t, set: s | val.set, m });
                 }
@@ -1118,7 +1146,9 @@ impl<'a> Fun<'a> {
                 self.assigned(var, lm, b.set | old);
                 let (o, cur) = (self.t(), self.cur());
                 self.line(format!("let {o} = v{var};"));
-                self.line(format!("v{var} = v{var}.set({cur}, {new});"));
+                let _ = &cur;
+                let l = self.assign(&format!("v{var}"), &new);
+                self.line(l);
                 let s = self.vars[&var].1;
                 Ex { code: if post { o } else { format!("v{var}") }, set: s, m: lm }
             }

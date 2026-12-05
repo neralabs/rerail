@@ -465,7 +465,7 @@ UKL_INLINE uint32_t ch_rules(DT t, ChainsP q) { return ch_head(q.k_rule) == NONE
 // step kinds; the block's counters laid out.
 DELTA_ONE(chains_names)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     Blk ch = SLOT(CH_SLOT_BLOCK);
     CBlk lang = SLOT(CH_SLOT_LANG);
     Atoms atoms = atoms_of(SLOT(CH_SLOT_ATOMS));
@@ -514,7 +514,7 @@ DELTA_LANES(chains_count)
 // back), the patterns' table's room (twice the trace steps the chains hold, a power of two), and the longest chain.
 DELTA_ONE(chains_scan)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t rules = ch_rules(t, PARAMS(ChainsP)), chains = 0u, words = 0u, longest = 0u, probes = 0u;
     for (uint32_t i = 0u; i < rules; i++) {
@@ -700,7 +700,7 @@ UKL_INLINE bool ch_pattern_insert(Blk ch, uint32_t ptable, uint32_t pcap, uint32
 // whose source is their head's own relation) are the terms' first, their count CH_ROUNDS_AT.
 DELTA_ONE(chains_finish)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     Kf k = ch_kf(t, PARAMS(ChainsP));
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t rules = ch_rules(t, PARAMS(ChainsP)), ptable = U32(ch, CH_PTABLE_AT), pcap = U32(ch, CH_PCAP_AT), dir = U32(ch, CH_DIR_AT);

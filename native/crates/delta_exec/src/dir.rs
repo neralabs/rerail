@@ -192,6 +192,12 @@ pub struct Directory {
 /// among the dead blocks of the time it was made.
 pub const LAYERS: u64 = 1;
 
+/// An empty reference table: its magic, and no references.
+const EMPTY_REFS: [u8; 8] = {
+    let m = gens::REFS_MAGIC.to_le_bytes();
+    [m[0], m[1], m[2], m[3], 0, 0, 0, 0]
+};
+
 /// A region's bytes: the directory's blocks of at most a quarter of it are chunks of one. A directory that keeps
 /// copies in a device's domain (`with_device_budget`) copies a region whole there (`region_copy`): its regions are
 /// smaller, so the copies fit the domain's budget.
@@ -647,35 +653,29 @@ impl Directory {
     }
 
     fn adopt_new(&mut self, b: Block, body: usize, file: Option<PathBuf>) -> BlockId {
-        let (refs, fresh) = b.try_alloc_fresh(BODY_AT - gens::REFS_AT, 64).expect("a new block's reference table");
-        assert_eq!(refs, gens::REFS_AT, "a new block's first allocation is its reference table");
-        let (at, fresh_body) = b.try_alloc_fresh(body.max(8), 64).expect("a new block's body");
-        assert_eq!(at, BODY_AT, "and its body follows");
-        // Its reference table is its filler's (AD-003 A4): a new block's bytes are zero, which refers to nothing. A
-        // backing that may hold earlier bytes (a pool's slab) is made so where it does.
-        // SAFETY: the bytes just taken, the new block's alone.
-        unsafe {
-            b.zero_where_used(refs, BODY_AT - gens::REFS_AT, fresh);
-            b.zero_where_used(at, body.max(8), fresh_body);
-        }
+        assert_eq!(b.alloc(BODY_AT - gens::REFS_AT, 64), gens::REFS_AT, "a new block's first allocation is its reference table");
+        assert_eq!(b.alloc(body.max(8), 64), BODY_AT, "and its body follows");
+        // Its reference table, empty, written (explicit, never read from its memory: a chunk taken again holds an
+        // earlier block's table at the same place). The operation that fills the block writes its own over it (AD-003
+        // A4, `delta_refer`); its body is the filler's, handed over as it lies.
+        // SAFETY: the table's bytes, just taken, the new block's alone.
+        unsafe { std::ptr::copy_nonoverlapping(EMPTY_REFS.as_ptr(), b.base_ptr().add(gens::REFS_AT), EMPTY_REFS.len()) };
         let b = Arc::new(b);
         let weak = Arc::downgrade(&b);
         self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
     }
 
-    /// Block `id`'s body grown to `body` bytes, within its reservation (made zero as a new body is): a runs block's,
+    /// Block `id`'s body grown to `body` bytes, within its reservation, handed over as it lies: a runs block's,
     /// whose writer lays its arrays over the room the reservation gives (`runs_cap`), so that its freeze keeps them.
     pub fn grow_body(&mut self, id: BlockId, body: usize) -> Result<(), String> {
         let was = self.entry(id)?.body;
         if body > was {
             let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
-            let (at, fresh) = b.try_alloc_fresh(body - was, 1).ok_or_else(|| format!("{id}'s body grown to {body} bytes: past its reservation"))?;
+            let at = b.try_alloc(body - was, 1).ok_or_else(|| format!("{id}'s body grown to {body} bytes: past its reservation"))?;
             if at != BODY_AT + was {
                 return Err(format!("{id}'s body grown at {at}, not after its body"));
             }
-            // SAFETY: the bytes just taken, past the body, this directory's block's alone: clear where not fresh.
-            unsafe { b.zero_where_used(at, body - was, fresh) };
             self.entries[id.0 as usize].body = body;
         }
         Ok(())
@@ -720,7 +720,12 @@ impl Directory {
         let b = self.block(id).ok_or_else(|| format!("{what}: a runs block, held by nothing"))?;
         let mut w = pin_block(&b, what, true)?;
         if !self.begun(id) {
-            rerail_blocks::layer::begin_runs(w.bytes_mut().expect("a write pin"), shape);
+            let bytes = w.bytes_mut().expect("a write pin");
+            rerail_blocks::layer::begin_runs(bytes, shape);
+            // Its index cleared where its memory may hold earlier bytes (fresh memory reads zero as mapped).
+            if b.holds_earlier() {
+                rerail_blocks::layer::clear_runs_index(bytes);
+            }
             self.set_begun(id);
         }
         Ok(w)
