@@ -620,16 +620,19 @@ const settledCount = ({ midLine }: RewritePass, count: number): number | undefin
 /**
  * A stored JSON text that holds a secret its value lacks (`heldOnlyInText`), as its store writes that value: a ledger
  * line or a held-steer file whose value the walk leaves as it is, with a secret under the first of two equal keys,
- * which `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON.
+ * which `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON. The spaces an
+ * in-place rewrite pads a line with (`writeInPlace`) are no part of it, so a line holding a value the store keeps as
+ * written, such as a file's token-shaped name, is not written again at each scrub.
  */
 function writtenFromValue(stored: string): string | undefined {
-  let written = stored;
+  const text = stored.trimEnd();
+  let written = text;
   const write = (): string => {
-    const read = jsonValue(stored);
-    written = read === undefined ? stored : JSON.stringify(read.value);
+    const read = jsonValue(text);
+    written = read === undefined ? text : JSON.stringify(read.value);
     return written;
   };
-  return heldOnlyInText(stored, write) ? written : undefined;
+  return heldOnlyInText(text, write) ? written : undefined;
 }
 
 /** One session ledger line as it is now written (`scrubbedLedgerLine`, `writtenFromValue`); undefined when it stays. */

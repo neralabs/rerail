@@ -1146,6 +1146,8 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(after);
+      // The rule's secret, kept, is no reason to write the line again: the spaces after it are the first scrub's padding.
+      expect(printed()).toMatch(/Scrubbed 0 lines in 0 session ledgers\b/u);
     } finally {
       live.$client.close();
     }
