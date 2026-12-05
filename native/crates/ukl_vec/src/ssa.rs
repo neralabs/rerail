@@ -240,14 +240,14 @@ impl Inst {
 }
 
 /// A block: its parameters, then its instructions, the last its terminator.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Block {
     pub params: Vec<V>,
     pub insts: Vec<V>,
 }
 
 /// A function: the kernel's (the first), or a body's in its context.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Func {
     /// The vector tape's body (its index; 0 the kernel).
     pub body: u32,
@@ -996,6 +996,15 @@ pub fn build_with(
     let mut one_of: HashMap<usize, usize> = HashMap::new();
     let mut rounds = 0;
     let mut alias_ok = true;
+    // Each version's build of the round before, with the `aliased` set before and after it, and what it read that a
+    // round changes: whether it read buffers' structures in place (`alias_ok`), its calls' versions (`sites`), the
+    // functions' versions of one lane (`one_of`). A version whose calls' functions' versions are each as built
+    // then, and which read the same, is that build again (a build is a function of what it reads).
+    type Last = Option<(Func, std::collections::BTreeSet<u32>, std::collections::BTreeSet<u32>)>;
+    let mut last: Vec<Last> = Vec::new();
+    let mut last_sites: HashMap<(usize, usize, usize), usize> = HashMap::new();
+    let mut last_alias_ok = true;
+    let mut this: Vec<Last>;
     let (mut funcs, plan) = 'round: loop {
     // A function's uniform-pointer version before it: its version in lanes calls it (`Fb::function`). Its versions
     // for calls' uniform arguments, and of one lane, after both.
@@ -1009,10 +1018,37 @@ pub fn build_with(
         .collect();
     // A structure copied whole from a kernel's buffer is read where it lies (`Fb::aliasable`) where the kernel writes
     // no such buffer (`unwritten`); else, or where such a variable is copied from other bytes too, built again without.
+    // The callers whose calls' versions changed since the round before.
+    let mut site_changed: HashSet<usize> = HashSet::new();
+    for (key, at) in &sites {
+        if last_sites.get(key) != Some(at) {
+            site_changed.insert(key.0);
+        }
+    }
+    for (key, at) in &last_sites {
+        if sites.get(key) != Some(at) {
+            site_changed.insert(key.0);
+        }
+    }
     let funcs = 'built: loop {
     let aliased = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let mut funcs: Vec<Option<Func>> = vec![None; versions.len()];
+    this = vec![None; versions.len()];
+    // The functions a version of which is not as built the round before (or new).
+    let mut fun_changed: HashSet<usize> = HashSet::new();
     for &(k, at) in &plan {
+        if alias_ok == last_alias_ok
+            && !site_changed.contains(&at)
+            && let Some(Some((old, before, after))) = last.get(at)
+            && *aliased.borrow() == *before
+            && old.insts.iter().all(|i| i.op != O::Call || !fun_changed.contains(&(versions[i.a as usize] as usize)))
+        {
+            funcs[at] = Some(old.clone());
+            aliased.borrow_mut().clone_from(after);
+            this[at] = last[at].clone();
+            continue;
+        }
+        let aliased_before = aliased.borrow().clone();
         let f = kids[k];
         let (root, region, args, ret, body_id) = if k == 0 {
             let p = v.p(0);
@@ -1119,6 +1155,10 @@ pub fn build_with(
         if func.insts.len() > MAX_VALUES {
             return Err(Error(format!("{}: {} values, over {MAX_VALUES}: too large to compile", func.name, func.insts.len())));
         }
+        if last.get(at).and_then(Option::as_ref).is_none_or(|(old, _, _)| *old != func) {
+            fun_changed.insert(versions[at] as usize);
+        }
+        this[at] = Some((func.clone(), aliased_before, aliased.borrow().clone()));
         funcs[at] = Some(func);
     }
     let funcs: Vec<Func> = funcs.into_iter().map(|f| f.expect("each function built")).collect();
@@ -1128,6 +1168,9 @@ pub fn build_with(
     }
     alias_ok = false;
     };
+    last = std::mem::take(&mut this);
+    last_sites.clone_from(&sites);
+    last_alias_ok = alias_ok;
     // The calls' wants: by caller, node and version called, each argument uniform where every such call's is.
     let mut wanted: std::collections::BTreeMap<(usize, usize, usize), Vec<bool>> = std::collections::BTreeMap::new();
     for (at, f) in funcs.iter().enumerate() {
