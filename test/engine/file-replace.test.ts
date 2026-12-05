@@ -1,6 +1,6 @@
-// node:fs is spied on, as itself, so a case can see replaceFileSync sync its new file.
-import { existsSync, fdatasyncSync, fsyncSync, linkSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
+// Spy on filesystem calls that the failure cases need to refuse.
+import { existsSync, linkSync, openSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename as fsRename, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,7 +17,7 @@ import {
   replaceFile,
   replaceFileSync,
 } from "../../src/engine/file-replace.js";
-import { watchDescriptorSyncs, watchHandleSyncs } from "../support/platform/durable-writes.js";
+import { refuseFileSyncOnce, watchFileSyncs } from "../support/platform/durable-writes.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
 vi.mock("node:fs", { spy: true });
@@ -182,50 +182,53 @@ describe("replacing a file after a crash", () => {
   it("syncs the new file before replaceFile renames it over the old one", async () => {
     const root = await scratch();
     const target = join(root, "daemon.json");
-    // FileHandle is not exported: its prototype is that of any open handle.
-    const probe = await open(join(root, "probe"), "w");
-    const sync = vi.spyOn(Object.getPrototypeOf(probe) as { sync: () => Promise<void> }, "sync");
-    await probe.close();
-    await rm(join(root, "probe"));
-    const steps: string[] = [];
-    sync.mockImplementation(async () => {
-      steps.push("sync");
-    });
-    await replaceFile(target, "{\"port\":1}\n", { mode: 0o600, rename: async (from, to) => {
-      steps.push("rename");
-      await fsRename(from, to);
-    } });
+    const seen = watchFileSyncs(target);
 
-    expect(steps).toEqual(["sync", "rename"]);
+    await replaceFile(target, "{\"port\":1}\n", { mode: 0o600 });
+
+    const { ino, size } = statSync(target, { bigint: true });
+    expect(seen).toContainEqual({ ino, size, there: undefined });
     expect(await readFile(target, "utf8")).toBe("{\"port\":1}\n");
   });
 
-  it("puts the new file in place whole and unsynced when replaceFile is told sync: false, as session records are", async () => {
+  const forwardedOptions = { mode: 0o600, sync: false } as const;
+  const replacing = {
+    "an inline option": (target: string) => Reflect.apply(replaceFile, undefined, [target, "new", { mode: 0o600, sync: false }]),
+    "an options variable": (target: string) => replaceFile(target, "new", forwardedOptions),
+    "an options spread": (target: string) => replaceFile(target, "new", { ...forwardedOptions }),
+    "an argument tuple": (target: string) => {
+      const args: Parameters<typeof replaceFile> = [target, "new", forwardedOptions];
+      return replaceFile(...args);
+    },
+    "a wrapper": (target: string) => {
+      const apply = (write: typeof replaceFile) => write(target, "new", forwardedOptions);
+      return apply(replaceFile);
+    },
+  };
+
+  it.each(Object.entries(replacing))("syncs an ordinary replacement even when %s tries to turn it off", async (_, replace) => {
     const root = await scratch();
-    const target = join(root, "held-steers.json");
-    await writeFile(target, "[]");
-    const seen = await watchHandleSyncs(root, target);
-    const steers = "[{\"content\":\"Log through the repository's logger.\"}]";
+    const target = join(root, "settings.json");
+    await writeFile(target, "old");
+    const old = await stat(target, { bigint: true });
+    const seen = watchFileSyncs(target);
 
-    await replaceFile(target, steers, { mode: 0o600, sync: false });
+    await replace(target);
 
-    expect(seen).toEqual([]);
-    expect(await readFile(target, "utf8")).toBe(steers);
+    const placed = await stat(target, { bigint: true });
+    expect(seen).toContainEqual({ ino: placed.ino, size: 3n, there: old.ino });
+    expect(await readFile(target, "utf8")).toBe("new");
   });
 
   it("syncs the new file before replaceFileSync renames it over the old one", async () => {
     const root = await scratch();
     const target = join(root, "remote.json");
-    const steps: string[] = [];
-    vi.mocked(fsyncSync).mockImplementationOnce(() => {
-      steps.push("sync");
-    });
-    replaceFileSync(target, "{\"remotes\":[]}\n", { mode: 0o600, rename: (from, to) => {
-      steps.push("rename");
-      renameSync(from, to);
-    } });
+    const seen = watchFileSyncs(target);
 
-    expect(steps).toEqual(["sync", "rename"]);
+    replaceFileSync(target, "{\"remotes\":[]}\n", { mode: 0o600 });
+
+    const { ino, size } = statSync(target, { bigint: true });
+    expect(seen).toContainEqual({ ino, size, there: undefined });
     expect(readFileSync(target, "utf8")).toBe("{\"remotes\":[]}\n");
   });
 });
@@ -253,31 +256,35 @@ describe("replaceFileSync", () => {
 });
 
 /** The syncs a case watches: a sync and a datasync each make a file's text durable. */
-const descriptorSyncs = () => [vi.mocked(fsyncSync), vi.mocked(fdatasyncSync)];
-
 /** A failure the system gives, with its code, as Node's errors carry it. */
 const failure = (message: string): Error => Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
 
 /** Drops a failure a case armed and no call took, so no later case meets it; each call is node:fs's own again. */
 function forgetFailures(): void {
-  for (const call of [vi.mocked(writeFileSync), ...descriptorSyncs(), vi.mocked(linkSync)]) call.mockReset();
-}
-
-/** Makes the next sync fail with `error`, through whichever call makes the text durable, and drops it at the case's end. */
-function failNextSync(error: Error): void {
-  for (const sync of descriptorSyncs()) {
-    sync.mockImplementationOnce(() => {
-      throw error;
-    });
-  }
-  onTestFinished(forgetFailures);
+  for (const call of [vi.mocked(writeFileSync), vi.mocked(linkSync)]) call.mockReset();
 }
 
 describe("linkNewFileSync", () => {
+  it("does not unlink another file when exclusive sidecar creation is refused", async () => {
+    const root = await scratch();
+    const target = join(root, "repository-id");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(openSync).mockImplementationOnce((path, flags, mode) => {
+      fs.writeFileSync(path, "not ours");
+      return fs.openSync(path, flags, mode);
+    });
+
+    expect(() => linkNewFileSync(target, "git:1\n", 0o600)).toThrow(expect.objectContaining({ code: "EEXIST" }));
+    const [remaining] = readdirSync(root);
+    expect(remaining).toMatch(/^repository-id\..+\.tmp$/u);
+    expect(readFileSync(join(root, remaining ?? ""), "utf8")).toBe("not ours");
+    expect(existsSync(target)).toBe(false);
+  });
+
   it("syncs its new file to the disk before it links the file in where no file is there, and leaves only that file", async () => {
     const root = await scratch();
     const target = join(root, "repository-id");
-    const seen = watchDescriptorSyncs(descriptorSyncs(), target);
+    const seen = watchFileSyncs(target);
 
     linkNewFileSync(target, "git:1\n", 0o600);
 
@@ -325,7 +332,7 @@ describe("linkNewFileSync", () => {
       throw error;
     };
     if (step === "write") vi.mocked(writeFileSync).mockImplementationOnce(fail);
-    if (step === "sync") failNextSync(error);
+    if (step === "sync") refuseFileSyncOnce(error);
     if (step === "link") vi.mocked(linkSync).mockImplementationOnce(fail);
     onTestFinished(forgetFailures);
 
@@ -348,7 +355,7 @@ describe("placeFileSync", () => {
   it("syncs a file another writer made to the disk before it moves the file over the one at its path", async () => {
     const { root, target, staged } = await copies();
     const last = statSync(target, { bigint: true });
-    const seen = watchDescriptorSyncs(descriptorSyncs(), target);
+    const seen = watchFileSyncs(target);
 
     placeFileSync(staged, target);
 
@@ -361,7 +368,7 @@ describe("placeFileSync", () => {
 
   it("puts the file in place unsynced when its sync fails, rather than lose a file another writer made", async () => {
     const { root, target, staged } = await copies();
-    failNextSync(failure("EIO: i/o error, fsync"));
+    refuseFileSyncOnce(failure("EIO: i/o error, fsync"));
 
     placeFileSync(staged, target);
 
@@ -372,9 +379,10 @@ describe("placeFileSync", () => {
   it("throws the rename's failure, keeps the file at its path and removes the one it was given", async () => {
     const { root, target, staged } = await copies();
     const refused = failure("EXDEV: cross-device link not permitted, rename");
-    expect(() => placeFileSync(staged, target, { rename: () => {
-      throw refused;
-    } })).toThrow(refused);
+    vi.mocked(renameSync).mockImplementationOnce(() => { throw refused; });
+    onTestFinished(() => { vi.mocked(renameSync).mockReset(); });
+
+    expect(() => placeFileSync(staged, target)).toThrow(refused);
     expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
     expect(readFileSync(target, "utf8")).toBe("last copy");
   });

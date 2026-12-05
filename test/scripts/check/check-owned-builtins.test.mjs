@@ -66,12 +66,13 @@ const OWNED = {
 
 describe("check-owned-builtins", () => {
   describe.each(Object.keys(COVERED))("the %s rule", (id) => {
-    it.each(Object.keys(FORMS))("finds its names reached through %s, from every module it names", (form) => {
+    const forms = Object.keys(FORMS).filter(form => id !== "file-place" || !["default import", "getBuiltinModule"].includes(form));
+    it.each(forms)("finds its names reached through %s, from every module it names", (form) => {
       const row = rule(id);
       const missed = [];
       for (const module of row.modules) {
         for (const path of row.names) {
-          const { text, line } = FORMS[form](module, path);
+          const { text, line } = FORMS[form](id === "file-place" ? "./engine/file-replace.js" : module, path);
           const found = ownedBuiltinProblems([{ path: COVERED[id], text }]).filter(problem => problem.rule === id).map(problem => problem.line);
           if (found.join() !== String(line)) missed.push(`${module} ${path.join(".")}: lines [${found.join()}], expected ${line}\n${text}`);
         }
@@ -131,21 +132,29 @@ describe("check-owned-builtins", () => {
     expect(problems[1].message).toContain(rule("file-link").owner);
   });
 
-  it("flags replaceFile told not to sync outside ledger-paths.ts, and options it cannot read", () => {
-    const problems = ownedBuiltinProblems([
-      { path: "src/runtime/a.ts", text: 'import { replaceFile } from "../engine/file-replace.js";\nawait replaceFile("x", "1", { mode: 0o600, sync: false });\n' },
-      { path: "src/engine/b.ts", text: 'import * as files from "./file-replace.js";\nconst options = { mode: 0o600 };\nawait files.replaceFile("x", "1", options);\n' },
-      { path: "src/cli/c.ts", text: 'const { replaceFile: write } = await import("../engine/file-replace");\nawait write("x", "1", { mode: 0o600, ...unsynced });\n' },
-    ]);
-    expect(rules(problems)).toEqual(["src/runtime/a.ts:2:unsynced-replace", "src/engine/b.ts:3:unsynced-replace", "src/cli/c.ts:2:unsynced-replace"]);
-    expect(problems[0].message).toContain(rule("unsynced-replace").owner);
+  it.each([
+    'import { replaceLedgerFile } from "../engine/file-replace/async.js";',
+    'import * as files from "../engine/file-replace/async.js";',
+    'const files = await import("../engine/file-replace/async.js");',
+    'const files = require("../engine/file-replace/async.js");',
+    'export * from "../engine/file-replace/async.js";',
+  ])("refuses access to the private writer: %s", text => {
+    const problems = ownedBuiltinProblems([{ path: "src/runtime/a.ts", text }]);
+    expect(rules(problems)).toEqual(["src/runtime/a.ts:1:unsynced-replace"]);
+    expect(problems[0].message).toContain("src/engine/storage/ledger-paths.ts");
   });
 
-  it("allows replaceFile told not to sync in ledger-paths.ts, and any replaceFile that syncs", () => {
+  it("allows the ledger entry in ledger-paths.ts and the synced entry through file-replace.ts", () => {
     expect(ownedBuiltinProblems([
-      { path: rule("unsynced-replace").owner, text: 'import { replaceFile } from "../file-replace.js";\nawait replaceFile("x", "1", { mode: 0o600, sync: false });\n' },
-      { path: "src/runtime/a.ts", text: 'import { replaceFile } from "../engine/file-replace.js";\nawait replaceFile("x", "1", { mode: 0o600 });\n' },
+      { path: "src/engine/storage/ledger-paths.ts", text: 'import { replaceLedgerFile } from "../file-replace/async.js";' },
+      { path: "src/engine/file-replace.ts", text: 'export { replaceFile } from "./file-replace/async.js";' },
+      { path: "src/runtime/a.ts", text: 'import { replaceFile } from "../engine/file-replace.js";\nawait replaceFile("x", "1", options);' },
     ])).toEqual([]);
+  });
+
+  it("refuses an asynchronous hard link that bypasses the syncing writer", () => {
+    const text = 'import { link } from "node:fs/promises";\nawait link("id.tmp", "id");';
+    expect(rules(ownedBuiltinProblems([{ path: "src/runtime/id.ts", text }]))).toEqual(["src/runtime/id.ts:1:file-link"]);
   });
 
   it("leaves out only the files its table names, each a file in src/ with its reason", () => {

@@ -23,11 +23,10 @@
 //                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
 //                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
 //                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
-//                   syncs it first, unless a caller unsynced-replace allows says not to.
-//   unsynced-replace  replaceFile given its sync option, anywhere in src/ but ledger-paths.ts, or given options the
-//                   check cannot read. The option puts a file in place unsynced. Session records alone take it: a
-//                   hook rewrites them while its coding agent waits, and a sync there added 5.5 ms to a hook's median
-//                   on a Linux test machine, more than a hook may wait.
+//                   syncs it first, except for the separate session-record writer.
+//   unsynced-replace  Only file-replace.ts and ledger-paths.ts may load the private async writer. One exports the
+//                   replacement that always syncs; the other takes the unsynced entry for session records a hook
+//                   rewrites while its coding agent waits.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints
@@ -96,6 +95,8 @@ export const LEFT_OUT = {
       + " RERAIL_EXPERIMENTAL_STEER_STRATEGIES (docs/internal-testing.md)",
     "src/cli/setup-cli.ts": "the uninstall moves Rerail's database files into its backup as they are",
     "src/harness/hook-failures.ts": "moves the full hook failure log aside as it is",
+    "src/engine/file-replace/async.ts": "the shared implementation that performs the ordinary synced replacement and"
+      + " the separate session-record replacement; only their two callers may load it",
     "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place once replaceFile has written and synced"
       + " the owner file in it: a folder, which no helper of the owner places",
     "src/setup/updater.ts": "moves an installed version's folder and the current link into place: npm wrote that"
@@ -109,9 +110,8 @@ const outside = id => path => inSrc(path) && !Object.hasOwn(LEFT_OUT[id], path);
 
 /**
  * One owned built-in: `names` are dotted paths inside each of `modules` (`constants.O_NOFOLLOW`); without them every
- * value use of the module is the owner's. With `options`, reaching the names is free and only a call of one given any of
- * those options is the owner's, in its argument `optionsAt` (1, the second, unless given). `covers` picks the files the
- * rule reads, the owner aside.
+ * value use of the module is the owner's. With `options`, reaching the names is free and only a call with one of those
+ * options in its second argument is the owner's. `covers` picks the files the rule reads, the owner aside.
  */
 export const RULES = [
   {
@@ -149,12 +149,9 @@ export const RULES = [
   {
     id: "unsynced-replace",
     owner: "src/engine/storage/ledger-paths.ts",
-    modules: [FILE_REPLACE],
-    names: ["replaceFile"],
-    options: ["sync"],
-    optionsAt: 2,
-    covers: inSrc,
-    message: "passes sync to replaceFile, which then puts the file in place unsynced; only src/engine/storage/ledger-paths.ts may, for the session records a hook rewrites while its coding agent waits",
+    modules: ["src/engine/file-replace/async"],
+    covers: path => inSrc(path) && path !== "src/engine/file-replace.ts",
+    message: "loads the private async file writer; use replaceFile from src/engine/file-replace.ts, which always syncs. The unsynced entry is only for src/engine/storage/ledger-paths.ts",
   },
   {
     id: "checkout-paths",
@@ -525,7 +522,7 @@ class Walk {
     const reach = this.resolve(call.expression);
     if (reach === undefined) return;
     for (const rule of this.optionRules) {
-      if (reaches(rule, reach) && optionsSet(call.arguments[rule.optionsAt ?? 1], rule.options)) this.report(call, rule);
+      if (reaches(rule, reach) && optionsSet(call.arguments[1], rule.options)) this.report(call, rule);
     }
   }
 

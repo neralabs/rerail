@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, fdatasyncSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
@@ -14,7 +14,7 @@ import {
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
-import { watchDescriptorSyncs } from "../support/platform/durable-writes.js";
+import { watchFileSyncs } from "../support/platform/durable-writes.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
@@ -244,7 +244,7 @@ describe("rerail update", () => {
     await updateWithSnapshot(updater, path, "2.0.0");
     migrate(path);
     const last = statSync(preUpdateSnapshotPath(path), { bigint: true });
-    const seen = watchDescriptorSyncs([vi.mocked(fsyncSync), vi.mocked(fdatasyncSync)], preUpdateSnapshotPath(path));
+    const seen = watchFileSyncs(preUpdateSnapshotPath(path));
 
     await updateWithSnapshot(updater, path, "3.0.0");
 
@@ -254,15 +254,21 @@ describe("rerail update", () => {
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["after", "before"]);
   });
 
-  /**
-   * Refuses the next open of a file for writing in place (`r+`, the open that syncs one) with EBUSY, as Windows refuses
-   * a file another program holds; every other open is node:fs's own. Returns how many opens it refused.
-   */
-  async function refuseNextSyncOpen(): Promise<() => number> {
+  function writesInPlace(flags: string | number | undefined): boolean {
+    if (typeof flags === "number") {
+      const write = constants.O_WRONLY | constants.O_RDWR;
+      const createOrTruncate = constants.O_CREAT | constants.O_TRUNC;
+      return (flags & write) !== 0 && (flags & createOrTruncate) === 0;
+    }
+    return flags === "r+" || flags === "rs+" || flags === "sr+";
+  }
+
+  /** Refuses a writable open of the staged copy, without refusing the open that creates it. */
+  async function refuseNextSyncOpen(staged: string): Promise<() => number> {
     const { openSync: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
     let refused = 0;
     vi.mocked(openSync).mockImplementation((file, flags, mode) => {
-      if (flags !== "r+" || refused > 0) return open(file, flags, mode);
+      if (file !== staged || !writesInPlace(flags) || refused > 0) return open(file, flags, mode);
       refused += 1;
       throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${String(file)}'`), { code: "EBUSY" });
     });
@@ -275,7 +281,7 @@ describe("rerail update", () => {
   // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
   it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
     const path = await database();
-    const refused = await refuseNextSyncOpen();
+    const refused = await refuseNextSyncOpen(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`);
 
     await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
 

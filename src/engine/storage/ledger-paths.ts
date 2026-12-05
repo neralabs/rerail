@@ -1,7 +1,7 @@
 import { type BigIntStats, constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { eachLine, type LastLine } from "./file-lines.js";
-import { replaceFile } from "../file-replace.js";
+import { replaceLedgerFile } from "../file-replace/async.js";
 import { openNoFollow } from "../no-follow.js";
 import { type FoundFolderRepair, keepFolderPrivate, keepFoundFolderPrivate, type PrivateMachine, type RepairEnd, shareLikeParent } from "./private-files.js";
 import { dirname, resolve, sep } from "node:path";
@@ -264,7 +264,7 @@ export async function readLedgerLines(path: string, directory: string, onLine: (
 }
 
 /**
- * Replaces a session record file whole with `replaceFile`: written to a new file beside it, then renamed over it, so a
+ * Replaces a session record file whole with `replaceLedgerFile`: written to a new file beside it, then renamed over it, so a
  * symlink at its name is replaced, never followed, and a reader never sees half of it. Creates its folder as
  * `makeLedgerFolder` does. The file gets `mode`, `0600` unless given, set whole whatever the umask.
  *
@@ -275,5 +275,5 @@ export async function readLedgerLines(path: string, directory: string, onLine: (
  */
 export async function writeLedgerFile(path: string, directory: string, text: string, mode = 0o600): Promise<void> {
   await makeLedgerFolder(directory);
-  await replaceFile(path, text, { mode, sync: false });
+  await replaceLedgerFile(path, text, mode);
 }

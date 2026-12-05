@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCKS_DIR, withHomeLock, type LockHolder, type LockRequest } from "../../../src/engine/native/file-lock.js";
 import { loadNativeBinding, type NativeBinding } from "../../../src/engine/native/native.js";
 import { processState } from "../../../src/engine/process-liveness.js";
-import { watchHandleSyncs } from "../../support/platform/durable-writes.js";
+import { watchFileSyncs } from "../../support/platform/durable-writes.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { raceForLock, raceSize, sourceModule } from "../../support/processes/lock-race.js";
@@ -226,7 +226,7 @@ describe("the folder lock, without the engine", () => {
 
   it("syncs its holder's record to the disk before the rename moves the record's folder in as the lock", async () => {
     const home = await temporaryHome();
-    const seen = await watchHandleSyncs(home, folderOf(home));
+    const seen = watchFileSyncs(folderOf(home));
 
     const placed = await withHomeLock(home, withoutEngine, async () => {
       const [owner = ""] = readdirSync(folderOf(home));
