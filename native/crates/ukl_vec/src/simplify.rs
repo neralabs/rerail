@@ -354,6 +354,12 @@ impl<'a> S<'a> {
             }
             O::Bin => match (self.known(i.a), self.known(i.b), Op::of(u32::from(i.sub))) {
                 (Some(a), Some(b), op) if small(a, M(i.d)) && small(b, M(i.d)) => fold_bin(op, a, b).filter(|&r| small(r, i.m)).map(|r| self.constant(i.m, r)),
+                // A value against itself (an integer's: a float may be NaN).
+                (_, _, op) if self.resolve(i.a) == self.resolve(i.b) && !M(i.d).float() && !i.m.float() => match op {
+                    Op::Eq | Op::Le | Op::Ge => Some(self.constant(i.m, 1)),
+                    Op::Ne | Op::Lt | Op::Gt | Op::Sub | Op::Xor => Some(self.constant(i.m, 0)),
+                    _ => None,
+                },
                 _ => None,
             },
             O::Un if Op::of(u32::from(i.sub)) == Op::LNot => self.known(i.a).map(|v| self.constant(i.m, u64::from(v == 0))),

@@ -21,20 +21,12 @@ pub unsafe fn wave_filter_write_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "wave_filter_write: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	thread_local! {
-		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
-	}
-	let need = n.div_ceil(8) as usize * 0 + 422400;
-	let frames: *mut u8 = SCRATCH.with(|s| {
-		let mut s = s.borrow_mut();
-		s.reserve(need);
-		s.as_mut_ptr()
-	});
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 422400);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(2), fp.add(512 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(3), fp.add(768 + lane * 24), 24); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(4), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(5), fp.add(1792 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(7), fp.add(2304 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(10), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(11), fp.add(3328 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(18), fp.add(5120 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(21), fp.add(5888 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(22), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(23), fp.add(6400 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(24), fp.add(6656 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(25), fp.add(6912 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(26), fp.add(7168 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(27), fp.add(7424 + lane * 8), 8); } 
+		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(2).read_unaligned(), fp.add(512 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(4).read_unaligned(), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(7).read_unaligned(), fp.add(2304 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(11).read_unaligned(), fp.add(3328 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(18).read_unaligned(), fp.add(5120 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(21).read_unaligned(), fp.add(5888 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(24).read_unaligned(), fp.add(6656 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(6912 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(26).read_unaligned(), fp.add(7168 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(27).read_unaligned(), fp.add(7424 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i633506207b9bf9a0(cx);
+		ifcde756e103f757d(cx);
 	}
 }

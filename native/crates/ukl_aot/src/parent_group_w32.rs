@@ -39,25 +39,25 @@ unsafe fn base_on(k: &R<8>, b: u64) -> *const u8 {
 #[inline(always)]
 unsafe fn at(b: u64, i: R<8>, s: u64) -> [u64; 32] {
 	let i = words8(i);
-	core::array::from_fn(|j| b.wrapping_add(i[j] as u64 * s))
+	core::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))
 }
 /// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
 /// back: the registers hold the lanes' low halves, then their high halves.
 #[inline(always)]
 unsafe fn ld64n(b: u64) -> R<16> {
-	r64(core::array::from_fn(|j| ((b + 8 * j as u64) as *const u64).read_unaligned()))
+	r64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))
 }
 #[inline(always)]
 unsafe fn st64n(b: u64, v: R<16>) {
 	let a = l64(v);
 	for j in 0..32 {
-		((b + 8 * j as u64) as *mut u64).write_unaligned(a[j]);
+		(b.wrapping_add(8 * j as u64) as *mut u64).write_unaligned(a[j]);
 	}
 }
 /// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
 #[inline(always)]
 unsafe fn fla(b: u64, s: u64) -> R<16> {
-	r64(core::array::from_fn(|j| b + j as u64 * s))
+	r64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))
 }
 /// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
 #[inline(always)]
@@ -78,6 +78,47 @@ unsafe fn zro(t: [u64; 32], k: &R<8>, n: usize) {
 			core::ptr::write_bytes(t[j] as *mut u8, 0, n);
 		}
 	}
+}
+/// Lanes' places a block: lane `j`'s `n` bytes at `t + j n`, from `f + j n`. Every lane of `k` running, one copy of the
+/// block; else each running lane's.
+#[inline(always)]
+unsafe fn cpyb(t: u64, f: u64, k: &R<8>, n: usize) {
+	if all(k) {
+		core::ptr::copy(f as *const u8, t as *mut u8, 32 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::copy((f as usize).wrapping_add(j.wrapping_mul(n)) as *const u8, (t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, n);
+			b &= b - 1;
+		}
+	}
+}
+/// Lanes' places a block (`cpyb`) zeroed.
+#[inline(always)]
+unsafe fn zrob(t: u64, k: &R<8>, n: usize) {
+	if all(k) {
+		core::ptr::write_bytes(t as *mut u8, 0, 32 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::write_bytes((t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, 0, n);
+			b &= b - 1;
+		}
+	}
+}
+/// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).
+#[inline(never)]
+unsafe fn scratch(need: usize) -> *mut u8 {
+	thread_local! {
+		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
+	}
+	SCRATCH.with(|s| {
+		let mut s = s.borrow_mut();
+		s.reserve(need);
+		s.as_mut_ptr()
+	})
 }
 
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
@@ -541,7 +582,7 @@ unsafe fn b0_parent_group_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 		v8 = (*cx.argv.add(3) as u64);
 		v9 = (*cx.argv.add(4) as *const u64).read_unaligned();
 		v10 = (*cx.argv.add(5) as *const u32).read_unaligned();
-		v14 = (cx.tg as u64 + 0);
+		v14 = (cx.tg as u64).wrapping_add(0);
 		v19 = (((v8 as u64)) as *const u32).read_unaligned();
 		if ((v9 != 0)) {
 			v22 = (if (0u32 as usize) < 3 { cx.l.group[(0u32 as usize)] } else { 0 }) as u32;
@@ -764,7 +805,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 	let mut v310: R<8>;
 	let mut v312: R<16>;
 	v50 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
-	v14 = (cx.tg as u64 + 0);
+	v14 = (cx.tg as u64).wrapping_add(0);
 	v5 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	v6 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	v7 = (*cx.argv.add(2) as *const u64).read_unaligned();
@@ -783,7 +824,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 				v139 = any(&v136);
 				if v139 {
 					'b9: {
-						v151 = (words8(clt_r(v137, splat(7u32 as u32)))[first(&v136)] != 0);
+						v151 = (words8(clt_r(v137, splat(7u32 as u32)))[first(&v136) & 31] != 0);
 						if v151 {
 							v155 = bsl_r(v136, cne_r(v138, splat(4294967295u32 as u32)), splat(if v151 { u32::MAX } else { 0 }));
 							v158 = v155;
@@ -1050,7 +1091,7 @@ unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
 		v8 = (*cx.argv.add(3) as u64);
 		v9 = (*cx.argv.add(4) as *const u64).read_unaligned();
 		v10 = (*cx.argv.add(5) as *const u32).read_unaligned();
-		v14 = (cx.tg as u64 + 0);
+		v14 = (cx.tg as u64).wrapping_add(0);
 		v19 = (((v8 as u64)) as *const u32).read_unaligned();
 		if ((v9 != 0)) {
 			v22 = (if (0u32 as usize) < 3 { cx.l.group[(0u32 as usize)] } else { 0 }) as u32;
@@ -1271,7 +1312,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 	let mut v310: R<16>;
 	v50 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
 	v4 = R([vdupq_n_u32(u32::MAX); 8]);
-	v14 = (cx.tg as u64 + 0);
+	v14 = (cx.tg as u64).wrapping_add(0);
 	v5 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	v6 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	v7 = (*cx.argv.add(2) as *const u64).read_unaligned();
@@ -1288,7 +1329,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 				v137 = any(&v134);
 				if v137 {
 					'b9: {
-						v149 = (words8(clt_r(v135, splat(7u32 as u32)))[first(&v134)] != 0);
+						v149 = (words8(clt_r(v135, splat(7u32 as u32)))[first(&v134) & 31] != 0);
 						if v149 {
 							v153 = bsl_r(v134, cne_r(v136, splat(4294967295u32 as u32)), splat(if v149 { u32::MAX } else { 0 }));
 							v156 = v153;
@@ -1493,15 +1534,7 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 128]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	thread_local! {
-		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
-	}
-	let need = n.div_ceil(32) as usize * 28848 + 28160;
-	let frames: *mut u8 = SCRATCH.with(|s| {
-		let mut s = s.borrow_mut();
-		s.reserve(need);
-		s.as_mut_ptr()
-	});
+	let frames: *mut u8 = scratch(n.div_ceil(32) as usize * 28848 + 28160);
 	let states = frames.add(n.div_ceil(32) as usize * 28160 + 28160);
 	for c in 0..n.div_ceil(32) as usize {
 		let fp = frames.add(c * 28160);

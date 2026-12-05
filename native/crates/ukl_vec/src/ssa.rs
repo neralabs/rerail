@@ -285,9 +285,19 @@ pub struct Func {
     /// lane's place, not each lane's.
     pub ret_one: bool,
     /// Its calls that pass a uniform value where their callee takes lanes (`Fb::calls`): by the call's node, the
-    /// version called (as `sites` keys it), and each argument whether it is uniform there. A version of the callee
-    /// with them so is built for the next round (`build`'s `sites`).
+    /// version called (as `sites` keys it), and each argument whether it is uniform there, then whether at most one
+    /// lane makes the call (`Fb::one_lane`; such calls too), then, of a kernel's calls, each argument whether it is
+    /// each lane's own (`Fb::distinct`, where the callee asks: `asks`). A version of the callee with them so is built
+    /// for the next round (`build`'s `sites`).
     pub wants: Vec<(u32, u32, Vec<bool>)>,
+    /// Its arguments whose being each lane's own its build asked (`Fb::distinct`, of a mask of at most one lane's).
+    pub asks: Vec<bool>,
+    /// The functions with a uniform-pointer version it calls with pointers in lanes that may be one (none each lane's
+    /// own: `Fb::distinct`). One no call of which, in any kernel, is such tests nothing (`build_with`'s `apart`).
+    pub same_calls: Vec<u32>,
+    /// The masks of the lanes that have left the function for good (its own `return`'s, a kernel's end: `Fb::exit`),
+    /// as built (`one_vars` reads them, before `simplify`): no lane of one runs in it again.
+    pub gone: Vec<V>,
 }
 
 /// A kernel's SSA: its functions, the kernel's first.
@@ -415,6 +425,10 @@ pub const MAX_VALUES: usize = 20_000;
 /// 169,810 made, 5,838 kept), in 0.2 s each (`RERAIL_UKL_VEC_TIMES`).
 const MAX_MADE: usize = 32 * MAX_VALUES;
 
+
+/// The most masks and values `Fb::one_lane`'s walk looks at (`Fb::frame_free`'s too): past them, not one lane.
+const ONE_LANE_STEPS: u32 = 256;
+
 /// A body whose calls are its instructions (`build`'s `bodies`).
 const INLINE: usize = usize::MAX;
 
@@ -429,11 +443,111 @@ struct Phi {
 /// `data` is the program's constant memory (`Program::data`): a scalar of it a kernel loads is its value. Empty, every
 /// load of it is a load.
 pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool) -> R<Ssa> {
-    build_with(vt, data, names, called, &|_| None, &|_| false)
+    build_with(vt, data, names, called, &|_| None, &|_| false, &|_| false)
+}
+
+/// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
+/// takes it: the entry's, all, none, a uniform truth's, the masks made of them, and a block's whose every jump
+/// passes one; and such a mask less lanes gone for good (`gone_masks`), which no code of the function runs again.
+fn whole_masks(f: &Func) -> Vec<bool> {
+    let gone = gone_masks(f);
+    let mut whole: Vec<bool> = f.insts.iter().map(|i| i.shape == Shape::Mask).collect();
+    loop {
+        let mut more = false;
+        let mut not = |whole: &mut Vec<bool>, x: V| {
+            if whole[x as usize] {
+                whole[x as usize] = false;
+                more = true;
+            }
+        };
+        for blk in &f.blocks {
+            for &x in &blk.insts {
+                let i = &f.insts[x as usize];
+                if i.shape == Shape::Mask && whole[x as usize] {
+                    let w = match i.op {
+                        O::Entry | O::AllLanes | O::NoLanes => true,
+                        O::MaskOf => f.insts[i.a as usize].shape == Shape::Uniform,
+                        O::MAnd | O::MOr => whole[i.a as usize] && whole[i.b as usize],
+                        O::MAndNot => whole[i.a as usize] && (whole[i.b as usize] || gone[i.b as usize]),
+                        _ => false,
+                    };
+                    if !w {
+                        not(&mut whole, x);
+                    }
+                }
+                if i.op == O::Jump {
+                    let to = &f.blocks[i.a as usize].params;
+                    for (k, &y) in f.extra[i.b as usize..][..i.c as usize].iter().enumerate() {
+                        if let Some(&p) = to.get(k)
+                            && f.insts[p as usize].shape == Shape::Mask
+                            && !whole[y as usize]
+                        {
+                            not(&mut whole, p);
+                        }
+                    }
+                }
+            }
+        }
+        if !more {
+            break whole;
+        }
+    }
+}
+
+/// Of function `f`, built: each mask whether its lanes have left the function for good (`Func::gone`, none, an
+/// `MOr` of such, a block's whose every jump passes one): from the greatest set down, as `whole_masks`.
+fn gone_masks(f: &Func) -> Vec<bool> {
+    let roots: HashSet<V> = f.gone.iter().copied().collect();
+    let mut gone: Vec<bool> = f.insts.iter().map(|i| i.shape == Shape::Mask).collect();
+    let mut params = vec![false; f.insts.len()];
+    for blk in &f.blocks {
+        for &p in &blk.params {
+            params[p as usize] = true;
+        }
+    }
+    loop {
+        let mut more = false;
+        for (x, i) in f.insts.iter().enumerate() {
+            if !gone[x] || roots.contains(&(x as V)) || params[x] {
+                continue;
+            }
+            let g = match i.op {
+                O::NoLanes => true,
+                O::MOr => gone[i.a as usize] && gone[i.b as usize],
+                _ => false,
+            };
+            if !g {
+                gone[x] = false;
+                more = true;
+            }
+        }
+        for blk in &f.blocks {
+            for &x in &blk.insts {
+                let i = &f.insts[x as usize];
+                // Only a jump passes a block its parameters (as `whole_masks` reads them).
+                if i.op != O::Jump {
+                    continue;
+                }
+                let to = &f.blocks[i.a as usize].params;
+                for (k, &y) in f.extra[i.b as usize..][..i.c as usize].iter().enumerate() {
+                    if let Some(&p) = to.get(k)
+                        && gone[p as usize]
+                        && !gone[y as usize]
+                    {
+                        gone[p as usize] = false;
+                        more = true;
+                    }
+                }
+            }
+        }
+        if !more {
+            break gone;
+        }
+    }
 }
 
 /// The builds of a function `build` makes again with more of its variables one (`one_vars`), at most.
-const ONE_TRIES: usize = 4;
+const ONE_TRIES: usize = 8;
 
 /// Of function `f`, built: the frame's variables (offset and size) whose one copy can serve its lanes (`Fb::ones`),
 /// and each argument whether `f` may write through it or keep it (`Func::arg_written`). A variable is one where each
@@ -441,7 +555,7 @@ const ONE_TRIES: usize = 4;
 /// and its address, plus offsets, is otherwise only read through, compared, or passed to a callee (`built`) that
 /// writes nothing through it, or which returns it (`Func::ret_from`; the call's result then is of it). Every other use
 /// (kept in a variable, passed to a block, cast) may write it. And the argument `f`'s returns are all of.
-fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>, Option<u32>) {
+fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>, Option<u32>, HashSet<(u32, u32)>) {
     #[derive(Clone, Copy, PartialEq)]
     enum Of {
         No,
@@ -479,10 +593,13 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                     of[x] = Of::Arg(i.a);
                 }
             }
-            O::Entry | O::AllLanes => {
-                entry.insert(x as V);
-            }
             _ => {}
+        }
+    }
+    // A write under a mask whole for the running lanes (`whole_masks`) is each running lane's or none's.
+    for (x, &w) in whole_masks(f).iter().enumerate() {
+        if w {
+            entry.insert(x as V);
         }
     }
     loop {
@@ -541,6 +658,25 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
             break;
         }
     }
+    // The variable an address is of at a place the same in every lane: its own address, plus uniform offsets.
+    fn var_place(f: &Func, y: V) -> Option<(u32, u32)> {
+        let i = f.insts.get(y as usize)?;
+        match i.op {
+            O::FrameAddr if i.d != 0 => Some((i.d - 1, i.b)),
+            O::Bin if i.m == M::PTR && matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub) => {
+                let uniform = |z: V| f.insts.get(z as usize).is_some_and(|j| j.shape == Shape::Uniform);
+                match (var_place(f, i.a), var_place(f, i.b)) {
+                    (Some(v), None) if uniform(i.b) => Some(v),
+                    (None, Some(v)) if uniform(i.a) && Op::of(u32::from(i.sub)) == Op::Add => Some(v),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    let var_place = |y: V| var_place(f, y);
+    // Copies into a variable from another (`var_place`): the first one where the second is.
+    let mut from_var: Vec<((u32, u32), (u32, u32))> = Vec::new();
     let mut ret = None;
     let mut bad = HashSet::new();
     let mut written = vec![false; args as usize];
@@ -566,7 +702,15 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                     writes(get(i.c), false, &mut bad);
                 }
                 O::Copy => {
-                    writes(get(i.a), uniform(i.b) && entry.contains(&i.c), &mut bad);
+                    // From another variable, at a place uniform but for its address: one if that one is (`from_var`).
+                    let src = var_place(i.b);
+                    if let (Of::Var(d, ds), Some(s)) = (get(i.a), src)
+                        && entry.contains(&i.c)
+                    {
+                        from_var.push(((d, ds), s));
+                    } else {
+                        writes(get(i.a), uniform(i.b) && entry.contains(&i.c), &mut bad);
+                    }
                     writes(get(i.c), false, &mut bad);
                 }
                 O::Zero => {
@@ -616,7 +760,19 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
         }
         None => None,
     };
-    (vars.difference(&bad).copied().collect(), written, from)
+    // A copy from a variable that is not one makes its destination not one either.
+    loop {
+        let before = bad.len();
+        for &(d, s) in &from_var {
+            if bad.contains(&s) || !vars.contains(&s) {
+                bad.insert(d);
+            }
+        }
+        if bad.len() == before {
+            break;
+        }
+    }
+    (vars.difference(&bad).copied().collect(), written, from, vars)
 }
 
 /// Each function of vector tape `vt` that is a call (`called`, by its program's id) and is called: its arguments'
@@ -669,8 +825,9 @@ fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out:
 /// `build`, each called function's arguments' uniformity `joined` (by its program's id) where it says: the join of
 /// every kernel's calls of it (`call_uniformity`), so its function is built alike in each of them (a library's). A
 /// function `inside` says (a library's, which the compiler may inline) tests in its version with pointers in lanes
-/// whether they are one, and calls its uniform version then (`Fb::function`), rather than each call.
-pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool) -> R<Ssa> {
+/// whether they are one, and calls its uniform version then (`Fb::function`), rather than each call; but one `apart`
+/// says (no call of which, in any kernel, passes pointers that may be one: `Func::same_calls`) tests nothing.
+pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool, apart: &dyn Fn(u32) -> bool) -> R<Ssa> {
     let v = View::new(vt);
     let n = v.len();
     let mut exits = vec![false; n];
@@ -731,6 +888,7 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
     }
     let inside: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(_, &b)| inside(v.w(b, 1))).map(|(k, _)| k).collect();
+    let apart: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(k, &b)| inside.contains(&k) && apart(v.w(b, 1))).map(|(k, _)| k).collect();
     // Built in rounds: each call that passed a uniform value where its callee takes lanes (`Func::wants`) calls, in
     // the next, a version of the callee taking it uniform (`sites`; one version for each callee and such arguments,
     // `site_uni`), built after the callee's other versions, before their callers. Until no call wants another, or
@@ -742,7 +900,8 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
     for (k, &f) in kids.iter().enumerate().skip(1) {
         let p = v.p(f);
         let params = p[6] as usize;
-        let base_uni = uniform_arg.get(&p[0]).cloned().unwrap_or_else(|| vec![false; params]);
+        let mut base_uni = uniform_arg.get(&p[0]).cloned().unwrap_or_else(|| vec![false; params]);
+        base_uni.resize(2 * params + 1, false);
         site_versions.insert((k, base_uni.clone()), k);
         if let Some(&u_at) = uniform.get(&k) {
             let mut ptr_uni = base_uni;
@@ -757,6 +916,9 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
     }
     let base_versions = versions.len();
     let mut site_uni: HashMap<usize, Vec<bool>> = HashMap::new();
+    // Each function's version for calls that at most one lane makes (`Fb::one_lane`), its arguments uniform: wanted
+    // by such a call, and then every function it calls has one, as each of its calls is such.
+    let mut one_of: HashMap<usize, usize> = HashMap::new();
     let mut rounds = 0;
     let mut alias_ok = true;
     let mut prev_funcs: Vec<Option<Func>> = Vec::new();
@@ -764,12 +926,17 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
     let mut kept_aliased: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     let (funcs, plan) = 'round: loop {
     // A function's uniform-pointer version before it: its version in lanes calls it (`Fb::function`). Its versions
-    // for calls' uniform arguments after both.
+    // for calls' uniform arguments, and of one lane, after both.
     let plan: Vec<(usize, usize)> = order
         .iter()
         .flat_map(|&k| {
             let versions = &versions;
-            let at_sites = site_versions.values().copied().filter(move |&at| at >= base_versions && versions[at] as usize == k);
+            let at_sites = site_versions
+                .values()
+                .copied()
+                .filter(move |&at| at >= base_versions)
+                .chain(one_of.values().copied())
+                .filter(move |&at| versions[at] as usize == k);
             uniform.get(&k).map(|&at| (k, at)).into_iter().chain(std::iter::once((k, k))).chain(at_sites.map(move |at| (k, at)))
         })
         .collect();
@@ -801,8 +968,13 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             (v.child(f, 0), crate::vector::region(p[2], M(p[4])), args, M(p[4]), p[0])
         };
         let mut uni = if k == 0 { vec![true; args.len()] } else { uniform_arg.get(&body_id).cloned().unwrap_or_else(|| vec![false; args.len()]) };
+        // A version for calls' shapes: its arguments', then whether at most one lane calls it.
+        let mut one_entry = false;
+        let mut distinct_args = vec![false; args.len()];
         if let Some(u) = site_uni.get(&at) {
-            uni.clone_from(u);
+            uni = u[..args.len()].to_vec();
+            one_entry = u[args.len()];
+            distinct_args = u[args.len() + 1..].to_vec();
         } else if at != k {
             // Its version for calls whose every running lane passes one address: each pointer argument uniform.
             for (a, &(_, m)) in args.iter().enumerate() {
@@ -815,6 +987,11 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         let one_build = |ones: &HashSet<(u32, u32)>, refuted: &HashSet<usize>| {
             let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
             b.ver = at;
+            b.one_of = Some(&one_of);
+            b.apart.clone_from(&apart);
+            b.versions = &versions;
+            b.one_entry = one_entry;
+            b.distinct_args.clone_from(&distinct_args);
             b.levels = !inside.contains(&k);
             b.alias_ok = alias_ok;
             b.region = region;
@@ -823,10 +1000,13 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             b.promote(root, &args);
             b.function(at as u32, name.clone(), region, FnSig { args: &args, uni: &uni, ret }, root)
         };
-        // Built with no variable one, then with those that can be (`one_vars`), until each it keeps one still can.
+        // Built with no variable one, then with every one, then with those of them that can be (`one_vars`), until
+        // each it keeps one still can: a variable's writes may be under masks of values read from others (each one
+        // only where all are), which a set grown from none would never take.
         let mut ones = HashSet::new();
         let mut refuted = HashSet::new();
         let mut tries = 0;
+        let mut fallback = None;
         let func = loop {
             let func = match one_build(&ones, &refuted) {
                 Err(e) if e.0.starts_with(NOT_AGREED) => {
@@ -847,19 +1027,34 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
                 Err(e) if e.0.starts_with("over ") => return Err(Error(format!("{name}: {}", e.0))),
                 r => r?,
             };
-            let (can, written, from) = one_vars(&func, &funcs);
-            let kept = ones.is_subset(&can);
-            if kept && (can == ones || tries >= ONE_TRIES) {
-                let mut func = func;
+            let (can, written, from, all) = one_vars(&func, &funcs);
+            let done = |mut func: Func, ones: &HashSet<(u32, u32)>| {
                 func.tape_body = body_id;
                 func.arg_written = written;
                 func.ret_from = from;
                 func.ret_one = k != 0 && ret.is_agg() && ones.contains(&(v.p(f)[3], ret.bytes()));
-                break func;
+                func
+            };
+            if tries == 0 {
+                // Built with none one: kept for where no set settles. Then each variable taken one.
+                if all.is_empty() {
+                    break done(func, &ones);
+                }
+                fallback = Some(done(func, &ones));
+                ones = all;
+                tries = 1;
+                continue;
+            }
+            // A version of one lane keeps each variable once: no other lane runs to have its own.
+            if one_entry || ones.is_subset(&can) {
+                break done(func, &ones);
             }
             // Not settled in `ONE_TRIES`: none one.
-            ones = if tries >= ONE_TRIES { HashSet::new() } else if kept { can } else { ones.intersection(&can).copied().collect() };
             tries += 1;
+            if tries > ONE_TRIES {
+                break fallback.take().expect("the build with none one");
+            }
+            ones = ones.intersection(&can).copied().collect();
         };
         if func.insts.len() > MAX_VALUES {
             return Err(Error(format!("{}: {} values, over {MAX_VALUES}: too large to compile", func.name, func.insts.len())));
@@ -905,10 +1100,35 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
     }
     changed_callers.clear();
+    let mut new_one: HashSet<usize> = HashSet::new();
     let mut more = false;
     for (key, want) in wanted {
         let base = key.2;
-        if funcs[base].args.iter().zip(&want).all(|(a, &w)| !w || a.1 == Shape::Uniform) {
+        let n = funcs[base].args.len();
+        if want[n] {
+            // Called by one lane: its function's version of one lane, and so each function's below it.
+            let orig = versions[base] as usize;
+            let mut stack = vec![orig];
+            while let Some(k) = stack.pop() {
+                if one_of.contains_key(&k) {
+                    continue;
+                }
+                let nargs = funcs[k].args.len();
+                let mut u = vec![true; nargs + 1];
+                u.extend(std::iter::repeat_n(false, nargs));
+                versions.push(k as u32);
+                site_uni.insert(versions.len() - 1, u);
+                one_of.insert(k, versions.len() - 1);
+                new_one.insert(k);
+                more = true;
+                stack.extend(calls[k].iter().copied());
+            }
+            if new_one.contains(&orig) {
+                changed_callers.insert(key.0);
+            }
+            continue;
+        }
+        if !want[n..].iter().any(|&w| w) && funcs[base].args.iter().zip(&want).all(|(a, &w)| !w || a.1 == Shape::Uniform) {
             continue;
         }
         let orig = versions[base] as usize;
@@ -1130,6 +1350,9 @@ struct Fb<'a, 't> {
     cur: u32,
     defs: HashMap<(u32, u64), V>,
     incomplete: HashMap<u32, Vec<(u64, V)>>,
+    /// A loop's header (unsealed while its body is built) and the variables (`local`'s) its loop writes: one it does
+    /// not is read before the loop, no block parameter (whose value, not yet known, is not `stable`).
+    loop_writes: HashMap<u32, std::collections::HashSet<u64>>,
     phis: HashMap<V, Phi>,
     /// A value replaced by another (`repl[x] == x` when kept).
     repl: Vec<V>,
@@ -1192,8 +1415,32 @@ struct Fb<'a, 't> {
     site: usize,
     /// The version the last call called (`call_to`): its result's place (`Func::ret_one`) is that version's.
     called: usize,
+    /// The versions for calls' shapes, by this version, the call's node and the function called (its version in
+    /// lanes, `versions`' first of it: whichever of its versions the call would make, its uniform-pointer one too).
     sites: &'a HashMap<(usize, usize, usize), usize>,
-    calls: Vec<(V, usize, usize)>,
+    /// Each version's function (`build`'s `versions`).
+    versions: &'a [u32],
+    /// Each function's version of one lane (`build`'s `one_of`): a call at most one lane makes calls it.
+    one_of: Option<&'a HashMap<usize, usize>>,
+    /// Each call also whether at most one lane makes it (`one_lane`): it calls the callee's version of one lane.
+    calls: Vec<(V, usize, usize, bool)>,
+    /// Whether this version is the one for calls that at most one lane makes (`one_lane` of its entry).
+    one_entry: bool,
+    /// Its arguments each lane's own in every call of this version (`distinct`): a kernel's body's lane index.
+    distinct_args: Vec<bool>,
+    /// The arguments `distinct` was asked of (`Func::asks`).
+    asks: std::cell::RefCell<Vec<bool>>,
+    /// `Func::same_calls`.
+    same_calls: Vec<u32>,
+    /// `Func::gone`.
+    gone: Vec<V>,
+    /// The masks of every lane still in the function: the entry's less lanes gone for good (`rejoin`).
+    live: HashSet<V>,
+    /// The functions of `inside` no call passes pointers that may be one (`build_with`'s `apart`): their version in
+    /// lanes tests nothing (only one running lane would find them one).
+    apart: HashSet<usize>,
+    /// The last mask `one_of_lane` asked `one_lane` of, and its answer.
+    one_memo: (V, bool),
     /// The loops a `break` or `continue` leaves, innermost last (a `switch` and an inlined call's body, which a
     /// `break` of theirs does not leave, a `None`): a loop of a uniform condition's lanes of its iteration (the mask
     /// it begins with), its exit and its step. All of them leaving together is a jump there (`leave`).
@@ -1259,6 +1506,7 @@ impl<'a, 't> Fb<'a, 't> {
             cur: 0,
             defs: HashMap::new(),
             incomplete: HashMap::new(),
+            loop_writes: HashMap::new(),
             phis: HashMap::new(),
             repl: Vec::new(),
             visiting: HashMap::new(),
@@ -1284,7 +1532,17 @@ impl<'a, 't> Fb<'a, 't> {
             site: 0,
             called: 0,
             sites,
+            versions: &[],
+            one_of: None,
             calls: Vec::new(),
+            one_entry: false,
+            distinct_args: Vec::new(),
+            asks: std::cell::RefCell::new(Vec::new()),
+            same_calls: Vec::new(),
+            gone: Vec::new(),
+            live: HashSet::new(),
+            apart: HashSet::new(),
+            one_memo: (NONE, false),
             loops: Vec::new(),
             entry_vals: HashMap::new(),
             entry_made: std::collections::HashSet::new(),
@@ -1613,8 +1871,9 @@ impl<'a, 't> Fb<'a, 't> {
     fn stable_of(&self, i: &Inst) -> bool {
         match i.op {
             O::Const | O::Global | O::Shared | O::GroupInfo | O::Clock | O::Any | O::AnyGroup | O::Bits | O::Reduce | O::First | O::Agree => true,
-            // A variable one for the lanes (`ones`): its first lane's place.
-            O::Arg | O::Atomic | O::FrameAddr => i.shape == Shape::Uniform,
+            // A variable one for the lanes (`ones`): its first lane's place. A call's result: its version's, chosen as
+            // it is made (by its arguments' `is_uniform`).
+            O::Arg | O::Atomic | O::FrameAddr | O::Call => i.shape == Shape::Uniform,
             O::Bin => self.is_uniform(i.a) && self.is_uniform(i.b),
             O::Un | O::Cast | O::LaneOp => i.uses().all(|u| self.is_uniform(u)),
             O::Load => self.is_uniform(i.a),
@@ -1633,6 +1892,214 @@ impl<'a, 't> Fb<'a, 't> {
             O::MAndNot => self.single(i.a),
             _ => false,
         }
+    }
+
+    /// Whether mask `m` has at most one running lane (more masks than `single`'s, which an atomic once for its SIMD
+    /// group takes): the entry's of a version for calls of one lane (`one_entry`), `x == u`'s with `x` each lane's own
+    /// (`distinct`), and a mask's lanes less all but one of them (`all_but_one`): what a phase of one item runs after
+    /// its lanes past the first have returned. Its walks stop at `ONE_LANE_STEPS`.
+    fn one_lane(&self, m: V) -> bool {
+        let mut steps = ONE_LANE_STEPS;
+        self.one_lane_in(m, &mut steps)
+    }
+
+    fn one_lane_in(&self, m: V, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let i = self.insts[self.resolve(m) as usize];
+        match i.op {
+            O::NoLanes => true,
+            O::Entry => self.one_entry,
+            O::MaskOf => lane_is(&self.insts, self.resolve(i.a)).is_some() || self.lane_cond(i.a, Op::Eq, steps),
+            O::MAnd => self.one_lane_in(i.a, steps) || self.one_lane_in(i.b, steps),
+            O::MAndNot => self.one_lane_in(i.a, steps) || self.all_but_one(i.a, i.b, steps),
+            _ => false,
+        }
+    }
+
+    /// Whether mask `b` has every lane of mask `a` but at most one: the entry's or all, `x != u`'s with `x` each lane's
+    /// own (`distinct`), one of masks such, or `c & n` with `c` holding `a`'s lanes (`within`) and `n` such.
+    fn all_but_one(&self, a: V, b: V, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let i = self.insts[self.resolve(b) as usize];
+        match i.op {
+            O::Entry | O::AllLanes => true,
+            O::MaskOf => self.lane_cond(i.a, Op::Ne, steps),
+            O::MOr => self.all_but_one(a, i.a, steps) || self.all_but_one(a, i.b, steps),
+            O::MAnd => (self.within(a, i.a, steps) && self.all_but_one(a, i.b, steps)) || (self.within(a, i.b, steps) && self.all_but_one(a, i.a, steps)),
+            _ => false,
+        }
+    }
+
+    /// Whether mask `a`'s lanes are all mask `c`'s: it is `c`, `c` is the entry's or all, or `a` is a mask's such and
+    /// another's (`MAnd`), or less another's (`MAndNot`).
+    fn within(&self, a: V, c: V, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let (a, c) = (self.resolve(a), self.resolve(c));
+        if a == c || matches!(self.insts[c as usize].op, O::Entry | O::AllLanes) {
+            return true;
+        }
+        let i = self.insts[a as usize];
+        match i.op {
+            O::MAnd => self.within(i.a, c, steps) || self.within(i.b, c, steps),
+            O::MAndNot => self.within(i.a, c, steps),
+            _ => false,
+        }
+    }
+
+    /// Whether `bool` `c` is `x op u` (`op` `Eq` or `Ne`), `x` each lane's own (`distinct`) and `u` uniform: true in at
+    /// most one lane (`Eq`), or in all but one (`Ne`, and an `||` of one such, and `x` taken as a truth).
+    fn lane_cond(&self, c: V, op: Op, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let mut c = self.resolve(c);
+        loop {
+            let i = self.insts[c as usize];
+            if i.op != O::Cast {
+                break;
+            }
+            let a = self.resolve(i.a);
+            if self.truth(a, steps) {
+                // A truth converted (to an integer's 0 or 1, or back): the same truth.
+                c = a;
+            } else {
+                // An integer taken as a truth: `x != 0`.
+                return op == Op::Ne && i.m == M::B && self.distinct(i.a, steps);
+            }
+        }
+        let i = self.insts[c as usize];
+        if i.op != O::Bin {
+            return false;
+        }
+        let o = Op::of(u32::from(i.sub));
+        if o == op {
+            return (self.distinct(i.a, steps) && self.fixed_uniform(i.b, steps)) || (self.distinct(i.b, steps) && self.fixed_uniform(i.a, steps));
+        }
+        // `(x | y) != 0` is `x != 0 || y != 0`, of truths or integers.
+        op == Op::Ne && o == Op::Or && (self.lane_cond(i.a, op, steps) || self.lane_cond(i.b, op, steps))
+    }
+
+    /// Whether value `x` is uniform for good: `is_uniform`, or a call's uniform result (its shape the callee's, fixed as
+    /// it is made), and operations of such.
+    fn fixed_uniform(&self, x: V, steps: &mut u32) -> bool {
+        if self.is_uniform(x) {
+            return true;
+        }
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let i = self.insts[self.resolve(x) as usize];
+        match i.op {
+            O::Call => i.shape == Shape::Uniform,
+            O::Bin => self.fixed_uniform(i.a, steps) && self.fixed_uniform(i.b, steps),
+            O::Un | O::Cast => self.fixed_uniform(i.a, steps),
+            _ => false,
+        }
+    }
+
+    /// Whether value `x` is a truth, 0 or 1: a `bool`, a comparison's, or a truth converted.
+    fn truth(&self, x: V, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let i = self.insts[self.resolve(x) as usize];
+        match i.op {
+            _ if i.m == M::B => true,
+            O::Bin => matches!(Op::of(u32::from(i.sub)), Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge),
+            O::Cast => M(i.b) == M::B || self.truth(i.a, steps),
+            _ => false,
+        }
+    }
+
+    /// Whether value `x` is each lane's own, different in every lane of its chunk: the SIMD group's lane (`Lane`), its
+    /// thread's index in its group's first dimension (`Lid`), such a value plus, less or xor a uniform one, or widened.
+    fn distinct(&self, x: V, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let i = self.insts[self.resolve(x) as usize];
+        match i.op {
+            O::Lane => true,
+            // A frame variable's address in lanes: each lane's place, its stride apart.
+            O::FrameAddr => i.shape == Shape::Lanes && i.b != 0,
+            O::Arg if i.shape == Shape::Lanes => {
+                let mut asks = self.asks.borrow_mut();
+                if asks.len() <= i.a as usize {
+                    asks.resize(i.a as usize + 1, false);
+                }
+                asks[i.a as usize] = true;
+                self.distinct_args.get(i.a as usize).copied().unwrap_or(false)
+            }
+            O::Lid => {
+                // Of the first dimension: a constant 0, perhaps converted.
+                let mut d = self.insts[self.resolve(i.a) as usize];
+                while d.op == O::Cast {
+                    d = self.insts[self.resolve(d.a) as usize];
+                }
+                i.shape == Shape::Lanes && d.op == O::Const && d.a == 0 && d.b == 0
+            }
+            O::Bin => {
+                matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub | Op::Xor)
+                    && ((self.distinct(i.a, steps) && self.fixed_uniform(i.b, steps)) || (self.distinct(i.b, steps) && self.fixed_uniform(i.a, steps)))
+            }
+            O::Cast => {
+                let from = M(i.b);
+                !from.float() && !i.m.float() && from != M::B && from.bytes() <= i.m.bytes() && self.distinct(i.a, steps)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether value `x` (an address's width) is made of no address of this function's frame: an argument (its writes
+    /// through a first lane's found as through it: `one_vars`), a constant, a load's, an atomic's, constant or
+    /// threadgroup memory's, and values of them. A frame's variables' (`FrameAddr`) and a call's result (perhaps one)
+    /// stay each lane's.
+    fn frame_free(&self, x: V, steps: &mut u32) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let i = self.insts[self.resolve(x) as usize];
+        match i.op {
+            O::Arg | O::Const | O::Load | O::Atomic | O::Global | O::Shared | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::First | O::Reduce => true,
+            O::Bin | O::Un | O::Cast | O::LaneOp => i.uses().all(|u| self.frame_free(u, steps)),
+            _ => false,
+        }
+    }
+
+    /// Value `x` where at most one lane runs (`one_lane`): that lane's, uniform. An address of a frame's stays its
+    /// lane's (`frame_free`).
+    fn one_of_lane(&mut self, x: V) -> V {
+        let i = self.insts[self.resolve(x) as usize];
+        if i.shape != Shape::Lanes || i.m.is_agg() {
+            return x;
+        }
+        let c = self.cur();
+        let one = if self.one_memo.0 == c {
+            self.one_memo.1
+        } else {
+            let one = self.one_lane(c);
+            self.one_memo = (c, one);
+            one
+        };
+        let mut steps = ONE_LANE_STEPS;
+        if !one || (i.m.bytes() == 8 && !self.frame_free(x, &mut steps)) {
+            return x;
+        }
+        self.scalar(x)
     }
 
     fn is_uniform(&self, x: V) -> bool {
@@ -1811,6 +2278,14 @@ impl<'a, 't> Fb<'a, 't> {
                 break p;
             }
             if !self.sealed[x as usize] {
+                if (LOCAL..TEMP).contains(&var)
+                    && self.preds[x as usize].len() == 1
+                    && self.loop_writes.get(&x).is_some_and(|w| !w.contains(&var))
+                {
+                    chain.push(x);
+                    x = self.preds[x as usize][0];
+                    continue;
+                }
                 let p = self.param(x, var);
                 self.incomplete.entry(x).or_default().push((var, p));
                 self.defs.insert((x, var), p);
@@ -2045,16 +2520,27 @@ impl<'a, 't> Fb<'a, 't> {
         let (c, x) = (self.cur(), self.read(var));
         let y = self.mask_op(O::MOr, x, c);
         self.write(var, y);
+        // The lanes that leave the function (not an inlined body's: its lanes go on in its caller), or the kernel.
+        if var == END || (var == RET && self.rv == RET) {
+            self.gone.push(y);
+        }
         let none = self.none();
         self.set_cur(none);
     }
 
-    /// `CUR = m & !(the exits in `vars`)`.
+    /// `CUR = m & !(the exits in `vars`)`. Where `m` is every lane still in the function (`live`) and each exit taken
+    /// out is of lanes gone for good (the function's own `return`'s, a kernel's end), so is `CUR`.
     fn rejoin(&mut self, m: V, vars: &[u64]) {
         let mut x = m;
+        let mut live = m == self.entry || self.live.contains(&m);
         for &var in vars {
             let e = self.read(var);
             x = self.mask_op(O::MAndNot, x, e);
+            // An exit no lane took (a `break` outside a loop) takes none out.
+            live &= var == END || (var == RET && self.rv == RET) || self.insts[self.resolve(e) as usize].op == O::NoLanes;
+        }
+        if live {
+            self.live.insert(x);
         }
         self.set_cur(x);
     }
@@ -2153,7 +2639,10 @@ impl<'a, 't> Fb<'a, 't> {
     /// Variable `var` set to `x` in the lanes running (all of its lanes where they are the entry's, or it had no
     /// value).
     fn assign(&mut self, var: u64, x: V) {
-        if self.full() || self.declaring {
+        // Under every lane still in the function (`live`), the lanes without the new value are gone for good and never
+        // read it; but for a result, which they set before they left.
+        let live = var != RESULT && var != self.res && { let c = self.cur(); self.live.contains(&c) };
+        if self.full() || self.declaring || live {
             self.write(var, x);
             return;
         }
@@ -2207,7 +2696,7 @@ impl<'a, 't> Fb<'a, 't> {
         // no structure to return: where every running lane's pointers are the first's, that version's call, the
         // test once here rather than at each call.
         let exit = match self.uniform.get(&(k as usize)) {
-            Some(&one) if !self.kernel && !ret.is_agg() && self.inside.contains(&(k as usize)) => {
+            Some(&one) if !self.kernel && !ret.is_agg() && self.inside.contains(&(k as usize)) && !self.apart.contains(&(k as usize)) => {
                 let s0 = self.cur();
                 let mut differ = None;
                 let mut ones = xs.clone();
@@ -2686,6 +3175,7 @@ impl<'a, 't> Fb<'a, 't> {
         if !check && self.agreed_cond(cond) && v.field(cond) & crate::k::SYNC == 0 {
             let first = self.block();
             let exit = self.block();
+            self.note_loop_writes(n, first);
             if k == Kind::Do {
                 self.jump(first);
             } else {
@@ -2727,6 +3217,7 @@ impl<'a, 't> Fb<'a, 't> {
         let top = self.block();
         let first = self.block();
         let exit = self.block();
+        self.note_loop_writes(n, top);
         self.jump(if k == Kind::Do { first } else { top });
         // The test: lanes left, then the condition.
         self.switch_to(top);
@@ -2797,6 +3288,39 @@ impl<'a, 't> Fb<'a, 't> {
         Ok(())
     }
 
+    /// The variables loop `n` (its test, body and step, and the calls they inline) writes, for header block `b`
+    /// (`loop_writes`).
+    fn note_loop_writes(&mut self, n: usize, b: u32) {
+        let mut seen = HashMap::new();
+        let mut written = std::collections::HashSet::new();
+        let (mut whole, mut other) = (HashMap::new(), std::collections::HashSet::new());
+        self.scan(n, self.base, self.region, OWN_BODY, &mut seen, &mut written, &mut whole, &mut other);
+        let mut w: std::collections::HashSet<u64> = written.into_iter().map(|(o, s, _)| local(o, s)).collect();
+        self.inlined_params(n, self.base, self.region, &mut w);
+        self.loop_writes.insert(b, w);
+    }
+
+    /// The parameters (`local`'s) of each call the body at `root` (at `base` in the frame, its region `region`)
+    /// inlines, and of theirs: each written at its call (`inline`).
+    fn inlined_params(&self, root: usize, base: u32, region: u32, out: &mut std::collections::HashSet<u64>) {
+        let v = self.v;
+        for i in root..root + v.size(root) {
+            if v.kind(i) != Kind::Call {
+                continue;
+            }
+            let (body, k) = self.bodies[&v.w(i, 3)];
+            if k != INLINE {
+                continue;
+            }
+            let bp = v.p(body);
+            let at = base + region;
+            for a in 0..bp[6] as usize {
+                out.insert(local(at + bp[7 + 2 * a], M(bp[8 + 2 * a]).bytes()));
+            }
+            self.inlined_params(v.child(body, 0), at, crate::vector::region(bp[2], M(bp[4])), out);
+        }
+    }
+
     /// A loop's test of uniform condition `cond`: lanes left and the condition true, to `first`, else to `exit`.
     fn loop_test(&mut self, cond: usize, first: u32, exit: u32) -> R<()> {
         if let Some(a) = self.any_cur() {
@@ -2818,7 +3342,8 @@ impl<'a, 't> Fb<'a, 't> {
     // Expressions.
 
     fn value(&mut self, n: usize) -> R<V> {
-        self.expr(n)?.ok_or_else(|| Error(format!("a {:?} node has no value", self.v.kind(n))))
+        let x = self.expr(n)?.ok_or_else(|| Error(format!("a {:?} node has no value", self.v.kind(n))))?;
+        Ok(self.one_of_lane(x))
     }
 
     /// Whether node `n`'s value is computed once for its SIMD group (as the code tape's `once`).
@@ -3470,6 +3995,14 @@ impl<'a, 't> Fb<'a, 't> {
             }
         };
         self.site = n;
+        // A pointer each lane's own (`distinct`): the lanes' pointers are never one where two run. Asked of no
+        // argument (`asks`): an answer for this call alone.
+        let asked = self.asks.borrow().clone();
+        let apart = lanes.iter().any(|&a| self.distinct(xs[a], &mut ONE_LANE_STEPS.clone()));
+        *self.asks.borrow_mut() = asked;
+        if !apart && !lanes.is_empty() && self.uniform.contains_key(&k) {
+            self.same_calls.push(k as u32);
+        }
         let r = match self.uniform.get(&k) {
             // Each pointer uniform here: the version for it.
             Some(&one) if lanes.is_empty() => {
@@ -3479,7 +4012,7 @@ impl<'a, 't> Fb<'a, 't> {
             }
             // The version in lanes tests whether they are one itself (`function`), returning no structure.
             Some(_) if !m.is_agg() && self.inside.contains(&k) => self.call_to(k, &xs, rm, rs, advance),
-            Some(&one) if !lanes.is_empty() => {
+            Some(&one) if !lanes.is_empty() && !apart => {
                 // Each pointer in lanes the same in every running lane (each lane's equal to the first's): the
                 // version of the callee with them uniform, else the callee.
                 let s0 = self.cur();
@@ -3539,8 +4072,23 @@ impl<'a, 't> Fb<'a, 't> {
         let base = self.built[f].as_ref().expect("a callee built before its callers");
         let base_shapes: Vec<Shape> = base.args.iter().map(|a| a.1).collect();
         let site = SITE | self.site;
-        let g = match self.sites.get(&(self.ver, self.site, f)) {
-            Some(&g) if !self.refuted.contains(&site) => g,
+        // The function (its version in lanes), whichever version the call's arguments chose: its version of one lane's.
+        let fun = self.versions.get(f).map_or(f, |&k| k as usize);
+        // Where at most one lane calls: the function's version of one lane (`build`'s `one_of`), its arguments their
+        // values, with nothing to check.
+        let one = {
+            let c = self.cur();
+            self.one_lane(c)
+        };
+        // A version for the call's shapes takes uniform every argument the version the call chose (`f`: in lanes, or
+        // with its pointers uniform) does.
+        let more_uniform = |g: usize| {
+            let (fa, ga) = (&base.args, &self.built[g].as_ref().expect("a version built").args);
+            fa.iter().zip(ga).all(|(x, y)| x.1 != Shape::Uniform || y.1 == Shape::Uniform)
+        };
+        let g = match (one.then(|| self.one_of.and_then(|o| o.get(&fun))).flatten(), self.sites.get(&(self.ver, self.site, f))) {
+            (Some(&g), _) if self.built.get(g).is_some_and(Option::is_some) => g,
+            (_, Some(&g)) if !self.refuted.contains(&site) && more_uniform(g) => g,
             _ => f,
         };
         let callee = self.built[g].as_ref().expect("a callee built before its callers");
@@ -3551,7 +4099,7 @@ impl<'a, 't> Fb<'a, 't> {
             .zip(shapes)
             .zip(base_shapes)
             .map(|((&x, s), b)| match s {
-                Shape::Uniform if b != Shape::Uniform && !self.levels && !self.is_uniform(x) => {
+                Shape::Uniform if !one && b != Shape::Uniform && !self.levels && !self.is_uniform(x) => {
                     let y = self.scalar(x);
                     self.assumed.push((site, y));
                     y
@@ -3568,7 +4116,7 @@ impl<'a, 't> Fb<'a, 't> {
         let c = self.cur();
         let r = self.ins(O::Call, rm, f as u32, at, vals.len() as u32, c);
         self.shaped(r, rs);
-        self.calls.push((r, self.site, base_f));
+        self.calls.push((r, self.site, base_f, one));
         r
     }
 
@@ -3911,18 +4459,35 @@ impl<'a, 't> Fb<'a, 't> {
             let list: Vec<String> = refuted.iter().map(|n| n.to_string()).collect();
             return Err(Error(format!("{NOT_AGREED} {}", list.join(","))));
         }
-        // Each call's arguments uniform where its callee takes lanes (`Func::wants`).
+        // Each call's arguments uniform where its callee takes lanes (`Func::wants`), and past them whether at most one
+        // lane makes it.
         let mut wants = Vec::new();
-        for &(x, node, base) in &self.calls {
+        for &(x, node, base, one) in &self.calls {
             let i = self.insts[x as usize];
-            // A version in lanes that tests whether they are one itself (`function`) keeps its test.
-            if self.uniform.contains_key(&(i.a as usize)) && self.inside.contains(&(i.a as usize)) {
+            // A version in lanes that tests whether they are one itself (`function`) keeps its test, but where one lane
+            // calls it.
+            if !one && self.uniform.contains_key(&(i.a as usize)) && self.inside.contains(&(i.a as usize)) {
                 continue;
             }
             let callee = self.built[i.a as usize].as_ref().expect("a callee built");
             let args = &self.extra[i.b as usize..][..i.c as usize];
-            let want: Vec<bool> = callee.args.iter().zip(args).map(|(&(m, s), &y)| s == Shape::Uniform || (!m.is_agg() && self.insts[self.resolve(y) as usize].shape == Shape::Uniform)).collect();
-            if want.iter().zip(&callee.args).any(|(&w, a)| w && a.1 != Shape::Uniform) {
+            // Where one lane calls, each argument its value (`call_to`).
+            let mut want: Vec<bool> = callee.args.iter().zip(args).map(|(&(m, s), &y)| one || s == Shape::Uniform || (!m.is_agg() && self.insts[self.resolve(y) as usize].shape == Shape::Uniform)).collect();
+            let lanes_wanted = want.iter().zip(&callee.args).any(|(&w, a)| w && a.1 != Shape::Uniform);
+            want.push(one);
+            // A kernel's calls (its body's, which it passes its builtins): each argument whether it is each lane's
+            // own (`distinct`), as its lane's index in the group is.
+            let mut own = false;
+            // Asked of the function's version in lanes: the same every round, whichever version the call made (but
+            // where that version is the one being built, calling its uniform-pointer one: that one's).
+            let fun = self.versions.get(base).map_or(base, |&k| k as usize);
+            let asks = &self.built[fun].as_ref().unwrap_or(callee).asks;
+            for (a, &y) in args.iter().enumerate() {
+                let d = self.kernel && asks.get(a).copied().unwrap_or(false) && self.distinct(y, &mut ONE_LANE_STEPS.clone());
+                own |= d;
+                want.push(d);
+            }
+            if one || own || lanes_wanted {
                 wants.push((node as u32, base as u32, want));
             }
         }
@@ -4098,7 +4663,10 @@ impl<'a, 't> Fb<'a, 't> {
         } else {
             blocks.iter().filter_map(|b| b.insts.last()).map(|&t| insts[t as usize]).filter(|i| i.op == O::Ret && i.a != NONE).map(|i| insts[i.a as usize].shape).max().unwrap_or(Shape::Uniform)
         };
-        let func = Func { body: k, tape_body: 0, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants };
+        let asks = self.asks.take();
+        let same_calls = std::mem::take(&mut self.same_calls);
+        let gone: Vec<V> = self.gone.iter().map(|&x| map(&self, &num, x)).filter(|&y| y != NONE).collect();
+        let func = Func { body: k, tape_body: 0, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);

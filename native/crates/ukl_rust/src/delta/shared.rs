@@ -39,25 +39,25 @@ pub(super) unsafe fn base_on(k: &R<2>, b: u64) -> *const u8 {
 #[inline(always)]
 pub(super) unsafe fn at(b: u64, i: R<2>, s: u64) -> [u64; 8] {
 	let i = words2(i);
-	core::array::from_fn(|j| b.wrapping_add(i[j] as u64 * s))
+	core::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))
 }
 /// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
 /// back: the registers hold the lanes' low halves, then their high halves.
 #[inline(always)]
 pub(super) unsafe fn ld64n(b: u64) -> R<4> {
-	r64(core::array::from_fn(|j| ((b + 8 * j as u64) as *const u64).read_unaligned()))
+	r64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))
 }
 #[inline(always)]
 pub(super) unsafe fn st64n(b: u64, v: R<4>) {
 	let a = l64(v);
 	for j in 0..8 {
-		((b + 8 * j as u64) as *mut u64).write_unaligned(a[j]);
+		(b.wrapping_add(8 * j as u64) as *mut u64).write_unaligned(a[j]);
 	}
 }
 /// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
 #[inline(always)]
 pub(super) unsafe fn fla(b: u64, s: u64) -> R<4> {
-	r64(core::array::from_fn(|j| b + j as u64 * s))
+	r64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))
 }
 /// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
 #[inline(always)]
@@ -78,6 +78,47 @@ pub(super) unsafe fn zro(t: [u64; 8], k: &R<2>, n: usize) {
 			core::ptr::write_bytes(t[j] as *mut u8, 0, n);
 		}
 	}
+}
+/// Lanes' places a block: lane `j`'s `n` bytes at `t + j n`, from `f + j n`. Every lane of `k` running, one copy of the
+/// block; else each running lane's.
+#[inline(always)]
+pub(super) unsafe fn cpyb(t: u64, f: u64, k: &R<2>, n: usize) {
+	if all(k) {
+		core::ptr::copy(f as *const u8, t as *mut u8, 8 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::copy((f as usize).wrapping_add(j.wrapping_mul(n)) as *const u8, (t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, n);
+			b &= b - 1;
+		}
+	}
+}
+/// Lanes' places a block (`cpyb`) zeroed.
+#[inline(always)]
+pub(super) unsafe fn zrob(t: u64, k: &R<2>, n: usize) {
+	if all(k) {
+		core::ptr::write_bytes(t as *mut u8, 0, 8 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::write_bytes((t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, 0, n);
+			b &= b - 1;
+		}
+	}
+}
+/// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).
+#[inline(never)]
+pub(super) unsafe fn scratch(need: usize) -> *mut u8 {
+	thread_local! {
+		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
+	}
+	SCRATCH.with(|s| {
+		let mut s = s.borrow_mut();
+		s.reserve(need);
+		s.as_mut_ptr()
+	})
 }
 
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
@@ -164,21 +205,3 @@ pub(super) use super::shared_70::*;
 pub(super) use super::shared_71::*;
 pub(super) use super::shared_72::*;
 pub(super) use super::shared_73::*;
-pub(super) use super::shared_74::*;
-pub(super) use super::shared_75::*;
-pub(super) use super::shared_76::*;
-pub(super) use super::shared_77::*;
-pub(super) use super::shared_78::*;
-pub(super) use super::shared_79::*;
-pub(super) use super::shared_80::*;
-pub(super) use super::shared_81::*;
-pub(super) use super::shared_82::*;
-pub(super) use super::shared_83::*;
-pub(super) use super::shared_84::*;
-pub(super) use super::shared_85::*;
-pub(super) use super::shared_86::*;
-pub(super) use super::shared_87::*;
-pub(super) use super::shared_88::*;
-pub(super) use super::shared_89::*;
-pub(super) use super::shared_90::*;
-pub(super) use super::shared_91::*;

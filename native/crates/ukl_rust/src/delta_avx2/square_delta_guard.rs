@@ -23,20 +23,12 @@ pub unsafe fn delta_guard_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "delta_guard: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	thread_local! {
-		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
-	}
-	let need = n.div_ceil(8) as usize * 0 + 68608;
-	let frames: *mut u8 = SCRATCH.with(|s| {
-		let mut s = s.borrow_mut();
-		s.reserve(need);
-		s.as_mut_ptr()
-	});
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 68608);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(16), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(17), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(25), fp.add(7680 + lane * 4), 4); } 
+		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(16).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(17).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia9db3f06b2d2bf81(cx);
+		ie74812948e611a3b(cx);
 	}
 }

@@ -2,7 +2,7 @@
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
 //!
-//! Groups of one chunk: Reduce in `room_of_room_of`.
+//! Groups of one chunk: Reduce in `ukl_tg_sum`.
 
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
@@ -26,20 +26,12 @@ pub unsafe fn room_of_room_of_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "room_of_room_of: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 546]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	thread_local! {
-		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
-	}
-	let need = n.div_ceil(16) as usize * 0 + 72192;
-	let frames: *mut u8 = SCRATCH.with(|s| {
-		let mut s = s.borrow_mut();
-		s.reserve(need);
-		s.as_mut_ptr()
-	});
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 72192);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(8), fp.add(2560 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } 
+		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(8).read_unaligned(), fp.add(2560 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i0d13931d663ae5ec(cx);
+		i39136aeeb5b97071(cx);
 	}
 }

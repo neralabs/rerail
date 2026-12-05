@@ -79,6 +79,9 @@ pub struct Lib {
     calls: HashSet<(String, usize)>,
     /// Each library function's arguments' uniformity, every kernel's calls joined.
     uniform: HashMap<(String, usize), Vec<bool>>,
+    /// The functions some kernel calls with pointers in lanes that may be one (`ssa::Func::same_calls`): the others'
+    /// versions in lanes test nothing (`ssa::build_with`'s `apart`).
+    same: HashSet<(String, usize)>,
 }
 
 impl Lib {
@@ -96,8 +99,8 @@ fn key(prog: &crate::lower::Program, id: u32) -> (String, usize) {
 
 /// The functions (by their program's id) of vector tape `vt` that may be a library's: not declared calls already
 /// (`declared`), and with no sync point in them or in what they call (a barrier in a called function makes its
-/// kernel's groups one chunk). With each one's calls in `vt`.
-fn lib_candidates(vt: &crate::k::Tape, declared: &dyn Fn(u32) -> bool) -> HashMap<u32, usize> {
+/// kernel's groups one chunk), but where every group is one chunk already (`one_group`). With each one's calls in `vt`.
+fn lib_candidates(vt: &crate::k::Tape, declared: &dyn Fn(u32) -> bool, one_group: bool) -> HashMap<u32, usize> {
     let v = View::new(vt);
     let mut calls: HashMap<u32, usize> = HashMap::new();
     for i in 0..v.len() {
@@ -124,7 +127,7 @@ fn lib_candidates(vt: &crate::k::Tape, declared: &dyn Fn(u32) -> bool) -> HashMa
     bodies
         .iter()
         .filter(|&(id, &b)| calls.contains_key(id) && !declared(v.w(b, 1)))
-        .filter(|&(&id, _)| !syncs(&v, id, &bodies, &mut seen))
+        .filter(|&(&id, _)| one_group || !syncs(&v, id, &bodies, &mut seen))
         .map(|(id, &b)| (v.w(b, 1), calls[id]))
         .collect()
 }
@@ -134,14 +137,15 @@ fn lib_candidates(vt: &crate::k::Tape, declared: &dyn Fn(u32) -> bool) -> HashMa
 /// Then, callees first, a function's size is its own values and those of each callee it inlines at each call; it is
 /// inlined where tiny (`TINY_VALUES`) or where its copies, at each call of every function and kernel, come to no
 /// more than `budget` (`INLINED_VALUES`, `SHARED_INLINED_VALUES`); else it is the library's. Its arguments' uniformity is then joined over every call of
-/// every kernel, the library's functions calls.
-pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], budget: usize) -> R<Lib> {
+/// every kernel, the library's functions calls. With `one_group` (every launch's group one SIMD group), a function
+/// with a sync point may be the library's too (`lib_candidates`).
+pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], budget: usize, one_group: bool) -> R<Lib> {
     let mut cands: Vec<HashMap<u32, usize>> = Vec::new();
     // Each function that may be a library's, by name and arity.
     let mut may: HashSet<(String, usize)> = HashSet::new();
     let mut cands_all: HashSet<(String, usize)> = HashSet::new();
     for &(prog, k) in kernels {
-        let c = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called);
+        let c = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called, one_group);
         may.extend(c.keys().map(|&id| key(prog, id)));
         cands_all.extend(c.keys().map(|&id| key(prog, id)));
         cands.push(c);
@@ -176,7 +180,8 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
         for b in v.children(0).skip(1) {
             own.push((key(prog, v.w(b, 1)), (0, 0), calls_in(b)));
         }
-        Ok::<_, Error>((ssa.funcs[0].made, calls_in(v.children(0).next().expect("the kernel's body")), own))
+        let same: Vec<(String, usize)> = ssa.funcs.iter().flat_map(|f| f.same_calls.iter().map(|&c| key_of(&ssa.funcs[c as usize]))).collect();
+        Ok::<_, Error>((ssa.funcs[0].made, calls_in(v.children(0).next().expect("the kernel's body")), own, same))
     });
     // Each function's own values (and the values its build made) and calls, its largest version's, and every call of
     // it: each kernel's, and each function's once.
@@ -184,8 +189,10 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
     let mut funcs: HashMap<Key, ((usize, usize), Calls)> = HashMap::new();
     let mut sites: Calls = HashMap::new();
     let mut tops: Vec<(usize, Calls)> = Vec::new();
+    let mut same: HashSet<Key> = HashSet::new();
     for got in made {
-        let (made, kernel, own) = got?;
+        let (made, kernel, own, s) = got?;
+        same.extend(s);
         for (key, &n) in &kernel {
             *sites.entry(key.clone()).or_default() += n;
         }
@@ -284,7 +291,7 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
             }
         }
     }
-    Ok(Lib { calls, uniform })
+    Ok(Lib { calls, uniform, same })
 }
 
 /// One kernel's SSA for the CPU's JIT (`exec::compiled_kept`), choosing which functions are calls by `budget` (as
@@ -293,7 +300,7 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
     type Key = (String, usize);
     type Calls = HashMap<Key, usize>;
     let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
-    let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called);
+    let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called, false);
     if cands.is_empty() {
         return crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called);
     }
@@ -390,7 +397,7 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
 
 /// Kernel `k` of program `prog` as Rust at `w` lanes on target `t`, alone: its own library (`library`).
 pub fn kernel_for(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Target) -> R<String> {
-    let lib = library(&[(prog, k)], INLINED_VALUES)?;
+    let lib = library(&[(prog, k)], INLINED_VALUES, false)?;
     kernel_in(prog, k, w, t, &lib, false)
 }
 
@@ -409,15 +416,16 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
     // The functions built alike for every kernel (`ssa::build_with`'s `inside`): the library's, and, where the
     // kernels share their functions' text (`one_group`), the declared calls too.
     let shared = |id: u32| in_lib(id) || (one_group && declared(id));
-    let mut ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id), &joined, &shared);
+    let apart = |id: u32| !lib.same.contains(&key(prog, id));
+    let mut ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id), &joined, &shared, &apart);
     // Too large to compile still: its own large functions calls too, the bound lowered until it fits.
     if matches!(&ssa, Err(e) if e.0.contains("too large to compile")) {
-        let c = lib_candidates(&k.tape, &declared);
+        let c = lib_candidates(&k.tape, &declared, false);
         let all = crate::ssa::build(&k.tape, prog.data(), &names, &|id| declared(id) || c.contains_key(&id))?;
         let values: HashMap<&str, usize> = all.funcs[1..].iter().map(|f| (f.name.as_str(), f.insts.len())).collect();
         for &least in &LARGE_VALUES {
             let big: HashSet<u32> = c.keys().copied().filter(|&id| values.get(prog.funcs[id as usize].name.as_str()).is_some_and(|&n| n > least)).collect();
-            ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id) || big.contains(&id), &joined, &shared);
+            ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id) || big.contains(&id), &joined, &shared, &apart);
             if !matches!(&ssa, Err(e) if e.0.contains("too large to compile")) {
                 break;
             }
@@ -615,7 +623,19 @@ impl<'a> Mo<'a> {
         self.out += "/// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the\n/// group's threadgroup memory, the kernel's arguments.\n#[derive(Clone, Copy)]\npub(super) struct Cx<'a> {\n\tpub(super) l: &'a Launch,\n\tpub(super) lid0: u32,\n\tpub(super) fp: *mut u8,\n\tpub(super) tg: *mut u8,\n\tpub(super) argv: *const *const u8,\n}\n\n";
         // The functions the SSA calls, then the kernel's versions (each chunk's, every lane's).
         // Each function printed again while a value it folded into its use needs a variable after all (`Fp::n`).
-        for id in 1..ssa.funcs.len() {
+        // Only those its versions reach: a version a round of the build made that no call chose in the end, or one only
+        // its function's test of whether its lanes' pointers are one called, which no longer makes it, is not printed.
+        let mut reached = vec![false; ssa.funcs.len()];
+        let mut todo: Vec<&Func> = vec![&ssa.funcs[0], &ssa.full];
+        while let Some(f) = todo.pop() {
+            for i in &f.insts {
+                if i.op == O::Call && !reached[i.a as usize] {
+                    reached[i.a as usize] = true;
+                    todo.push(&ssa.funcs[i.a as usize]);
+                }
+            }
+        }
+        for id in (1..ssa.funcs.len()).filter(|&id| reached[id]) {
             let mut keep = HashSet::new();
             let text = loop {
                 let mut fp = Fp::new(self, &ssa.funcs[id], Role::Callee(id));
@@ -657,7 +677,7 @@ impl<'a> Mo<'a> {
         let (w, p) = (self.w, self.p);
         let _ = writeln!(
             self.out,
-            "/// Each lane's 64-bit value of its halves' registers, and back.\n#[inline(always)]\nunsafe fn l64(a: R<{p2}>) -> [u64; {w}] {{\n\tlet x = words{p2}(a);\n\tcore::array::from_fn(|j| x[j] as u64 | (x[j + {w}] as u64) << 32)\n}}\n#[inline(always)]\nunsafe fn r64(a: [u64; {w}]) -> R<{p2}> {{\n\tregs{p2}(core::array::from_fn(|j| if j < {w} {{ a[j] as u32 }} else {{ (a[j - {w}] >> 32) as u32 }}))\n}}\n/// The first lane mask `k` has on (none: 0).\n#[inline(always)]\nunsafe fn first(k: &R<{p}>) -> usize {{\n\tlet b = bits(k);\n\tif b == 0 {{ 0 }} else {{ b.trailing_zeros() as usize }}\n}}\n/// The last lane mask `k` has on (none: 0).\n#[inline(always)]\nunsafe fn last(k: &R<{p}>) -> usize {{\n\tlet b = bits(k);\n\tif b == 0 {{ 0 }} else {{ 31 - b.leading_zeros() as usize }}\n}}\n/// Where a lane that does not run reads: the uniform base `b`, or with no lane of `k` on, `NO_LANE`.\n#[inline(always)]\nunsafe fn base_on(k: &R<{p}>, b: u64) -> *const u8 {{\n\tif any(k) {{ b as *const u8 }} else {{ NO_LANE.as_ptr() }}\n}}\n/// Each lane's address: base `b` and its index of `i` times `s`.\n#[inline(always)]\nunsafe fn at(b: u64, i: R<{p}>, s: u64) -> [u64; {w}] {{\n\tlet i = words{p}(i);\n\tcore::array::from_fn(|j| b.wrapping_add(i[j] as u64 * s))\n}}\n/// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and\n/// back: the registers hold the lanes' low halves, then their high halves.\n#[inline(always)]\nunsafe fn ld64n(b: u64) -> R<{p2}> {{\n\tr64(core::array::from_fn(|j| ((b + 8 * j as u64) as *const u64).read_unaligned()))\n}}\n#[inline(always)]\nunsafe fn st64n(b: u64, v: R<{p2}>) {{\n\tlet a = l64(v);\n\tfor j in 0..{w} {{\n\t\t((b + 8 * j as u64) as *mut u64).write_unaligned(a[j]);\n\t}}\n}}\n/// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.\n#[inline(always)]\nunsafe fn fla(b: u64, s: u64) -> R<{p2}> {{\n\tr64(core::array::from_fn(|j| b + j as u64 * s))\n}}\n/// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.\n#[inline(always)]\nunsafe fn cpy(t: [u64; {w}], f: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tcore::ptr::copy(f[j] as *const u8, t[j] as *mut u8, n);\n\t\t}}\n\t}}\n}}\n/// Each running lane of `k`'s `n` bytes at `t[j]` zeroed.\n#[inline(always)]\nunsafe fn zro(t: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tcore::ptr::write_bytes(t[j] as *mut u8, 0, n);\n\t\t}}\n\t}}\n}}\n",
+            "/// Each lane's 64-bit value of its halves' registers, and back.\n#[inline(always)]\nunsafe fn l64(a: R<{p2}>) -> [u64; {w}] {{\n\tlet x = words{p2}(a);\n\tcore::array::from_fn(|j| x[j] as u64 | (x[j + {w}] as u64) << 32)\n}}\n#[inline(always)]\nunsafe fn r64(a: [u64; {w}]) -> R<{p2}> {{\n\tregs{p2}(core::array::from_fn(|j| if j < {w} {{ a[j] as u32 }} else {{ (a[j - {w}] >> 32) as u32 }}))\n}}\n/// The first lane mask `k` has on (none: 0).\n#[inline(always)]\nunsafe fn first(k: &R<{p}>) -> usize {{\n\tlet b = bits(k);\n\tif b == 0 {{ 0 }} else {{ b.trailing_zeros() as usize }}\n}}\n/// The last lane mask `k` has on (none: 0).\n#[inline(always)]\nunsafe fn last(k: &R<{p}>) -> usize {{\n\tlet b = bits(k);\n\tif b == 0 {{ 0 }} else {{ 31 - b.leading_zeros() as usize }}\n}}\n/// Where a lane that does not run reads: the uniform base `b`, or with no lane of `k` on, `NO_LANE`.\n#[inline(always)]\nunsafe fn base_on(k: &R<{p}>, b: u64) -> *const u8 {{\n\tif any(k) {{ b as *const u8 }} else {{ NO_LANE.as_ptr() }}\n}}\n/// Each lane's address: base `b` and its index of `i` times `s`.\n#[inline(always)]\nunsafe fn at(b: u64, i: R<{p}>, s: u64) -> [u64; {w}] {{\n\tlet i = words{p}(i);\n\tcore::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))\n}}\n/// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and\n/// back: the registers hold the lanes' low halves, then their high halves.\n#[inline(always)]\nunsafe fn ld64n(b: u64) -> R<{p2}> {{\n\tr64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))\n}}\n#[inline(always)]\nunsafe fn st64n(b: u64, v: R<{p2}>) {{\n\tlet a = l64(v);\n\tfor j in 0..{w} {{\n\t\t(b.wrapping_add(8 * j as u64) as *mut u64).write_unaligned(a[j]);\n\t}}\n}}\n/// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.\n#[inline(always)]\nunsafe fn fla(b: u64, s: u64) -> R<{p2}> {{\n\tr64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))\n}}\n/// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.\n#[inline(always)]\nunsafe fn cpy(t: [u64; {w}], f: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tcore::ptr::copy(f[j] as *const u8, t[j] as *mut u8, n);\n\t\t}}\n\t}}\n}}\n/// Each running lane of `k`'s `n` bytes at `t[j]` zeroed.\n#[inline(always)]\nunsafe fn zro(t: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tcore::ptr::write_bytes(t[j] as *mut u8, 0, n);\n\t\t}}\n\t}}\n}}\n/// Lanes' places a block: lane `j`'s `n` bytes at `t + j n`, from `f + j n`. Every lane of `k` running, one copy of the\n/// block; else each running lane's.\n#[inline(always)]\nunsafe fn cpyb(t: u64, f: u64, k: &R<{p}>, n: usize) {{\n\tif all(k) {{\n\t\tcore::ptr::copy(f as *const u8, t as *mut u8, {w} * n);\n\t}} else {{\n\t\tlet mut b = bits(k);\n\t\twhile b != 0 {{\n\t\t\tlet j = b.trailing_zeros() as usize;\n\t\t\tcore::ptr::copy((f as usize).wrapping_add(j.wrapping_mul(n)) as *const u8, (t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, n);\n\t\t\tb &= b - 1;\n\t\t}}\n\t}}\n}}\n/// Lanes' places a block (`cpyb`) zeroed.\n#[inline(always)]\nunsafe fn zrob(t: u64, k: &R<{p}>, n: usize) {{\n\tif all(k) {{\n\t\tcore::ptr::write_bytes(t as *mut u8, 0, {w} * n);\n\t}} else {{\n\t\tlet mut b = bits(k);\n\t\twhile b != 0 {{\n\t\t\tlet j = b.trailing_zeros() as usize;\n\t\t\tcore::ptr::write_bytes((t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, 0, n);\n\t\t\tb &= b - 1;\n\t\t}}\n\t}}\n}}\n/// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).\n#[inline(never)]\nunsafe fn scratch(need: usize) -> *mut u8 {{\n\tthread_local! {{\n\t\tstatic SCRATCH: core::cell::RefCell<Vec<u8>> = const {{ core::cell::RefCell::new(Vec::new()) }};\n\t}}\n\tSCRATCH.with(|s| {{\n\t\tlet mut s = s.borrow_mut();\n\t\ts.reserve(need);\n\t\ts.as_mut_ptr()\n\t}})\n}}\n",
             p2 = 2 * p
         );
     }
@@ -682,24 +702,30 @@ impl<'a> Mo<'a> {
         let st = self.state.next_multiple_of(16).max(16);
         let fstep = if regioned { fb } else { 0 };
         let need = format!("{chunks} * {} + {fb}", if regioned { fb + st } else { 0 });
-        o += "\tthread_local! {\n\t\tstatic SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };\n\t}\n";
-        let _ = writeln!(o, "\tlet need = {need};\n\tlet frames: *mut u8 = SCRATCH.with(|s| {{\n\t\tlet mut s = s.borrow_mut();\n\t\ts.reserve(need);\n\t\ts.as_mut_ptr()\n\t}});");
+        let _ = writeln!(o, "\tlet frames: *mut u8 = scratch({need});");
         if regioned {
             let _ = writeln!(o, "\tlet states = frames.add({chunks} * {fb} + {fb});");
         }
-        // Each chunk's frame holds the kernel's arguments in each lane's place, as the runtime's (`exec::run`).
-        // The arguments in each lane's place in a chunk's frame (`fp`), as the runtime's (`exec::run`).
+        // The arguments in each lane's place in a chunk's frame (`fp`), as the runtime's (`exec::run`). By
+        // `core::ptr::copy`: `copy_nonoverlapping`'s check that the bytes do not overlap (a build's with debug
+        // assertions) was five instructions of each lane's copy, a third of a kernel's entry.
         let mut fill = String::new();
         if self.uses_frame {
             let ssa = self.ssa;
-            let addressed: Vec<u32> = ssa.funcs.iter().chain(std::iter::once(&ssa.full)).flat_map(|f| f.insts.iter().filter(|i| i.op == O::FrameAddr).map(|i| i.a)).collect();
+            let addressed: Vec<(u32, bool)> = ssa.funcs.iter().chain(std::iter::once(&ssa.full)).flat_map(|f| f.insts.iter().filter(|i| i.op == O::FrameAddr).map(|i| (i.a, i.c != 0))).collect();
             for (j, &(off, m)) in self.params.iter().enumerate() {
                 let bytes = m.bytes();
+                let at: Vec<(u32, bool)> = addressed.iter().copied().filter(|&(a, _)| a >= off * SG && a < off * SG + SG * bytes).collect();
                 // Only a parameter the kernel reads from its frame (not a value the SSA reads from `argv`).
-                if !addressed.iter().any(|&a| a >= off * SG && a < off * SG + SG * bytes) {
+                if at.is_empty() {
                     continue;
                 }
-                let _ = write!(fill, "for lane in 0..{w} {{ core::ptr::copy_nonoverlapping(*argv.add({j}), fp.add({} + lane * {bytes}), {bytes}); }} ", off * SG);
+                // Kept once for the lanes (`ssa::one_vars`): each address of it uniform, in the first lane's place.
+                if at.iter().all(|&(a, uni)| uni && a < off * SG + bytes) {
+                    let _ = write!(fill, "core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({}), {bytes}); ", off * SG);
+                    continue;
+                }
+                let _ = write!(fill, "for lane in 0..{w} {{ core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({} + lane * {bytes}), {bytes}); }} ", off * SG);
             }
         }
         if regioned {
@@ -1106,7 +1132,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let un = |m: M| !m.float() && !m.is_agg() && m != M::B && !m.signed() && m.bytes() <= 4;
         let r = match i.op {
             _ if i.shape == Shape::Uniform => Ad::Uni(self.u64_of(x)),
-            O::FrameAddr => Ad::At { base: format!("(cx.fp as u64 + {})", self.fr(i.a)), ix: None, scale: u64::from(i.b) },
+            O::FrameAddr => Ad::At { base: format!("(cx.fp as u64).wrapping_add({})", self.fr(i.a)), ix: None, scale: u64::from(i.b) },
             O::Cast if un(M(i.b)) && Self::wide(i.m) => Ad::At { base: "0u64".into(), ix: Some(i.a), scale: 1 },
             O::Bin => {
                 let op = Op::of(u32::from(i.sub));
@@ -2041,7 +2067,8 @@ impl<'m, 'a> Fp<'m, 'a> {
                 } else {
                     let k = self.mask(i.b);
                     let a = self.n(i.a);
-                    let e = if Self::wide(m) { format!("l64({a})[first(&{k})]") } else { format!("words{p}({a})[first(&{k})]") };
+                    let w1 = self.w - 1;
+                    let e = if Self::wide(m) { format!("l64({a})[first(&{k}) & {w1}]") } else { format!("words{p}({a})[first(&{k}) & {w1}]") };
                     self.def(x, self.of_bits(m, &e)?);
                 }
             }
@@ -2074,15 +2101,15 @@ impl<'m, 'a> Fp<'m, 'a> {
                 }
             }
             O::Bits => self.def(x, format!("bits(&{}) as {}", self.mask(i.a), Self::uty(m)?)),
-            O::Global => self.def(x, format!("(DATA.0.as_ptr() as u64 + {})", i.a)),
-            O::Shared => self.def(x, format!("(cx.tg as u64 + {})", i.a)),
+            O::Global => self.def(x, format!("(DATA.0.as_ptr() as u64).wrapping_add({})", i.a)),
+            O::Shared => self.def(x, format!("(cx.tg as u64).wrapping_add({})", i.a)),
             O::FrameAddr if i.shape == Shape::Uniform => {
                 // A variable one for the lanes (`Fb::ones`): the chunk's first lane's place.
-                self.def(x, format!("(cx.fp as u64 + {})", self.fr(i.a)));
+                self.def(x, format!("(cx.fp as u64).wrapping_add({})", self.fr(i.a)));
             }
             O::FrameAddr => {
                 // Each lane's address: the chunk's lanes `j` at `j` strides (its loads and stores read the form).
-                self.def(x, format!("fla(cx.fp as u64 + {}, {})", self.fr(i.a), i.b));
+                self.def(x, format!("fla((cx.fp as u64).wrapping_add({}), {})", self.fr(i.a), i.b));
             }
             O::Load => self.load(x, i)?,
             O::Store => self.store(x, i)?,
@@ -2904,12 +2931,31 @@ impl<'m, 'a> Fp<'m, 'a> {
         if uniform {
             // One place: once, if a lane runs.
             let t = self.u64_of(i.a);
-            let f = if copy { self.addrs(i.b) } else { String::new() };
-            let s = if copy { format!("{{ let f = {f}; core::ptr::copy(f[first(&{k})] as *const u8, {t} as *mut u8, {n}); }}") } else { format!("core::ptr::write_bytes({t} as *mut u8, 0, {n});") };
+            // From one place too: it; else the first running lane's (its index masked to the lanes: no bounds check).
+            let s = if copy && matches!(self.inst(i.b).shape, Shape::Uniform) {
+                format!("core::ptr::copy({} as *const u8, {t} as *mut u8, {n});", self.u64_of(i.b))
+            } else if copy {
+                let (f, w1) = (self.addrs(i.b), self.w - 1);
+                format!("{{ let f = {f}; core::ptr::copy(f[first(&{k}) & {w1}] as *const u8, {t} as *mut u8, {n}); }}")
+            } else {
+                format!("core::ptr::write_bytes({t} as *mut u8, 0, {n});")
+            };
             self.line(if self.some(mask) { s } else { format!("if any(&{k}) {{ {s} }}") });
             return Ok(());
         }
-        self.line(if copy { format!("cpy({to}, {from}, &{k}, {n});") } else { format!("zro({to}, &{k}, {n});") });
+        // Lanes' places a block (lane `j`'s at its base and `j` times the size copied, as the frame's lanes' copies of
+        // a variable are): one copy of the block where every lane runs (`cpyb`).
+        let block = |a: Ad| match a {
+            Ad::At { base, ix: None, scale } if scale == n as u64 => Some(base),
+            _ => None,
+        };
+        let tb = block(self.form(i.a));
+        let fb = if copy { block(self.form(i.b)) } else { None };
+        match (tb, fb) {
+            (Some(t), Some(f)) => self.line(format!("cpyb({t}, {f}, &{k}, {n});")),
+            (Some(t), None) if !copy => self.line(format!("zrob({t}, &{k}, {n});")),
+            _ => self.line(if copy { format!("cpy({to}, {from}, &{k}, {n});") } else { format!("zro({to}, &{k}, {n});") }),
+        }
         Ok(())
     }
 }
