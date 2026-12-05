@@ -871,6 +871,18 @@ impl ComputeFunction {
         }
     }
 
+    /// Whether its indirect launches are re-dispatched (decision 0674: OpenCL 1.2's, and CUDA's or OpenCL's without
+    /// a device-side enqueue): each a launch of every group the device holds at once, an empty one too. Metal's and the
+    /// CPU's launch at their counts.
+    pub fn redispatches(&self) -> bool {
+        match self {
+            #[cfg(not(target_os = "macos"))]
+            ComputeFunction::Native(f) => f.redispatches(),
+            ComputeFunction::OpenCl(f) => f.redispatches(),
+            _ => false,
+        }
+    }
+
     pub fn get_argument_info(&self) -> &[GridComputeFunctionArgument] {
         match self {
             ComputeFunction::Native(f) => f.get_argument_info(),

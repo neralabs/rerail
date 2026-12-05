@@ -80,6 +80,7 @@ const CL_PROGRAM_BUILD_LOG: ClUint = 0x1183;
 const CL_PROGRAM_BINARY_SIZES: ClUint = 0x1165;
 const CL_PROGRAM_BINARIES: ClUint = 0x1166;
 const CL_DRIVER_VERSION: ClUint = 0x102D;
+const CL_PROFILING_COMMAND_QUEUED: ClUint = 0x1280;
 const CL_PROFILING_COMMAND_START: ClUint = 0x1282;
 const CL_PROFILING_COMMAND_END: ClUint = 0x1283;
 const CL_EVENT_COMMAND_EXECUTION_STATUS: ClUint = 0x11D3;
@@ -478,7 +479,7 @@ impl ClDevice {
         check("clGetPlatformIDs", unsafe { (a.get_platform_ids)(0, std::ptr::null_mut(), &mut np) })?;
         let mut platforms = vec![std::ptr::null_mut(); np as usize];
         check("clGetPlatformIDs", unsafe { (a.get_platform_ids)(np, platforms.as_mut_ptr(), std::ptr::null_mut()) })?;
-        let mut gpus = Vec::new();
+        let (mut gpus, mut left_out) = (Vec::new(), Vec::new());
         for p in platforms {
             let mut nd = 0u32;
             if unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, 0, std::ptr::null_mut(), &mut nd) } != CL_SUCCESS {
@@ -486,10 +487,27 @@ impl ClDevice {
             }
             let mut ds = vec![std::ptr::null_mut(); nd as usize];
             unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, nd, ds.as_mut_ptr(), std::ptr::null_mut()) };
-            gpus.extend(ds.into_iter().filter(|&d| device_info_bytes(a, d, CL_DEVICE_VENDOR_ID).get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())) != Some(VENDOR_NVIDIA)).map(|d| (p, d)));
+            for d in ds {
+                if device_info_bytes(a, d, CL_DEVICE_VENDOR_ID).get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())) == Some(VENDOR_NVIDIA) {
+                    left_out.push(device_info_string(a, d, CL_DEVICE_NAME));
+                } else {
+                    gpus.push((p, d));
+                }
+            }
         }
         let k: usize = std::env::var("RERAIL_OPENCL_DEVICE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let (platform, device) = *gpus.get(k).ok_or_else(|| format!("no OpenCL GPU {k} ({} found; NVIDIA's run through CUDA)", gpus.len()))?;
+        let (platform, device) = *gpus.get(k).ok_or_else(|| {
+            let mut why = format!("no OpenCL GPU {k} ({} found)", gpus.len());
+            if !left_out.is_empty() {
+                why += &format!(
+                    "; NVIDIA's ({}) left out: NVIDIA's OpenCL compiler mis-compiles UKL's join program (its kernel faults \
+                     unless its optimization is off), so an NVIDIA GPU runs UKL through CUDA only: RERAIL_GPU=cuda \
+                     (decision UD-001)",
+                    left_out.join(", ")
+                );
+            }
+            why
+        })?;
         // Apple's OpenCL is not supported (decision 0752): its emulated sub-groups see no other group's writes in a
         // dispatch, and its compiler miswalks the tape on the M1. Apple's GPUs run on Metal.
         let vendor = device_info_string(a, device, CL_DEVICE_VENDOR);
@@ -1174,6 +1192,12 @@ pub struct ClComputeFunction {
 }
 
 impl ClComputeFunction {
+    /// Whether its indirect launches are re-dispatched (decision 0674): each a launch of every group the device holds
+    /// at once, whatever its counts, empty ones too. Not where it enqueues them on the device (`launch_indirect`).
+    pub fn redispatches(&self) -> bool {
+        self.enqueue.is_none() || crate::device::indirect() == crate::device::Indirect::Redispatch
+    }
+
     pub fn get_argument_info(&self) -> &[GridComputeFunctionArgument] {
         &self.arguments
     }
@@ -1646,6 +1670,14 @@ fn kernel_seconds(kernels: &[Launched]) -> f64 {
         unsafe { (a.get_event_profiling_info)(e.0, p, 8, (&mut t as *mut u64).cast(), std::ptr::null_mut()) };
         t
     };
+    // `RERAIL_OPENCL_TRACE=1`: each command, its wait from queued to start and its run, in microseconds (a diagnosis).
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var("RERAIL_OPENCL_TRACE").is_ok_and(|v| v == "1")) {
+        for k in kernels {
+            let (q, b, e) = (at(&k.event, CL_PROFILING_COMMAND_QUEUED), at(&k.event, CL_PROFILING_COMMAND_START), at(&k.event, CL_PROFILING_COMMAND_END));
+            eprintln!("OPENCL {} waited {} us ran {} us", k.name, b.saturating_sub(q) / 1000, e.saturating_sub(b) / 1000);
+        }
+    }
     kernels.iter().map(|k| at(&k.event, CL_PROFILING_COMMAND_END).saturating_sub(at(&k.event, CL_PROFILING_COMMAND_START))).sum::<u64>() as f64 * 1e-9
 }
 

@@ -1930,6 +1930,12 @@ fn canon_words() -> usize {
     if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
 }
 
+/// The dispatches a program's phase takes: one, or two where plain data is not shared within a dispatch (its finisher
+/// the next dispatch's one group, `UKL_CHAIN_LATER`).
+fn phase_dispatches() -> u32 {
+    if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
+}
+
 /// A program's chain's stamp (`ProgP::stamp`, `ctl[5]`): its dispatches' stamps are it and their numbers, none another
 /// chain's since the counter last wrapped, and never 0. Read where plain data is not shared within a dispatch alone.
 fn chain_stamp(dispatches: u32) -> u32 {
@@ -2312,6 +2318,8 @@ pub(in crate::code_rule_dsl) struct Done {
     /// least of its programs'.
     pub(in crate::code_rule_dsl) taken: u64,
     pub(in crate::code_rule_dsl) launch_items: u64,
+    /// Its chains' dispatches as run past their starts, their groups, those of one group (`Report::chained`).
+    pub(in crate::code_rule_dsl) chained: [u64; 3],
     /// Its programs launched (each once, then its relaunches and remaps).
     pub(in crate::code_rule_dsl) programs: u32,
     /// Whether a program was not launched because it reached a block through two of its wraps (`launch`): its
@@ -4577,6 +4585,11 @@ impl Batch {
                 eb += j.count;
             }
             prog.descs.push(d);
+            let word = |slot: u32| d.totals + 4 * u64::from(slot);
+            let mut words = vec![word(j.stage.out_slot)];
+            words.extend(j.write.as_ref().map(|w| word(w.out_slot)));
+            words.extend(j.dedup.map(|d| word(d[2])));
+            prog.scatter_words.push(words);
         }
         if u32::try_from(total + 1).is_err() {
             return Err(Error::BackendCapacity);
@@ -4866,7 +4879,6 @@ impl Batch {
         // Its descriptors' count, for their references below (decision 0737): the list itself goes back to the batch.
         let ndescs = prog.descs.len();
         let items = bytes(as_bytes(&prog.items))?;
-        let phases = bytes(as_bytes(&prog.phases))?;
         let scan_levels = bytes(as_bytes(&scans))?;
         let sorts = bytes(as_bytes(&prog.sorts))?;
         // The places the size scripts name, now that the buffers they name are made.
@@ -4877,6 +4889,9 @@ impl Batch {
             seg_counts[i].count = late(l);
         }
         let segs = bytes(as_bytes(&seg_counts))?;
+        // Its phases' table, then each phase's word saying it is quiet (`quiet_phases`).
+        let quiet = quiet_phases(&prog.phases, &prog.items, &seg_counts, &prog.scatter_words);
+        let phases = bytes(&[as_bytes(&prog.phases), as_bytes(&quiet)].concat())?;
         // A size op's `c` a value: the arena's own offsets (a claim's place less the arena's, `claim`), its
         // constants.
         let value = |l: Late| match l {
@@ -4901,7 +4916,10 @@ impl Batch {
         prog.descs.clear();
         std::mem::swap(&mut prog.descs, &mut self.program.descs);
         let nphases = prog.phases.len() as u32;
-        let dispatches = budget.unwrap_or_else(|| (if rounds { 4 * nphases } else { nphases }).clamp(PROGRAM_BUDGET, PROGRAM_DISPATCHES)).max(1);
+        // Where plain data is not shared within a dispatch, each phase takes two (its finisher a dispatch later,
+        // `UKL_CHAIN_LATER`): twice the dispatches, so a launch runs the same phases (`phase_dispatches`).
+        let per = phase_dispatches();
+        let dispatches = budget.unwrap_or_else(|| (per * if rounds { 4 * nphases } else { nphases }).clamp(PROGRAM_BUDGET, per * PROGRAM_DISPATCHES)).max(1);
         // The phases its walk takes: those before its tail (`Batch::lattice_tail`), which a park's release alone reaches.
         let end = prog.rooms.tail.as_ref().map_or(nphases, |t| t.first);
         // What the open submission's levels made resident (a view's tapes, the atoms' blocks, the rolling cache: each
@@ -4959,7 +4977,7 @@ impl Batch {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes), rel_writes: std::mem::take(&mut prog.rel_writes),
+        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, start: if budget.is_some() { dispatches } else { PROGRAM_BUDGET.min(dispatches) }, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes), rel_writes: std::mem::take(&mut prog.rel_writes),
                         text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -4969,7 +4987,7 @@ impl Batch {
         }
         let ctl = Words::zeroed(10 + 2 * kit.phase_items.len() + 4 * (kit.dispatches as usize + 2))?;
         let last = kit.end as usize - 1;
-        let r = Ran { ctl: std::sync::Arc::new(ctl), last, phases: kit.phase_items.len(), items: kit.phase_items[last][1], kit, holds, capture: None };
+        let r = Ran { ctl: std::sync::Arc::new(ctl), last, phases: kit.phase_items.len(), items: kit.phase_items[last][1], chain: 0, kit, holds, capture: None };
         // One that goes on from a program that may still launch again (a park, a chain's budget spent: `finish`) is held until
         // every program before it is whole: launched now, it would read that one's tables and counts before its later
         // phases wrote them, and nothing would run it again (decision 0679: a waved stratum's heads, cut from its
@@ -5044,7 +5062,12 @@ impl Batch {
             t.set(1, u32::try_from(room / 16).map_err(|_| Error::BackendCapacity)?);
         }
         // The chain: its start one group (its counts the host's), its dispatches' counts emptied, its dispatch 0 again.
-        let dispatches = u64::from(kit.dispatches);
+        r.chain = match r.chain {
+            _ if !pipe.redispatches() => kit.dispatches,
+            0 => kit.start,
+            c => c,
+        };
+        let dispatches = u64::from(r.chain);
         let slot = 10 + 2 * nphases;
         for w in 0..4 * (kit.dispatches as usize + 2) {
             r.ctl.set(slot + w, 0);
@@ -5055,7 +5078,7 @@ impl Batch {
         r.ctl.set(1, 0);
         self.done.launch_items = if self.done.launch_items == 0 { dispatches } else { self.done.launch_items.min(dispatches) };
         // `ProgP`: its phases, its chain's dispatches, its end, its chain's stamp (the capture's too).
-        let prog_args = [nphases as u32, kit.dispatches, kit.end, chain_stamp(kit.dispatches)];
+        let prog_args = [nphases as u32, r.chain, kit.end, chain_stamp(r.chain)];
         let args: Vec<u8> = prog_args.iter().flat_map(|w| w.to_ne_bytes()).collect();
         let text = self.arena.as_ref().filter(|_| kit.text.is_some()).map(|a| a.buffer());
         let table = self.arena.as_ref().filter(|_| kit.table.is_some()).and_then(|a| a.canon_buffer());
@@ -5157,6 +5180,17 @@ impl Batch {
             if let Some(c) = r.capture.take() {
                 c.after();
             }
+            // Its chain's dispatches as run: dispatch d's groups at word `10 + 2 phases + 4 d`, past its start, to
+            // the one it reached (`ctl[1]`).
+            let slot = 10 + 2 * r.phases;
+            for d in 1..=r.ctl.get(1).min(r.chain) as usize {
+                let groups = u64::from(r.ctl.get(slot + 4 * d));
+                if groups != 0 {
+                    self.done.chained[0] += 1;
+                    self.done.chained[1] += groups;
+                    self.done.chained[2] += u64::from(groups == 1);
+                }
+            }
             let flags = r.ctl.get(6);
             let done = r.ctl.get(10 + r.last);
             // Its last phase's items as reset: its segments' groups (0: all of them).
@@ -5247,8 +5281,9 @@ impl Batch {
             }
             // Its chain's dispatches ended with a phase left (its last finisher gave the next groups): launched again,
             // where it goes on.
-            if r.ctl.get(1) == r.kit.dispatches + 1 && r.ctl.get(4) != 0 {
+            if r.ctl.get(1) == r.chain + 1 && r.ctl.get(4) != 0 {
                 self.done.relaunches += 1;
+                r.chain = r.chain.saturating_mul(2).min(r.kit.dispatches);
                 again.push((r, false));
                 continue;
             }
@@ -5879,6 +5914,10 @@ struct Kit {
     phase_items: Vec<[u32; 4]>,
     /// Its chain's dispatches past its start (`PROGRAM_BUDGET`, `ProgramSizes`).
     dispatches: u32,
+    /// Its first launch's on a device that re-dispatches its indirect launches (`Pipe::redispatches`): `PROGRAM_BUDGET`,
+    /// doubled at each launch again that its chain's end took, up to `dispatches` (`Ran::chain`); `dispatches` where a
+    /// test set its budget.
+    start: u32,
     format: u32,
     uses: Vec<(Buffer, bool)>,
     hold: Vec<Held>,
@@ -6372,6 +6411,42 @@ const PK_IX_MARK: u32 = 31;
 const ROWS_ITEMS: [u32; 18] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
                                PK_ROW_SCATTER, PK_DEDUP_SCATTER, PK_LAT_CLAIM, PK_LAT_BEST, PK_IX_KEY, PK_IX_PLACE, PK_IX_MARK];
 
+/// Each phase's word saying it is quiet (1): it writes none of the count words the phases that can follow it are
+/// sized by (`Seg::count`), so where plain data is not shared within a dispatch its last group sees every count the
+/// next phase needs and finishes it in place (`join_stages`' `phase_quiet`). Its followers: the phase after it, and
+/// past it each a count of none passes over (every segment `SEG_EMPTY`). Its writes: its scatters' counts
+/// (`scatter_words`, a job's by its descriptor); a phase of a gate, a sum, a round, a size script, a scan's
+/// candidates, a set's places or a lattice fold's is never quiet (their ops, claims and words are not
+/// followed here). Measured, that costs nothing: each such phase that ran more than one group was followed by one a
+/// sharing finisher runs inline, which needs the dispatch's end here anyway.
+fn quiet_phases(phases: &[[u32; 4]], items: &[[u32; 4]], segs: &[SegAt], scatter_words: &[Vec<u64>]) -> Vec<u32> {
+    let counts = |q: usize| segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().filter(|g| g.per & !SEG_EMPTY != 0).map(|g| g.count);
+    let passed_over = |q: usize| phases[q][3] != 0 && segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().all(|g| g.per & SEG_EMPTY != 0);
+    (0..phases.len())
+        .map(|p| {
+            let mut read = std::collections::HashSet::new();
+            let mut q = p + 1;
+            while q < phases.len() {
+                read.extend(counts(q));
+                if !passed_over(q) {
+                    break;
+                }
+                q += 1;
+            }
+            let quiet = items[phases[p][0] as usize..(phases[p][0] + phases[p][1]) as usize].iter().all(|it| {
+                let (kind, which) = (it[0] >> 24, (it[0] & 0xff_ffff) as usize);
+                match kind {
+                    PK_GATE | PK_SUM | PK_ROUND | PK_SIZE | PK_SCAN_PREP | PK_SET_PLACE => false,
+                    PK_LAT_HCLEAR | PK_LAT_REHASH | PK_LAT_CLEAR | PK_LAT_CLAIM | PK_LAT_BEST | PK_LAT_MERGE => false,
+                    PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_DEDUP_SCATTER => scatter_words.get(which).is_some_and(|w| w.iter().all(|w| !read.contains(w))),
+                    _ => true,
+                }
+            });
+            u32::from(quiet)
+        })
+        .collect()
+}
+
 /// A job's items in a phase as many as a count on the device needs (`join_stages`' `Seg`).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -6418,6 +6493,9 @@ struct Program {
     made: Vec<std::rc::Rc<Place>>,
     /// Segments whose counts are words a size script writes (a scan level's), named late.
     seg_late: Vec<(usize, Late)>,
+    /// Each job's count words its scatter writes (`totals[out_slot]`, its stage's, its witness's write's, its dedup's),
+    /// by its descriptor: what `quiet_phases` finds a phase's scatters write.
+    scatter_words: Vec<Vec<u64>>,
     /// The view format its jobs read (0: several); none read a view.
     format: Option<u32>,
     levels: u32,
@@ -6738,6 +6816,13 @@ struct Ran {
     last: usize,
     phases: usize,
     items: u32,
+    /// Its launch's chain's dispatches past its start (`ProgP::dispatches`): the kit's, or on a device that
+    /// re-dispatches its indirect launches (each, an empty one too, a launch of every group the device holds: Apple's
+    /// OpenCL 1.2), `Kit::start` at first and twice the last at each launch again that its chain's end took, up to
+    /// the kit's. There a dispatch past the chain's end is not free, and a short chain's launch of `PROGRAM_DISPATCHES`
+    /// cost a second; elsewhere (Metal's, CUDA's device-side enqueue, WebGPU's indirect dispatch) it is, and the kit's
+    /// are encoded. 0 before its first launch.
+    chain: u32,
     kit: Kit,
     /// What its jobs reach, held from its launch until it is dropped, its work done (decision 0491 step 2): the
     /// submission that held them since they were queued (`Pass::hold_for_later`) is committed before its first chain,

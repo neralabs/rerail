@@ -1819,6 +1819,12 @@ const DESCRIPTION_HEAD: usize = 40;
 const ENQUEUE_BYTES: usize = 3968;
 
 impl CudaComputeFunction {
+    /// Whether its indirect launches are re-dispatched (decision 0674): each a launch of every group the device holds
+    /// at once, whatever its counts, empty ones too. Not where its trampoline launches them (`launch_indirect`).
+    pub fn redispatches(&self) -> bool {
+        self.enqueue.is_none() || crate::device::indirect() == crate::device::Indirect::Redispatch
+    }
+
     /// The groups of `threads` threads and `shared` bytes of dynamic shared memory the device holds at once: its
     /// multiprocessors, each holding as many as the occupancy the driver gives. What the re-dispatcher launches.
     fn resident(&self, threads: u32, shared: u32) -> u32 {

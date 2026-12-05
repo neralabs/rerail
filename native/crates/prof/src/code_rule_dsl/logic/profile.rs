@@ -3485,6 +3485,11 @@ pub struct Report {
     pub room_remaps: u32,
     pub taken: u64,
     pub launch_items: u64,
+    /// Its chains' dispatches as run (past each chain's start), their groups, and those of one group: from each
+    /// launch's dispatch counts (`ctl`'s grids), where `taken` counts its phases.
+    pub chained: u64,
+    pub chained_groups: u64,
+    pub chained_one: u64,
     /// Of those, the ones that grew a lattice head's key map.
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
