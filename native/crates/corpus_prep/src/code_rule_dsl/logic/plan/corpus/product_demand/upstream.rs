@@ -9,6 +9,7 @@ use crate::code_rule_dsl::logic::plan::body::{VarSet, atom_vars, lit_vars, term_
 use crate::code_rule_dsl::logic::program_facts::Field;
 use crate::code_rule_dsl::logic::program_image::{AggRef, AtomRef, Lit, RuleId, RuleRef, Slot, T, TermRef, Version, t_of};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub(super) const PREFIX: &str = crate::code_rule_dsl::logic::plan::body::READER_DEMAND;
 
@@ -87,36 +88,42 @@ fn filter_term(v: &Version, term: TermRef<'_>) -> bool {
 }
 
 /// Each relation's readers in the program as it is: the heads of the rules that read it, the natives that read it, a
-/// request's answers.
-fn reader_graph<'p>(program: &'p Program<'_>) -> BTreeMap<&'p str, Vec<&'p str>> {
-    let v = program.v();
-    let mut readers = BTreeMap::<&str, Vec<&str>>::new();
-    for rule in v.rules() {
-        let head = v.rel_name(rule.head().rel());
-        for literal in rule.body() {
-            if let Some(a) = literal.atom() {
-                readers.entry(v.rel_name(a.rel())).or_default().push(head);
+/// request's answers. Made once a version (`Program::readers`).
+fn reader_graph(program: &Program<'_>) -> Arc<BTreeMap<String, Vec<String>>> {
+    program
+        .readers
+        .get_or_init(|| {
+            let v = program.v();
+            let mut readers = BTreeMap::<&str, Vec<&str>>::new();
+            for rule in v.rules() {
+                let head = v.rel_name(rule.head().rel());
+                for literal in rule.body() {
+                    if let Some(a) = literal.atom() {
+                        readers.entry(v.rel_name(a.rel())).or_default().push(head);
+                    }
+                }
             }
-        }
-    }
-    for (name, native) in &program.f.natives {
-        for read in native.reads() {
-            readers.entry(read).or_default().push(name);
-        }
-    }
-    for (request, answers) in &program.f.answers {
-        readers.entry(request).or_default().extend(answers.iter().map(String::as_str));
-    }
-    readers
+            for (name, native) in &program.f.natives {
+                for read in native.reads() {
+                    readers.entry(read).or_default().push(name);
+                }
+            }
+            for (request, answers) in &program.f.answers {
+                readers.entry(request).or_default().extend(answers.iter().map(String::as_str));
+            }
+            Arc::new(readers.into_iter().map(|(k, v)| (k.to_owned(), v.into_iter().map(str::to_owned).collect())).collect())
+        })
+        .clone()
 }
 
 /// Follow relation reads backwards so a guard can drop any atom that would read the relation it bounds.
-fn readers_of(readers: &BTreeMap<&str, Vec<&str>>, target: &str) -> BTreeSet<String> {
+fn readers_of(readers: &BTreeMap<String, Vec<String>>, target: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut pending = vec![target];
     while let Some(next) = pending.pop() {
-        if found.insert(next.to_owned()) {
-            pending.extend(readers.get(next).into_iter().flatten().copied());
+        if !found.contains(next) {
+            found.insert(next.to_owned());
+            pending.extend(readers.get(next).into_iter().flatten().map(String::as_str));
         }
     }
     found

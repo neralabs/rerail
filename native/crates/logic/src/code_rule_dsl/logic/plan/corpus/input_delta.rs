@@ -22,7 +22,7 @@ pub(super) fn rows_of_documents(now: &dyn crate::code_rule_dsl::facts::vtab::Sou
         }
         rows.extend(now.lookup(0, &docs.iter().copied().collect::<Vec<_>>())?.into_iter().map(|r| r as u32));
     } else {
-        if !now.range_indexed(0) {
+        if now.range_indexed(0).is_none() {
             return None;
         }
         for d in docs {
@@ -75,6 +75,14 @@ impl Before {
 }
 
 impl crate::code_rule_dsl::facts::vtab::Source for Before {
+    /// `now`'s runs less the skipped rows, then `was`'s.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = self.now.laid().without(&self.skip);
+        if let Some(w) = &self.was {
+            l.extend(&w.laid());
+        }
+        l
+    }
     fn columns(&self) -> Vec<String> {
         self.now.columns()
     }
@@ -124,7 +132,7 @@ mod before_tests {
     /// The old version reads the rows now that the changed documents do not own, in order, then their old rows.
     #[test]
     fn before_reads_the_kept_rows_then_the_old_documents_rows() {
-        let col = |v: rerail_blocks::vector::Vector<i64>| crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".to_owned()], vec![Some(v)]);
+        let col = |v: rerail_blocks::vector::Vector<i64>| crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".to_owned()], vec![Some(v)], rerail_blocks::order::Order::on(0, &[]));
         let now = col(rerail_blocks::vector![10, 11, 12, 13, 14, 15]);
         let was = col(rerail_blocks::vector![99, 98]);
         let before = Before::new(now, rerail_blocks::vector![0, 2, 3], Some(was));

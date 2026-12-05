@@ -452,6 +452,10 @@ impl Image {
         // SAFETY: `check` found every string UTF-8.
         unsafe { std::str::from_utf8_unchecked(self.atom_bytes((a.0 - self.atom_base()) as usize)) }
     }
+    /// Its own atoms' string table, as the encoder that wrote it held it (`Strings::of_parts`).
+    pub fn strings(&self) -> strings::Strings {
+        strings::Strings::of_parts(self.u8s(R::StrBytes), self.u32s(R::StrEnds), self.buckets(R::StrBuckets), self.buckets(R::StrOver), self.meta(meta::HASH_LEVEL) as u32, self.meta(meta::HASH_SPLIT) as u32)
+    }
     /// The atom of `text`, if this image holds it.
     pub fn find(&self, text: &str) -> Option<AtomId> {
         let h = strings::hash(text.as_bytes());

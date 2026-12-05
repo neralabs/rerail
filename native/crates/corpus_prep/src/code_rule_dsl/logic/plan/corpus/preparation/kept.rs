@@ -261,8 +261,30 @@ pub fn write(v: &Version, groups: &[Group], b: &mut Builder<'_>) -> Result<(), S
             b.keep(v, r);
             continue;
         }
+        // A rule of the pass itself reads a frontier row's place as one of the pass's nodes, as its views are read
+        // (`contexts::view_nodes`): the pass's rows are its host's document's (its nodes', `rr_nodes`, keyed by the
+        // roots' host), and the read, of any document, ties its place to none. Tied through `docof`, the place read the
+        // value's document, where none of the pass's other rows lie, and a rule joining the two made no row
+        // (`pt_ahead` of a quoted generic over `pt_aleaf`).
+        let mut tied: Vec<(String, String)> = Vec::new();
+        for a in r.body().filter_map(|l| l.atom()).filter(|a| !a.neg()) {
+            let rel = v.rel_name(a.rel());
+            let Some(g) = groups.iter().find(|g| g.frontier.contains(rel)) else { continue };
+            if !head.starts_with(&g.pass.instance("")) {
+                continue;
+            }
+            let cols = v.columns_of(rel).unwrap_or_default();
+            let place = a.args().zip(&cols).find_map(|(x, (_, t))| (t == "node").then(|| x.var()).flatten());
+            if let Some(x) = place {
+                tied.push((g.pass.nodes(), v.text(r.var(x)).to_owned()));
+            }
+        }
         let mut each = Each { carry: &carry, inside: false, nodes: None, reads: &reads, names: &names };
-        b.rewrite(v, r, &mut each).finish()?;
+        let mut rb = b.rewrite(v, r, &mut each);
+        for (nodes, x) in &tied {
+            rb = rb.atom(nodes.as_str(), &[T::Var(x.as_str())]);
+        }
+        rb.finish()?;
     }
     for g in groups {
         let p = &g.pass;

@@ -316,6 +316,24 @@ impl Fielded {
     }
 }
 
+/// A keyed read's work in the search's units (`access::PROBE_NS` a unit, as `plan_inner`'s `order_cost`), the design
+/// "The Order Planner", P5: a derived relation's probes priced by the form its open would make for their key, past what
+/// the search takes every probe to cost (`serving::read_price`: a block hash index's probe, nothing made). Nothing where
+/// the planner is off or has no price.
+///
+/// Its caller prices a body's probes only where every derived relation the body reads has a shape (`has_shape`):
+/// priced where they were known and free where not (a relation its own stratum derives), probes moved onto the free
+/// ones. `flowd(o, n) :- flow0(n), dead_traits(n, _, _, _, "method", _, _), ...` was ordered to scan `dead_traits` and
+/// probe `flow0`, its stratum's own, to save a block's make on `dead_traits` (6 ms): `flow0`'s stratum ran 0.17 s
+/// slower.
+fn read_work(rel: &str, k: usize, cols: &[usize], probes: f64, out: f64, derived: bool) -> f64 {
+    use rerail_logic_core::code_rule_dsl::logic::access::PROBE_NS;
+    if !derived || cols.is_empty() || probes <= 0.0 {
+        return 0.0;
+    }
+    super::super::native::setfix::serving::read_price(rel, k, cols, probes, out).map_or(0.0, |ns| ns / PROBE_NS)
+}
+
 /// The column `Stats::lookup` keeps a relation's scan cost under (`Source::scan_cost`): no column's name.
 const SCAN: &str = "";
 
@@ -399,6 +417,16 @@ pub struct Stats {
     /// index of them), and is priced so (`Model::plan_rule`'s `scan_cost`, by the relation's `card`). The cross part's
     /// `text` read by node alone (decision 0689): a recheck led by its string read every file's tape.
     pub probed_by: rerail_section::TextMap<(Vec<String>, f64)>,
+    /// relation → the columns its source looks up by itself (`Source::indexed`) or holds its rows sorted on, where
+    /// it is a view of a chunk's batch whose rows are there to read (`Source::syntax_batch`, not made on lookup): a
+    /// step that probes it by none of them makes `setfix`'s index of every row of it (`Rel::index`) for its run, and
+    /// is charged those rows once (`Model::plan_rule`'s `index_made`). Unpriced, `rf_class_named`'s plan probed `node`
+    /// by `(d, start)` after its 1,118 rows: an index of the chunk's 61,583 nodes in each of its 130 runs, 0.79 s on
+    /// `all`, where the program's plan probed `node` by `n` (0.28 s in all).
+    /// Each column with the rows a value of it holds (`Source::estimated_matches`): a key of several columns is led by
+    /// one of them only where that is at most `LEAD_MATCHES` (`Rel::lead`), else indexed whole too; `node` by
+    /// `(d, start)` is (`d` indexed, but thousands of rows a document).
+    pub batch_indexed: rerail_section::TextMap<Vec<(String, f64)>>,
     /// The tree's fielded edges by kind (`Own::fields`, `stat_edge`'s field): Q44's correlation of a node's kind with
     /// the fields it has or is.
     pub fields: std::sync::Arc<Fielded>,
@@ -528,6 +556,7 @@ impl Stats {
             kindsets: kindsets.into_iter().collect(),
             lookup: Default::default(),
             probed_by: Default::default(),
+            batch_indexed: Default::default(),
             fields: Default::default(),
             shapes: Default::default(),
             prepared: Default::default(),
@@ -619,6 +648,29 @@ impl Stats {
             self.lookup = self.lookup.with([(rel.to_owned(), costs)]);
         }
         self.probed_by(rel, source, false);
+        if !source.made_on_lookup() && source.syntax_batch().is_some() {
+            let by: Vec<(String, f64)> = source
+                .columns()
+                .into_iter()
+                .enumerate()
+                .filter(|&(c, _)| source.indexed(c) || source.sorts_rows(c))
+                .map(|(c, col)| (crate::code_rule_dsl::facts::core::input_column_name(rel, &col).map_or(col, str::to_owned), source.estimated_matches(c, false) as f64))
+                .collect();
+            self.batch_indexed = self.batch_indexed.with([(rel.to_owned(), by)]);
+        }
+    }
+
+    /// Whether a step on `rel` whose columns `bound` (in `col`'s names) are bound makes an index of every row of it
+    /// (`batch_indexed`): it binds some column and none its source looks up by.
+    /// A key of one column is looked up by the source where it indexes it; a key of several, only by a column it
+    /// indexes with at most `LEAD_MATCHES` rows a value (`Rel::lead`).
+    pub fn index_made(&self, rel: &str, bound: &mut dyn Iterator<Item = String>) -> bool {
+        /// `setfix`'s `Rel::lead`'s bound: the most rows a value of the column that leads a key of several.
+        const LEAD_MATCHES: f64 = 8.0;
+        let Some(by) = self.batch_indexed.get(rel) else { return false };
+        let keys: Vec<String> = bound.collect();
+        let leads = |c: &String| by.iter().any(|rerail_section::Tuple2(b, m)| b.as_str() == c.as_str() && (keys.len() == 1 || *m <= LEAD_MATCHES));
+        !keys.is_empty() && !keys.iter().any(leads)
     }
 
     /// The columns a lookup of `rel` reads by, where its source makes its rows per value looked up
@@ -749,6 +801,7 @@ impl Stats {
             kindsets: pf.kindsets().iter().map(|rerail_section::Tuple2(k, ks)| (pf.text(*k).to_owned(), ks.iter().map(|&a| pf.text(a).to_owned()).collect())).collect(),
             lookup: Default::default(),
             probed_by: Default::default(),
+            batch_indexed: Default::default(),
             fields: Arc::new(Fielded::of(of("edge").filter(|r| !matches!(r[3], SqlValue::Null)).map(|r| (text(&r[0]), text(&r[1]), text(&r[3]), int(&r[2]) as f64)))),
             shapes: Default::default(),
             prepared: Default::default(),
@@ -980,6 +1033,7 @@ impl Model {
             kindsets: st.kindsets.clone(),
             lookup: st.lookup.clone(),
             probed_by: st.probed_by.clone(),
+            batch_indexed: st.batch_indexed.clone(),
             fields: st.fields.clone(),
             shapes: st.shapes.clone(),
             prepared: st.prepared.clone(),
@@ -1442,6 +1496,152 @@ pub struct ChunkView {
     memo: Arc<joins::ChunkMemo>,
     /// The planning choices (inline or store, demand) likewise (Q314, `choices::ChunkChoices`).
     choices: Arc<choices::ChunkChoices>,
+    /// The run's records its rows write and its planning reads (broken layout facts, orders probed) likewise
+    /// (decision 0742, `filed`).
+    filed: Arc<rerail_prof::code_rule_dsl::logic::profile::filed::ChunkFiled>,
+    /// What it began from: the run's as filed (a chunk's), or its chunk's with the writes of the strata it reads from
+    /// (a stratum's, decision 0742 §2).
+    begin: Begin,
+    /// A stratum's view (decision 0742 §2): its program and its place among the program's strata, and its chunk's.
+    stratum: Option<(StratumAt, std::sync::Weak<ChunkView>)>,
+    /// A chunk's: its strata's views, and what was planned ahead for each (`Layer::Ahead`), by stratum, made as each
+    /// is first asked for.
+    strata: parking_lot::Mutex<std::collections::BTreeMap<(StratumAt, Layer), Arc<ChunkView>>>,
+    /// A chunk's lines as its strata ran them (decision 0742 §3, `lines_push`): its own, never a chunk's beside it.
+    lines: parking_lot::Mutex<Vec<joins::LineRun>>,
+}
+
+/// What a view begins from (Q88): the run's plans, observations, joins' memo, choices and filed records as filed.
+type Begin = (Arc<Plans>, Option<Arc<keeps::Observed>>, Arc<joins::Memo>, ChoicesAt, rerail_prof::code_rule_dsl::logic::profile::filed::Snapshot);
+
+/// A stratum of a chunk (decision 0742 §2): its program (a hash of its strata) and its place among them.
+pub type StratumAt = (u64, u32);
+
+/// A stratum's views of its chunk (decision 0742 §2): the strata loop's, planning ahead for it (its level's seed
+/// joins, from the chunk's as it began: whether the loop plans ahead for a stratum depends on whether it has run yet,
+/// so what it writes there is read there alone, and not filed), and its own, as it runs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Layer {
+    Ahead,
+    Ran,
+}
+
+impl ChunkView {
+    fn begun(begin: Begin, observing: bool, stratum: Option<(StratumAt, std::sync::Weak<ChunkView>)>) -> ChunkView {
+        let (plans, observed, memo, chosen, filed) = begin.clone();
+        ChunkView {
+            kept: arc_swap::ArcSwap::new(plans),
+            own: Default::default(),
+            observed: observing.then(|| keeps::chunk_observed(observed)),
+            memo: joins::chunk_memo(&memo),
+            choices: choices::chunk_choices(&chosen),
+            filed: rerail_prof::code_rule_dsl::logic::profile::filed::ChunkFiled::new(filed),
+            begin,
+            stratum,
+            strata: Default::default(),
+            lines: Default::default(),
+        }
+    }
+
+    /// Its own plans, by key.
+    fn own_plans(&self) -> Vec<(PlanKey, Arc<Entry>)> {
+        let kept = self.kept.load();
+        let mut own: Vec<(PlanKey, Arc<Entry>)> = self.own.lock().iter().filter_map(|k| kept.get(k).map(|e| (*k, Arc::clone(e)))).collect();
+        own.sort_unstable_by_key(|(k, _)| *k);
+        own
+    }
+
+    /// Decision 0742 §2: the view of `at`'s layer `layer` of this chunk, made the first time it is asked for. Ahead:
+    /// the chunk's as it began. Ran: the chunk's as it began, with the writes of the strata of `ancestors` (the strata
+    /// it reads from, transitively, of its program: each ran before it, whatever the threads' timing) filed over it
+    /// in their order.
+    ///
+    /// The view is made outside the chunk's lock, which is held only to find the ancestors' views and to file the
+    /// new one: made under it, every other stratum of the chunk starting meanwhile waited for the composing (the
+    /// 50-file data layer's most contended lock, 1285 of its samples blocked). The views it composes are its
+    /// ancestors', each filed before it, so a view made apart is the one made under the lock; where two threads
+    /// make one at once, the first filed is kept.
+    fn layer(self: &Arc<Self>, at: StratumAt, layer: Layer, ancestors: &[u64]) -> Arc<ChunkView> {
+        let from: Vec<Arc<ChunkView>> = {
+            let strata = self.strata.lock();
+            if let Some(v) = strata.get(&(at, layer)) {
+                return Arc::clone(v);
+            }
+            match layer {
+                Layer::Ahead => Vec::new(),
+                // Each ancestor's view looked up, in their order: a scan of every stratum before `at` was the 2,730
+                // strata of a 317-program pack's edit each walking every earlier one's entry for its few ancestors.
+                Layer::Ran => set_bits(ancestors)
+                    .take_while(|&s| s < at.1)
+                    .filter_map(|s| strata.get(&((at.0, s), Layer::Ran)).map(Arc::clone))
+                    .collect(),
+            }
+        };
+        let begin = if from.is_empty() { self.begin.clone() } else { compose(&self.begin, &from) };
+        let v = Arc::new(ChunkView::begun(begin, self.observed.is_some(), Some((at, Arc::downgrade(self)))));
+        let mut strata = self.strata.lock();
+        let kept = strata.entry((at, layer)).or_insert_with(|| {
+            strata_counts().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            v
+        });
+        Arc::clone(kept)
+    }
+
+    /// What it planned, learnt and observed, and its writes: drained, for its filing.
+    fn made(&self) -> ChunkPlans {
+        let keys: Vec<PlanKey> = {
+            let mut keys: Vec<PlanKey> = self.own.lock().drain().collect();
+            keys.sort_unstable();
+            keys
+        };
+        let kept = self.kept.load();
+        let plans = keys.into_iter().filter_map(|k| kept.get(&k).map(|e| (k, e.kept()))).collect();
+        ChunkPlans(plans, self.observed.as_ref().map(keeps::observed_made), joins::ops_of(&self.memo), choices::made_in(&self.choices), Some(Arc::clone(&self.filed)), Vec::new())
+    }
+}
+
+/// The set bits of `bits`, ascending.
+fn set_bits(bits: &[u64]) -> impl Iterator<Item = u32> + '_ {
+    bits.iter().enumerate().flat_map(|(w, &word)| {
+        let mut rest = word;
+        std::iter::from_fn(move || {
+            (rest != 0).then(|| {
+                let b = rest.trailing_zeros();
+                rest &= rest - 1;
+                w as u32 * 64 + b
+            })
+        })
+    })
+}
+
+/// How many strata's views were made (decision 0742 §2), for the profile's counts.
+fn strata_counts() -> &'static std::sync::atomic::AtomicU64 {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    &MADE
+}
+
+/// The strata's views made so far (decision 0742 §2).
+pub fn strata_views() -> u64 {
+    strata_counts().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `begin` with the writes of the views `from` filed over it, in their order (decision 0742 §2). Each part no view
+/// wrote is shared.
+fn compose(begin: &Begin, from: &[Arc<ChunkView>]) -> Begin {
+    let (plans, observed, memo, chosen, filed) = begin;
+    let mut composed: Option<Plans> = None;
+    for v in from {
+        let own = v.own_plans();
+        if !own.is_empty() {
+            composed.get_or_insert_with(|| Plans::clone(plans)).extend(own);
+        }
+    }
+    let plans = composed.map_or_else(|| Arc::clone(plans), Arc::new);
+    let observed = observed.as_ref().map(|o| keeps::observed_with(o, &from.iter().filter_map(|v| v.observed.as_ref()).collect::<Vec<_>>()));
+    let memo = joins::memo_with(memo, &from.iter().map(|v| &*v.memo).collect::<Vec<_>>());
+    let chosen = choices::with_layers(chosen, &from.iter().map(|v| &*v.choices).collect::<Vec<_>>());
+    let filed = filed.with(&from.iter().map(|v| &*v.filed).collect::<Vec<_>>());
+    (plans, observed, memo, chosen, filed)
 }
 
 impl ChunkView {
@@ -1474,8 +1674,9 @@ fn keep_ran_over(run: &RunPlans, m: &Plans, entries: &[(PlanKey, Arc<Entry>)]) {
 }
 
 /// What a chunk planned, learnt and observed (`in_view`), for the run's in the chunks' order (`OrderedPlans::file`).
+/// Its strata's layers last (decision 0742 §2), each as a chunk's, filed after the chunk's own in their order.
 #[derive(Default)]
-pub struct ChunkPlans(Vec<(PlanKey, Kept)>, Option<keeps::Observed>, Vec<joins::Op>, Vec<([u8; 32], choices::Chosen, bool)>);
+pub struct ChunkPlans(Vec<(PlanKey, Kept)>, Option<keeps::Observed>, Vec<joins::Op>, Vec<([u8; 32], choices::Chosen, bool)>, Option<Arc<rerail_prof::code_rule_dsl::logic::profile::filed::ChunkFiled>>, Vec<ChunkPlans>);
 
 /// Q88: the run's plans and observations as its chunks are filed, in their order. Chunk `n` (from 0) sees them as they
 /// were once chunks `0..=n - window` were filed; what it made is the run's when it is filed.
@@ -1485,7 +1686,7 @@ pub struct OrderedPlans {
     window: usize,
     /// The run's plans, observations and joins' memo once `first + i` chunks were filed, for those a chunk to begin
     /// may see.
-    snapshots: std::collections::VecDeque<(Arc<Plans>, Option<Arc<keeps::Observed>>, Arc<joins::Memo>, ChoicesAt)>,
+    snapshots: std::collections::VecDeque<Begin>,
     first: usize,
     begun: usize,
     filed: usize,
@@ -1496,7 +1697,10 @@ impl OrderedPlans {
     pub fn begin(window: usize) -> Option<Self> {
         let run = share_plans()?;
         let observed = keeps::share_observed();
-        let at = (run.kept.load_full(), keeps::observed_now(&observed), joins::snapshot(), choices::snapshot());
+        // Decision 0742 §3: the run's plans as entries of the chunks' own, so that what the run learns of a plan in
+        // place outside every chunk (its price, the work its line did) is not read by a chunk at its threads' time.
+        let plans: Plans = run.kept.load().iter().map(|(k, e)| (*k, Entry::of(e.kept()))).collect();
+        let at = (Arc::new(plans), keeps::observed_now(&observed), joins::snapshot(), choices::snapshot(), rerail_prof::code_rule_dsl::logic::profile::filed::snapshot());
         let observed = at.1.is_some().then_some(observed);
         Some(OrderedPlans { run, observed, window: window.max(1), snapshots: [at].into(), first: 0, begun: 0, filed: 0 })
     }
@@ -1511,54 +1715,118 @@ impl OrderedPlans {
             self.snapshots.pop_front();
             self.first += 1;
         }
-        let (plans, observed, memo, chosen) = self.snapshots[at - self.first].clone();
-        Arc::new(ChunkView {
-            kept: arc_swap::ArcSwap::new(plans),
-            own: Default::default(),
-            observed: self.observed.as_ref().map(|_| keeps::chunk_observed(observed)),
-            memo: joins::chunk_memo(&memo),
-            choices: choices::chunk_choices(&chosen),
-        })
+        Arc::new(ChunkView::begun(self.snapshots[at - self.first].clone(), self.observed.is_some(), None))
     }
 
-    /// Files the next chunk's plans and observations into the run's, in the chunks' order.
-    pub fn file(&mut self, made: ChunkPlans) {
-        let ChunkPlans(plans, observed, ops, chosen) = made;
-        self.run.publish(plans);
-        if let (Some(run), Some(o)) = (&self.observed, observed) {
-            keeps::file_observed(run, o);
+    /// Files the next chunk's plans and observations into the run's, in the chunks' order: its own, then its
+    /// strata's layers in their order (decision 0742 §2), the run's plans and observations copied once for them all
+    /// (filed a layer at a time, each copied them whole: 2.3 s of the 50-file data layer's main thread). Decision 0742
+    /// §3: what the chunks after it begin from is what the chunk before it began from, with its writes filed over it:
+    /// the run's as it was when the chunks began and the filed chunks' writes, never what the run wrote outside every
+    /// chunk meanwhile (a fixpoint beside the chunks, a phase's own run), which lands at its threads' times.
+    pub fn file(&mut self, mut made: ChunkPlans) {
+        let mut at = self.snapshots.back().expect("the last filed chunks' snapshot").clone();
+        let strata = std::mem::take(&mut made.5);
+        let layers: Vec<ChunkPlans> = std::iter::once(made).chain(strata).collect();
+        // What the chunks after it begin from: the snapshot's plans copied once, each layer's over it in order.
+        if layers.iter().any(|l| !l.0.is_empty()) {
+            let mut p = Plans::clone(&at.0);
+            for l in &layers {
+                p.extend(l.0.iter().map(|(k, v)| (*k, Entry::of(v.clone()))));
+            }
+            at.0 = Arc::new(p);
         }
-        joins::file_ops(ops);
-        choices::file(chosen);
+        let (mut plans, mut observed) = (Vec::new(), Vec::new());
+        for ChunkPlans(p, o, ops, chosen, filed, _) in layers {
+            at.2 = joins::memo_filed(&at.2, &ops);
+            at.3 = choices::with_filed(&at.3, &chosen);
+            if let Some(f) = &filed {
+                at.4 = at.4.with(&[&**f]);
+            }
+            plans.push(p);
+            observed.extend(o);
+            joins::file_ops(ops);
+            choices::file(chosen);
+            if let Some(f) = filed {
+                f.file();
+            }
+        }
+        if let Some(o) = &at.1 {
+            at.1 = Some(keeps::observed_filed(o, &observed));
+        }
+        self.run.publish_layers(plans);
+        if let Some(run) = &self.observed {
+            keeps::file_observed(run, observed);
+        }
         self.filed += 1;
-        let at = (self.run.kept.load_full(), self.observed.as_ref().and_then(keeps::observed_now), joins::snapshot(), choices::snapshot());
         self.snapshots.push_back(at);
     }
+
 }
 
 /// `f` planning within a chunk's view (Q88): what it plans, learns and observes stays in the view (and the jobs it
 /// starts, which enter it), and is handed back with its result for the run's (`OrderedPlans::file`).
 pub fn in_view<R>(view: &Arc<ChunkView>, f: impl FnOnce() -> R) -> (R, ChunkPlans) {
     let Some(run) = share_plans() else { return (f(), ChunkPlans::default()) };
-    let shared = SharedPlans { run: Arc::clone(&run.run), view: Some(Arc::clone(view)) };
+    let r = bound_to(&run.run, view, f);
+    let mut made = view.made();
+    let strata = std::mem::take(&mut *view.strata.lock());
+    made.5 = strata.into_iter().filter(|((_, l), _)| *l == Layer::Ran).map(|(_, s)| s.made()).collect();
+    (r, made)
+}
+
+/// Decision 0742 §2: `f` as stratum `at` of the chunk whose planning runs here, in the stratum's own view
+/// (`ChunkView::layer`): the chunk's as it began, with the writes of the strata `ancestors` holds (those it reads from,
+/// transitively, each run before it) and what was planned ahead for it, and its own writes apart, the run's when the
+/// chunk is filed. So what a stratum reads of the chunk's writes is fixed by the program, whatever the threads ran
+/// first or packed together. Outside a chunk, `f` as it is; `RERAIL_CHUNK_SEEN=off`, every stratum in its chunk's view.
+pub fn in_stratum_view<R>(at: StratumAt, ancestors: &[u64], f: impl FnOnce() -> R) -> R {
+    in_layer(at, Layer::Ran, ancestors, f)
+}
+
+/// Decision 0742 §2: `f`, planning ahead for stratum `at` (the strata loop's seed joins of its level, before the strata
+/// it reads from may have run): in a view of the chunk's as it began, read there alone, and not filed.
+pub fn ahead_of_stratum<R>(at: StratumAt, f: impl FnOnce() -> R) -> R {
+    in_layer(at, Layer::Ahead, &[], f)
+}
+
+fn in_layer<R>(at: StratumAt, layer: Layer, ancestors: &[u64], f: impl FnOnce() -> R) -> R {
+    if !rerail_prof::code_rule_dsl::logic::profile::setting(|| !matches!(std::env::var("RERAIL_CHUNK_SEEN").as_deref(), Ok("off"))) {
+        return f();
+    }
+    let Some(shared) = share_plans() else { return f() };
+    let Some(view) = shared.view.as_ref() else { return f() };
+    // In a stratum's view already (its own, resumed, or another's): its chunk's makes the layer's.
+    let chunk = match &view.stratum {
+        Some((_, chunk)) => match chunk.upgrade() {
+            Some(c) => c,
+            None => return f(),
+        },
+        None => Arc::clone(view),
+    };
+    let v = chunk.layer(at, layer, ancestors);
+    if Arc::ptr_eq(&v, view) {
+        return f();
+    }
+    bound_to(&shared.run, &v, f)
+}
+
+/// `f` with `view` the plans, memo, choices, records and observations this thread and the jobs it starts read and
+/// write; what it plans is put into the view as it ends.
+fn bound_to<R>(run: &Arc<RunPlans>, view: &Arc<ChunkView>, f: impl FnOnce() -> R) -> R {
+    let shared = SharedPlans { run: Arc::clone(run), view: Some(Arc::clone(view)) };
     // The view is the plans its extent binds (its jobs carry it), and its own (`enter_plans`) go back to it.
     let r = {
         // The chunk's plans are the run's context's while `f` runs (and its jobs', which carry the context), and
         // what it plans is put into the view as the job's own end (`enter_plans`), before the binding goes.
         let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(KeptPlans(Some(Box::new(shared.clone()))));
+        let _filed = rerail_prof::code_rule_dsl::logic::profile::filed::bind(&view.filed);
         let _plans = enter_plans(Some(shared));
         let _observed_at = view.observed.clone().map(keeps::bind_observed);
         let _observed = view.observed.clone().map(keeps::enter_observed);
         f()
     };
-    let keys: Vec<PlanKey> = {
-        let mut keys: Vec<PlanKey> = view.own.lock().drain().collect();
-        keys.sort_unstable();
-        keys
-    };
-    let kept = view.kept.load();
-    let plans = keys.into_iter().filter_map(|k| kept.get(&k).map(|e| (k, e.kept()))).collect();
-    (r, ChunkPlans(plans, view.observed.as_ref().map(keeps::observed_made), joins::ops_of(&view.memo), choices::made_in(&view.choices)))
+    r
 }
 
 /// The planning choices kept in the process, as a chunk begins from them (`choices::snapshot`).
@@ -1855,16 +2123,26 @@ impl RunPlans {
 
     /// Publishes `plans`, new keys or new orders (decision 0301): a new map, the old one's entries shared.
     fn publish(&self, plans: Vec<(PlanKey, Kept)>) {
-        if plans.is_empty() {
+        self.publish_layers(vec![plans]);
+    }
+
+    /// Publishes `layers`' plans, each over the ones before it, as their publishing one at a time would, the run's
+    /// copied once.
+    fn publish_layers(&self, layers: Vec<Vec<(PlanKey, Kept)>>) {
+        let layers: Vec<Vec<(PlanKey, Arc<Entry>)>> = layers.into_iter().filter(|p| !p.is_empty()).map(|p| p.into_iter().map(|(k, v)| (k, Entry::of(v))).collect()).collect();
+        if layers.is_empty() {
             return;
         }
-        let entries: Vec<(PlanKey, Arc<Entry>)> = plans.into_iter().map(|(k, v)| (k, Entry::of(v))).collect();
-        run_counts().published[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        run_counts().published[1].fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        for entries in &layers {
+            run_counts().published[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            run_counts().published[1].fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         self.kept.rcu(|m| {
             let mut m = Plans::clone(m);
-            keep_ran_over(self, &m, &entries);
-            m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
+            for entries in &layers {
+                keep_ran_over(self, &m, entries);
+                m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
+            }
             m
         });
     }
@@ -2214,22 +2492,39 @@ pub fn line_log() -> Option<std::sync::Arc<parking_lot::Mutex<std::fs::File>>> {
     })
 }
 
+/// The chunk a view is of: a stratum's view's chunk, else the view itself.
+fn chunk_of(view: &Arc<ChunkView>) -> Arc<ChunkView> {
+    view.stratum.as_ref().and_then(|(_, c)| c.upgrade()).unwrap_or_else(|| Arc::clone(view))
+}
+
 /// Adds a stratum's lines as they ran to the run's (decision 0203 §4): sent to its log (decision 0301: a channel,
-/// whose sends take no lock, that only `lines_take` reads).
+/// whose sends take no lock, that only `lines_take` reads). Decision 0742 §3: in a chunk, to the chunk's own: one log
+/// for the run had a chunk's critical path take the lines of the chunks that ran beside it, by the threads' timing.
 pub fn lines_push(runs: Vec<joins::LineRun>) {
     if runs.is_empty() {
         return;
     }
     with_plans(|p| {
         if let Some(p) = p.as_ref() {
-            let _ = p.lines.0.send(runs);
+            match &p.view {
+                Some(v) => chunk_of(v).lines.lock().extend(runs),
+                None => {
+                    let _ = p.lines.0.send(runs);
+                }
+            }
         }
     });
 }
 
-/// The lines run since the last call.
+/// The lines run since the last call: in a chunk, the chunk's.
 pub fn lines_take() -> Vec<joins::LineRun> {
-    with_plans(|p| p.map(|p| p.lines.1.lock().try_iter().flatten().collect()).unwrap_or_default())
+    with_plans(|p| {
+        p.map(|p| match &p.view {
+            Some(v) => std::mem::take(&mut *chunk_of(v).lines.lock()),
+            None => p.lines.1.lock().try_iter().flatten().collect(),
+        })
+        .unwrap_or_default()
+    })
 }
 
 /// The plans the store kept for this thread's run, as read (the join memo's write, where no plan changed).
@@ -3706,7 +4001,7 @@ impl Model {
                 let cols: Vector<usize> = b.args(s.at).iter().enumerate().filter(|(_, t)| t.var().is_some_and(|v| bound.contains(v)) || b.constant(**t).is_some()).map(|(c, _)| c).collect();
                 let (into, made) = steps[k];
                 if let Some(fact) = self.stats.shapes.broken_at(rel, &cols, into, made) {
-                    if shapes::run_broken().note(rel, fact.clone()) {
+                    if shapes::note_broken(rel, fact.clone()) {
                         let text = format!("{rel}: {fact} broken: {into} probes made {made} rows, in {}; planned from statistics for the rest of the run", b.head_text());
                         if super::super::profile::strict() {
                             eprintln!("rerail: a layout fact broken (decision 0361 step 6): {text}");
@@ -3838,18 +4133,24 @@ impl Model {
         let mut waits = Vec::new();
         for shape in self.shapes_for(b.rel(b.head())) {
             for (i, &bi) in joins.iter().enumerate() {
-                if first == Some(bi) || !b.atom(bi).is_some_and(|a| b.rel(a) == shape.lit) {
+                // A literal read as written, or by its existence read (`rr_any_…`, decision 0709 §1): a `.shape`
+                // on a relation read with wildcards held nothing back before (Q607).
+                let reads = |a, written: &str| rerail_rr_syntax::code_rule_dsl::logic::front::ast::reads_written(b.rel(a), written);
+                if first == Some(bi) || !b.atom(bi).is_some_and(|a| reads(a, shape.lit)) {
                     continue;
                 }
                 match &shape.wait {
                     ShapeWaitView::After(x) => {
-                        let any: Vector<usize> = joins.iter().enumerate().filter(|&(j, &bj)| j != i && b.atom(bj).is_some_and(|a| b.rel(a) == *x)).map(|(j, _)| j).collect();
+                        let any: Vector<usize> = joins.iter().enumerate().filter(|&(j, &bj)| j != i && b.atom(bj).is_some_and(|a| reads(a, x))).map(|(j, _)| j).collect();
                         if !any.is_empty() {
                             waits.push((i, any, Vec::new(), shape.text));
                         }
                     }
                     ShapeWaitView::Bound(vars) => {
-                        let vars: Vec<VarSlot> = vars.iter().filter_map(|v| b.slot(v)).filter(|&s| (0..b.len()).any(|l| b.vars(l).contains(s))).collect();
+                        // The variables this literal reads: a literal of the relation that reads none of them is not
+                        // held back (`public_candidate`'s two reads of `declarations`, the method's held back until its
+                        // `id` is bound; the class's, which has no `id`, not).
+                        let vars: Vec<VarSlot> = vars.iter().filter_map(|v| b.slot(v)).filter(|&s| b.vars(bi).contains(s)).collect();
                         if !vars.is_empty() {
                             waits.push((i, rerail_blocks::vector::Vector::new(), vars, shape.text));
                         }
@@ -3887,6 +4188,9 @@ impl Model {
         cx: &mut joins::SearchCx,
     ) -> Result<(Plan, Option<super::super::profile::RulePlan>)> {
         let (mut plan, explained) = self.plan_inner_searched(pf, b, first, fixed, explain, cx)?;
+        // A step's priced probes may come below the search's (`read_work`: a form's tests cheaper than a block's
+        // probes): its callers read the total as work, 0 or more.
+        plan.1 = plan.1.max(0.0);
         let ordered = tests_ordered(b, &mut plan.0);
         let lifted = fixed.is_none() && self.joins_lifted(pf, b, first, &mut plan);
         if !ordered && !lifted {
@@ -4205,8 +4509,18 @@ impl Model {
             id: Option<table::RelId>,
             /// Each column's, read when first asked: a re-price reads only the columns its order binds.
             cols: Vec<std::cell::OnceCell<Col>>,
+            /// The relation's document column and its columns of nodes (`doc_fixed`), where it has both.
+            doc: Option<(usize, Vector<usize>)>,
         }
         impl AtomCols {
+            /// The document column, where `cols` binds it and a column of a node too: every node lies in one document,
+            /// so the node's binding fixes it, and it is no second key of the binding (look's `wstart_rr_dk($rr_dk, $n,
+            /// $s0)` by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents: 1.5 rows a
+            /// binding for 22 to 95, and the order from the bindings out at a 58th of what it ran).
+            fn doc_fixed(&self, cols: &[usize]) -> Option<usize> {
+                let (d, nodes) = self.doc.as_ref()?;
+                (cols.contains(d) && nodes.iter().any(|c| cols.contains(c))).then_some(*d)
+            }
             fn col(&self, c: usize, b: &Body<'_>, i: usize, m: &Model) -> &Col {
                 self.cols[c].get_or_init(|| {
                     let rel = b.rel(b.atom(i).expect("an atom"));
@@ -4257,7 +4571,13 @@ impl Model {
                     eprintln!("column tables: {} made, {} relations, {} relations with their constants", g.0, g.1.as_ref().map_or(0, |s| s.len()), g.2.as_ref().map_or(0, |s| s.len()));
                 }
             }
-            AtomCols { card: self.card(rel), input: self.is_input(pf, rel), id: table::find(rel), cols: (0..args.len()).map(|_| std::cell::OnceCell::new()).collect() }
+            // A relation's document column (decision 0729 rule 2's keyed forms, `docof`'s, `node`'s) and its declared
+            // columns of nodes.
+            let doc = crate::code_rule_dsl::logic::front::document_column(rel).and_then(|d| {
+                let nodes: Vector<usize> = pf.columns(rel)?.iter().enumerate().filter(|&(c, (_, t))| c != d && *t == "node").map(|(c, _)| c).collect();
+                (!nodes.is_empty()).then_some((d, nodes))
+            });
+            AtomCols { card: self.card(rel), input: self.is_input(pf, rel), id: table::find(rel), cols: (0..args.len()).map(|_| std::cell::OnceCell::new()).collect(), doc }
         };
         let atom_cols: std::cell::RefCell<Vec<Option<std::rc::Rc<AtomCols>>>> = std::cell::RefCell::new(vec![None; b.len()]);
         let cols_at = |i: usize| -> std::rc::Rc<AtomCols> {
@@ -4501,21 +4821,61 @@ impl Model {
                         misses_counted.set(misses_counted.get() | 1 << c.min(63));
                         return (joined.rows / theirs.rows).max(0.01);
                     }
+                    // Decision 0742: a column's fanout (`fan`, sq / rows) is its rows a binding where the bindings are
+                    // drawn as this column holds its rows, a common value as often as it is common here. Drawn from a
+                    // column that holds each value about once, each value is drawn once, and its rows are the mean a
+                    // value (rows / distinct). Between the two by how often the binding's column repeats a value
+                    // (`dup`, its rows over its distinct values, the fewest of the atoms that bind `v`): `reach_edges`'s
+                    // `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each, was priced
+                    // at 24 classes a protocol by the common classes' rows, for 2.6. A binding drawn from this very
+                    // column (a self-join, `r(f, a), r(f, b)`) is drawn as it holds its rows: the fanout, exactly (its
+                    // rows over its distinct values says nothing of a skew: 100 values of one row and one of 300 were
+                    // priced at 169 a binding for 225).
+                    let own = t.col(c, b, i, self);
+                    // Drawn through this very column (a self-join on it), the binding repeats each value as often as
+                    // the column holds it: the fanout is exact, not a blend by the mean repeat (`r(f, a), r(f, b)`
+                    // priced at 169 rows a binding by the blend, 225 by its sq / rows).
+                    if by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
+                        return own.fan;
+                    }
+                    if own.ndv.is_some() {
+                        let dup = by_cols
+                            .iter()
+                            .filter_map(|&(dr, dc)| {
+                                let (n, r) = (*self.ndv.at(dr, dc)?, self.card(dr));
+                                (n >= 1.0 && r >= 1.0).then(|| (r / n).max(1.0))
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        if dup.is_finite() {
+                            let mean = (t.card / own.ndv1).clamp(1.0, own.fan);
+                            basis.set("postings by value");
+                            return mean + (1.0 - 1.0 / dup) * (own.fan - mean);
+                        }
+                    }
                 }
                 t.col(c, b, i, self).fan
             };
-            let mut first = cols[0];
-            for &c in &cols[1..] {
+            // The document column a bound node fixes neither leads nor divides (`doc_fixed`).
+            let fixed_doc = t.doc_fixed(&cols);
+            let keys: Vector<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc).collect();
+            let mut first = keys[0];
+            for &c in &keys[1..] {
                 if postings(c) < postings(first) {
                     first = c;
                 }
             }
+            // A node's rows are among its document's: the probe returns at most a document's rows, the fixed column's
+            // own postings, whatever the node columns' statistics say. Unmeasured, a derived relation's column has one
+            // value (`ndv_or_default`), every row a binding: `rf_top_rr_dk($rr_dk, $g, $t)` by `$g` was priced at all
+            // of its estimated 951 K rows, `rf_owner` at 35 M and `rf_bind` at 55 M against 25 K, and `rf_fn_read`
+            // was inlined on it. Taken before the lead's, so the basis shown is the lead's.
+            let doc_rows = fixed_doc.map(|d| postings(d));
             let mut rows = postings(first);
             // A constant's share of the rows where its postings are counted, else one value's share: a hot value is
             // not one of `ndv`. `pv($o, 218, $k)` by `$k`, 644 rows a value, was priced at 92 a binding (`218` one
             // of 7 values) where it holds 43% of the rows: 382 were read, and the plan probed it before `icall`.
             let card = t.card;
-            for &c in &cols {
+            for &c in &keys {
                 if c != first {
                     match t.col(c, b, i, self).counted {
                         Some(f) if card > 0.0 => rows *= (f / card).min(1.0),
@@ -4552,8 +4912,11 @@ impl Model {
                 vars.iter().all(|v| reached.contains(*v) || pinned.contains(*v))
             };
             if cols.len() >= 2 && cols.len() < args.len() && cols.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
-                let combinations = cols.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
+                let combinations = keys.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
                 rows = rows.max(card / combinations);
+            }
+            if let Some(most) = doc_rows {
+                rows = rows.min(most);
             }
             // A relation probed by a value an earlier step bound: a column's fanout
             // is the rows per value it holds (`fan`), so a probe is priced as if it always hits. Most do not where
@@ -4565,7 +4928,8 @@ impl Model {
             // by its constant filters. This also applies to restrictive inputs outside the recursive component.
             {
                 let mut hit = 1.0f64;
-                for &c in &cols {
+                // The document column a bound node fixes hits where the node does (`doc_fixed`).
+                for &c in &keys {
                     let TermRef::Var(v) = args[c] else { continue };
                     if c == first && misses_counted.get() >> c.min(63) & 1 != 0 { continue }
                     // A column holds no more distinct values than its relation's rows: where its own are not measured,
@@ -4774,6 +5138,33 @@ impl Model {
                 _ => 1.0,
             }
         };
+        // A step that probes a view of the chunk's batch by none of the columns its source looks up by makes an index
+        // of every row of it for the run (`Stats::batch_indexed`): its rows, once. Its keys are the variables bound
+        // before it; a constant filters the view (its `eqs`), and makes no index.
+        let index_made = |l: usize, bound: &VarSet| -> f64 {
+            match b.view(l) {
+                Lit::Atom(a) if stats.index_made(b.rel(a), &mut b.args(l).iter().enumerate().filter(|&(_, &t)| matches!(t, TermRef::Var(v) if bound.contains(v))).map(|(c, _)| self.col(b.rel(a), c))) => self.card(b.rel(a)),
+                _ => 0.0,
+            }
+        };
+        // A keyed read's probes, priced by the form serving its key (`serving::read_price`, the design "The Order
+        // Planner", P5): the search priced every probe as free, so an order whose probes are in place weighed the same
+        // as one whose probes need a form made.
+        // Every derived relation the body reads has its shape, or no probe of it is priced (`read_work`).
+        let all_shaped = (0..b.len()).all(|l| match b.view(l) {
+            Lit::Atom(a) if self.derived.contains(b.rel(a)) => super::super::native::setfix::serving::has_shape(b.rel(a), b.args(l).len()),
+            _ => true,
+        });
+        let probe_work = |l: usize, probes: f64, out: f64, bound: &VarSet| -> f64 {
+            let Lit::Atom(a) = b.view(l) else { return 0.0 };
+            if !all_shaped {
+                return 0.0;
+            }
+            let args = b.args(l);
+            let cols: Vec<usize> = args.iter().enumerate().filter(|&(_, &t)| b.constant(t).is_some() || matches!(t, TermRef::Var(v) if bound.contains(v))).map(|(c, _)| c).collect();
+            let rel = b.rel(a);
+            read_work(rel, args.len(), &cols, probes, out, self.derived.contains(rel))
+        };
         let step_all = |l: usize, rows: f64, bound: &VarSet| -> Option<(f64, f64, Option<Mode>)> {
             // In a long body's greedy order, a step that reads with no bound variable (a scan, a cross product) is
             // priced from at least one binding (Postgres's `clamp_row_est`): an estimate near 0 would make every next
@@ -4791,7 +5182,7 @@ impl Model {
                         let out = rows * r;
                         return Some((out, out, Some(Mode::Range)));
                     }
-                    Some((out * scan_cost(l, bound), out, None))
+                    Some((out * scan_cost(l, bound) + index_made(l, bound) + probe_work(l, rows, out, bound), out, None))
                 }
                 Lit::Nearest { n, a, kindset } => {
                     if !b.ready(l, bound) {
@@ -5019,7 +5410,7 @@ impl Model {
         };
         // `RERAIL_PLAN_SHOW=<head>` (dev): what the planner knows of each atom where it orders the head's rules: the
         // search's, and a greedy order's taken without a search.
-        let shown = std::env::var("RERAIL_PLAN_SHOW").is_ok_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
+        let shown = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PLAN_SHOW").ok()).is_some_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
         let show_atoms = |what: &str| {
             eprintln!("plan show {} {what} first {first:?} fixed {} no_size {no_size:b} no_rows {no_rows:b} at {}", b.show_head(), fixed.is_some(), rerail_prof::code_rule_dsl::logic::profile::bound::<PlanSite>().0);
             for &j in &joins {
@@ -5265,6 +5656,8 @@ impl Model {
         // available of that relation, by their columns as a mask, with their prices (found once a search).
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
+        // Derived inputs' probes are priced separately by AD-018 P5 (`probe_cost` / `read_work`, below), never here,
+        // so derived probes are not double-priced.
         let priced_orders = super::super::native::setfix::access::order_prices();
         let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
             .iter()
@@ -5275,8 +5668,7 @@ impl Model {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let of = super::super::native::setfix::access::orders_of(rel);
-                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), of))
+                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), super::super::native::setfix::access::orders_of(rel)))
             })
             .collect();
         let order_cost = |i: usize, bound: u128| -> f64 {
@@ -5292,6 +5684,18 @@ impl Model {
                 return 0.0;
             }
             of.iter().find(|&&(m, _)| m == cols).map_or(*absent, |&(_, c)| c) / rerail_logic_core::code_rule_dsl::logic::access::PROBE_NS
+        };
+        // A join's probes priced by the form serving its key (`read_work`, P5), as `step_all` prices them.
+        let probe_cost = |i: usize, bound: u128, probes: f64, out: f64| -> f64 {
+            let j = joins[i];
+            let Lit::Atom(a) = b.view(j) else { return 0.0 };
+            if !all_shaped {
+                return 0.0;
+            }
+            let args = b.args(j);
+            let cols: Vec<usize> = args.iter().enumerate().filter(|&(_, &t)| b.constant(t).is_some() || matches!(t, TermRef::Var(v) if pinned.contains(v) || var_ids[v.index()].is_some_and(|k| k < 128 && bound >> k & 1 == 1))).map(|(c, _)| c).collect();
+            let rel = b.rel(a);
+            read_work(rel, args.len(), &cols, probes, out, self.derived.contains(rel))
         };
         // By subset mask (at most `GREEDY` joins, so 4,096 subsets).
         let mut cells: Vec<Option<Cell>> = (0..1usize << joins.len()).map(|_| None).collect();
@@ -5358,7 +5762,7 @@ impl Model {
                     let p = price(i, *bound);
                     let by = match p { Price::Atom(_, _, by, _) => by, _ => "" };
                     let Some((w, mut out, mode)) = priced(p, left) else { continue };
-                    let w = w * range_pass(i, *bound) + order_cost(i, *bound);
+                    let w = w * range_pass(i, *bound) + order_cost(i, *bound) + probe_cost(i, *bound, left, out);
                     let fan = if left > 0.0 { out / left } else { 0.0 };
                     let unfounded = (prev == 0 || from.unfounded) && no_rows_when_priced(i);
                     candidates += 1;
@@ -5441,7 +5845,7 @@ impl Model {
                 }
             }
         }
-        let explain = std::env::var("RDL_EXPLAIN").is_ok_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
+        let explain = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RDL_EXPLAIN").ok()).is_some_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
         for mask in (0..cells.len() as u64).filter(|&m| cells[m as usize].is_some()) {
             if (mask == full_mask || (explain && mask.count_ones() == 2))
                 && let Some(b) = rebuild(mask) {
@@ -5575,7 +5979,7 @@ impl Model {
             }
         }
         let full: u64 = (0..joins.len()).map(|i| 1u64 << i).sum();
-        if std::env::var("RDL_EXPLAIN").is_ok_and(|r| r.split(',').any(|name| name == b.rel(b.head()))) {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RDL_EXPLAIN").ok()).is_some_and(|r| r.split(',').any(|name| name == b.rel(b.head()))) {
             // The chosen order's estimates step by step, and every two-step prefix's, for this head's rules.
             // Report the provenance of estimates, without recounting inputs. This
             // distinguishes a missing histogram from a bad cost calculation.

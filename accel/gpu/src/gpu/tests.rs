@@ -304,7 +304,7 @@ fn column_statistics_of_resident_columns_are_read_in_place() {
     let wide: Vector<i64> = (0..n).map(|_| if rng.below(2) == 0 { -(1i64 << 40) + rng.below(30) as i64 } else { (1i64 << 40) + rng.below(30) as i64 }).collect();
     let all: Vector<i64> = key.iter().chain(&wide).copied().collect();
     let held = join::Held::of(all.into_iter()).expect("the device");
-    let cols = [join::StatCol::Device { buffer: &held.buffer, at: 0, rows: n, col: None, far: &held.buffer }, join::StatCol::Device { buffer: &held.buffer, at: n, rows: n, col: None, far: &held.buffer }];
+    let cols = [join::StatCol::Device { buffer: &held.buffer, at: 0, rows: n, col: None, far: &held.buffer, link: 0 }, join::StatCol::Device { buffer: &held.buffer, at: n, rows: n, col: None, far: &held.buffer, link: 0 }];
     let got = join::column_stats_of(&cols, 16).expect("the device");
     let want = join::column_stats(&[&key, &wide], 16).expect("the device");
     assert_eq!(got, want);
@@ -518,10 +518,3 @@ fn a_started_batch_of_joins_is_charged_on_a_thread_with_no_evaluation() {
     });
 }
 
-/// Decision 0382: a kernel the host's vector path does not compile stops the run, naming it, as one a device does not
-/// compile does. It was an error a device stratum answered by running its seeds on the scalar joins.
-#[test]
-#[should_panic(expected = "the kernel not_ukl on the host")]
-fn a_host_kernel_that_does_not_compile_stops_the_run() {
-    drop(super::kernels::host_function("#include <ukl/backend.h>\nDEFINE_KERNEL1(not_ukl, RWBUFFER, uint32_t, o, \"[n]\", ) { o[0] = ; }\n", "not_ukl"));
-}

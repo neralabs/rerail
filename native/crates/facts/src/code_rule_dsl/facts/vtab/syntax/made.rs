@@ -5,6 +5,7 @@
 //! in a group with the other documents the read needs (`Rows`), numbered after the rows of the groups made before it.
 //! A batch read whole from its first read makes one group, in key order: one relation per relation, as an eager batch.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::*;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::code_rule_dsl::facts::vtab::DeviceView;
@@ -82,7 +83,6 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
             order.add(k).write(row);
             given.add(k).write(counts.map_or([0; COUNTS + 1], |c| {
                 let mut g = [1; COUNTS + 1];
-                // copy: not block data (a document's view counts as given, into its directory row)
                 g[..COUNTS].copy_from_slice(&c);
                 g
             }));
@@ -181,6 +181,9 @@ pub struct Docs {
 struct Slot {
     input: Input,
     made: OnceLock<MadeDoc>,
+    /// The document projected whole (`Docs::whole`), where a batch narrowed it: made the first time its node paths
+    /// are asked, held with it as its other projections are.
+    whole: OnceLock<Option<Projected>>,
 }
 
 /// Whether two batches' inputs are one document as it is: key, digest, path and tag (decisions 0616, 0683).
@@ -311,7 +314,7 @@ impl Docs {
     pub(super) fn new(documents: Vec<Input>, context: Context, given: &HashMap<u32, ViewCounts>) -> Self {
         let numbered: Vec<Arc<Numbered>> = documents.iter().map(|d| context.ids.numbered(d.key())).collect();
         let (dir, given) = directory(&context.block, documents.iter().map(|d| (d.key(), given.get(&d.key()).copied())), documents.len(), &context.ids, &numbered);
-        let slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new() })).collect();
+        let slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new(), whole: OnceLock::new() })).collect();
         let layer = reads::Layer::new(slots.len());
         Self { slots, dir, given, context, made: AtomicUsize::new(0), layer, numbered }
     }
@@ -319,7 +322,7 @@ impl Docs {
     /// made there (decision 0431 §6), `documents` unmade, with the views' counts `given` of some. Each one's index here
     /// is returned for `prior`'s, in its order.
     pub(super) fn grown(prior: &Docs, documents: Vec<Input>, context: Context, given: &HashMap<u32, ViewCounts>) -> (Self, Vector<usize>) {
-        let new_slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new() })).collect();
+        let new_slots: Vec<Arc<Slot>> = documents.into_iter().map(|input| Arc::new(Slot { input, made: OnceLock::new(), whole: OnceLock::new() })).collect();
         let n = prior.slots.len() + new_slots.len();
         let (mut slots, mut counts, mut at) = (Vec::with_capacity(n), Vec::with_capacity(n), Vector::with_capacity(prior.slots.len()));
         let (mut i, mut j) = (0, 0);
@@ -416,7 +419,7 @@ impl Docs {
             return;
         }
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            todo.par_iter().for_each(|&i| {
+            todo.par_iter().carried().for_each(|&i| {
                 self.made(i as usize);
             })
         });
@@ -523,8 +526,11 @@ impl Docs {
     }
     /// Document `i` projected again in core.rerail's shape over its whole tree, no anchors, its guest placed as the
     /// batch places it: the granules node paths are cut over (decision 0722), where the batch's projection is narrowed
-    /// or in T's shape. `None` for a text with no grammar.
-    pub fn whole(&self, i: usize) -> Option<Projected> {
+    /// or in T's shape. `None` for a text with no grammar. Made once, held in its slot.
+    pub fn whole(&self, i: usize) -> Option<&Projected> {
+        self.slots[i].whole.get_or_init(|| self.whole_made(i)).as_ref()
+    }
+    fn whole_made(&self, i: usize) -> Option<Projected> {
         let d = self.input(i);
         let tag = crate::code_rule_dsl::facts::core::facts_tag(&d.facts);
         let dialect = if tag == TEXT { None } else { self.context.dialects.get(tag) }?;
@@ -692,7 +698,7 @@ impl Docs {
             if !f.named(0) {
                 return None;
             }
-            let index = f.index();
+            let index: rerail_tape_format::doc_index::DocIndex<'_> = f.index();
             if !index.named_all_rooted() {
                 return None;
             }
@@ -1136,7 +1142,7 @@ mod partition_tests {
         let mut h = 0x9e37_79b9u64;
         let scattered: Vec<i64> = (0..300).map(|_| { h ^= h << 13; h ^= h >> 7; h ^= h << 17; (((h % 7) as i64 + 2) << 32) | ((h >> 20) as i64 % 90) }).collect();
         for (values, is_runs) in [(runs, true), (shuffled, false), (scattered, false)] {
-            let mut r = Relation::new(&["n", "s"]);
+            let mut r = Relation::new(&["n", "s"], rerail_blocks::order::Order::on(0, &[]));
             r.push(&[-5, 0]);
             for (i, &v) in values.iter().enumerate() {
                 r.push(&[v, i as i64]);
@@ -1394,7 +1400,7 @@ pub(super) enum ByDocument {
 }
 
 impl ByDocument {
-    fn of(name: &str, columns: &[String]) -> Self {
+    pub(super) fn of(name: &str, columns: &[String]) -> Self {
         if super::guests::HOST_ROUTED.contains(&name) {
             return Self::Host(0);
         }
@@ -1778,7 +1784,8 @@ impl Batch {
                 Err(why) => {
                     // Its documents have no rows, and every source of the batch reports why.
                     self.docs.fail(why.to_string());
-                    (self.rows.template.iter().map(|t| Relation::new(&Source::columns(t.as_ref()).iter().map(String::as_str).collect::<Vec<_>>())).collect(), Some(Arc::new(Vec::new())))
+                    // No rows: in any order, by their first column.
+                    (self.rows.template.iter().map(|t| Relation::new(&Source::columns(t.as_ref()).iter().map(String::as_str).collect::<Vec<_>>(), rerail_blocks::order::Order::on(0, &[]))).collect(), Some(Arc::new(Vec::new())))
                 }
             };
             let mut ranges = Vec::with_capacity(rels.len());
@@ -2544,13 +2551,13 @@ impl Source for MadeRows {
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
         self.target().documents_of(column, each)
     }
-    /// Without making a document: a relation every document made is read; one counted, by its count; else it may
-    /// hold rows wherever the batch has a document.
+    /// Without making a document: one counted, by its count; else it may hold rows wherever the batch has a
+    /// document. Not by its rows where a reader made them: whether one did first is the threads' timing, and a rule
+    /// over it was left out in one run and run in another (decision 0742 §3).
     fn may_hold_rows(&self) -> bool {
-        match (self.done(), self.batch.rows.counted(self.rel)) {
-            (Some(t), _) => t.len() > 0,
-            (None, Some(n)) => n > 0,
-            (None, None) => !self.batch.docs.is_empty(),
+        match self.batch.rows.counted(self.rel) {
+            Some(n) => n > 0,
+            None => !self.batch.docs.is_empty(),
         }
     }
     /// Before its rows are made, its counts as given, else `doc`'s its documents' (a row a file): the target's estimate
@@ -2693,6 +2700,9 @@ impl Source for MadeRows {
     fn complete_rows(&self) -> bool {
         true
     }
+    fn can_complete_rows(&self) -> bool {
+        true
+    }
     fn expect_lookups(&self, _column: usize, _keys: f64) {
         if let Some(t) = self.done() {
             t.expect_lookups(_column, _keys)
@@ -2752,7 +2762,9 @@ impl Source for MadeRows {
             None => self.template().range_upper_compatible(_lower, _upper),
         }
     }
-    fn range_indexed(&self, _column: usize) -> bool {
+    /// The made relation's, or before it is made, its template's: a document's range (`range_lookup`) lists its rows
+    /// as they do.
+    fn range_indexed(&self, _column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         match self.done() {
             Some(t) => t.range_indexed(_column),
             None => self.template().range_indexed(_column),
@@ -2778,7 +2790,11 @@ impl Source for MadeRows {
             for g in groups {
                 rows.extend(g.ranges[self.rel].clone().filter(|&row| within(Source::value(r.as_ref(), row, _column))));
             }
-            rows.sort_unstable();
+            // Listed as the relation's range lookup lists them (`range_indexed`): by value where its index does.
+            match self.range_indexed(_column) {
+                Some(crate::code_rule_dsl::facts::vtab::RangeListing::Value) => rows.sort_unstable_by_key(|&row| (Source::value(r.as_ref(), row, _column), row)),
+                _ => rows.sort_unstable(),
+            }
             return Some(rows);
         }
         self.target().range_lookup(_column, _lower, _upper)
@@ -2877,8 +2893,10 @@ impl Source for MadeRows {
     fn sorts_rows(&self, column: usize) -> bool {
         self.done().is_some_and(|t| t.sorts_rows(column))
     }
-    fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> {
-        self.done().and_then(|t| t.order())
+    /// Its rows as the batch made them, every document's: asked, a batch not made whole is (`target`), as a scan of
+    /// its rows makes it.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.done().unwrap_or_else(|| self.target()).laid()
     }
     fn kept(&self) -> bool {
         self.done().is_some_and(|t| t.kept())
@@ -3026,13 +3044,15 @@ impl TextTest {
         // The run's chunks' passing strings, given (`Batch::give_passed`): no document made for them.
         if let Some(passed) = self.batch.passed_given(self.k) {
             profile::decision("a text test read whole (decision 0494)", || format!("{}: the chunks' passing strings, no document made", self.tested.tests.tests[self.k].0));
-            let r = Relation::from_rows(&["s"], &mut passed.iter().map(|&v| std::iter::once(v).collect()));
+            // The chunks' passing strings as given, in runs of rising atoms.
+            let r = Relation::from_rows(&["s"], rerail_blocks::order::Order::on(0, &[]), &mut passed.iter().map(|&v| std::iter::once(v).collect()));
             return self.whole.get_or_init(|| r);
         }
         profile::decision("a text test read whole (decision 0494)", || format!("{}: the batch's every string scanned, its {} documents made", self.tested.tests.tests[self.k].0, self.batch.docs.len()));
         self.tested.scan(&self.batch, &self.scanned);
         let s = self.tested.state.lock();
-        let r = Relation::from_rows(&["s"], &mut s.passed[self.k].rows.iter().map(|&v| rerail_facts_base::row![v]));
+        // As they passed (the probed first: their rows are the ids the probes gave), in runs of rising atoms.
+        let r = Relation::from_rows(&["s"], rerail_blocks::order::Order::on(0, &[]), &mut s.passed[self.k].rows.iter().map(|&v| rerail_facts_base::row![v]));
         drop(s);
         self.whole.get_or_init(|| r)
     }
@@ -3070,6 +3090,10 @@ impl Source for TextTest {
     fn columns(&self) -> Vec<String> {
         vec!["s".to_owned()]
     }
+    /// Its passing strings as they lie (`whole`): asked, the batch's are scanned, as a scan of it does.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        Source::laid(self.whole())
+    }
     /// Its rows as its kept statistics count them where given (`Batch::give_totals`), as a made relation's
     /// (`MadeRows::len`): a run that only counts them tests no string (Q332). Else every string's.
     fn len(&self) -> usize {
@@ -3079,14 +3103,11 @@ impl Source for TextTest {
             (None, None) => self.whole().len(),
         }
     }
-    /// Without testing a string: scanned, by its rows; given its rows' count, by it; else it may hold rows (its scan
-    /// is the batch's every string, made and tested).
+    /// Without testing a string: given its rows' count, by it; else it may hold rows (its scan is the batch's every
+    /// string, made and tested). Not by its rows where a reader scanned them: whether one did first is the threads'
+    /// timing (decision 0742 §3).
     fn may_hold_rows(&self) -> bool {
-        match (self.whole.get(), self.batch.given_rows(&self.tested.tests.tests[self.k].0)) {
-            (Some(w), _) => w.len() > 0,
-            (None, Some(n)) => n > 0,
-            (None, None) => true,
-        }
+        self.batch.given_rows(&self.tested.tests.tests[self.k].0).is_none_or(|n| n > 0)
     }
     fn estimated_len(&self) -> usize {
         match self.whole.get() {

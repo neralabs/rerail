@@ -49,6 +49,34 @@ pub trait Chunks: Copy + PartialEq + 'static {
         }
         b
     }
+    /// Lanes a wide chunk: two chunks where the target's widest register is twice a chunk's (x86-64's AVX2), else
+    /// one. A multiple of `L`; the driver takes wide chunks while `W` lanes are left, then chunks.
+    const W: usize = Self::L;
+    /// `bin` of a wide chunk (`W` lanes).
+    #[inline(always)]
+    unsafe fn binw<const OP: u8>(a: *const Self, b: *const Self, o: *mut Self) {
+        unsafe { Self::bin::<OP>(a, b, o) }
+    }
+    /// `un` of a wide chunk.
+    #[inline(always)]
+    unsafe fn unw<const OP: u8>(a: *const Self, o: *mut Self) {
+        unsafe { Self::un::<OP>(a, o) }
+    }
+    /// `any` of a wide chunk.
+    #[inline(always)]
+    unsafe fn anyw(a: *const Self) -> bool {
+        unsafe { Self::any(a) }
+    }
+    /// `all` of a wide chunk.
+    #[inline(always)]
+    unsafe fn allw(a: *const Self) -> bool {
+        unsafe { Self::all(a) }
+    }
+    /// `bitmask` of a wide chunk: its `W` lanes' bits.
+    #[inline(always)]
+    unsafe fn bitmaskw(a: *const Self) -> u64 {
+        unsafe { Self::bitmask(a) }
+    }
     /// One lane's operation.
     fn bin1<const OP: u8>(a: Self, b: Self) -> Self;
     fn un1<const OP: u8>(a: Self) -> Self;
@@ -154,6 +182,8 @@ pub mod x86;
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) use neon::{bits8x64, shift8};
+#[cfg(all(target_arch = "x86_64", target_feature = "ssse3"))]
+pub(crate) use x86::shift8;
 
 #[cfg(target_arch = "aarch64")]
 mod neon {

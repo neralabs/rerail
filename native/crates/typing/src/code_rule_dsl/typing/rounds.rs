@@ -11,6 +11,7 @@
 //!
 //! In Rerail (05 Phase 10 row 2), `main` is a function over the two directories; under test, every
 //! golden check must find no difference.
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use rayon::prelude::*;
 use std::cmp::Reverse;
@@ -698,14 +699,14 @@ fn waves_par<A: AL>(g: &Graph, seed: &[u64]) -> (Vector<u64>, St) {
     let mut st = St::default();
     let vals: Vec<AtomicU64> = seed.iter().map(|&s| AtomicU64::new(s)).collect();
     let stamp: Vec<AtomicU32> = (0..g.n).map(|_| AtomicU32::new(0)).collect();
-    let mut frontier: Vector<u32> = crate::code_rule_dsl::logic::profile::on_cores(|| (0..g.n as u32).into_par_iter().filter(|&v| seed[v as usize] != A::BOT && !g.outs(v as usize).is_empty()).collect());
+    let mut frontier: Vector<u32> = crate::code_rule_dsl::logic::profile::on_cores(|| (0..g.n as u32).into_par_iter().carried().filter(|&v| seed[v as usize] != A::BOT && !g.outs(v as usize).is_empty()).collect());
     st.max_frontier = frontier.len();
     let mut wave = 0u32;
     while !frontier.is_empty() {
         wave += 1;
         let cand: Vector<u32> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             frontier
-                .par_iter()
+                .par_iter().carried()
                 .with_min_len(256)
                 .flat_map_iter(|&u| g.outs(u as usize).iter().copied())
                 .filter(|&v| stamp[v as usize].swap(wave, Relaxed) != wave)
@@ -714,7 +715,7 @@ fn waves_par<A: AL>(g: &Graph, seed: &[u64]) -> (Vector<u64>, St) {
         st.visits += cand.len() as u64;
         frontier = crate::code_rule_dsl::logic::profile::on_cores(|| {
             cand
-                .par_iter()
+                .par_iter().carried()
                 .with_min_len(256)
                 .copied()
                 .filter(|&v| {
@@ -1286,7 +1287,7 @@ pub(crate) fn main(dir: &str, gold: &str) {
     }
     let docs: Vec<DocG> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..ndoc)
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(|d| {
                 let g = Graph::new(members[d].len(), &ty_local[d], &[]);
                 let comps = tarjan(&g);
@@ -1300,7 +1301,7 @@ pub(crate) fn main(dir: &str, gold: &str) {
 
     // Per-document cv in parallel (cv is entirely doc-local, so this is the whole answer).
     let tp = Instant::now();
-    let per: Vec<(Vec<Cv>, St)> = crate::code_rule_dsl::logic::profile::on_cores(|| docs.par_iter().map(|d| scc(&d.cv_g, &lseed_cv(d), &tarjan(&d.cv_g))).collect());
+    let per: Vec<(Vec<Cv>, St)> = crate::code_rule_dsl::logic::profile::on_cores(|| docs.par_iter().carried().map(|d| scc(&d.cv_g, &lseed_cv(d), &tarjan(&d.cv_g))).collect());
     let par_ms = tp.elapsed().as_secs_f64() * 1e3;
     let mut cv_all = vec![Cv::Bot; b.gn];
     for (d, (vals, _)) in docs.iter().zip(&per) {
@@ -1310,7 +1311,7 @@ pub(crate) fn main(dir: &str, gold: &str) {
     }
     println!("per-document rayon, cv (SCC per document, Tarjan included): {par_ms:.1} ms, {}", ck_cv(&cv_all));
     let tp = Instant::now();
-    let _: Vec<(Vec<Ty>, St)> = crate::code_rule_dsl::logic::profile::on_cores(|| docs.par_iter().map(|d| scc(&d.g, &lseed_ty(d), &d.comps)).collect());
+    let _: Vec<(Vec<Ty>, St)> = crate::code_rule_dsl::logic::profile::on_cores(|| docs.par_iter().carried().map(|d| scc(&d.g, &lseed_ty(d), &d.comps)).collect());
     println!("per-document rayon, exact types, doc-local part only (R0): {:.1} ms", tp.elapsed().as_secs_f64() * 1e3);
     let tp = Instant::now();
     let _: Vec<(Vec<Ty>, St)> = (0..ndoc).map(|i| scc(&docs[i].g, &lseed_ty(&docs[i]), &docs[i].comps)).collect();
@@ -1319,7 +1320,7 @@ pub(crate) fn main(dir: &str, gold: &str) {
     // Waves per document (semi-naive, doc-local), for the GPU estimate.
     let mut wv: Vec<(usize, usize, usize, u32)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         docs
-            .par_iter()
+            .par_iter().carried()
             .map(|d| {
                 let (_, a) = waves(&d.cv_g, &lseed_cv(d));
                 let (_, t) = waves(&d.g, &lseed_ty(d).iter().map(|s| TyK { top: s.0.len() > K, s: if s.0.len() > K { rerail_blocks::vector![] } else { s.0.clone() } }).collect::<Vec<_>>());
@@ -1436,7 +1437,7 @@ pub(crate) fn main(dir: &str, gold: &str) {
             // Components of one layer are independent; run them in parallel.
             let out: Vec<(usize, Vec<(usize, Vec<Ty>)>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 comps
-                    .par_iter()
+                    .par_iter().carried()
                     .map(|&ci| {
                         let mut over: HashMap<u32, Ty> = HashMap::new();
                         let mut res: Vec<(usize, Vec<Ty>)> = Vec::new();

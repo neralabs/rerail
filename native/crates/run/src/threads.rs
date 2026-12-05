@@ -33,7 +33,7 @@ pub use crate::code_rule_dsl::logic::profile::Machine;
 /// Jobs on the caller's machine's pool that borrow the caller's data, within [`scope`]: every one has ended when it returns. Each is
 /// handed the scope again, to start more.
 pub struct Jobs<'s, 'r>(
-    #[cfg(not(target_family = "wasm"))] &'r rayon::Scope<'s>,
+    #[cfg(not(target_family = "wasm"))] crate::code_rule_dsl::logic::profile::CoresScope<'r, 's>,
     #[cfg(target_family = "wasm")] std::marker::PhantomData<(&'s (), &'r ())>,
 );
 
@@ -58,19 +58,20 @@ impl<'s> Jobs<'s, '_> {
 /// Starts `f` as the job `name` in the scope `s`. Popped by a wait whose work is expected sooner than the job would
 /// end (`rerail_accel::exec::declines`), it is started again in its scope, for a thread that is not waiting.
 #[cfg(not(target_family = "wasm"))]
-fn spawn_in<'s, F>(s: &rayon::Scope<'s>, name: &'static str, carry: crate::code_rule_dsl::logic::run_state::Carry, f: F)
+fn spawn_in<'s, F>(s: crate::code_rule_dsl::logic::profile::CoresScope<'_, 's>, name: &'static str, carry: crate::code_rule_dsl::logic::run_state::Carry, f: F)
 where
     F: for<'x> FnOnce(&Jobs<'s, 'x>) + Send + 's,
 {
+    // The scope's spawn enters the caller's run on the thread that runs the job (`CoresScope::spawn`).
     s.spawn(move |s| {
         // In the caller's run first: `declines` reads the job's expected wall, the machine's (decision 0442).
         let in_run = carry.enter();
         if rerail_accel::exec::declines(name, 0.0) {
             drop(in_run);
-            return spawn_in(s, name, carry, f);
+            return spawn_in(*s, name, carry, f);
         }
         let _span = crate::code_rule_dsl::logic::profile::span_at(carry.under(), || format!("{name} (job)"));
-        rerail_accel::exec::as_job(name, || f(&Jobs(s)))
+        rerail_accel::exec::as_job(name, || f(&Jobs(*s)))
     });
 }
 
@@ -79,7 +80,7 @@ where
 pub fn scope<'s, R>(op: impl for<'r> FnOnce(&Jobs<'s, 'r>) -> R) -> R {
     #[cfg(not(target_family = "wasm"))]
     {
-        crate::code_rule_dsl::logic::profile::cores_scope(|s| op(&Jobs(s)))
+        crate::code_rule_dsl::logic::profile::cores_scope(|s| op(&Jobs(*s)))
     }
     #[cfg(target_family = "wasm")]
     {

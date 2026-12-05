@@ -516,11 +516,10 @@ impl Interner {
         summary.edges.dedup();
         summary.targets.sort_unstable();
         summary.targets.dedup();
-        summary.names = self
-            .names
-            .iter()
-            .map(|name| Name::new(Family::Rust, name))
-            .collect();
+        summary.names = crate::code_rule_dsl::calls::summary::SummaryNames::from_texts(
+            Family::Rust,
+            self.names.iter().map(|name| &name[..]),
+        );
         summary
     }
 }
@@ -991,9 +990,9 @@ impl<'a> Reader<'a> {
     ) -> Option<((u32, usize), &'a Binding)> {
         let reference = self.reference_at(name)?;
         let (scope, index) = resolve_index(self.table, reference, text)?;
-        let binding = self.table.scopes[scope as usize]
+        let binding = self.table
             .bindings
-            .get(text)?
+            .of(scope, text)?
             .get(index)?;
         Some(((scope, index), binding))
     }

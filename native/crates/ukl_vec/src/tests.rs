@@ -2149,7 +2149,7 @@ fn arrays_of_one_name_in_sibling_blocks_are_each_their_own() {
 
 /// Every kernel of each source in the directory `RERAIL_UKL_VEC_RS` names (the device's libraries, written by
 /// `rerail-gpu`'s `vec::library` with `RERAIL_UKL_VEC_SOURCES`) is Rust of a group of one SIMD group (`rs::kernel_group`):
-/// the kernels the CPU device runs as that Rust.
+/// the kernels the CPU device runs as that Rust (the delta operations' among them).
 #[test]
 fn the_written_sources_are_rust() {
     let Ok(dir) = std::env::var("RERAIL_UKL_VEC_RS") else { return };

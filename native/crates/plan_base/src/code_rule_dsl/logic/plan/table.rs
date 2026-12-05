@@ -6,6 +6,7 @@
 //! columns by a count (decision 0210 §9). Readers that hold numbers (`Model`'s prepared atoms) read by number; readers
 //! by name pay one lookup of the name, not a string built per key.
 
+use rerail_prof::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::maps::BlockHash;
 use rerail_blocks::vector::Vector;
 use rustc_hash::FxHashMap;
@@ -217,7 +218,7 @@ impl<K: StatKey, T: Stat> Overlay<K, T> {
         if Arc::get_mut(&mut self.top).is_none() {
             let depth = self.top.depth + 1;
             if depth > FOLD_DEPTH {
-                // copy: derived: an overlay's layers folded into one, as a version folds (0241)
+                // An overlay's layers folded into one, as a version folds (0241)
                 let mut flat = Layer::empty();
                 for k in self.keys() {
                     let v = self.get(&k).expect("listed").clone();
@@ -978,7 +979,7 @@ pub fn heavy_batch(reqs: Vec<HeavyReq>) -> Vec<Option<Vec<HeavyCol>>> {
         // Values gathered only for a source the engine does not hold as a relation.
         let values: Vec<Option<Vec<Vector<i64>>>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| {
             reqs
-                .par_iter()
+                .par_iter().carried()
                 .map(|(src, rel, cols)| match (src, rel) {
                     (Some(src), None) => Some(cols.iter().map(|&c| (0..src.len()).map(|row| src.value(row, c)).collect()).collect()),
                     _ => None,
@@ -1005,13 +1006,13 @@ pub fn heavy_batch(reqs: Vec<HeavyReq>) -> Vec<Option<Vec<HeavyCol>>> {
     // parallelism of 1.3 (t50, 2026-11-23: `rf_names`, `rf_fn_follows`, `rf_target`).
     const MORSEL: usize = 1 << 15;
     rerail_prof::code_rule_dsl::logic::profile::on_cores(|| {
-        reqs.into_par_iter()
+        reqs.into_par_iter().carried()
             .map(|(src, _, cols)| {
                 let src = src?;
                 let n = src.len();
                 let empty = || -> Vec<FxHashMap<i64, u64>> { cols.iter().map(|_| FxHashMap::default()).collect() };
                 let counts = (0..n.div_ceil(MORSEL))
-                    .into_par_iter()
+                    .into_par_iter().carried()
                     .fold(empty, |mut counts, m| {
                         // A row's columns read at once, its document found from the last row's (`row_at_memo`): a
                         // value at a time, a batch's view found the row's document and selected its node for each
@@ -1105,6 +1106,9 @@ mod tests {
     fn heavy_values_counted_by_morsels_are_one_pass() {
         struct Rows(usize);
         impl crate::code_rule_dsl::facts::vtab::Source for Rows {
+            fn laid(&self) -> rerail_blocks::order::Laid {
+                rerail_blocks::order::Laid::stated(self.0 as u32, rerail_blocks::order::Order::every(2), &|r, c| self.value(r as usize, c))
+            }
             fn columns(&self) -> Vec<String> {
                 vec!["a".into(), "b".into()]
             }

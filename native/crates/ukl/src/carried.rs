@@ -42,6 +42,16 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/z16_pieces.h", include_str!("../lib/ukl/z16_pieces.h")),
     ("ukl/lex_pool.h", include_str!("../lib/ukl/lex_pool.h")),
     ("ukl/long.h", include_str!("../lib/ukl/long.h")),
+    ("ukl/brackets.h", include_str!("../lib/ukl/brackets.h")),
+    ("ukl/step.h", include_str!("../lib/ukl/step.h")),
+    ("ukl/part1.h", include_str!("../lib/ukl/part1.h")),
+    ("ukl/part1_run.h", include_str!("../lib/ukl/part1_run.h")),
+    ("ukl/part2_walk.h", include_str!("../lib/ukl/part2_walk.h")),
+    ("ukl/part2_struct.h", include_str!("../lib/ukl/part2_struct.h")),
+    ("ukl/part2_chunk.h", include_str!("../lib/ukl/part2_chunk.h")),
+    ("ukl/part2.h", include_str!("../lib/ukl/part2.h")),
+    ("ukl/part2_run.h", include_str!("../lib/ukl/part2_run.h")),
+    ("ukl/finish_run.h", include_str!("../lib/ukl/finish_run.h")),
     ("ukl/token.h", include_str!("../lib/ukl/token.h")),
     ("ukl/lex_run.h", include_str!("../lib/ukl/lex_run.h")),
     ("ukl/lane.h", include_str!("../lib/ukl/lane.h")),
@@ -52,15 +62,17 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/histogram.h", include_str!("../lib/ukl/histogram.h")),
     ("ukl/radix.h", include_str!("../lib/ukl/radix.h")),
     ("ukl/hash.h", include_str!("../lib/ukl/hash.h")),
+    // The flat layer's working forms in place (*Flat Views and Lifecycles* step 7: `rerail_delta_core::flat`).
+    ("ukl/flat.h", include_str!("../lib/ukl/flat.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
     // A message, the one form a thread or a group hands data to another in (fenced words, or tagged atomic words
     // on WebGPU).
     ("ukl/msg.h", include_str!("../lib/ukl/msg.h")),
-    // A launch's slabs and a reference into one (decision 0749): no address is stored in device memory.
     // The blocks a launch binds, and a reference resolved against them (decision 0749).
     ("ukl/blocks.h", include_str!("../lib/ukl/blocks.h")),
     // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
     ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
+    ("ukl/uglycl/gate.h", include_str!("../lib/ukl/uglycl/gate.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),
     ("ukl/chain.h", include_str!("../lib/ukl/chain.h")),
     ("ukl/clif.h", include_str!("../lib/ukl/clif.h")),
@@ -70,6 +82,7 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/reads/tape_common.h", include_str!("../lib/ukl/reads/tape_common.h")),
     ("ukl/reads/tape_f16.h", include_str!("../lib/ukl/reads/tape_f16.h")),
     ("ukl/reads/tape_f16z.h", include_str!("../lib/ukl/reads/tape_f16z.h")),
+    ("ukl/reads/tape_f17.h", include_str!("../lib/ukl/reads/tape_f17.h")),
     ("ukl/reads/tape.h", include_str!("../lib/ukl/reads/tape.h")),
     ("ukl/reads/tape_z.h", include_str!("../lib/ukl/reads/tape_z.h")),
     // A tape's auxiliary index (decision 0656), written by hand: its reads, and those of the tape and the auxiliary index together.
@@ -78,12 +91,17 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The other reads written once in CLIF (decision 0310), as `rerail_clif::ukl` writes them: generated, held here
     // so that every kernel finds them as it finds the rest of the library (`rerail-clif`'s tests write them again).
     ("ukl/reads/relation.h", include_str!("../lib/ukl/reads/relation.h")),
+    // A relation read through its chain's far link (decision 0353 step 6), its base resolved among the bound blocks.
+    ("ukl/rel_far.h", include_str!("../lib/ukl/rel_far.h")),
     ("ukl/reads/ids.h", include_str!("../lib/ukl/reads/ids.h")),
     ("ukl/reads/lines.h", include_str!("../lib/ukl/reads/lines.h")),
     ("ukl/reads/codes.h", include_str!("../lib/ukl/reads/codes.h")),
     ("ukl/reads/view_doc.h", include_str!("../lib/ukl/reads/view_doc.h")),
     ("ukl/reads/view.h", include_str!("../lib/ukl/reads/view.h")),
     ("ukl/body/view_reads.h", include_str!("../lib/ukl/body/view_reads.h")),
+    // A view's rows read in place, its walks and its nodes' texts, written by hand once for the join program's stages
+    // and the join classes, after the views' reads (decision 0353 steps 4c to 5).
+    ("ukl/view_walks.h", include_str!("../lib/ukl/view_walks.h")),
     // The device's tape view the label and pattern kernels read: its helpers, after the reads, and the view.
     ("ukl/body/device_tape.h", include_str!("../lib/ukl/body/device_tape.h")),
     ("ukl/reads/doc_view.h", include_str!("../lib/ukl/reads/doc_view.h")),
@@ -93,4 +111,21 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // What the C preprocessor's passes share (rerail-metal's evaluator), held from `pp_arena::prelude_ukl`: the
     // tape's view and reads, the stages, the arena's slots.
     ("ukl/pp.h", include_str!("../lib/ukl/pp.h")),
+    // The delta operations' library (decision 0736): the twins' block layouts (generated from them) and what every
+    // operation's kernel shares; its kernels are `rerail-delta-exec`'s (`delta_exec/ukl/`).
+    ("ukl/delta/layout.h", include_str!("../lib/ukl/delta/layout.h")),
+    ("ukl/delta/op.h", include_str!("../lib/ukl/delta/op.h")),
+    ("ukl/delta/runs.h", include_str!("../lib/ukl/delta/runs.h")),
+    ("ukl/delta/parts.h", include_str!("../lib/ukl/delta/parts.h")),
+    ("ukl/delta/packed.h", include_str!("../lib/ukl/delta/packed.h")),
+    ("ukl/delta/packw.h", include_str!("../lib/ukl/delta/packw.h")),
+    ("ukl/delta/trace.h", include_str!("../lib/ukl/delta/trace.h")),
+    ("ukl/delta/docs.h", include_str!("../lib/ukl/delta/docs.h")),
+    ("ukl/delta/cache.h", include_str!("../lib/ukl/delta/cache.h")),
+    ("ukl/delta/text.h", include_str!("../lib/ukl/delta/text.h")),
+    ("ukl/delta/atoms.h", include_str!("../lib/ukl/delta/atoms.h")),
+    ("ukl/delta/par.h", include_str!("../lib/ukl/delta/par.h")),
+    ("ukl/delta/rr.h", include_str!("../lib/ukl/delta/rr.h")),
+    ("ukl/delta/relw.h", include_str!("../lib/ukl/delta/relw.h")),
+    ("ukl/delta/sketch.h", include_str!("../lib/ukl/delta/sketch.h")),
 ];

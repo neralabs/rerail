@@ -33,6 +33,7 @@
 //! holds its committed blob's bytes. Its digest is the blob's, when the store has seen those bytes before
 //! (`git_alias`): a fresh clone or another worktree of the same repository is then not hashed.
 
+use rerail_prof::code_rule_dsl::logic::profile::CarriedExt;
 #[allow(unused_imports)]
 use crate::git_workspace::snapshot as source;
 use crate::content_store::racy_ns;
@@ -249,6 +250,10 @@ pub struct Observer {
     /// The paths whose canonical form this run resolved (`canonical_resolved`): asked again in the run, the form
     /// held answers (`canonical_kept`).
     resolved: (u64, std::collections::HashSet<PathBuf>),
+    /// The paths whose digest this run already checked (`digest_step` / `digest_read`, while `open > 0`): avoids
+    /// repeating full-corpus `stat` passes across outer reuse check, phase 1, sub-phases, and memo lookup in the
+    /// same run. Cleared on `watch`, `forget`, `own_output`, and outermost `flush`.
+    digested: (u64, HashMap<PathBuf, Option<[u8; 32]>>),
     new_aliases: Vec<(Vec<u8>, [u8; 32])>,
     epoch: u64,
     validate_every: u64,
@@ -500,7 +505,7 @@ impl Observer {
             _ => None,
         });
         let (generation, floor) = (meta_int(LISTING_GEN).unwrap_or(0), meta_int(LISTING_FLOOR).unwrap_or(0));
-        Observer { db, entries, dirty: Vec::new(), racy: Vec::new(), aliases, new_aliases: Vec::new(), canon, new_canon: Vec::new(), listed: (0, HashMap::new()), resolved: (0, Default::default()), epoch, validate_every, counts: Counts::default(), cwd: std::env::current_dir().unwrap_or_default(), git: Vec::new(), roots: Vec::new(), flushes: 0, open: 0, stored_roots, volumes, cookies, own, unreported: Vec::new(), changes: BTreeMap::new(), generation, floor, list_max: list_max(), journal_settle: std::time::Duration::ZERO, settle_ns: JOURNAL_SETTLE_NS, wait_least_ns: journal_wait_least() }
+        Observer { db, entries, dirty: Vec::new(), racy: Vec::new(), aliases, new_aliases: Vec::new(), canon, new_canon: Vec::new(), listed: (0, HashMap::new()), resolved: (0, Default::default()), digested: (0, HashMap::new()), epoch, validate_every, counts: Counts::default(), cwd: std::env::current_dir().unwrap_or_default(), git: Vec::new(), roots: Vec::new(), flushes: 0, open: 0, stored_roots, volumes, cookies, own, unreported: Vec::new(), changes: BTreeMap::new(), generation, floor, list_max: list_max(), journal_settle: std::time::Duration::ZERO, settle_ns: JOURNAL_SETTLE_NS, wait_least_ns: journal_wait_least() }
     }
 
     /// Records `dir` as a directory a run writes its outputs into: rerail's own (decision 0284), for this observer
@@ -516,6 +521,7 @@ impl Observer {
         // Kept for later processes only where their journal reports from: under a root the store has a cursor for.
         // Elsewhere (phase 0's scratch outputs in the temporary directory) it is own for this process alone.
         self.own.extend(spelled);
+        self.digested.1.clear();
         // Its root may be watched later in the run: then it is kept at the run's end (`flush`).
         if !self.reported(&dir) {
             self.unreported.push(dir);
@@ -911,20 +917,40 @@ impl Observer {
         if self.is_own(path) {
             return DigestStep::Answered(self.read(path).map(|(_, d)| d));
         }
+        if self.open > 0 && self.validate_every != 1 && self.digested.0 == self.flushes
+            && let Some(&d) = self.digested.1.get(path)
+        {
+            self.counts.reused += 1;
+            return DigestStep::Answered(d);
+        }
+        let cache = |digested: &mut (u64, HashMap<PathBuf, Option<[u8; 32]>>), open: u32, flushes: u64, path: &Path, d: Option<[u8; 32]>| {
+            if open > 0 {
+                if digested.0 != flushes {
+                    *digested = (flushes, HashMap::new());
+                }
+                digested.1.insert(path.to_path_buf(), d);
+            }
+        };
         self.ensure(path);
         if let Some(e) = self.trusted(path).filter(|e| e.kind == Kind::File) {
             self.counts.reused += 1;
+            cache(&mut self.digested, self.open, self.flushes, path, Some(e.digest));
             return DigestStep::Answered(Some(e.digest));
         }
         let started = now_ns();
-        let Some((kind, now)) = self.stat(path) else { return DigestStep::Answered(None) };
+        let Some((kind, now)) = self.stat(path) else {
+            cache(&mut self.digested, self.open, self.flushes, path, None);
+            return DigestStep::Answered(None);
+        };
         if kind != Kind::File {
+            cache(&mut self.digested, self.open, self.flushes, path, None);
             return DigestStep::Answered(None);
         }
         let read = |known, blob| DigestStep::Read(DigestRead { path: path.clone(), stat: Some(now), started, known, blob });
         if let Some(e) = self.known(path).filter(|e| e.kind == Kind::File && e.holds(&now)) {
             if !self.checks(path) {
                 self.counts.reused += 1;
+                cache(&mut self.digested, self.open, self.flushes, path, Some(e.digest));
                 return DigestStep::Answered(Some(e.digest));
             }
             self.counts.validated += 1;
@@ -945,6 +971,7 @@ impl Observer {
             if let Some(d) = self.alias(&key) {
                 self.counts.git += 1;
                 self.remember(path, Entry { kind: Kind::File, stat: now, digest: d, listing: None, recorded_ns: started });
+                cache(&mut self.digested, self.open, self.flushes, path, Some(d));
                 return DigestStep::Answered(Some(d));
             }
             return read(None, Some(key));
@@ -954,7 +981,15 @@ impl Observer {
 
     /// Records a file read for `digest` (`digest_step`): its digest, `None` when it could not be read.
     pub fn digest_read(&mut self, read: DigestRead, hashed: Option<(u64, [u8; 32])>) -> Option<[u8; 32]> {
-        let (len, digest) = hashed?;
+        let Some((len, digest)) = hashed else {
+            if self.open > 0 && read.blob.is_none() {
+                if self.digested.0 != self.flushes {
+                    self.digested = (self.flushes, HashMap::new());
+                }
+                self.digested.1.insert(read.path, None);
+            }
+            return None;
+        };
         self.counts.hashed += 1;
         self.counts.bytes += len;
         if let Some(stat) = read.stat {
@@ -965,6 +1000,12 @@ impl Observer {
         }
         if let Some(key) = read.blob {
             self.record_alias(&key, digest);
+        }
+        if self.open > 0 {
+            if self.digested.0 != self.flushes {
+                self.digested = (self.flushes, HashMap::new());
+            }
+            self.digested.1.insert(read.path, Some(digest));
         }
         Some(digest)
     }
@@ -1001,6 +1042,7 @@ impl Observer {
             }
             // Asked for an earlier run: asked again (its pending cursor, if any, was settled at that run's end).
             self.roots.retain(|r| r.path != root);
+            self.digested.1.clear();
             // Its part of the store read first: what the journal names under it is then forgotten from memory, and
             // none of it read back after (`load_under`).
             self.ensure(&root);
@@ -1249,6 +1291,7 @@ impl Observer {
     /// generation, with the root's cursor and the generation, in one transaction.
     /// `stale`: forgotten as `exact` is, but not named (`listing_named`).
     fn forget_named(&mut self, root: &Path, exact: &[PathBuf], whole: &[PathBuf], stale: &[PathBuf], volume: [u8; 16], cursor: &str) {
+        self.digested.1.clear();
         let generation = self.generation;
         let mut forgotten = 0u64;
         for p in exact.iter().chain(stale) {
@@ -1486,6 +1529,7 @@ impl Observer {
     /// Forgets the answers kept for each of `paths` and under it, and for its directory (whose listing it is in), in
     /// memory and in the store, with `root`'s cursor moved to `cursor` in the same transaction.
     fn forget(&mut self, root: &Path, paths: &[PathBuf], volume: Option<[u8; 16]>, cursor: &str) {
+        self.digested.1.clear();
         // A path named is forgotten with what is under it (a directory moved or removed takes its files); its
         // directory only for its own answer, the listing the path is in.
         // The maps are sorted by path, so what is under a path is the range from it: a few lookups a path named,
@@ -1644,7 +1688,7 @@ impl Observer {
         if todo.is_empty() {
             return out;
         }
-        let mut read: Vec<std::io::Result<Vec<(std::ffi::OsString, listing::Listed)>>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| todo.par_iter().map(|(_, r)| listing::entries(&r.dir)).collect());
+        let mut read: Vec<std::io::Result<Vec<(std::ffi::OsString, listing::Listed)>>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| todo.par_iter().carried().map(|(_, r)| listing::entries(&r.dir)).collect());
         observe(&mut |o| {
             for ((i, r), entries) in std::mem::take(&mut todo).into_iter().zip(std::mem::take(&mut read)) {
                 out[i] = o.listing_read(r, entries).map(|l| with_files(o, &dirs[i], &l));
@@ -1875,6 +1919,7 @@ impl Observer {
                 }
             }
             self.flushes += 1;
+            self.digested.1.clear();
             // What this run wrote folded into the database (the writer's connection lives as long as the process, so
             // its close never does it, and the WAL stayed under SQLite's 1000 pages: 2.9 MB of history every process
             // read through). Passive: it waits for no reader; it commits nothing.
@@ -2210,7 +2255,7 @@ pub fn realpaths(paths: &[&Path]) -> Vec<Option<PathBuf>> {
     let dirs: Vec<(&Path, Vec<usize>)> = by_dir.into_iter().collect();
     let resolved: Vec<Vec<(usize, Option<PathBuf>)>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| {
         dirs
-            .par_iter()
+            .par_iter().carried()
             .map(|(dir, files)| {
                 let canonical = dunce::canonicalize(dir).ok();
                 // The names as on disk, and which are symlinks (the listing's entry type: no stat).

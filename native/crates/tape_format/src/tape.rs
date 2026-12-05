@@ -122,7 +122,64 @@ pub struct CodeTable {
     /// the matcher wave's per-node `TapeDoc::entry` was 0.8 µs a node on the M3 with them, t57 §8).
     at: *const u32,
     n: usize,
+    /// Each code's fact word (`facts`), made once with the table: what a point read of a node's kind, field or
+    /// alias asks, in one load, not the code's record and its alias and classes slices (design "Reference Graph in
+    /// One Sweep", T2).
+    facts: Box<[u64]>,
+    /// The codes whose nodes are not named (`unnamed`), made the first time a reader asks.
+    unnamed: std::sync::OnceLock<CodeBits>,
 }
+
+/// A set of a code table's codes (design "Reference Graph in One Sweep", V1): a bit a code; and, for a format that
+/// keeps a node's code in a byte (format 17's column), the bytes it covers, made once: a byte below the cutoff is its
+/// code; one past it stands for `per` codes, and is in the set only if they all are.
+#[derive(Clone)]
+pub struct CodeBits {
+    bits: Box<[u64]>,
+    bytes: std::sync::OnceLock<(u32, u32, [u8; 32])>,
+}
+
+impl CodeBits {
+    /// The codes below `n` that `has`.
+    pub fn new(n: usize, has: impl Fn(u32) -> bool) -> Self {
+        let mut bits = vec![0u64; n.div_ceil(64)].into_boxed_slice();
+        for code in (0..n as u32).filter(|&code| has(code)) {
+            bits[code as usize / 64] |= 1 << (code % 64);
+        }
+        CodeBits { bits, bytes: std::sync::OnceLock::new() }
+    }
+
+    #[inline(always)]
+    pub fn has(&self, code: u32) -> bool {
+        self.bits.get(code as usize / 64).is_some_and(|word| word >> (code % 64) & 1 != 0)
+    }
+
+    /// The code bytes in the set, bit `b & 7` of byte `b >> 3`, for a cutoff `cut` and `per` codes a byte past it.
+    pub fn bytes(&self, cut: u32, per: u32) -> [u8; 32] {
+        let made = |cut: u32, per: u32| {
+            let mut set = [0u8; 32];
+            for b in 0..256u32 {
+                let has = if b < cut {
+                    self.has(b)
+                } else {
+                    let base = cut + (b - cut) * per;
+                    per > 0 && (base..base + per).all(|code| self.has(code))
+                };
+                if has {
+                    set[b as usize >> 3] |= 1 << (b & 7);
+                }
+            }
+            set
+        };
+        let &(c, p, set) = self.bytes.get_or_init(|| (cut, per, made(cut, per)));
+        if (c, p) == (cut, per) { set } else { made(cut, per) }
+    }
+}
+
+/// A fact word (`CodeTable::facts`): the kind in bits 0–15, the field in 16–31, the flags in 32–39, then whether the
+/// code has an alias, and whether that alias is named.
+pub const FACT_ALIAS: u64 = 1 << 40;
+pub const FACT_ALIAS_NAMED: u64 = 1 << 41;
 
 // SAFETY: `at` and `n` are `words`' slice, which the `Arc` keeps alive and no one writes (`Words` is a shared,
 // read-only `AsRef`); the table is as `Send` and `Sync` as its `Words`.
@@ -152,7 +209,7 @@ impl CodeTable {
     /// The table of `entries`, its words where the engine places tables (`place_tables_with`), else the heap's.
     pub fn new(entries: Vec<Entry>) -> Self {
         let words = Self::encode(&entries);
-        // copy: derived: the table encoded once, then placed where the engine keeps tables
+        // The table encoded once, then placed where the engine keeps tables
         CodeTable::of_words(match PLACE.get() { Some(place) => place(&words), None => std::sync::Arc::new(words.into_boxed_slice()) })
     }
 
@@ -162,7 +219,28 @@ impl CodeTable {
             let w: &[u32] = (*words).as_ref();
             (w.as_ptr(), w.len())
         };
-        CodeTable { _words: words, at, n }
+        let mut table = CodeTable { _words: words, at, n, facts: Box::default(), unnamed: std::sync::OnceLock::new() };
+        table.facts = (0..table.len() as u32)
+            .map(|number| {
+                let r = table.rec(number);
+                let alias = r[1] >> 8 & 1 != 0;
+                u64::from(r[0]) | u64::from(r[1] as u8) << 32
+                    | if alias { FACT_ALIAS } else { 0 }
+                    | if alias && r[1] >> 9 & 1 != 0 { FACT_ALIAS_NAMED } else { 0 }
+            })
+            .collect();
+        table
+    }
+
+    /// Code `number`'s fact word: its kind (`as u16`), field (`>> 16`), flags (`>> 32`) and alias bits.
+    #[inline(always)]
+    pub fn facts(&self, number: u32) -> u64 {
+        self.facts[number as usize]
+    }
+
+    /// The codes whose nodes are not named, `unnamed` asked of each the first time (it is the grammar's to say).
+    pub fn unnamed(&self, unnamed: impl Fn(u32) -> bool) -> &CodeBits {
+        self.unnamed.get_or_init(|| CodeBits::new(self.len(), unnamed))
     }
 
     /// The words of the table of `entries` (`over` reads them).
@@ -523,6 +601,95 @@ pub trait Tape {
     }
     /// `i`'s parent.
     fn parent(&self, i: usize) -> Option<usize>;
+    /// `i`'s place among its parent's named children, where the tape holds it (format 17, AD-005), else `None`: a
+    /// place is then found through the auxiliary index (`aux_index::place`).
+    #[inline(always)]
+    fn held_place(&self, _i: usize) -> Option<u32> {
+        None
+    }
+    /// `None` where the tape holds no E list (TS-001); else node `i`'s E ordinal where it is not its place and its
+    /// step codes one (`Some(Some)`), `Some(None)` otherwise (`g17::e_list`).
+    #[inline(always)]
+    fn held_e(&self, _i: usize) -> Option<Option<u32>> {
+        None
+    }
+    /// Whether parent `i` has a path child in a field its table lacks, where the tape holds the E list (TS-001).
+    #[inline(always)]
+    fn held_e_escaped(&self, _i: usize) -> Option<bool> {
+        None
+    }
+    /// The granules its writer listed after its E list (TS-002, `g17::e_list`): their count, past the root's.
+    #[inline(always)]
+    fn held_g_len(&self) -> Option<usize> {
+        None
+    }
+    /// Listed granule `k`'s start and its parent granule (0 the root's).
+    #[inline(always)]
+    fn held_g(&self, _k: usize) -> (u32, u32) {
+        (0, 0)
+    }
+    /// `p`'s first child whose code is in `set`, or `None` (`field(p, f, c)`: the set the codes with field `f`):
+    /// the children in order, a hop a child. (A search of format 17's code column was slower: AD-008.)
+    fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        let mut found = None;
+        self.each_child(p, |c| {
+            let hit = set.contains(self.code(c));
+            if hit {
+                found = Some(c);
+            }
+            !hit
+        });
+        found
+    }
+    /// `p`'s children in order, `f(child)` until it answers false: a hop a child. (Format 17's group's children in one
+    /// vector compare was slower: a family's first child is most reads' answer, AD-009.)
+    #[inline]
+    fn each_child(&self, p: usize, mut f: impl FnMut(usize) -> bool) {
+        let end = self.subtree_end(p);
+        let mut c = p + 1;
+        while c < end && f(c) {
+            c = self.subtree_end(c);
+        }
+    }
+    /// Nodes `from..to`'s spans in order, `f(node, start, end)`: the cursor's steps (`start_next`, `end_with_start`),
+    /// a gap's add a node. (Format 17's group's starts by a vector prefix sum was no faster: AD-009.)
+    #[inline]
+    fn each_span(&self, from: usize, to: usize, mut f: impl FnMut(usize, u64, u64)) {
+        let mut s = if from < to { self.start(from) } else { 0 };
+        for i in from..to {
+            if i != from {
+                s = self.start_next(i, s);
+            }
+            f(i, s, self.end_with_start(i, s));
+        }
+    }
+    /// Nodes `from..to`'s parents in order, `f(node, parent)`: here the subtrees open around them (`from`'s found by
+    /// its path), so no parent is read; format 17 reads them a group at a time (AD-009).
+    fn each_parent(&self, from: usize, to: usize, mut f: impl FnMut(usize, Option<usize>)) {
+        if from >= to {
+            return;
+        }
+        let mut path = Vec::new();
+        self.path(from, &mut path);
+        let mut open: Vec<(usize, usize)> = path.iter().map(|&a| (a, self.subtree_end(a))).collect();
+        for i in from..to {
+            while open.last().is_some_and(|&(_, end)| end <= i) {
+                open.pop();
+            }
+            f(i, open.last().map(|&(p, _)| p));
+            open.push((i, self.subtree_end(i)));
+        }
+    }
+    /// The line (from 0) of `i`'s start, and of its end, where the tape holds lines (format 17, AD-006), else `None`:
+    /// a line is then read in the newline index.
+    #[inline(always)]
+    fn held_line(&self, _i: usize) -> Option<u32> {
+        None
+    }
+    #[inline(always)]
+    fn held_end_line(&self, _i: usize) -> Option<u32> {
+        None
+    }
     fn start(&self, i: usize) -> u64;
     fn end(&self, i: usize) -> u64;
     /// `i`'s code and the id just past its subtree, together: a format that reads a node where its block lies (16z,
@@ -546,6 +713,32 @@ pub trait Tape {
     #[inline(always)]
     fn end_with_start(&self, i: usize, _start: u64) -> u64 {
         self.end(i)
+    }
+    /// `first`'s subtree read in order (design "Reference Graph in One Sweep", T1, T5): each node's code, the id just
+    /// past its subtree, and its start. A format that stores starts relatively reads each from the one before.
+    /// `first`'s subtree in order, each node whole (`f17::Read`: id, code, subtree end, span, parent), without the
+    /// leaves whose code is in `pass` (design "Reference Graph in One Sweep", V1, V5); `first` itself always.
+    fn preorder_kept<'s>(&'s self, first: usize, pass: &'s CodeBits) -> impl Iterator<Item = crate::reads::f17::Read> + 's {
+        (first..self.subtree_end(first)).filter_map(move |i| {
+            let (code, end) = self.code_and_end(i);
+            (i == first || end != i + 1 || !pass.has(code)).then(|| {
+                let start = self.start(i);
+                crate::reads::f17::Read {
+                    id: i as u32,
+                    code,
+                    end: end as u32,
+                    start: start as u32,
+                    stop: self.end_with_start(i, start) as u32,
+                    parent: self.parent(i).map_or(crate::reads::NONE, |p| p as u32),
+                }
+            })
+        })
+    }
+    fn preorder_reads(&self, first: usize) -> impl Iterator<Item = (u32, usize, u64)> + '_ {
+        (first..self.subtree_end(first)).map(move |i| {
+            let (code, end) = self.code_and_end(i);
+            (code, end, self.start(i))
+        })
     }
     /// `match_groups` over the blocks `block` admits alone (block `b`: nodes `f16::Z * b ..`), as a planner tells
     /// them from the tape's presence (`has_kind`): a format 16 or 16z tape reads no codes of a block left out.
@@ -597,11 +790,7 @@ pub trait Tape {
     fn spans(&self, out: &mut Vec<(u64, u64)>) {
         out.clear();
         out.reserve(self.len());
-        let mut s = 0;
-        for i in 0..self.len() {
-            s = self.start_next(i, s);
-            out.push((s, self.end_with_start(i, s)));
-        }
+        self.each_span(0, self.len(), |_, s, e| out.push((s, e)));
     }
 }
 
@@ -719,6 +908,8 @@ pub fn nearest_child_all<T: Tape>(t: &T, set: &CodeSet, keep: impl Fn(usize) -> 
 pub enum AnyTape<'a> {
     F16(crate::f16::F16<'a>),
     F16Z(crate::f16::F16Z<'a>),
+    /// Format 17, read in place (AD-002 to AD-009).
+    F17(crate::f16::g17::F17<'a>),
 }
 
 /// `$body` with `$t` bound to the tape behind `$tape` as its own type: one dispatch a document, the reads inside
@@ -729,6 +920,7 @@ macro_rules! with_tape {
         match $tape {
             $crate::tape::AnyTape::F16($t) => $body,
             $crate::tape::AnyTape::F16Z($t) => $body,
+            $crate::tape::AnyTape::F17($t) => $body,
         }
     };
 }
@@ -803,6 +995,46 @@ impl Tape for AnyTape<'_> {
     fn spans(&self, out: &mut Vec<(u64, u64)>) {
         with_tape!(self, |t| t.spans(out))
     }
+    fn each_child(&self, p: usize, f: impl FnMut(usize) -> bool) {
+        with_tape!(self, |t| t.each_child(p, f))
+    }
+    fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        with_tape!(self, |t| t.child_in(p, set))
+    }
+    #[inline]
+    fn held_place(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_place(i))
+    }
+    #[inline]
+    fn held_e(&self, i: usize) -> Option<Option<u32>> {
+        with_tape!(self, |t| t.held_e(i))
+    }
+    #[inline]
+    fn held_e_escaped(&self, i: usize) -> Option<bool> {
+        with_tape!(self, |t| t.held_e_escaped(i))
+    }
+    #[inline]
+    fn held_g_len(&self) -> Option<usize> {
+        with_tape!(self, |t| t.held_g_len())
+    }
+    #[inline]
+    fn held_g(&self, k: usize) -> (u32, u32) {
+        with_tape!(self, |t| t.held_g(k))
+    }
+    #[inline]
+    fn held_line(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_line(i))
+    }
+    #[inline]
+    fn held_end_line(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_end_line(i))
+    }
+    fn each_span(&self, from: usize, to: usize, f: impl FnMut(usize, u64, u64)) {
+        with_tape!(self, |t| t.each_span(from, to, f))
+    }
+    fn each_parent(&self, from: usize, to: usize, f: impl FnMut(usize, Option<usize>)) {
+        with_tape!(self, |t| t.each_parent(from, to, f))
+    }
 }
 
 impl AnyTape<'_> {
@@ -811,6 +1043,29 @@ impl AnyTape<'_> {
         match self {
             AnyTape::F16(_) => "16",
             AnyTape::F16Z(_) => "16z",
+            AnyTape::F17(_) => "17",
+        }
+    }
+
+    /// The tape `bytes` read where they lie (a slot's, a room's), in the format their magic names, with `lang`'s
+    /// choices: format 16's `read_in_place` or format 17's. A 16z tape is read through its blocks' cache
+    /// (`f16::Tape16Z::reader`), not in place: refused.
+    pub fn in_place<'a>(bytes: &'a [u8], lang: &'a crate::f16::Lang) -> Result<AnyTape<'a>, String> {
+        if bytes.starts_with(crate::f16::MAGIC17) {
+            crate::f16::g17::read_in_place(bytes, lang).map(AnyTape::F17)
+        } else if bytes.starts_with(crate::f16::MAGIC16Z) {
+            Err("a 16z tape is read through its blocks' cache, not in place".into())
+        } else {
+            crate::f16::read_in_place(bytes, lang).map(AnyTape::F16)
+        }
+    }
+
+    /// The line of source byte `x` (from 0), by the tape's newline index.
+    pub fn line(&self, x: u32) -> u32 {
+        match self {
+            AnyTape::F16(t) => t.line(x),
+            AnyTape::F16Z(t) => t.line(x),
+            AnyTape::F17(t) => t.line(x),
         }
     }
 }

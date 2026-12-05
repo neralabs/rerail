@@ -96,6 +96,12 @@ UKL_INLINE uint32_t clif_tape_place(CLIF_T_ARGS, uint32_t node)
 }
 UKL_INLINE uint32_t clif_f15_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, zc, node); }
 UKL_INLINE uint32_t clif_f16_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, zc, node); }
+// Format 17's held place where it holds places, else the index's.
+UKL_INLINE uint32_t clif_f17_place(CLIF_T_ARGS, uint32_t node)
+{
+    uint32_t held = clif_f17_held_place(t, v, zc, node);
+    return held != CLIF_T_NONE ? held : clif_tape_place(t, v, zc, node);
+}
 #if defined(CLIF_READS_TAPE_Z)
 UKL_INLINE uint32_t clif_f16z_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, zc, node); }
 #endif
@@ -110,6 +116,7 @@ UKL_INLINE uint32_t clif_tape_place_past_comments(CLIF_T_ARGS, uint32_t node)
 }
 UKL_INLINE uint32_t clif_f15_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
 UKL_INLINE uint32_t clif_f16_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
+UKL_INLINE uint32_t clif_f17_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
 #if defined(CLIF_READS_TAPE_Z)
 UKL_INLINE uint32_t clif_f16z_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
 #endif

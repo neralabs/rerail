@@ -46,7 +46,7 @@ fn state() -> std::sync::Arc<State> {
 
 fn hash_one(bytes: &[u8]) -> u64 {
     use std::hash::BuildHasher as _;
-    foldhash::fast::FixedState::with_seed(0x6a6f_696e_6c61_62).hash_one(bytes)
+    foldhash::fast::FixedState::with_seed(0x006a_6f69_6e6c_6162).hash_one(bytes)
 }
 
 /// One stratum's record: its identity, its name, the CPU its runs took, each relation's table, live rows and digest.
@@ -144,13 +144,13 @@ pub fn opened<'a>(name: &str, tables: impl Iterator<Item = &'a str>, paths: impl
     let mut bytes: Vec<u8> = name.as_bytes().to_vec();
     for t in tables {
         bytes.push(0);
-        // copy: not block data (the bytes an identity or a row's digest hashes)
+        // The bytes an identity or a row's digest hashes
         bytes.extend_from_slice(t.as_bytes());
     }
     bytes.push(1);
     for p in paths() {
         bytes.push(0);
-        // copy: not block data (the bytes an identity or a row's digest hashes)
+        // The bytes an identity or a row's digest hashes
         bytes.extend_from_slice(p.as_bytes());
     }
     // `0` is no identity.
@@ -271,12 +271,12 @@ pub fn digest(rows: impl Iterator<Item = impl AsRef<[i64]>>, types: &[u8], text:
         for (&v, &t) in row.as_ref().iter().zip(types) {
             if t == b's' {
                 bytes.push(b's');
-                // copy: not block data (the bytes an identity or a row's digest hashes)
+                // The bytes an identity or a row's digest hashes
                 bytes.extend_from_slice(text(v).as_bytes());
                 bytes.push(0);
             } else {
                 bytes.push(b'i');
-                // copy: not block data (the bytes an identity or a row's digest hashes)
+                // The bytes an identity or a row's digest hashes
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
         }

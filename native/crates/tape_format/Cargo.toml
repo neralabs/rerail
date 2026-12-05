@@ -27,6 +27,8 @@ rerail-clif = { path = "../clif", default-features = false }
 lz4-sys = "=1.11.1"
 # The newlines of a document, a chunk at a time, for its newline index (0156 §1.6).
 memchr = "=2.8.3"
+# std::simd's interface on stable: a source's line ends 64 bytes at a time (`newlines::index_into`).
+rerail-simd = { path = "../simd" }
 # simdjson's nibble lookups: a format 16 part's code bytes tested against a set 64 at a time (`match_groups`).
 rerail-simd8 = { path = "../simd8" }
 # The source text read by ast-grep's matchers in place (`Text` as its `Content`; the engine's `TapeDoc`).

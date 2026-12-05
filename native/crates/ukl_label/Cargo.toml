@@ -7,7 +7,7 @@ description = "The label passes' kernel Rust (rerail-ukl-rust's `label_parents_w
 
 [features]
 # The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
-test-hooks = ["rerail-ukl-rust/test-hooks", "rerail-tape-format/test-hooks", "rerail-json-aot/test-hooks", "rerail-clif/test-hooks"]
+test-hooks = ["rerail-tape-format/test-hooks", "rerail-json-aot/test-hooks", "rerail-clif/test-hooks"]
 
 [dependencies]
 # Format 16's tapes, written by the engine's writer, and the host's reads of them: the documents and their scalar

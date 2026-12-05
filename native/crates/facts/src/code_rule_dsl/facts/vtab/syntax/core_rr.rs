@@ -512,12 +512,12 @@ pub(super) fn verdict(f: FactsIn<'_>, dialect: &Dialect) -> Result<Option<(u32, 
     {
         return own;
     }
-    Ok(first_error(f, &f.lines, &|id| dialect.name(f, id)))
+    Ok(first_error(f, &|id| dialect.name(f, id)))
 }
 
 /// The first error of a document, in preorder: its line and message (`syntax_error/3`). tree-sitter's ERROR and
 /// MISSING nodes. Python uses its demanded, cached native grammar verdict instead.
-pub(super) fn first_error(f: FactsIn<'_>, lines: &crate::code_rule_dsl::lines::LineTable, kind_name: &dyn Fn(u32) -> &'static str) -> Option<(u32, String)> {
+pub(super) fn first_error(f: FactsIn<'_>, kind_name: &dyn Fn(u32) -> &'static str) -> Option<(u32, String)> {
     if !f.syntax_errors() {
         return None;
     }
@@ -526,7 +526,7 @@ pub(super) fn first_error(f: FactsIn<'_>, lines: &crate::code_rule_dsl::lines::L
         let (missing, error) = (flags & 4 != 0, flags & 8 != 0);
         (missing || error).then(|| {
             let msg = if missing { format!("missing {}", kind_name(id)) } else { "syntax error".to_owned() };
-            (lines.line(f.start(id) as usize) as u32 + 1, msg)
+            (f.start_line(id), msg)
         })
     })
 }
@@ -886,7 +886,8 @@ impl CoreRows {
     /// The relations, the strings' indexes made atoms by `atom`.
     pub(super) fn relations(self, atom: &dyn Fn(i64) -> i64) -> Vec<(&'static str, Relation)> {
         fn make<const N: usize>(columns: &[&str], rows: &[[i64; N]], sym: [bool; N], atom: &dyn Fn(i64) -> i64) -> Relation {
-            let mut r = Relation::new(columns).with_atoms(&sym);
+            // A document at a time, by the first column (`syntax::written`'s runs).
+            let mut r = Relation::new(columns, rerail_blocks::order::Order::on(0, &[])).with_atoms(&sym);
             let mut row = [0i64; N];
             for v in rows {
                 for i in 0..N {

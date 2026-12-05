@@ -20,7 +20,7 @@ fn connection() -> Connection {
 /// A relation derived from `rows` through a run, as a per-file stratum's inputs are: its rows sealed, its wave's chains
 /// kept.
 fn derived(db: &Connection, name: &str, rows: &[[i64; 2]]) -> Arc<InRel> {
-    let mut r = Rel::new("x", b"ii");
+    let mut r = Rel::new("x", b"ii", &[0, 1]);
     for row in rows {
         r.push(row);
     }

@@ -21,7 +21,7 @@ use super::runs::RowData;
 use std::sync::Arc;
 
 /// A slot no key holds.
-pub const EMPTY: u32 = u32::MAX;
+pub const EMPTY: u32 = rerail_join_classes::parts::ROW_EMPTY;
 /// Words a slot: the key's live row, its changes, its round.
 pub const SLOT: usize = 3;
 /// The fewest slots a map holds.
@@ -43,24 +43,37 @@ pub struct KeyMap {
     slots: rerail_blocks::vector::Vector<u32>,
     /// Keys held.
     keys: usize,
+    /// Words a slot: a lattice's `SLOT`; a set head's map's, its codec's (the device's `set_slot`, decision 0747), whose
+    /// slots only the device reads and writes.
+    slot: usize,
 }
 
 impl KeyMap {
     /// An empty map of room for `keys` keys (twice as many slots, a power of two), near `home`.
     pub fn new(home: Option<&Home>, keys: usize) -> KeyMap {
         let places = (2 * keys).next_power_of_two().max(LEAST);
-        KeyMap { slots: crate::code_rule_dsl::facts::rows::collect_in(home, std::iter::repeat_n(EMPTY, places * SLOT)), keys: 0 }
+        KeyMap { slots: crate::code_rule_dsl::facts::rows::collect_in(home, std::iter::repeat_n(EMPTY, places * SLOT)), keys: 0, slot: SLOT }
     }
 
     /// A map of the slots `slots` (another writer's to fill, `held`), holding `keys` keys.
     pub fn of(slots: rerail_blocks::vector::Vector<u32>, keys: usize) -> KeyMap {
-        debug_assert!((slots.len() / SLOT).is_power_of_two() && slots.len().is_multiple_of(SLOT), "a map of {} words", slots.len());
-        KeyMap { slots, keys }
+        KeyMap::of_slots(slots, keys, SLOT)
+    }
+
+    /// A map of the slots `slots` of `slot` words each (a set head's, the device's to fill), holding `keys` keys.
+    pub fn of_slots(slots: rerail_blocks::vector::Vector<u32>, keys: usize, slot: usize) -> KeyMap {
+        debug_assert!((slots.len() / slot).is_power_of_two() && slots.len().is_multiple_of(slot), "a map of {} words", slots.len());
+        KeyMap { slots, keys, slot }
+    }
+
+    /// Words a slot.
+    pub fn slot(&self) -> usize {
+        self.slot
     }
 
     /// Its slots.
     pub fn places(&self) -> usize {
-        self.slots.len() / SLOT
+        self.slots.len() / self.slot
     }
 
     /// Keys held.
@@ -138,7 +151,7 @@ impl KeyMap {
         if self.slots[s * SLOT] == EMPTY {
             self.keys += 1;
         }
-        // copy: derived: a key's slot written where it lies.
+        // A key's slot written where it lies.
         self.slots[s * SLOT..s * SLOT + SLOT].copy_from_slice(&[row, changes, round]);
     }
 
@@ -157,7 +170,7 @@ impl KeyMap {
             return;
         }
         let mut grown = KeyMap::new(home, if grows { 2 * self.places() } else { self.places() / 2 });
-        // copy: not block data: one key's values at a time, what the hash reads.
+        // One key's values at a time, what the hash reads.
         let mut key = vec![0i64; cols.len()];
         for s in 0..self.places() {
             let row = self.row(s);
@@ -191,24 +204,10 @@ pub struct RowSet {
 }
 
 /// Words a row set's slot: the row's id, its hash's tag.
-const ROW_SLOT: usize = 2;
+const ROW_SLOT: usize = rerail_join_classes::parts::ROW_SLOT;
 
-/// A hint that the cache line at `p` is read soon: nothing is read, and a stale or wild `p` does no harm.
-#[inline(always)]
-pub(super) fn prefetch<T>(p: *const T) {
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: a hint; `prfm` faults on no address.
-    unsafe {
-        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, readonly, preserves_flags));
-    }
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: a hint; `prefetcht0` faults on no address.
-    unsafe {
-        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    let _ = p;
-}
+/// A hint that the cache line at `p` is read soon (`join_site`'s).
+pub(super) use rerail_join_classes::parts::prefetch;
 
 impl RowSet {
     /// Its slots.
@@ -233,8 +232,12 @@ impl RowSet {
 
     #[inline]
     pub(super) fn tag(h: u64) -> u32 {
-        // Never `EMPTY`'s value: a tag is any but one.
-        (h >> 32) as u32 & !1 // bits: a hash's high half
+        rerail_join_classes::parts::row_tag(h)
+    }
+
+    /// It read in place, as a class's emit reads it (`join_site::Members`).
+    pub(super) fn members(&self) -> rerail_join_classes::parts::Members<'_> {
+        rerail_join_classes::parts::Members::new(&self.slots[..], self.rows)
     }
 
     /// A held row equal to `row` and not `skip`'s (rows of `data`, `k` columns a row).
@@ -264,7 +267,7 @@ impl RowSet {
             if id == EMPTY {
                 return None;
             }
-            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && *data.row(id, k) == *row {
+            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && rerail_blocks::col::reads::within(1, || *data.row(id, k) == *row) {
                 return Some(id);
             }
             s = (s + 1) & mask;
@@ -290,7 +293,7 @@ impl RowSet {
     /// A tag's first slot (of every slot, before the mask): from the tag alone, so a table grows with no row read.
     #[inline]
     fn home(tag: u32) -> usize {
-        (u64::from(tag).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 24) as usize
+        rerail_join_classes::parts::row_home(tag)
     }
 
     fn place(&mut self, tag: u32, id: u32) {
@@ -299,7 +302,7 @@ impl RowSet {
         while self.slots[s * ROW_SLOT] != EMPTY {
             s = (s + 1) & mask;
         }
-        // copy: derived: a row's slot written where it lies.
+        // A row's slot written where it lies.
         self.slots[s * ROW_SLOT..s * ROW_SLOT + ROW_SLOT].copy_from_slice(&[id, tag]);
     }
 
@@ -333,7 +336,7 @@ mod tests {
     /// full, and holds each key's live row, its changes and its round: the fold's answers, no `HashMap` beside it.
     #[test]
     fn a_lattices_key_map_lies_in_its_relations_block() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         rel.set_lattice("min", 1, Arc::new(crate::code_rule_dsl::logic::native::Min), None).unwrap();
         // 3,000 keys a wave, each key's value lower in the next wave for every third key.
         let mut want: std::collections::HashMap<i64, (i64, u32)> = std::collections::HashMap::new();
@@ -370,7 +373,7 @@ mod tests {
     fn a_moved_tail_takes_its_tables() {
         let rows = |n: i64| -> super::super::rows::Rows {
             let mut r = super::super::rows::Rows::new(2);
-            // copy: not block data: a test's rows
+            // A test's rows
             r.extend_from_slice(&(0..n).flat_map(|i| [i, i * 7]).collect::<Vec<i64>>());
             r
         };
@@ -406,7 +409,7 @@ mod tests {
     /// a table in its block, grown there: each found, a row not pushed not found, a dead one skipped.
     #[test]
     fn a_relations_pending_rows_lie_in_its_block() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         for i in 0..5000i64 {
             assert!(rel.push(&[i, i * 7]));
         }

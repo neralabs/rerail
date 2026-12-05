@@ -11,6 +11,7 @@ pub mod k {
     pub const ADDITIVE_EXPRESSION: u16 = 72;
     pub const ANNOTATED_LAMBDA: u16 = 83;
     pub const ANNOTATION: u16 = 58;
+    pub const ANNOTATION_KEYWORD: u16 = 233;
     pub const ANONYMOUS_FUNCTION: u16 = 99;
     pub const ANONYMOUS_INITIALIZER: u16 = 27;
     pub const AS: u16 = 155;
@@ -418,7 +419,7 @@ pub mod w {
 }
 
 /// A word's leaf's kind where a choice of tokens written in a rule takes it (the lean parser's `anon()`); 0: none of its words.
-const ANON: [u16; 124] = [0, 0, 0, 0, k::IN, k::THIS, k::SUPER, 0, 0, 0, 0, 0, 0, 0, k::TRUE, k::FALSE, 0, k::VAL, k::VAR, 0, 0, k::CLASS, k::INTERFACE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::STAR, k::SLASH, k::PERCENT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::DOT_DOT, k::DOT_DOT_LT, k::EQ_EQ, k::BANG_EQ, k::EQ_EQ_EQ, k::BANG_EQ_EQ, 0, k::BANG_BANG, 0, 0, 0, k::PLUS_PLUS, k::MINUS_MINUS, k::PLUS, k::MINUS, k::BANG, 0, 0, 0, 0, 0, 0, k::OUT, 0, 0, 0, 0, 0, k::SEALED, k::ANNOTATION, k::DATA, k::INNER, k::VALUE, k::OVERRIDE, k::LATEINIT, k::PUBLIC, k::PRIVATE, k::INTERNAL, k::PROTECTED, k::TAILREC, k::OPERATOR, k::INFIX, k::INLINE, k::EXTERNAL, k::SUSPEND, 0, k::ABSTRACT, k::FINAL, k::OPEN, k::VARARG, k::NOINLINE, k::CROSSINLINE, k::EXPECT, k::ACTUAL, k::GET, k::SET, k::FIELD, k::PROPERTY, k::RECEIVER, k::PARAM, k::SETPARAM, k::DELEGATE, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const ANON: [u16; 124] = [0, 0, 0, 0, k::IN, k::THIS, k::SUPER, 0, 0, 0, 0, 0, 0, 0, k::TRUE, k::FALSE, 0, k::VAL, k::VAR, 0, 0, k::CLASS, k::INTERFACE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::STAR, k::SLASH, k::PERCENT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::DOT_DOT, k::DOT_DOT_LT, k::EQ_EQ, k::BANG_EQ, k::EQ_EQ_EQ, k::BANG_EQ_EQ, 0, k::BANG_BANG, 0, 0, 0, k::PLUS_PLUS, k::MINUS_MINUS, k::PLUS, k::MINUS, k::BANG, 0, 0, 0, 0, 0, 0, k::OUT, 0, 0, 0, 0, 0, k::SEALED, k::ANNOTATION_KEYWORD, k::DATA, k::INNER, k::VALUE, k::OVERRIDE, k::LATEINIT, k::PUBLIC, k::PRIVATE, k::INTERNAL, k::PROTECTED, k::TAILREC, k::OPERATOR, k::INFIX, k::INLINE, k::EXTERNAL, k::SUSPEND, 0, k::ABSTRACT, k::FINAL, k::OPEN, k::VARARG, k::NOINLINE, k::CROSSINLINE, k::EXPECT, k::ACTUAL, k::GET, k::SET, k::FIELD, k::PROPERTY, k::RECEIVER, k::PARAM, k::SETPARAM, k::DELEGATE, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// A word's leaf's kind where a choice of tokens written in a rule takes it (the lean parser's `anon()`); 0: none of its words.
 const ANON_2: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::SIMPLE_IDENTIFIER, k::SIMPLE_IDENTIFIER, k::SIMPLE_IDENTIFIER, k::SIMPLE_IDENTIFIER, k::SIMPLE_IDENTIFIER, k::SIMPLE_IDENTIFIER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::SIMPLE_IDENTIFIER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -427,10 +428,10 @@ const ANON_2: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 const ASSIGNMENT_OPERATOR: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::EQ, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::PLUS_EQ, k::MINUS_EQ, k::STAR_EQ, k::SLASH_EQ, k::PERCENT_EQ, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// A word's leaf's kind where `interp_soft` takes it (the lean parser's `anon()`); 0: none of its words.
-const INTERP_SOFT: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::OUT, 0, 0, 0, 0, 0, k::SEALED, k::ANNOTATION, k::DATA, k::INNER, k::VALUE, k::OVERRIDE, k::LATEINIT, k::PUBLIC, k::PRIVATE, k::INTERNAL, k::PROTECTED, k::TAILREC, k::OPERATOR, k::INFIX, k::INLINE, k::EXTERNAL, k::SUSPEND, k::CONST, k::ABSTRACT, k::FINAL, k::OPEN, k::VARARG, k::NOINLINE, k::CROSSINLINE, k::EXPECT, k::ACTUAL, k::GET, k::SET, k::FIELD, k::PROPERTY, k::RECEIVER, k::PARAM, k::SETPARAM, k::DELEGATE, k::REIFIED, k::DYNAMIC, k::WHERE, k::CATCH, k::FINALLY, k::INIT, k::COMPANION, k::CONSTRUCTOR, k::ENUM];
+const INTERP_SOFT: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::OUT, 0, 0, 0, 0, 0, k::SEALED, k::ANNOTATION_KEYWORD, k::DATA, k::INNER, k::VALUE, k::OVERRIDE, k::LATEINIT, k::PUBLIC, k::PRIVATE, k::INTERNAL, k::PROTECTED, k::TAILREC, k::OPERATOR, k::INFIX, k::INLINE, k::EXTERNAL, k::SUSPEND, k::CONST, k::ABSTRACT, k::FINAL, k::OPEN, k::VARARG, k::NOINLINE, k::CROSSINLINE, k::EXPECT, k::ACTUAL, k::GET, k::SET, k::FIELD, k::PROPERTY, k::RECEIVER, k::PARAM, k::SETPARAM, k::DELEGATE, k::REIFIED, k::DYNAMIC, k::WHERE, k::CATCH, k::FINALLY, k::INIT, k::COMPANION, k::CONSTRUCTOR, k::ENUM];
 
 /// A word's leaf's kind where `soft_word` takes it (the lean parser's `anon()`); 0: none of its words.
-const SOFT_WORD: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::SEALED, k::ANNOTATION, k::DATA, k::INNER, k::VALUE, k::OVERRIDE, k::LATEINIT, k::PUBLIC, k::PRIVATE, k::INTERNAL, k::PROTECTED, k::TAILREC, k::OPERATOR, k::INFIX, k::INLINE, k::EXTERNAL, k::SUSPEND, k::CONST, k::ABSTRACT, k::FINAL, k::OPEN, k::VARARG, k::NOINLINE, k::CROSSINLINE, k::EXPECT, k::ACTUAL, k::GET, k::SET, k::FIELD, k::PROPERTY, k::RECEIVER, k::PARAM, k::SETPARAM, k::DELEGATE, k::REIFIED, k::DYNAMIC, k::WHERE, k::CATCH, k::FINALLY, k::INIT, k::COMPANION, k::CONSTRUCTOR, k::ENUM];
+const SOFT_WORD: [u16; 124] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::SEALED, k::ANNOTATION_KEYWORD, k::DATA, k::INNER, k::VALUE, k::OVERRIDE, k::LATEINIT, k::PUBLIC, k::PRIVATE, k::INTERNAL, k::PROTECTED, k::TAILREC, k::OPERATOR, k::INFIX, k::INLINE, k::EXTERNAL, k::SUSPEND, k::CONST, k::ABSTRACT, k::FINAL, k::OPEN, k::VARARG, k::NOINLINE, k::CROSSINLINE, k::EXPECT, k::ACTUAL, k::GET, k::SET, k::FIELD, k::PROPERTY, k::RECEIVER, k::PARAM, k::SETPARAM, k::DELEGATE, k::REIFIED, k::DYNAMIC, k::WHERE, k::CATCH, k::FINALLY, k::INIT, k::COMPANION, k::CONSTRUCTOR, k::ENUM];
 
 const FLAG_NO_LAMBDA: u32 = 1 << 0;
 /// The word of a piece of record kind `kind`, from byte `s` to `l`: tier 1's word of its bytes, where it is one of
@@ -1035,8 +1036,9 @@ impl<'a, L: Layout> P<'a, L> {
             self.src.len() as u32
         };
         let end = self.src.len() as u32;
-        self.w.plain_set_start(0, first);
-        self.w.plain_close(0, end);
+        // The writer's own calls, not the plain ones (`plain_writer` leaves these): the root is passed on at a commit.
+        Writer::set_start(&mut self.w, 0, first);
+        Writer::close(&mut self.w, 0, end);
         Ok(())
     }
 

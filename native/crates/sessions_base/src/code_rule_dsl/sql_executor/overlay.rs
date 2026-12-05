@@ -31,6 +31,12 @@ impl Overlay {
     }
 }
 impl Source for Overlay {
+    /// The current rows' runs, then the deleted ones'.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = self.current.laid();
+        l.extend(&self.deleted.laid());
+        l
+    }
     fn columns(&self) -> Vec<String> {
         (0..self.current.columns().len())
             .map(|c| format!("c{c}"))
@@ -67,6 +73,9 @@ impl Source for Overlay {
     fn complete_rows(&self) -> bool {
         self.current.complete_rows()
     }
+    fn can_complete_rows(&self) -> bool {
+        self.current.can_complete_rows()
+    }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.current.expect_lookups(column, keys);
     }
@@ -77,7 +86,10 @@ impl Source for Overlay {
         ))
     }
 
-    fn range_indexed(&self, c: usize) -> bool {
+    /// The current rows' range lookup's, the deleted ones' after it. Its lookups list probe handles (`ids`), in the
+    /// order the current source lists its rows, then the deleted ones: an incremental statement's old input, read by
+    /// SQL alone, never by a native rule's plan.
+    fn range_indexed(&self, c: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.current.range_indexed(c)
     }
     fn range_lookup(
@@ -133,6 +145,7 @@ impl<'a> Overlays<'a> {
             return Ok(None);
         };
         let width = current.columns().len();
+        // The deleted rows as SQL gives them: stated in order on every column, a run where a row falls.
         let mut deleted = Relation::new(
             &(0..width)
                 .map(|c| format!("c{c}"))
@@ -140,6 +153,7 @@ impl<'a> Overlays<'a> {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
+            rerail_blocks::order::Order::every(width),
         );
         let mut stmt = self
             .db

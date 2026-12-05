@@ -112,13 +112,12 @@ impl Entry {
     fn kept(&self) -> Kept<'_> {
         self.kept
     }
-    fn rows(&self) -> *const rerail_blocks::packed::Packed {
-        std::ptr::from_ref(self.kept.rows)
+    fn rows(&self) -> super::kept_source::KeptPart {
+        super::kept_source::KeptPart::of(self.kept.rows)
     }
-    /// Its rows where they lie.
-    pub(in crate::code_rule_dsl) fn packed(&self) -> &rerail_blocks::packed::Packed {
-        // SAFETY: as above: the mapping lives as long as `bound`, which this holds.
-        unsafe { &*self.rows() }
+    /// Its rows where they lie (a range of a packed relation small puts share, `kept::BATCH_ROWS`, or all of one).
+    pub(in crate::code_rule_dsl) fn packed(&self) -> rerail_blocks::packed::PackedRows<'_> {
+        self.kept.rows
     }
     pub(in crate::code_rule_dsl) fn digest(&self) -> u64 {
         self.kept.digest
@@ -153,7 +152,7 @@ impl Entry {
         if rows.levels().is_none() {
             return Some(InRel::over_source(Arc::new(KeptSource::new(Arc::clone(&self.bound), vec![self.rows()])), types));
         }
-        // copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them
+        // The rows and their levels into the run's relation, which maintains a recursive stratum by them
         // (`InRel::kept_leveled`: one pass over the columns where they lie).
         InRel::kept_leveled(rows, types)
     }
@@ -162,7 +161,7 @@ impl Entry {
     pub(in crate::code_rule_dsl) fn each_rows(&self, each: &mut dyn FnMut(&[i64])) {
         let rows = self.packed();
         let (k, n) = (rows.arity as usize, rows.len());
-        // copy: not block data: a batch of decoded values handed to the reader, never kept.
+        // A batch of decoded values handed to the reader, never kept.
         let mut buf: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(4096.min(n) * k);
         for i in 0..n {
             buf.extend((0..k).map(|c| rows.get(i, c)));

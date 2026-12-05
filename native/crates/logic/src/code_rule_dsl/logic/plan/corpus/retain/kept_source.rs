@@ -7,15 +7,30 @@
 use rerail_blocks::vector::Vector;
 use super::kept_read::Bound;
 use crate::code_rule_dsl::facts::vtab::Source;
-use rerail_blocks::packed::Packed;
+use rerail_blocks::packed::{Packed, PackedRows};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+
+/// A kept entry's rows where they lie, in a mapping a `Bound` holds: rows `first..first + n` of a `Packed`
+/// (`PackedRows`: small puts are packed together, `kept::BATCH_ROWS`).
+#[derive(Clone, Copy)]
+pub(super) struct KeptPart {
+    packed: *const Packed,
+    first: u32,
+    n: u32,
+}
+
+impl KeptPart {
+    pub(super) fn of(rows: PackedRows<'_>) -> KeptPart {
+        KeptPart { packed: std::ptr::from_ref(rows.packed), first: rows.first, n: rows.n }
+    }
+}
 
 pub(super) struct KeptSource {
     /// Holds the mapping the parts lie in.
     _bound: Arc<Bound>,
     /// Its entries, in order, each in `_bound`'s mapping.
-    parts: Vec<*const Packed>,
+    parts: Vec<KeptPart>,
     /// Each part's first row, and the rows' count last.
     starts: Vector<usize>,
     names: Vec<String>,
@@ -32,27 +47,27 @@ unsafe impl Sync for KeptSource {}
 
 impl KeptSource {
     /// `parts` (at least one, of one width), in `bound`'s mapping.
-    pub(super) fn new(bound: Arc<Bound>, parts: Vec<*const Packed>) -> KeptSource {
+    pub(super) fn new(bound: Arc<Bound>, parts: Vec<KeptPart>) -> KeptSource {
         // SAFETY: as above.
-        let k = parts.first().map_or(0, |&p| unsafe { &*p }.arity as usize);
+        let k = parts.first().map_or(0, |p| unsafe { &*p.packed }.arity as usize);
         let mut starts = rerail_blocks::vector::Vector::with_capacity(parts.len() + 1);
         let mut n = 0;
-        for &p in &parts {
+        for p in &parts {
             starts.push(n);
-            // SAFETY: as above.
-            n += unsafe { &*p }.len();
+            n += p.n as usize;
         }
         starts.push(n);
         KeptSource { _bound: bound, parts, starts, names: (0..k).map(|c| format!("c{c}")).collect(), by: (0..k).map(|_| OnceLock::new()).collect(), distinct: (0..k).map(|_| OnceLock::new()).collect() }
     }
 
-    fn part(&self, i: usize) -> &Packed {
+    fn part(&self, i: usize) -> PackedRows<'_> {
+        let p = self.parts[i];
         // SAFETY: as above: the mapping lives as long as `_bound`.
-        unsafe { &*self.parts[i] }
+        unsafe { &*p.packed }.rows_in(p.first, p.n)
     }
 
     /// The single entry, when there is one.
-    fn single(&self) -> Option<&Packed> {
+    fn single(&self) -> Option<PackedRows<'_>> {
         (self.parts.len() == 1).then(|| self.part(0))
     }
 
@@ -113,6 +128,50 @@ impl Source for KeptSource {
     fn value(&self, row: usize, column: usize) -> i64 {
         let (i, at) = self.at(row);
         self.part(i).get(at, column)
+    }
+
+    /// Rows a chunk at a time, each chunk's columns decoded first (`columns_in`), then handed on row by row.
+    fn for_rows_in(&self, range: Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        let w = columns.len();
+        let (mut buf, mut row) = (vec![0i64; w * K.min(range.len())], vec![0i64; w]);
+        let mut r = range.start;
+        while r < range.end {
+            let k = (range.end - r).min(K);
+            self.columns_in(r..r + k, columns, &mut buf, k, 0);
+            for i in 0..k {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = buf[j * k + i];
+                }
+                if !each(r + i, &row) {
+                    return;
+                }
+            }
+            r += k;
+        }
+    }
+
+    /// Each column's range, part by part, decoded a run of `FILL` at a time (`ColDec::fill`), where a value read
+    /// alone finds its part and resolves its column again.
+    fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        use rerail_blocks::packed::FILL;
+        let mut r = range.start;
+        while r < range.end {
+            let (i, pos) = self.at(r);
+            let m = range.end.min(self.starts[i + 1]) - r;
+            let part = self.part(i);
+            for (k, &c) in columns.iter().enumerate() {
+                let d = part.col(c).dec();
+                let o = k * stride + at + (r - range.start);
+                let mut done = 0;
+                while done < m {
+                    let q = (m - done).min(FILL);
+                    d.fill(pos + done, &mut out[o + done..o + done + q]);
+                    done += q;
+                }
+            }
+            r += m;
+        }
     }
 
     fn indexed(&self, _column: usize) -> bool {
@@ -185,11 +244,20 @@ impl Source for KeptSource {
         true
     }
 
-    /// A single entry's canonical order: the order key's columns, then the rest (an entry put as given, or granules
-    /// one after another, record none).
-    fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> {
-        let rows = self.single()?;
-        let key = &rows.okey[..rows.nokey as usize];
-        (!key.is_empty()).then(|| key.iter().map(|&c| c as usize).chain((0..rows.arity as usize).filter(|c| !key.contains(&(*c as u16)))).collect())
+    /// A single entry's order: the columns it records (`Packed::okey`: a relation's one sort column, a store table's
+    /// leading columns); an entry put as given, or granules one after another, record none.
+    /// Each part's rows in its kept order (`Packed::okey`), a part with none stated in order on every column, a run
+    /// where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        for i in 0..self.parts.len() {
+            let p = self.part(i);
+            let key: Vec<usize> = p.packed.okey[..p.packed.nokey as usize].iter().map(|&c| c as usize).collect();
+            match rerail_blocks::order::Order::of_cols(&key) {
+                Some(o) => l.push(p.len() as u32, o),
+                None => l.extend(&rerail_blocks::order::Laid::stated(p.len() as u32, rerail_blocks::order::Order::every(self.names.len()), &|r, c| p.get(r as usize, c))),
+            }
+        }
+        l
     }
 }

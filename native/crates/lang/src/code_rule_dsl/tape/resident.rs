@@ -8,15 +8,17 @@ use super::*;
 pub const HEAD: usize = 32;
 
 /// What admission reads of format 16 (for a reader that does not link the format's crate).
-pub use rerail_tape_format::f16::{Tape16Z, placement};
+pub use rerail_tape_format::f16::{Tape16Z, g17::Tape17, placement};
 pub use rerail_tape_format::home::{Home, Room};
 
 /// A stored image's format, from its magic: the device reads format 16's arrays in place; a 16z image is placed as
-/// stored and read through a cache of its decoded blocks (decision 0353 step 4b).
+/// stored and read through a cache of its decoded blocks (decision 0353 step 4b); format 17's groups are read in place
+/// (AD-010).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stored {
     F16,
     F16Z,
+    F17,
 }
 
 /// The format of the image whose first bytes are `head`.
@@ -24,11 +26,12 @@ pub fn stored(head: &[u8]) -> Result<Stored, String> {
     match head.get(..8) {
         Some(m) if m == rerail_tape_format::f16::MAGIC16 => Ok(Stored::F16),
         Some(m) if m == rerail_tape_format::f16::MAGIC16Z => Ok(Stored::F16Z),
+        Some(m) if m == rerail_tape_format::f16::MAGIC17 => Ok(Stored::F17),
         _ => Err("wrong tape image magic".into()),
     }
 }
 
-/// The language of a format 16 or 16z image whose first bytes are `head`: its table and choices.
+/// The language of a format 16, 16z or 17 image whose first bytes are `head`: its table and choices.
 pub fn lang_of(head: &[u8]) -> Result<&'static rerail_tape_format::f16::Lang, String> {
     let tag = *head.get(8).ok_or("truncated tape image")?;
     rerail_tape_format::f16::lang(tag).ok_or_else(|| format!("a format 16 tape of tag {tag}, which has no table"))

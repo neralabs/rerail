@@ -32,7 +32,6 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, ffi};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -48,6 +47,11 @@ pub use map::{ProcessIds, StoreIds, map_columns, mapped};
 
 pub use rerail_store_base::content_store::Sym;
 
+/// The ids an arena gives out: every atom is below 2^31, so a value of 32 bits from it on is no atom (a join walk's
+/// morsel defers its new texts there, `setfix`'s `DEFERRED`), and a column of atoms is held 4 bytes a row whatever
+/// else it holds of them.
+pub const ATOMS_MAX: Sym = 1 << 31;
+
 /// The values `Atoms::intern_all` looks up under one read lock (decision 0315): a writer waits at most this many
 /// lookups for it.
 const READ_RUN: usize = 256;
@@ -55,7 +59,7 @@ const READ_RUN: usize = 256;
 /// The fixed hash every string key uses: the interner's table, and the dependency keys of
 /// probes (`Engine::probe`), which must agree for strings that are not (yet) interned.
 pub fn hash_str(s: &str) -> u64 {
-    foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s)
+    rerail_blocks::atoms::text_hash(s.as_bytes())
 }
 
 /// The atoms a process holds: the store's, read where they lie in its mapped blocks (decision 0401, `Stored`), and
@@ -64,17 +68,24 @@ pub fn hash_str(s: &str) -> u64 {
 pub struct Interner {
     stored: stored::Stored,
     base: Sym,
-    /// The pending atoms (`base` on), in atoms blocks of the stored chain's format in anonymous memory, each twice
-    /// the last (decision 0478 step 2a): every string, its end, its hash and the table from hash to id inside its
+    /// The pending atoms (`base` on), in atoms blocks of the stored chain's format in anonymous memory, each
+    /// `PENDING_GROWTH` times the last (decision 0478 step 2a): every string, its end, its hash and the table from hash to id inside its
     /// block, where any reader reads it. A block may begin below `base`: its atoms stored since are read in the
     /// store's chain, and a block wholly stored is let go.
     pending: Vec<rerail_blocks::atoms::AtomsW>,
 }
 
-/// The first pending block's room: atoms, and string bytes. Each next has twice the last's (or a long string's).
+/// The first pending block's room: atoms, and string bytes. Each next has `PENDING_GROWTH` times the last's (or a long
+/// string's). A device launch binds each block a reader reaches as a slot of its 20 (decision 0749): blocks from 4,096
+/// atoms, each twice the last, were five on the dead-code run (0.46 to 6.3 MB), and its program of rounds, whose
+/// text stages read them all, bound 21 blocks; from 8,192, four times the last, they are three. A block's pages are
+/// taken as its atoms are appended.
 pub fn pending_first_cap() -> u32 {
-    if small_blocks() { 64 } else { 1 << 12 }
+    if small_blocks() { 64 } else { 1 << 13 }
 }
+
+/// How much more room each next pending block has than the last (`pending_first_cap`).
+const PENDING_GROWTH: u32 = 4;
 fn pending_first_bytes() -> u64 {
     64 * u64::from(pending_first_cap())
 }
@@ -165,6 +176,14 @@ impl Interner {
         self.stored.hash(s)
     }
 
+    /// `hash_of`, a stored atom's view kept in `near` from the id before (`stored::Stored::hash_near`).
+    fn hash_of_near(&self, s: Sym, near: &std::cell::Cell<stored::Near>) -> Option<u64> {
+        if s >= self.base || s == 0 {
+            return self.hash_of(s);
+        }
+        self.stored.hash_near(s, near)
+    }
+
     pub fn get(&self, s: &str) -> Option<Sym> {
         self.get_h(s, hash_str(s))
     }
@@ -199,8 +218,8 @@ impl Interner {
         if let Some(got) = self.pending.last_mut().filter(|b| b.end() == id).and_then(|b| b.append(s, h)) {
             return got;
         }
-        // The next block, twice the last (and room for this string).
-        let (cap, bytes) = self.pending.last().map_or((pending_first_cap(), pending_first_bytes()), |b| (b.cap().saturating_mul(2), b.bytes_cap() * 2));
+        // The next block, `PENDING_GROWTH` times the last (and room for this string).
+        let (cap, bytes) = self.pending.last().map_or((pending_first_cap(), pending_first_bytes()), |b| (b.cap().saturating_mul(PENDING_GROWTH), b.bytes_cap() * u64::from(PENDING_GROWTH)));
         let mut b = rerail_blocks::atoms::AtomsW::anon(id, cap, bytes.max(2 * s.len() as u64));
         let got = b.append(s, h).expect("room for its first atom");
         self.pending.push(b);
@@ -906,7 +925,18 @@ impl Atoms {
     /// Every stored atom is held (`complete`), or this process maps its ids to the store's (decision 0170): forked, or
     /// over a store it does not hold whole, holding the atoms its stored rows name as they are read (`hold_named`).
     fn provisional(&self) -> bool {
-        lease_free() && self.runs.load(Ordering::Acquire) > 0 && (self.complete.load(Ordering::Acquire) || self.forked())
+        self.runs.load(Ordering::Acquire) > 0
+            && ((lease_free() && (self.complete.load(Ordering::Acquire) || self.forked())) || self.yielded_in_waves())
+    }
+
+    /// Whether this thread's run is inside its waves without the lease: its run gave the lease back to another process
+    /// waiting for it (`committed`). Taking it again reads the store's end, which no wave does (decision 0104); its new
+    /// ids are provisional as a lease-free run's (decision 0160), checked against the store's end as they are written
+    /// (`write_pending`), which forks where another process stored meanwhile (decision 0170).
+    fn yielded_in_waves(&self) -> bool {
+        !self.leased.load(Ordering::Acquire)
+            && !rerail_prof::code_rule_dsl::logic::profile::is_behind()
+            && !rerail_store_base::content_store::hazards::may_read_store()
     }
 
     /// Forks on this process's reader (outside a write): another process stored atoms past this one's pending ones.
@@ -959,6 +989,16 @@ impl Atoms {
     /// 0111 §2): it no longer means "not interned".
     pub fn get(&self, value: &str) -> Option<Sym> {
         self.lookup(value).ok().flatten()
+    }
+
+    /// `f` of a read of each atom's text's hash (`hash_str`, kept with the atom: no string is read), under one read
+    /// of the arena: `None` for an id this process does not hold. A statistic of a column of symbols hashed by its
+    /// texts is the same whatever order the run interned them in (`RERAIL_SKETCH_TEXT_HASH`, decision 0742).
+    pub fn with_hashes<R>(&self, f: impl FnOnce(&dyn Fn(Sym) -> Option<u64>) -> R) -> R {
+        let state = self.state.read();
+        // The view of the id before kept: a reader's ids come in runs within a block.
+        let near = std::cell::Cell::new(stored::Near::default());
+        f(&|s| state.atoms.hash_of_near(s, &near))
     }
 
     /// The atom `intern` would give `value` without making one: in memory, or found where interning finds a stored
@@ -1145,6 +1185,7 @@ impl Atoms {
         for &i in &missing {
             given.push(state.atoms.intern_h(values[i], hashes[i]));
         }
+        assert!(state.atoms.len() <= ATOMS_MAX as usize, "an arena of more than {ATOMS_MAX} atoms");
         if state.since.is_none() && state.atoms.pending().0 > 0 {
             state.since = Some(Instant::now());
         }

@@ -349,12 +349,14 @@ impl Itl {
 
     fn run_job(&self, job: Job) {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-        self.finished.fetch_add(1, Ordering::SeqCst);
+        // The panic recorded before the job counts as finished: `wait_for_all` returns once none runs, and read no
+        // panic where it looked between the two (a worker's panic lost to its caller).
         if let Err(panic) = ran
             && self.has_exc.fetch_add(1, Ordering::SeqCst) == 0
         {
             *self.exc.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(panic);
         }
+        self.finished.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Works for the pool until every job added has finished; the first panic of a job resumed (`waitForAll`).
@@ -457,12 +459,12 @@ impl Drop for Itl {
     }
 }
 
-/// `job`, run in its maker's run (as the rayon patch's carrier does for rayon's jobs).
+/// `job`, run in its maker's run (as `Carry` does for the rayon pool's jobs).
 fn carried(job: Job) -> Job {
     match crate::carry() {
         None => job,
         Some(c) => Box::new(move || {
-            let _in = crate::enter_carried(c);
+            let _in = crate::enter_carried(&c);
             job();
         }),
     }
@@ -489,6 +491,9 @@ pub fn parallel_map_chunked(first: usize, last: usize, chunk: usize, f: &(dyn Fn
     let chunks = (last - first).div_ceil(chunk);
     let limit = if limit == 0 { threads } else { limit }.min(chunks);
     let has_exception = AtomicBool::new(false);
+    // The first panic, whichever thread's chunk it was: resumed here. Only the caller's own was before, so a panic in a
+    // worker's chunk ended the map as if it had finished (the test's item 50, as often as a worker took it).
+    let first_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> = std::sync::Mutex::new(None);
     let index = AtomicUsize::new(first);
     let worker = || {
         while !has_exception.load(Ordering::Relaxed) {
@@ -497,9 +502,10 @@ pub fn parallel_map_chunked(first: usize, last: usize, chunk: usize, f: &(dyn Fn
                 return;
             }
             let end = last.min(at + chunk);
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(at, end))).is_err() {
+            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(at, end))) {
+                first_panic.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(p);
                 has_exception.store(true, Ordering::SeqCst);
-                panic!("rerail: a job of an MLDB parallel map panicked");
+                return;
             }
         }
     };
@@ -518,9 +524,9 @@ pub fn parallel_map_chunked(first: usize, last: usize, chunk: usize, f: &(dyn Fn
         }));
     }
     // Leave one set of the work for this thread.
-    let mine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&worker));
+    worker();
     tp.wait_for_all();
-    if let Err(p) = mine {
+    if let Some(p) = first_panic.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
         std::panic::resume_unwind(p);
     }
 }

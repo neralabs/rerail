@@ -7,7 +7,7 @@ description = "UKL kernels as Rust ahead of time (decision 0567 step 3): rerail-
 
 [features]
 # The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
-test-hooks = ["rerail-ukl-label/test-hooks", "rerail-ukl-rust/test-hooks", "rerail-tape-format/test-hooks", "rerail-json-aot/test-hooks", "rerail-clif/test-hooks"]
+test-hooks = ["rerail-ukl-label/test-hooks", "rerail-tape-format/test-hooks", "rerail-json-aot/test-hooks", "rerail-clif/test-hooks"]
 
 [dependencies]
 # Format 16's tapes, written by the engine's writer, and the host's reads of them: `f16_parent`'s documents and its

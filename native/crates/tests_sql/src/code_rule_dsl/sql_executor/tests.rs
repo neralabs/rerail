@@ -8,6 +8,7 @@ mod scaling;
 mod updates;
 mod temporal;
 mod profiling;
+mod no_device;
 mod planning;
 mod initial;
 mod frontiers;
@@ -546,7 +547,8 @@ a(x) :- b(x).
 }
 
 /// A corpus run's per-file memo is readable from a session without evaluating anything: the run's exported
-/// relations under their declared columns, and each file's document key with its path.
+/// relations under their declared columns, and each file's document key with its path. What the cross part reads is
+/// keyed by document and value, never a node (decision 0677): `def(d, x)`, each file's names.
 #[test]
 #[cfg(feature = "tape-cache")]
 fn a_corpus_runs_memoised_rows_bind_by_name_from_their_frames() {
@@ -558,13 +560,13 @@ fn a_corpus_runs_memoised_rows_bind_by_name_from_their_frames() {
     std::fs::write(dir.join("b.py"), format!("{marker}def f():\n    pass\ndef g():\n    pass\n")).unwrap();
     let rule = dir.join("dup.rerail");
     std::fs::write(&rule, r#"
-.decl def(d: doc, n: node, x: symbol)
-def(d, n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d).
+.decl def(d: doc, x: symbol)
+def(d, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d).
 .decl dup(x: symbol) cross_file
-dup(x) :- def(e, _, x), def(f, _, x), e != f.
+dup(x) :- def(e, x), def(f, x), e != f.
 .output dup
 .decl named(n: node, x: symbol)
-named(n, x) :- def(_, n, x), x = "g".
+named(n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x).
 .output named
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -574,29 +576,32 @@ named(n, x) :- def(_, n, x), x = "g".
     let store = crate::code_rule_dsl::logic::plan::corpus::tape_cache_path().expect("the tape cache");
     let mut executor = CodeRuleSqlExecutor::new(store.to_string_lossy().into_owned()).unwrap();
     let bound: Value = serde_json::from_str(&executor.bind_corpus(dir.to_string_lossy().into_owned(), None).unwrap()).unwrap();
-    // `def` is handed on as rows; `named`, a file-local output, as its rendered lines. `dup` reads
-    // across files and is not in the memo.
+    // `def`, which the cross-file part reads, is handed on as rows, keyed by its document: no node crosses (decision
+    // 0677); `named`, a file-local output, as its rendered lines. `dup` reads across files and is not in the memo.
     assert_eq!(bound, json!({"files": 2, "relations": {"def": "rows", "named": "lines"}}));
-    assert_eq!(rows(&mut executor, "SELECT sym_text(named.x) FROM named JOIN def USING (n)"), json!([["g"]]));
-    // A point lookup on a node decodes only that node's document.
+    assert_eq!(rows(&mut executor, "SELECT DISTINCT sym_text(named.x) FROM named JOIN def USING (x) ORDER BY 1"), json!([["f"], ["g"]]));
+    // A document's rows: `corpus_document` maps its key to the file's path.
     assert_eq!(
-        rows(&mut executor, "SELECT sym_text(x) FROM def WHERE n = (SELECT max(n) FROM named)"),
-        json!([["g"]])
-    );
-    // A node names its document (`n >> 32`), which `corpus_document` maps to the file's path.
-    assert_eq!(
-        rows(&mut executor, "SELECT sym_text(d.path), sym_text(x) FROM def JOIN corpus_document d ON d.doc = n >> 32 ORDER BY 1, 2"),
+        rows(&mut executor, "SELECT sym_text(c.path), sym_text(x) FROM def JOIN corpus_document c ON c.doc = def.d ORDER BY 1, 2"),
         json!([["a.py", "f"], ["b.py", "f"], ["b.py", "g"]])
+    );
+    // A point lookup on a document decodes only that document.
+    assert_eq!(
+        rows(&mut executor, "SELECT sym_text(x) FROM def JOIN corpus_document c ON c.doc = def.d WHERE sym_text(c.path) LIKE '%b.py' AND sym_text(x) = 'g'"),
+        json!([["g"]])
     );
     // The bound rows are ordinary inputs: rules run over them.
     executor
-        .run(".decl def(n: node, x: symbol)\n.input def\n.decl shared(x: symbol)\nshared(x) :- def(a, x), def(b, x), a != b.\n.output shared\n".into(), "python".into(), None)
+        .run(".decl def(d: doc, x: symbol)\n.input def\n.decl shared(x: symbol)\nshared(x) :- def(a, x), def(b, x), a != b.\n.output shared\n".into(), "python".into(), None)
         .unwrap();
     assert_eq!(rows(&mut executor, "SELECT sym_text(x) FROM rr_rel_shared"), json!([["f"]]));
     assert!(executor.bind_corpus(dir.to_string_lossy().into_owned(), Some(vec!["nope".into()])).is_err());
-    // A frame that does not decode fails the statement that needs it, naming the file; a lookup
-    // into another document does not decode it, so it still answers.
-    let a_node = rows(&mut executor, "SELECT min(n) FROM def JOIN corpus_document d ON d.doc = n >> 32 WHERE sym_text(d.path) LIKE '%a.py'")[0][0]["integer"].as_str().unwrap().to_owned();
+    // A frame that does not decode fails the statement that needs it, naming the file; a point lookup on a node
+    // decodes only that node's document (`n >> 32`), and one on a `doc` column only the document of that key, so a
+    // lookup into another document still answers.
+    let integer = |v: &Value| v.as_i64().map_or_else(|| v["integer"].as_str().unwrap().to_owned(), |n| n.to_string());
+    let a_node = integer(&rows(&mut executor, "SELECT min(n) FROM named JOIN corpus_document c ON c.doc = n >> 32 WHERE sym_text(c.path) LIKE '%a.py'")[0][0]);
+    let a_doc = integer(&rows(&mut executor, "SELECT c.doc FROM corpus_document c WHERE sym_text(c.path) LIKE '%a.py'")[0][0]);
     // Only this run's entries: b.py's in the per-file memo (decision 0240 §4), found by its content's digest (an entry
     // per program that read it), its bytes in the pack cut one short.
     let b: [u8; 32] = {
@@ -612,9 +617,10 @@ named(n, x) :- def(_, n, x), x = "g".
     assert!(changed >= 1);
     // This process holds the frames in memory (decision 0104): an edit from outside is the next process's to read.
     crate::content_store::forget_held_snapshot(&path);
-    executor.bind_corpus(dir.to_string_lossy().into_owned(), Some(vec!["def".into()])).unwrap();
-    assert_eq!(rows(&mut executor, &format!("SELECT count(*) FROM def WHERE n = {a_node}")), json!([[1]]));
-    let err = executor.query("SELECT count(*) FROM def".into(), None, None).unwrap_err().to_string();
+    executor.bind_corpus(dir.to_string_lossy().into_owned(), Some(vec!["named".into(), "def".into()])).unwrap();
+    assert_eq!(rows(&mut executor, &format!("SELECT count(*) FROM named WHERE n = {a_node}")), json!([[1]]));
+    assert_eq!(rows(&mut executor, &format!("SELECT sym_text(x) FROM def WHERE d = {a_doc}")), json!([["f"]]));
+    let err = executor.query("SELECT count(*) FROM named".into(), None, None).unwrap_err().to_string();
     assert!(err.contains("b.py") && err.contains("does not decode"), "{err}");
     // No other test reads b.py's content, which is this run's own: its frames are left as they are.
     let _ = std::fs::remove_dir_all(&dir);

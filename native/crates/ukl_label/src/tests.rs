@@ -38,7 +38,7 @@ fn the_label_passes_parents_take_no_more_instructions() {
             };
             let host = crate::counts::fewest(5, || drop(std::hint::black_box(crate::parent::scalar(&d)))).unwrap_or(u64::MAX);
             let (rust, host) = (rust as f64 / n, host as f64 / n);
-            // The bounds are NEON's (the m3's); another target's kernel is held under the host's read.
+            // The bounds are NEON's (an M3's); another target's kernel is held under the host's read.
             let most = if cfg!(target_arch = "aarch64") { most } else { f64::INFINITY };
             eprintln!("{kind}: {name}: {rust:.1} instructions a node (at most {most}; the host read's {host:.1})");
             assert!(rust <= most && rust < host, "{kind}: {name}: {rust:.1} instructions a node (at most {most}, and under the host read's {host:.1})");

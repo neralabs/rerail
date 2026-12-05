@@ -33,9 +33,6 @@ pub struct Places {
     /// Where the device reads it, made on the first ask (`device_view`); `None` where it cannot.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     device: std::sync::OnceLock<Option<OnDevice>>,
-    /// Where the host's join programs read it (`rerail_accel::gpu::shared::on_host`), made on the first ask there.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    host: std::sync::OnceLock<Option<OnHost>>,
 }
 
 /// Whether id `id` is one of `Extra`'s spans (`granules::ExtraSpan`), not a node, token or position.
@@ -75,45 +72,25 @@ struct OnDevice {
     home: crate::code_rule_dsl::facts::rows::Part,
 }
 
-/// A placed relation as the host reads it: its `PlacedDir` (the same bytes as `OnDevice`'s) in memory of its own,
-/// with a ledger, so a launch's table names it (decision 0740); the spans' relation held while it is read, and its
-/// relation of no columns, as `OnDevice`'s.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-struct OnHost {
-    dir: rerail_blocks::ledger::Tracked<Box<PlacedDir>>,
-    _spans: crate::code_rule_dsl::facts::rows::InBlock,
-    home: crate::code_rule_dsl::facts::rows::Part,
-}
-
 /// A placed relation whose view's rows are another directory's (`values::Layered`: a chunk's and its values'
-/// documents', of `rows` rows), these spans' rows past them: its `PlacedDir`, where the join programs read it.
+/// documents', of `rows` rows), these spans' rows past them: its `PlacedDir`, where the device reads it.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(super) enum Over {
-    Host(OnHost),
-    Device(OnDevice),
-}
+pub(super) struct Over(OnDevice);
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl Over {
     /// `v`, the view read through the other directory, made this placed relation's read.
     pub(super) fn apply(&self, v: &mut crate::code_rule_dsl::facts::vtab::ViewInPlace) -> Option<()> {
-        match self {
-            Over::Host(on) => v.dir = on.dir_ref()?,
-            Over::Device(on) => {
-                v.dir = on.dir_ref()?;
-                v.buffers.push((*on.dir).clone());
-                v.buffers.push(on.tail.clone());
-            }
-        }
+        let on = &self.0;
+        v.dir = on.dir_ref()?;
+        v.buffers.push((*on.dir).clone());
+        v.buffers.push(on.tail.clone());
         v.kind |= VIEW_PLACED;
         Some(())
     }
     /// Its relation of no columns, which its indexes go in, where it keeps it.
     pub(super) fn home(&self) -> crate::code_rule_dsl::facts::rows::Part {
-        match self {
-            Over::Host(on) => on.home.clone(),
-            Over::Device(on) => on.home.clone(),
-        }
+        self.0.home.clone()
     }
 }
 
@@ -121,14 +98,6 @@ impl Over {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn placed_ref(at: *const u8) -> Option<rerail_blocks::descriptor::Ref> {
     rerail_blocks::descriptor::of_address(at as usize)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-impl OnHost {
-    /// Its `PlacedDir`'s reference.
-    fn dir_ref(&self) -> Option<rerail_blocks::descriptor::Ref> {
-        placed_ref(std::ptr::from_ref::<PlacedDir>(&**self.dir).cast())
-    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -155,14 +124,10 @@ impl Places {
     }
 
     /// Its spans past `rows` rows of a view read through the directory `view_dir` names (a reference:
-    /// `values::Layered`'s, of the chunk's documents and its values'), where the join programs here read it.
+    /// `values::Layered`'s, of the chunk's documents and its values'), where the device reads it.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) fn over(&self, view_dir: u64, rows: usize) -> Option<Over> {
-        if super::device_chunk::ViewsInPlace::read_on_host() {
-            self.on_host(view_dir, rows).map(Over::Host)
-        } else {
-            self.on_device(view_dir, rows).map(Over::Device)
-        }
+        self.on_device(view_dir, rows).map(Over)
     }
 
     pub fn new(view: Arc<dyn Source>, spans: Arc<dyn Source>) -> Self {
@@ -172,8 +137,6 @@ impl Places {
             spans,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             device: std::sync::OnceLock::new(),
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-            host: std::sync::OnceLock::new(),
         }
     }
 
@@ -232,16 +195,6 @@ impl Places {
         Some(OnDevice { dir, tail, _spans: spans, home })
     }
 
-    /// `placed` for the host's join programs, in memory of its own with a ledger (a launch's table names it).
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    fn on_host(&self, view_dir: u64, rows: usize) -> Option<OnHost> {
-        let (placed, spans) = self.placed(view_dir, rows)?;
-        let dir = Box::new(placed);
-        let at = std::ptr::from_ref::<PlacedDir>(&dir).cast_mut().cast::<u8>();
-        let dir = rerail_blocks::ledger::Tracked::new(dir, at, std::mem::size_of::<PlacedDir>());
-        let home = home(rows + self.spans.len())?;
-        Some(OnHost { dir, _spans: spans, home })
-    }
 }
 
 impl Source for Places {
@@ -260,17 +213,7 @@ impl Source for Places {
             return Some(d);
         }
         let v = &mut d.in_place;
-        // Where the join programs run on the host, the view's directory is at its host address (`device_view` of
-        // the syntax source), and so is this one.
         let view_dir = v.dir_ref()?;
-        if super::device_chunk::ViewsInPlace::read_on_host() {
-            let on = self.host.get_or_init(|| self.on_host(view_dir, self.first())).as_ref()?;
-            v.dir = on.dir_ref()?;
-            v.kind |= VIEW_PLACED;
-            d.rows = self.len();
-            d.home = on.home.clone();
-            return Some(d);
-        }
         let on = self.device.get_or_init(|| self.on_device(view_dir, self.first())).as_ref()?;
         v.dir = on.dir_ref()?;
         v.kind |= VIEW_PLACED;
@@ -285,6 +228,12 @@ impl Source for Places {
     }
     fn columns(&self) -> Vec<String> {
         self.view.columns()
+    }
+    /// The view's rows as they lie, then the spans' as theirs do.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut laid = self.view.laid();
+        laid.extend(&self.spans.laid());
+        laid
     }
     fn len(&self) -> usize {
         self.view.len() + self.spans.len()
@@ -483,6 +432,9 @@ impl Source for Places {
     }
     fn complete_rows(&self) -> bool {
         self.spans.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.spans.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.spans.expect_lookups(column, keys);

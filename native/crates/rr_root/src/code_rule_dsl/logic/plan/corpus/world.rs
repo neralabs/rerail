@@ -21,6 +21,7 @@
 //! Only paths under the corpus root, or under a directory a setting names (`env(k, v)` with v a directory, relative
 //! to the root or absolute), are read. A path elsewhere, or missing, has no entries or lines.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
 use super::front;
 use crate::code_rule_dsl::logic::rr::{FILE_SYSTEM, WORLD};
@@ -54,14 +55,17 @@ pub(super) fn needed(v: &crate::code_rule_dsl::logic::program_image::Version) ->
 /// Whether the program reads the file system or loads documents.
 /// `prog` is the program's fields (a version's), `shape` its rules'.
 pub fn wanted(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape) -> bool {
-    std::iter::once(LOAD).chain(WORLD.iter().map(|(_, req)| *req)).any(|req| asks(prog, shape, req))
+    wanted_by(prog, &|req| shape.made.contains(req))
 }
 
-/// Whether `prog` makes request `req`: by a rule (a constant key's too: `dir_entry("sub", …)` asks with
-/// `rr_dir_req(k) :- k = "sub"`, `rr::lower`'s `world_demand`), or as facts a program states.
-fn asks(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, req: &str) -> bool {
-    shape.made.contains(req) || prog.has_fact_rows(req)
+/// `wanted`, where `made` says whether a rule makes a relation (a request is asked by a rule, a constant key's too:
+/// `dir_entry("sub", …)` asks with `rr_dir_req(k) :- k = "sub"`, `rr::lower`'s `world_demand`; or as facts a program
+/// states): a reader that indexes the rules by relation (the stage
+/// cut's layers, `phases::stage`) asks it so, without decoding every rule into a `Shape`.
+pub fn wanted_by(prog: &(impl ProgramFields + ?Sized), made: &dyn Fn(&str) -> bool) -> bool {
+    std::iter::once(LOAD).chain(WORLD.iter().map(|(_, req)| *req)).any(|req| made(req) || prog.has_fact_rows(req))
 }
+
 
 /// The requests a program makes, each with what answers it, before a load's per-file rows are added
 /// (`corpus::loading`): a directory's entries, a file's lines and a load's `loaded` row.
@@ -559,8 +563,8 @@ pub fn bytes_digests_held(paths: &[PathBuf], hold: Option<&super::texts::Sources
     }).collect();
     let hashed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         steps
-            .par_iter()
-            .zip(paths.par_iter())
+            .par_iter().carried()
+            .zip(paths.par_iter().carried())
             .enumerate()
             .map(|(i, (s, path))| match s {
                 // Read into the home the builders read it in (a slab's room where a device reads sources, decision

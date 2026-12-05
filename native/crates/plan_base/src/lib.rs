@@ -117,6 +117,8 @@ pub mod code_rule_dsl {
         pub mod program_image {
             pub use rerail_program_image::code_rule_dsl::logic::program_image::*;
             pub mod analyses;
+            /// A program's cones and the calls between them (decision 0766).
+            pub mod cones;
             /// Each relation's layout, declared or inferred (decision 0361 step 3).
             pub mod layouts;
             pub mod manager;
@@ -146,7 +148,7 @@ pub mod code_rule_dsl {
         /// root (`rr.rs`: reading, lowering's tail, the libraries) is `rerail-logic`'s.
         pub mod rr {
             pub use rerail_rr::code_rule_dsl::logic::rr::lower;
-            pub use rerail_rr::code_rule_dsl::logic::rr::lower::{FILE_SYSTEM, WORLD};
+            pub use rerail_rr::code_rule_dsl::logic::rr::lower::{FILE_SYSTEM, WORLD, is_request};
             pub use rerail_rr::code_rule_dsl::logic::rr::lower::findings::{UNPLACED, UNPLACED_NODE, UNPLACED_THROUGH};
             pub use rerail_rr::code_rule_dsl::logic::rr::aggregate_demand;
             pub use rerail_rr::code_rule_dsl::logic::rr::print::{self, print_version};

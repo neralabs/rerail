@@ -44,6 +44,8 @@
 //! A parameter block past a launch's own (a stage's, a copy's, a dedup's, an index's: their arrays and a view's
 //! reference) lies in a buffer of its own (`Batch::block`), which the batch keeps until its work completes.
 
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::vector::Vector;
 use super::Error;
 use rerail_accel_gpu::gpu::join::{FREE, Held, Pass, Reach, Scan, Submitted, Width, groups, pipeline, scratch, simd_group};
@@ -51,11 +53,16 @@ use rerail_device::device::Buffer;
 use std::sync::Arc;
 
 
-/// A stage record's field values: the program's definition (`join_program::rec`), one for its every encoder and reader.
-pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::{
-    BIND_ARITH, BIND_COLUMN, BIND_PARAM, BIND_RIGHT, CALL, CALLED, CONST, LEFT, LOOK, LOOKED, MAX_BINDS, MAX_COLS, MAX_KEYS, MAX_OPS, MAX_OUTPUTS, MAX_PARAMS, MAX_TESTS, NONE, OP_AND, OP_ANDNOT,
-    OP_CMP, OP_CONST, OP_NOT, OP_OR, OP_XOR, RHS_PARAM, RIGHT, SLOT,
-};
+/// No output or step: `Stage::last`, `Stage::passed`.
+pub(in crate::code_rule_dsl) const NONE: u32 = u32::MAX;
+/// The most keys, column tests, program columns, parameters, binds and operations a stage holds.
+pub(in crate::code_rule_dsl) const MAX_KEYS: usize = 8;
+pub(in crate::code_rule_dsl) const MAX_TESTS: usize = 8;
+pub(in crate::code_rule_dsl) const MAX_COLS: usize = 16;
+pub(in crate::code_rule_dsl) const MAX_PARAMS: usize = 16;
+pub(in crate::code_rule_dsl) const MAX_BINDS: usize = 16;
+pub(in crate::code_rule_dsl) const MAX_OPS: usize = 64;
+pub(in crate::code_rule_dsl) const MAX_OUTPUTS: usize = 16;
 
 /// A stage's mode.
 pub(in crate::code_rule_dsl) const JOIN: u32 = 0;
@@ -112,7 +119,7 @@ pub(in crate::code_rule_dsl) const ACOL: u32 = 2;
 /// A lookup's key from an earlier lookup's row (`Stage::nlooks`): `key_slot` is `k << 16 | c`, lookup k's column c.
 pub(in crate::code_rule_dsl) const LCOL: u32 = 3;
 /// The most probes a witness makes per candidate.
-pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::WITNESS_PROBES;
+pub(in crate::code_rule_dsl) const WITNESS_PROBES: usize = 3;
 /// `cat`'s text of X and Y ("." between when X is not empty).
 pub(in crate::code_rule_dsl) const ROW_CAT: u32 = 0;
 /// `str_concat`'s text of X and Y.
@@ -205,7 +212,7 @@ pub(in crate::code_rule_dsl) const TEXTFN_NODE_OP_AT: u32 = 25;
 /// values (`TEXTFN_UNHELD`).
 pub(in crate::code_rule_dsl) const TEXTFN_NODE_VALUE: u32 = 26;
 const _: () = assert!(rerail_reads::views::OP_UNHELD == 0xffff_fffe && rerail_reads::views::VALUE_UNHELD == 0xffff_fffe && rerail_reads::views::NO_ROW == u32::MAX);
-// `join_stages.uglykl`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`.
+// `<ukl/view_walks.h>`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD` (and its `OP_UNHELD`, `VALUE_UNHELD`).
 const _: () = assert!(rerail_reads::views::KIND_NAME == 64 && rerail_reads::views::KIND_VARIABLE == 128 && rerail_reads::views::KIND_UNHELD == 0x10000 && rerail_reads::views::KIND_OPERATOR == 256);
 pub(in crate::code_rule_dsl) const TEXTFN_HOST: u32 = 2;
 /// A `ROW_VERDICT` stage met a symbol the atoms directory does not hold: the stratum runs on the host.
@@ -252,6 +259,26 @@ pub(in crate::code_rule_dsl) const NODE_TEXT: u32 = 2;
 /// An arena text's value: the sign bit, its offset from bit 24, its length in the low 24 bits.
 pub(in crate::code_rule_dsl) const ARENA_TEXT: i64 = i64::MIN;
 
+/// A program column's or a bind's source: a candidate's column, or the binding's slot.
+pub(in crate::code_rule_dsl) const RIGHT: u32 = 0;
+pub(in crate::code_rule_dsl) const LEFT: u32 = 1;
+/// A program column computed per row: arithmetic entry `col_idx` (`Stage::arith`), a fused call's
+/// (`rowcode::Word::Call`); 0 where it has none (an overflow, a node the view does not number).
+pub(in crate::code_rule_dsl) const CALL: u32 = 2;
+/// Whether arithmetic entry `col_idx` has a value for the row, 1 or 0 (`rowcode::Word::Has`), which the program tests.
+pub(in crate::code_rule_dsl) const CALLED: u32 = 3;
+/// A lookup's value (`rowcode::Word::Look`): `col_idx` is `k << 16 | c`, lookup k's row's column c; 0 where it found
+/// none.
+pub(in crate::code_rule_dsl) const LOOK: u32 = 4;
+/// Whether lookup `col_idx` found a row, 1 or 0 (`rowcode::Word::Held`; a negated one's, whether it found none).
+pub(in crate::code_rule_dsl) const LOOKED: u32 = 5;
+/// A bind's value: a program column, a parameter, or a candidate's column as it is.
+pub(in crate::code_rule_dsl) const BIND_COLUMN: u32 = 0;
+pub(in crate::code_rule_dsl) const BIND_PARAM: u32 = 1;
+pub(in crate::code_rule_dsl) const BIND_RIGHT: u32 = 2;
+/// A bind's value computed by integer arithmetic (`Stage::arith[bind_idx]`): a row where it has no value (an
+/// overflow, a zero divisor) is dropped, as the CPU's `Func` step drops it.
+pub(in crate::code_rule_dsl) const BIND_ARITH: u32 = 3;
 /// The most arithmetic binds a stage holds.
 pub(in crate::code_rule_dsl) const MAX_ARITH: usize = 8;
 /// An arithmetic bind's operation (`Stage::arith[j][0]`), and its operands' sources (`[j][3]`: bit 0 the first is a
@@ -274,6 +301,19 @@ pub(in crate::code_rule_dsl) const ARITH_NODE_ORDER: u32 = 7;
 /// arena is full the program's flag 64 (`ctl[6]`): the phase parks and runs again once the host maps the arena further.
 /// A stage of the CPU's fusion makes it, not a copy stage of its own (`setfix::device`'s `device_call`).
 pub(in crate::code_rule_dsl) const ARITH_NODE_TEXT: u32 = 8;
+/// A key's or a parameter's source: a slot of the binding, or a constant.
+pub(in crate::code_rule_dsl) const SLOT: u32 = 1;
+pub(in crate::code_rule_dsl) const CONST: u32 = 0;
+/// An operation's kind (`Stage::ops`, `[kind, a, b, c]`).
+pub(in crate::code_rule_dsl) const OP_CMP: u32 = 0;
+pub(in crate::code_rule_dsl) const OP_CONST: u32 = 1;
+pub(in crate::code_rule_dsl) const OP_NOT: u32 = 2;
+pub(in crate::code_rule_dsl) const OP_AND: u32 = 3;
+pub(in crate::code_rule_dsl) const OP_OR: u32 = 4;
+pub(in crate::code_rule_dsl) const OP_XOR: u32 = 5;
+pub(in crate::code_rule_dsl) const OP_ANDNOT: u32 = 6;
+/// A comparison's right side is a parameter when this bit is set in its `b`.
+pub(in crate::code_rule_dsl) const RHS_PARAM: u32 = 0x8000_0000;
 
 /// Field `f` (a path: `at.base`) of record type `T` as a `WordAt`: a compile error unless it is a `u32`.
 macro_rules! word_at {
@@ -381,9 +421,19 @@ pub(in crate::code_rule_dsl) struct Stage {
     /// The node view a stage that reads another view reads nodes' texts through (`bind_node_texts`; 0: its `v_dir`).
     pub(in crate::code_rule_dsl) n_dir: u64,
     pub(in crate::code_rule_dsl) n_pad: u64,
+    /// A keyless stage's range (setfix's `Ranged`, `JoinRule::ranged_scan`): its column `g_col` between constants, its
+    /// rows found by two searches of them in that column's order (`scan_rows`): `g_how` 0 none, 1 the rows themselves
+    /// are in it, 2 the order `r_index` of the relation's directory lists them in it. From the first row not below
+    /// `g_lo` (`g_ends` bit 0) to the first not below `g_hi` (bit 1).
+    pub(in crate::code_rule_dsl) g_lo: i64,
+    pub(in crate::code_rule_dsl) g_hi: i64,
+    pub(in crate::code_rule_dsl) g_how: u32,
+    pub(in crate::code_rule_dsl) g_col: u32,
+    pub(in crate::code_rule_dsl) g_ends: u32,
+    pub(in crate::code_rule_dsl) g_pad: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2384 && std::mem::size_of::<Stage>().is_multiple_of(16));
+const _: () = assert!(std::mem::size_of::<Stage>() == 2416 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 /// `Stage::rng`'s bits.
 pub(in crate::code_rule_dsl) const RNG_LO: u32 = 1;
@@ -413,15 +463,17 @@ impl Stage {
 /// read in place (`AXIS_KERNELS`), to compile ahead of their first use (`MatcherDevice::kernels_ahead`): each asked for as its
 /// use asks for it (`pipeline`), so its use finds it.
 pub(in crate::code_rule_dsl) fn kernels_ahead() -> Vec<super::device::KernelAhead> {
-    // The programs' kernels for the run's views' format.
-    let mut v: Vec<super::device::KernelAhead> = vec![{
+    // The programs' kernels for the run's views' format, where the device runs the join program: the CPU's runs none
+    // (decision 0724, `available`), and compiling its `join_run` there is refused (`ukl_rust::kernels`).
+    let mut v: Vec<super::device::KernelAhead> = Vec::new();
+    v.extend(available().then(|| -> super::device::KernelAhead {
         let make = move || {
             let mut made = Ok(());
             rerail_accel::gpu::released(|| rerail_accel_gpu::gpu::caught(|| made = program_pipe(run_view_format()).map(drop)))?;
             made
         };
         ("join join_run".to_owned(), Box::new(make))
-    }];
+    }));
     let format = run_view_format();
     v.extend(AXIS_KERNELS.map(|name| -> super::device::KernelAhead {
         let make = move || {
@@ -460,9 +512,11 @@ fn view_source(format: u32) -> String {
 
 /// The format a run's views are of, as it stores its tapes (`Format::of_run`): the view kernels compiled ahead.
 pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
+    use crate::code_rule_dsl::tape::formats::OfRun;
     match crate::code_rule_dsl::tape::formats::Format::of_run() {
         crate::code_rule_dsl::tape::formats::Format::F16 => 16,
         crate::code_rule_dsl::tape::formats::Format::F16Z => rerail_clif::view::F16Z_FORMAT,
+        crate::code_rule_dsl::tape::formats::Format::F17(_) => rerail_clif::view::F17_FORMAT,
     }
 }
 
@@ -482,29 +536,20 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// are_the_hosts_rows`, the M1 Max, 2026-11-30; the M3 reads right). Its large bodies (`UKL_LARGE`) stay calls there:
 /// inlining them changed nothing.
 ///
-/// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
-/// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
-/// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
+/// The CPU runs no join program: setfix's classes are the CPU's joins (decision 0724).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
-    let host = rerail_accel::gpu::shared::is_on_host();
     pipeline(&format!("joinprog{format}"), "join_run", || {
         let text = program_source(format);
-        if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {
-            panic!(
-                "join_stages.uglykl (views of format {format}) is not the text rerail_ukl_rust::join_program was written from ({:#018x}, not of JOIN_PROGRAM): bring the program to it, then its digests",
-                rerail_ukl_rust::digest(&text, &[])
-            );
-        }
         #[cfg(target_os = "macos")]
-        if !host && rerail_accel::gpu::shared::get().is_some_and(|s| rerail_device::compute_kernel_metal::is_g13(&s.device)) {
+        if rerail_accel::gpu::shared::get().is_some_and(|s| rerail_device::compute_kernel_metal::is_g13(&s.device)) {
             return format!("#define UKL_COLD static inline\n{text}");
         }
         text
     })
 }
 
-/// The program's text for views of `format`: what `program_pipe` compiles, and on the CPU what
-/// `rerail_ukl_rust::join_program` must be written from (its digest).
+/// The program's text for views of `format`: what `program_pipe` compiles (the CPU device refuses the join program,
+/// decision 0724 step 2).
 fn program_source(format: u32) -> String {
     format!("#define JOIN_PROGRAM 1\n#define CLIF_BLOCKS_COHERENT 1\n{}", view_source(format))
 }
@@ -534,24 +579,10 @@ fn probed<'r>(rel: &'r DevRel, index: Option<&'r DevIndex>) -> &'r DevRel {
     index.map_or(rel, |ix| ix.of(rel))
 }
 
-/// The fewest rows a dedup is split for: `SPLIT_ROWS`, or a test build's `RERAIL_SPLIT_ROWS` (1: every dedup on the
-/// CPU, so the device's tests run the split).
-fn split_rows() -> usize {
-    #[cfg(feature = "test-hooks")]
-    if let Some(n) = std::env::var("RERAIL_SPLIT_ROWS").ok().and_then(|v| v.parse().ok()) {
-        return n;
-    }
-    SPLIT_ROWS
-}
-
-/// Whether the join programs run on the CPU here (its Rust, `rerail_ukl_rust::join_program`).
-fn join_on_cpu() -> bool {
-    matches!(rerail_accel_gpu::gpu::join::device(), Ok(rerail_device::device::Device::Cpu(_)))
-}
-
-/// Whether the process has the device the stages run on.
+/// Whether the process has the device the stages run on: a GPU's. The CPU's device runs no join program: setfix's
+/// classes are the CPU's joins (decision 0724).
 pub fn available() -> bool {
-    rerail_accel_gpu::gpu::join::device().is_ok()
+    rerail_accel_gpu::gpu::join::device().is_ok_and(|d| !d.is_cpu())
 }
 
 /// The in-place axis solve's parameters (`axis_count`'s `AxisP`): the views' directory's reference (decision 0740,
@@ -615,7 +646,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         if words.len() > BIT_WORDS {
             return Err(format!("an axis's set of {} words, past the kernels' {BIT_WORDS}", words.len()));
         }
-        // copy: not block data: the set's membership bits, made here for the kernel.
+        // The set's membership bits, made here for the kernel.
         for (i, &w) in words.iter().enumerate() {
             set.set(i, w);
         }
@@ -721,9 +752,27 @@ pub(in crate::code_rule_dsl) struct DevRel {
     /// A live relation's rows mapped and its indexes' buckets (`DevRel::mapped`): its indexes' room is for those rows,
     /// grown with them between its program's launches (`Batch::gate`'s rooms), where `rows` is its bound.
     mapped: Option<(usize, usize)>,
-    /// The block its chain's far base lies in (decision 0353 step 6, `InBlock::far`), bound beside its own: the
-    /// kernels make its offset from the two bindings (`rel_b`).
+    /// The block its chain's far base lies in (decision 0353 step 6, `InBlock::far`), bound beside its own, and its
+    /// chain's far link's offset in its own block (`InBlock::far_link_at`): the kernels read the link's base by block
+    /// and offset, resolved among their bound blocks (`<ukl/rel_far.h>`, `rel_b`).
     far: Option<Held>,
+    far_at: u64,
+}
+
+/// A relation's chain's far link (`DevRel::far_link`): the far base's block, and the link's buffer and offset.
+#[derive(Clone)]
+pub(in crate::code_rule_dsl) struct FarLink {
+    pub far: Buffer,
+    pub near: Buffer,
+    pub at: u64,
+}
+
+/// The reference of far link `l` for `job` (`JobDesc::rf`, `wf`), its far base's block bound for the job beside the
+/// link's (the kernel resolves the base among them); 0 for none.
+fn reach_far(job: &mut Job, l: Option<&FarLink>) -> Result<u64, Error> {
+    let Some(l) = l else { return Ok(0) };
+    job.reach(&l.far, 0, false)?;
+    job.reach(&l.near, l.at, false)
 }
 
 impl DevRel {
@@ -765,7 +814,7 @@ impl DevRel {
         let buffer = held_block(device, part.facts(), Box::new(part.facts().clone()))?;
         debug_assert_eq!(part.rows_at(), part.rel_at() + REL_ROWS as usize);
         let home = Some(part.facts().clone());
-        Ok(DevRel { buffer, rows, cols, at: part.rel_at() as u64, dead: 0, part: Some(part), home, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None }.noted())
+        Ok(DevRel { buffer, rows, cols, at: part.rel_at() as u64, dead: 0, part: Some(part), home, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None, far_at: 0 }.noted())
     }
 
     /// A view of `cols` columns and `rows` rows read in place (decision 0353 step 4d): a relation of no columns of
@@ -883,7 +932,7 @@ impl DevRel {
 
     /// The words of `buffer`, `words` of them (not a relation).
     fn raw(buffer: Held, words: usize) -> DevRel {
-        DevRel { buffer, rows: words, cols: 1, at: 0, dead: 0, part: None, home: None, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None }
+        DevRel { buffer, rows: words, cols: 1, at: 0, dead: 0, part: None, home: None, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None, far_at: 0 }
     }
 
     /// Whether it is a relation read where it lies (`in_block`): it holds the relation's block while it lives.
@@ -900,19 +949,46 @@ impl DevRel {
         // The block, the relation and its pages: not given back while the device reads them (decisions 0342, Q76).
         let buffer = held_block(device, &b.facts, Box::new(b.clone()))?;
         let far = b.far().map(|f| held_block(device, &f, Box::new(f.clone()))).transpose()?;
-        Ok(DevRel { buffer, rows: b.rows as usize, cols, at: b.at as u64, dead: b.dead as u64, part: None, home: Some(b.facts.clone()), view: None, made: (0, 0), from: 0, kept: b.part.clone(), has: None, has_axis: 0, live: false, mapped: None, far }.noted())
+        let far_at = match (&far, b.far_link_at()) {
+            (None, _) => 0,
+            (Some(_), Some(at)) => at as u64,
+            (Some(_), None) => return Err(Error::UnsupportedFeature("a far base of no far link in its block")),
+        };
+        // The link's reference, resolved as a kernel resolves it (`<ukl/rel_far.h>`, `ukl_ref`: the descriptor's first
+        // byte and the offset from it), is the far base's descriptor in the far block.
+        #[cfg(debug_assertions)]
+        if let Some(f) = b.far() {
+            // SAFETY: the far link's descriptor lies at `far_at` of `b`'s block, kept by `buffer`.
+            let link = unsafe { &*b.facts.block.ptr::<rerail_blocks::relation::Relation>(far_at as usize) };
+            let (d, off) = link.far().expect("a far link");
+            let resolved = rerail_blocks::descriptor::host_base(d) + u64::from(link.base_block_at) + off as u64;
+            let base = f.block.ptr::<u8>(off) as u64;
+            debug_assert_eq!(resolved, base,"the far link's reference is its far base's ({:?})", rerail_blocks::descriptor::of_address(f.block.ptr::<u8>(0) as usize));
+        }
+        Ok(DevRel { buffer, rows: b.rows as usize, cols, at: b.at as u64, dead: b.dead as u64, part: None, home: Some(b.facts.clone()), view: None, made: (0, 0), from: 0, kept: b.part.clone(), has: None, has_axis: 0, live: false, mapped: None, far, far_at }.noted())
     }
 
-    /// The buffer its kernels bind as its far base's block (`far`): `bound`, the buffer its own reads bind, when its
-    /// chain reaches no other block.
+    /// Its chain's far link (`<ukl/rel_far.h>`): its far base's block, which a kernel reading it binds, and the link's
+    /// place, its own block's buffer and the link's offset there. None when its chain lies in its block alone.
+    pub(in crate::code_rule_dsl) fn far_link(&self) -> Option<FarLink> {
+        self.far.as_ref().map(|f| FarLink { far: f.buffer.clone(), near: self.buffer.buffer.clone(), at: self.far_at })
+    }
+
+    /// The buffer of its far base's block (`far`): `bound`, the buffer its own reads bind, when its chain lies in its
+    /// block alone.
     pub(in crate::code_rule_dsl) fn far_or<'a>(&'a self, bound: &'a Buffer) -> &'a Buffer {
         self.far.as_ref().map_or(bound, |f| &f.buffer)
     }
 
-    /// The reference of its far base's block for a job that reads it (`JobDesc::rf`): 0, none, when its chain reaches
-    /// no other block (the kernels then read its own).
+    /// Its chain's far link's offset in its block (`far_link`), 0 when it has none.
+    pub(in crate::code_rule_dsl) fn far_link_at(&self) -> u32 {
+        if self.far.is_some() { self.far_at as u32 } else { 0 }
+    }
+
+    /// The reference of its far link for a job that reads it (`JobDesc::rf`, `wf`), its far base's block bound for the
+    /// job: 0, none, when its chain lies in its block alone.
     fn far_reach(&self, job: &mut Job) -> Result<u64, Error> {
-        self.far.as_ref().map_or(Ok(0), |f| job.reach(&f.buffer, 0, false))
+        reach_far(job, self.far_link().as_ref())
     }
 
     /// Rows `from..from + rows` of `b`'s relation, of `cols` columns, read where they lie (`in_block`): a fixpoint's
@@ -955,6 +1031,15 @@ impl DevRel {
     /// `Part` holds).
     fn holder(&self) -> Option<crate::code_rule_dsl::facts::rows::Part> {
         self.part.clone().or_else(|| self.kept.clone())
+    }
+
+    /// The order of its relation's directory on column `col` of its rows (`Relation::find_order`): a ranged scan's,
+    /// searched where it lies (`Stage::g_how` 2). None for words, a view, or a delta of its rows.
+    pub(in crate::code_rule_dsl) fn order_on(&self, col: u32) -> Option<u32> {
+        if self.at == 0 || self.view.is_some() || self.has.is_some() || self.from != 0 || self.live {
+            return None;
+        }
+        self.relation().find_order(&[u16::try_from(col).ok()?], self.rows as u32).map(|i| i as u32)
     }
 
     /// Its relation's descriptor.
@@ -1007,7 +1092,8 @@ impl DevRel {
 pub(in crate::code_rule_dsl) struct DevAtoms {
     dir: (Buffer, u64),
     reads: Vec<Buffer>,
-    end: u32,
+    end: std::cell::Cell<u32>,
+    held: std::sync::Arc<rerail_blocks::atoms::AtomsDir>,
     keep: std::sync::Arc<dyn std::any::Any + Send + Sync>,
 }
 
@@ -1027,12 +1113,24 @@ impl DevAtoms {
         let dir = rerail_blocks::atoms::AtomsDir::new(&only);
         let dir_buf = dir.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?;
         let dir_at = dir.root_at() as u64;
-        Ok(DevAtoms { dir: (dir_buf, dir_at), reads, end, keep: std::sync::Arc::new((dir, blocks)) })
+        let held = std::sync::Arc::new(dir);
+        Ok(DevAtoms { dir: (dir_buf, dir_at), reads, end: std::cell::Cell::new(end), held, keep: std::sync::Arc::new(blocks) })
     }
 
     /// The atoms below which it holds every one.
     pub(in crate::code_rule_dsl) fn end(&self) -> u32 {
-        self.end
+        self.end.get()
+    }
+
+    /// Its directory grown in place to `runs`, where they are its runs grown (`AtomsDir::grow`): its jobs, queued and
+    /// launched, read the one directory, and a program binds it once. False where they are other runs.
+    fn grow(&self, runs: &[(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)]) -> bool {
+        let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
+        let grown = self.held.grow(&only);
+        if grown {
+            self.end.set(self.end.get().max(only.iter().map(|r| r.end).max().unwrap_or(0)));
+        }
+        grown
     }
 
     /// The directory's reference for `job`, which reaches it and its runs' blocks: the references its entries hold
@@ -1058,13 +1156,15 @@ impl DevAtoms {
 /// functions' texts): its block's device buffer and the cache's offset in it.
 pub(in crate::code_rule_dsl) struct DevKept {
     cache: (Buffer, u64),
+    /// Its block's bytes (address, length): what its jobs write (decision 0751).
+    block: (usize, usize),
 }
 
 impl DevKept {
     /// `kept` (a store's atoms' `Kept`) for the device.
     pub(in crate::code_rule_dsl) fn new(kept: &crate::content_store::atoms::Kept) -> Result<DevKept, Error> {
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
-        Ok(DevKept { cache: (kept.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?, kept.at() as u64) })
+        Ok(DevKept { cache: (kept.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?, kept.at() as u64), block: (kept.block().base_ptr() as usize, kept.block().reserved()) })
     }
 }
 
@@ -1237,7 +1337,7 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     stage.v_parent = 0;
     // The set's size, its axis in the top bits (`HAS_AXIS`): of every kind, each node is in it, its words not read.
     // The set by its reference (decision 0740), as `v_dir`.
-    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.reference().expect("a has axis's set, in a block"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
+    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.reference().ok().expect("a has axis's set, in a block"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
     if let Some(ix) = index {
         stage.r_index = ix.index;
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
@@ -1256,34 +1356,6 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
         }
         stage.v_has = if matches!(ix.walk, 2 | 3) { ix.walk - 1 } else { 0 };
     }
-}
-
-/// Stage record `stage` over `rel` (read by keys through `index`) as `Batch::stage` binds it (`bind_right`), and the
-/// references of the block its relation lies in and of its far base's (0: its own; decision 0749, never an address):
-/// what a class's view part reads the view through (`rerail_join_classes::view::BoundStage`), each resolved against
-/// the launch's blocks as the program's job's are. Its screen is not bound (a class reads every candidate).
-pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, index: Option<&DevIndex>) -> Result<(Stage, u64, u64), Error> {
-    let rel = index.map_or(rel, |ix| ix.of(rel));
-    bind_right(&mut stage, rel, index);
-    stage.screen = 0;
-    let r = reference(&rel.wrap()?)?;
-    let rf = rel.far.as_ref().map_or(Ok(0), |f| reference(&f.buffer))?;
-    Ok((stage, r, rf))
-}
-
-/// A class job's stage as its records hold it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
-/// (`item::VIEW`, …), its index's number, its record as its part reads it, the addresses of its relation's block and
-/// its far base's (0: none), its id in the rolling cache, its automaton where the automata block holds it (the
-/// stage's own, `DevBytes`) with its numbers, a witness's probes bound.
-pub(in crate::code_rule_dsl) struct ClassRecord {
-    pub(in crate::code_rule_dsl) flags: u64,
-    pub(in crate::code_rule_dsl) index: u64,
-    pub(in crate::code_rule_dsl) stage: Stage,
-    pub(in crate::code_rule_dsl) r: u64,
-    pub(in crate::code_rule_dsl) rf: u64,
-    pub(in crate::code_rule_dsl) cache: Option<u32>,
-    pub(in crate::code_rule_dsl) auto: Option<(std::rc::Rc<DevBytes>, [u32; 4])>,
-    pub(in crate::code_rule_dsl) witness: Vec<(Stage, u64, u64)>,
 }
 
 /// An index whose builder runs in a batch: marked built (`Relation::index_built`) once the batch's work completes.
@@ -1416,7 +1488,7 @@ impl Building {
         use rerail_blocks::relation::Relation;
         use std::mem::{offset_of, size_of};
         let now = Building::descriptor(self.rel);
-        let fixed = [(offset_of!(Relation, arity), 4), (offset_of!(Relation, base_rows), 4), (offset_of!(Relation, indexes), size_of::<rerail_blocks::Span<rerail_blocks::relation::Index>>())];
+        let fixed = [(offset_of!(Relation, arity), 4), (offset_of!(Relation, base_rows), 4), (offset_of!(Relation, indexes), size_of::<rerail_blocks::RelSpan<rerail_blocks::relation::Index>>())];
         // An index count only grows: another index reserved meanwhile adds one.
         let count = |b: &[u8]| u32::from_le_bytes(b[offset_of!(Relation, nindex)..][..4].try_into().unwrap());
         if fixed.iter().all(|&(at, n)| now[at..at + n] == self.before[at..at + n]) && count(&now) >= count(&self.before) {
@@ -1426,8 +1498,8 @@ impl Building {
         let changed: Vector<usize> = (0..now.len() / 8).filter(|&k| now[8 * k..8 * k + 8] != self.before[8 * k..8 * k + 8]).map(|k| 8 * k).collect();
         let h = self.home.block.header();
         panic!(
-            "a relation's descriptor overwritten while its index was built (Q265): {origin}, at {} of a block of kind {} ({} used of {}), index {} (buckets at {}, rows at {}, {} rows); bytes changed at {changed:?}\n  before {}\n  now    {}",
-            self.home.block.offset_of(self.rel), h.kind, self.home.block.used(), self.home.block.reserved(), self.room.index, self.room.offs, self.room.rows, self.room.rows_n, words(&self.before), words(&now)
+            "a relation's descriptor overwritten while its index was built (Q265): {origin}, at {} of a block of kind {} at {:p} ({} used of {}), index {} (buckets at {}, rows at {}, {} rows); bytes changed at {changed:?}\n  before {}\n  now    {}",
+            self.home.block.offset_of(self.rel), h.kind, self.home.block.base_ptr(), self.home.block.used(), self.home.block.reserved(), self.room.index, self.room.offs, self.room.rows, self.room.rows_n, words(&self.before), words(&now)
         );
     }
 }
@@ -1501,9 +1573,9 @@ impl Rec {
     fn buffer(&self) -> &Buffer {
         self.slab.buffer()
     }
-    /// Its first word's reference (decision 0749): a place in its slab's block.
+    /// Its first word's reference (decision 0740): its slab's block's descriptor, and the word's offset there.
     fn reference(&self) -> Result<u64, Error> {
-        self.slab.reference_at(4 * self.at as u64)
+        Ok(self.slab.reference()? + 4 * self.at as u64)
     }
 }
 
@@ -1564,7 +1636,16 @@ impl Table {
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<u8>().add(t.at as usize).cast::<i64>(), slots.max(1)) };
         out.fill(0);
         out[..values.len()].copy_from_slice(values);
-        // Its bytes are written already in its slab's: a slab's words are all the host's (`Words::zeroed`'s `wrote`).
+        Ok(t)
+    }
+
+    /// A table of `n` rows its maker writes on the host (`write`: its values, a slot's `cap` of them after another's,
+    /// and `cap`): a class's rows (`setfix::device::run_classes`), where the program would have written them.
+    pub(in crate::code_rule_dsl) fn written(slots: usize, n: usize, write: impl FnOnce(&mut [i64], usize)) -> Result<Table, Error> {
+        let t = Table::new(slots, n.max(1))?;
+        // SAFETY: the buffer holds `slots.max(1) * cap` values, and nothing else refers to it yet (not placed, no job).
+        let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots.max(1) * t.cap) };
+        write(out, t.cap);
         Ok(t)
     }
 
@@ -1716,21 +1797,35 @@ impl Words {
         4 * self.at as u64 + off
     }
 
-    /// Its byte `off`'s reference (decision 0749): its buffer's block's descriptor, and the byte's offset there. A
-    /// launch that reads it binds its buffer (`buffer`).
-    fn reference_at(&self, off: u64) -> Result<u64, Error> {
-        let (d, at) = rerail_blocks::descriptor::split(reference(&self.held.buffer)?);
-        rerail_blocks::descriptor::refer(d, u64::from(at) + self.byte(off)).ok_or(Error::BackendCapacity)
-    }
-
-    /// Its first word's reference (`reference_at`).
-    fn reference(&self) -> Result<u64, Error> {
-        self.reference_at(0)
-    }
-
     /// Its byte `off`'s address as `job` reaches it.
     fn reach(&self, job: &mut Job, off: u64, write: bool) -> Result<u64, Error> {
         job.reach(&self.held.buffer, self.byte(off), write)
+    }
+
+    /// Its first word's reference (decision 0740): its block's descriptor, and the word's offset there.
+    fn reference(&self) -> Result<u64, Error> {
+        Ok(reference(&self.held.buffer)? + self.byte(0))
+    }
+
+    /// A set head's dedup statistics (decision 0747): the words `ST_*` name. Its round's held hits; its last round's
+    /// rows in, firsts, held hits and kept; its round's rows its held filter may hold, and its last round's; its rounds;
+    /// where `hashed`, its batch's HyperLogLog registers (`Sketch`'s format, a word each), made by its claim's hash pass
+    /// and emptied by its clear; and its held rows' filter (`bloom`'s format, `kept_words_for(held_keys)`, none where 0),
+    /// emptied as its map is made and added to by every placing, which its hash pass probes. Its words past its header
+    /// are written on the device before any read: none is zeroed here.
+    ///
+    /// Its keys are sampled by their hash (`ST_SAMPLE`, 1 in `2^sample`); its held filter holds its sample's keys.
+    pub(in crate::code_rule_dsl) fn stats(hashed: bool, held_keys: usize, sample: u32) -> Result<Words, Error> {
+        let hw = if held_keys == 0 { 0 } else { crate::code_rule_dsl::logic::bloom::kept_words_for(held_keys >> sample) };
+        let len = ST_HF + 2 * hw;
+        let w = Words { held: std::sync::Arc::new(Held::new(4 * len)?), at: 0, len };
+        for i in 0..ST_REG {
+            w.set(i, 0);
+        }
+        w.set(ST_HASHED, u32::from(hashed));
+        w.set(ST_HFW, hw as u32);
+        w.set(ST_SAMPLE, sample);
+        Ok(w)
     }
 
     /// Word `i`'s address in the shared buffer.
@@ -1762,6 +1857,20 @@ impl Words {
         move || unsafe { b.contents().cast::<u32>().add(i).read() }
     }
 }
+
+/// A set head's dedup statistics' words (`Words::stats`, the join program's `dedup::ST_*`): its round's held hits; its
+/// last round's rows in, firsts, held hits, kept; its round's held filter's hits, its last round's; its rounds; whether
+/// it keeps registers; its held filter's words; its registers; its held filter (two words a filter word).
+pub(in crate::code_rule_dsl) const ST_HELD: usize = 0;
+pub(in crate::code_rule_dsl) const ST_LAST: usize = 1;
+pub(in crate::code_rule_dsl) const ST_MAY: usize = 5;
+pub(in crate::code_rule_dsl) const ST_LAST_MAY: usize = 6;
+pub(in crate::code_rule_dsl) const ST_ROUNDS: usize = 7;
+pub(in crate::code_rule_dsl) const ST_HASHED: usize = 8;
+pub(in crate::code_rule_dsl) const ST_HFW: usize = 9;
+pub(in crate::code_rule_dsl) const ST_SAMPLE: usize = 10;
+pub(in crate::code_rule_dsl) const ST_REG: usize = 12;
+pub(in crate::code_rule_dsl) const ST_HF: usize = ST_REG + 256;
 
 /// An automaton the device reads (a test's table, a regex's replacement automata) where the automata block holds it
 /// (decision 0478 step 2c): the block's device buffer (a no-copy wrap), bound at the automaton's offset. Nothing is
@@ -2009,9 +2118,9 @@ impl Arena {
     /// heads keep made texts.
     pub(in crate::code_rule_dsl) fn canonical(cap: usize) -> Result<Arena, Error> {
         let mut arena = Arena::new(cap)?;
-        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         // At most a place a text of four bytes or more (its length is four), twice over.
         let most = (text_arena_max() / 2).next_power_of_two().max(CANON_START);
+        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         let k = canon_words();
         let reserved = reserve(device, CANON_HEADER + 4 * k * most, CANON_HEADER + 4 * k * CANON_START, true)?;
         let canon = Canon { reserved: Arc::new(reserved) };
@@ -2064,7 +2173,7 @@ impl Arena {
             return Ok(false);
         }
         let old = c.places();
-        // copy: not block data: the table's offsets, placed again at once.
+        // The table's offsets, placed again at once.
         let texts: Vec<usize> = (0..old).map(|i| c.entry(i)).filter(|&e| e != 0).collect();
         // SAFETY: the places (and their offsets') mapped now; no command buffer is using the table.
         unsafe { std::ptr::write_bytes(c.place(0), 0, k * places) };
@@ -2319,12 +2428,13 @@ struct Written {
 impl Batch {
     /// The atoms directory its text kernels read through: the one it has, unless `end` (the store's atoms now) is
     /// past it, then `make`'s, the one before kept until the work that reads it completes.
-    pub(in crate::code_rule_dsl) fn atoms(&mut self, end: u32, make: impl FnOnce() -> Result<DevAtoms, Error>) -> Result<(), Error> {
-        if self.atoms.as_ref().is_some_and(|a| a.end() >= end) {
+    pub(in crate::code_rule_dsl) fn atoms(&mut self, runs: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)>) -> Result<(), Error> {
+        let end = runs.iter().map(|(r, _)| r.end).max().unwrap_or(0);
+        if self.atoms.as_ref().is_some_and(|a| a.end() >= end || a.grow(&runs)) {
             return Ok(());
         }
         // The one before goes: a pass that binds its buffers holds them until its work completes (decision 0491 step 2).
-        self.atoms = Some(std::rc::Rc::new(make()?));
+        self.atoms = Some(std::rc::Rc::new(DevAtoms::new(runs)?));
         Ok(())
     }
 
@@ -2486,8 +2596,22 @@ impl Batch {
     /// Notes that its kernels write `rel` (`what`): its rows' `needed` now, checked when the batch is done.
     fn writes(&mut self, rel: &DevRel, what: &'static str) {
         let Some(home) = &rel.home else { return };
+        // Its rows' chunks and its claims' counts: what its writers write in its block, read at each launch, as its
+        // rooms are mapped further between them (decision 0751).
+        self.program.rel_writes.push(std::ptr::from_ref(rel.relation()) as usize);
         let needed = rel.relation().rows.needed.load(std::sync::atomic::Ordering::Relaxed);
         self.written.push(Written { home: home.clone(), _holds: rel.holder(), at: rel.at, rows: rel.rows, needed, what });
+    }
+
+    /// A key map's slots its jobs write (decision 0751).
+    fn writes_map(&mut self, map: &LatMap<'_>) {
+        self.program.writes.push((map.home.block.base_ptr() as usize + map.at, map.bytes));
+    }
+
+    /// A bitmap's words its jobs write (decision 0751).
+    fn writes_bits(&mut self, bits: &HeldBits<'_>) {
+        let words = ((1usize << bits.bits) / 32).max(1);
+        self.program.writes.push((bits.home.block.base_ptr() as usize + bits.at, 4 * words));
     }
 
     /// The relations its kernels wrote whose rows counted one they could not write (decision 0463): each named.
@@ -2555,6 +2679,12 @@ impl Batch {
     fn pass(&mut self) -> Result<&Pass, Error> {
         self.run_program()?;
         self.open()
+    }
+
+    /// The open submission, for a join class stratum's launch encoded into this batch (decision 0724, a wave's:
+    /// committed with it, `commit_open`), the programs queued before it launched first.
+    pub(in crate::code_rule_dsl) fn class_pass(&mut self) -> Result<&Pass, Error> {
+        self.pass()
     }
 
     /// The open submission (a new one when none is open), the level left queued: what a queued job makes resident.
@@ -2931,7 +3061,7 @@ impl Batch {
             let origin = if rel.view.is_some() { "a view read in place" } else if rel.part.is_some() { "the device's own" } else { "a relation in its block" };
             panic!(
                 "an index of a full relation, not a continuation (Q265): {origin} of {} rows, {} columns, at {} of a block of kind {} (magic {:#x}, {} used of {}); its header: arity {}, base rows {} ({:#x}), {} indexes, {} order keys; when made: arity {}, base rows {}\n  descriptor {}",
-                rel.rows, rel.cols, rel.at, h.kind, h.magic, home.block.used(), home.block.reserved(), r.arity, r.base_rows, r.base_rows, r.nindex.load(std::sync::atomic::Ordering::Relaxed), r.nokey, rel.made.0, rel.made.1,
+                rel.rows, rel.cols, rel.at, h.kind, h.magic, home.block.used(), home.block.reserved(), r.arity, r.base_rows, r.base_rows, r.nindex.load(std::sync::atomic::Ordering::Relaxed), r.nokey.load(std::sync::atomic::Ordering::Relaxed), rel.made.0, rel.made.1,
                 Building::descriptor(std::ptr::from_ref(r)).as_chunks::<8>().0.iter().map(|w| format!("{:016x}", u64::from_le_bytes(*w))).collect::<Vec<_>>().join(" ")
             );
         }
@@ -3120,12 +3250,12 @@ impl Batch {
 
     /// Commits the open work as a submission of its own (`submit_open`), and opens the next pass with what was resident
     /// on it: the work after reaches those buffers too (a view's tapes, by address).
-    fn cut(&mut self) -> Result<(), Error> {
+    fn cut(&mut self, why: &str) -> Result<(), Error> {
         let residents = self.pass.as_ref().map(|p| p.residents()).unwrap_or_default();
         self.submit_open()?;
         // What follows reads what the work before wrote: it runs once that work is whole (`Batch::held`).
         self.program.continues = true;
-        crate::code_rule_dsl::prof::count_named("device.batch cut: a block reached through a grown wrap".into(), 1);
+        crate::code_rule_dsl::prof::count_named(format!("device.batch cut: {why}"), 1);
         let pass = self.open()?;
         for (b, reach) in &residents {
             pass.use_as(b, *reach);
@@ -3134,16 +3264,14 @@ impl Batch {
     }
 
     /// Whether the open program (its jobs queued, and those in its program) reaches `b`'s memory through another wrap
-    /// of it (another buffer over its pages, not one mapping with it: `one_wrap`). The program's uses are noted once
-    /// each (`Wraps`), not scanned at each use.
+    /// of it (another buffer over its pages, not one mapping with it: `one_wrap`).
     fn reached_otherwise(&mut self, b: &Buffer) -> Result<bool, Error> {
         let prog = &mut self.program;
         for (u, _) in &prog.uses[prog.wraps.seen..] {
             prog.wraps.note(u);
         }
         prog.wraps.seen = prog.uses.len();
-        let mem = b.contents() as usize;
-        Ok(prog.wraps.other_than(mem, b) || self.queued_ix.wraps.other_than(mem, b))
+        Ok(prog.wraps.other_than(b) || self.queued_ix.wraps.other_than(b))
     }
 
     /// An index's build into its room (`room`, in the block `buffer` binds), queued in the batch's level: every index of
@@ -3163,6 +3291,13 @@ impl Batch {
         // bound read as 8.9-13.9 M rows rebuilt each round (decision 0707), where the stage profile measured the
         // device's index work for that stratum at under 0.01 G cycles of 119 G (2026-11-27).
         crate::code_rule_dsl::prof::count_named(if rel.live { "device.index room reserved (not rows built): a live relation's bound" } else { "device.index rows built: once" }.into(), n);
+        // Its room's bytes, written by its build: its buckets' offsets (and the last one's word), then its rows and
+        // their marks (decision 0751).
+        if let Some(home) = &rel.home {
+            let base = home.block.base_ptr() as usize;
+            self.program.writes.push((base + room.offs, 4 * (room.mask as usize + 2)));
+            self.program.writes.push((base + room.rows, 8 * m));
+        }
         assert!(cols.len() <= 8, "an index of {} columns", cols.len());
         let mut ix = IxParams { n: m as u32, ncols: cols.len() as u32 | if rel.live { IX_LIVE } else { 0 }, at: rel.at, mask: room.mask, cols: [0; 8], dir: 0, kind: 0, from: rel.from, pad: 0 };
         for (k, &c) in cols.iter().enumerate() {
@@ -3229,7 +3364,7 @@ impl Batch {
         // Its lookups' blocks and relations, bound as a witness's probes are.
         let mut probes = [Stage::default(); WITNESS_PROBES];
         let mut look_bufs: Vec<Buffer> = Vec::new();
-        let mut look_fars: Vec<Buffer> = Vec::new();
+        let mut look_fars: Vec<Option<FarLink>> = Vec::new();
         for (k, (b, rel, ix)) in looks.iter().enumerate() {
             let mut b = *b;
             let rel = ix.map_or(*rel, |ix| ix.of(rel));
@@ -3237,7 +3372,7 @@ impl Batch {
             rel.resident_in(self.open()?);
             probes[k] = b;
             let bound = rel.wrap()?;
-            look_fars.push(rel.far_or(&bound).clone());
+            look_fars.push(rel.far_link());
             look_bufs.push(bound);
         }
         self.bind_node_texts(&mut stage)?;
@@ -3274,7 +3409,7 @@ impl Batch {
             job.probes = Some(Box::new(probes));
             for k in 0..looks.len() {
                 job.desc.w[k] = job.reach(&look_bufs[k], 0, false)?;
-                job.desc.wf[k] = job.reach(&look_fars[k], 0, false)?;
+                job.desc.wf[k] = reach_far(&mut job, look_fars[k].as_ref())?;
             }
         }
         if let Some((rel, index)) = right {
@@ -3320,108 +3455,6 @@ impl Batch {
         self.queue(job)
     }
 
-    /// A class job (CPU device only, the "Drop-in Join Classes" design): a run's chain of stages by its shape's
-    /// generated class, in its first stage's level, run over the blocks its stages reach as they lie
-    /// (`rerail_join_classes::item`). Its parameters are its functions (`class`, `join_program::ClassP`'s bytes) and
-    /// the chain's records (`recs`, each stage's as the batch bound it), with its rows' slots `slots`, its stages'
-    /// tables `io` and counters `counter`; and, where a stage reads names (`texts`), the batch's atoms directory and
-    /// rolling cache, as a text stage reaches them; where one makes texts (`makes`), the batch's text arena and its
-    /// canonical table (none where its texts are not kept one value a content), which its scatter or grow writes as
-    /// those stages' `row_text` does. Its rows go into `out`, their count slot `out_slot` of `totals`, its
-    /// stages' counts and counters into `totals` and `counters`: counted (its count word the level's scan's), then
-    /// written where its count placed `out`; or, `grow`, written straight into `out`'s room (not placed), which the
-    /// gate holds its rows to. `reads`: the addresses of what it reads that its level's jobs may write, which order it
-    /// after them. Every address its records hold is named, so a capture binds it again.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], recs: &[ClassRecord], slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>], texts: bool, makes: bool, reads: &[u64], out_slot: usize,
-                                               totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
-        use rerail_join_classes::item::{head_words, stage_words};
-        assert_eq!(out.placed(), !grow, "a class job's table placed by its count, or its room fixed where it grows");
-        let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
-        let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
-        let dummy = self.dummy.buffer.clone();
-        job.desc.l = job.reach(&dummy, 0, false)?;
-        job.desc.r = job.desc.l;
-        job.desc.a = job.desc.l;
-        job.desc.f = job.desc.l;
-        job.desc.d = job.desc.l;
-        // Its text parts' symbols and kept texts, where its stages' text jobs read them: the batch's atoms directory
-        // and its one rolling cache.
-        let (atoms, cache) = if texts {
-            let atoms = self.atoms.clone().ok_or(Error::BackendCapacity)?;
-            let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
-            atoms.resident_in(self.open()?);
-            self.open()?.use_cache(&cache.cache.0, cache.cache.1);
-            job.desc.d = job.reach(&atoms.dir.0, atoms.dir.1, false)?;
-            job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
-            (job.desc.d, job.desc.vc)
-        } else {
-            (0, 0)
-        };
-        // Its made texts' arena (`TextArena`: none, null, where it makes none), and its canonical table (null: none).
-        job.desc.a = 0;
-        job.desc.h = 0;
-        if makes {
-            let arena = self.arena()?;
-            job.desc.a = job.reach(&arena.buffer(), 0, true)?;
-            if let Some(t) = arena.canon_buffer() {
-                job.desc.h = job.reach(&t, 0, true)?;
-            }
-        }
-        let mut p = class.to_vec();
-        // The words of its records that hold an address (decision 0740: named by place, never found by value): its
-        // head's atoms and cache, each stage's block, far base and automaton, each witness probe's block and far base,
-        // and every stage record's places (`v_dir`, `v_set`, `n_dir`), as a job's own stage's are.
-        let stage_refs = [std::mem::offset_of!(Stage, v_dir), std::mem::offset_of!(Stage, v_set), std::mem::offset_of!(Stage, n_dir)];
-        let mut refs = vec![p.len() + 8, p.len() + 16];
-        p.extend(head_words(atoms, cache, slots, io, counter).iter().flat_map(|w| w.to_ne_bytes()));
-        let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
-        for r in recs {
-            let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
-            let auto = match &r.auto {
-                Some((b, n)) => Some((job.reach(&b.buffer, b.at, false)?, *n)),
-                None => None,
-            };
-            // `stage_words`' block, far base and automaton (words 2, 3 and 5).
-            refs.extend([p.len() + 16, p.len() + 24, p.len() + 40]);
-            for w in stage_words(r.flags, r.index, rr, rf, r.cache, auto, r.witness.len()) {
-                p.extend(w.to_ne_bytes());
-            }
-            refs.extend(stage_refs.map(|o| p.len() + o));
-            p.extend_from_slice(r.stage.bytes());
-            // Its views' directories: their homes' blocks bound with the program's (`Binds::new`), as a job's own
-            // stage's are; its set is a reference word of its parameters (`p_refs`).
-            self.program.dirs.extend([r.stage.v_dir, r.stage.n_dir].into_iter().filter(|&a| a != 0));
-            for (st, wr, wf) in &r.witness {
-                let (wr, wf) = (named(&mut job, *wr), named(&mut job, *wf));
-                refs.extend([p.len(), p.len() + 8]);
-                p.extend(wr.to_ne_bytes());
-                p.extend(wf.to_ne_bytes());
-                refs.extend(stage_refs.map(|o| p.len() + o));
-                p.extend_from_slice(st.bytes());
-                self.program.dirs.extend([st.v_dir, st.n_dir].into_iter().filter(|&a| a != 0));
-            }
-        }
-        job.p = Some(p);
-        job.p_refs = refs;
-        job.makes_placed(out, &[(0, CAP_OUT)]);
-        job.desc.totals = totals.reach(&mut job, 0, true)?;
-        job.desc.counters = counters.reach(&mut job, 0, true)?;
-        job.desc.o = out.reach_by(&mut job, true)?;
-        // Its count's thread and its counts' end; its rows the first's (`m`). Grown, one thread and no counts.
-        if grow {
-            (job.n, job.count, job.scatter) = (0, 1, 0);
-        } else {
-            (job.n, job.count, job.scatter) = (2, 2, 2);
-            job.m = (None, 1);
-        }
-        let o = out.key(job.desc.o);
-        let mut r = reads.to_vec();
-        r.push(job.desc.totals);
-        job.order(&r, &[o, job.desc.totals, job.desc.counters]);
-        self.queue(job)
-    }
-
     /// A witness stage (`WITNESS`, decision 0277) from `left` into `out`: per binding, the candidates of `right` in
     /// order until one that each of `rest`'s probes (semi- or anti-joins, at most `WITNESS_PROBES`) passes; then the
     /// bindings that have one, as a semi-join writes them. `stage`'s sizes, and the probes', are set here.
@@ -3440,11 +3473,11 @@ impl Batch {
         let rel = right.1.map_or(right.0, |ix| ix.of(right.0));
         bind_right(&mut stage, rel, right.1);
         let a = rel.wrap()?;
-        let a_far = rel.far_or(&a).clone();
+        let a_far = rel.far_link();
         let fbuf = self.screen(&mut stage, screen);
         let mut probes = [Stage::default(); WITNESS_PROBES];
         let mut bufs: Vec<Buffer> = Vec::new();
-        let mut fars: Vec<Buffer> = Vec::new();
+        let mut fars: Vec<Option<FarLink>> = Vec::new();
         for (k, (b, rel, ix)) in rest.iter().enumerate() {
             let mut b = *b;
             let rel = ix.map_or(*rel, |ix| ix.of(rel));
@@ -3452,7 +3485,7 @@ impl Batch {
             b.cap_in = left.room() as u32;
             probes[k] = b;
             let bound = rel.wrap()?;
-            fars.push(rel.far_or(&bound).clone());
+            fars.push(rel.far_link());
             bufs.push(bound);
         }
         // The bindings with a witness out as they are: a semi-join's scatter (mode 1 writes the binding alone).
@@ -3483,16 +3516,13 @@ impl Batch {
         job.m = (Some(job.desc.totals), left.room());
         job.desc.l = left.reach_by(&mut job, false)?;
         job.desc.r = job.reach(&a, 0, false)?;
-        job.desc.rf = job.reach(&a_far, 0, false)?;
+        job.desc.rf = reach_far(&mut job, a_far.as_ref())?;
         job.desc.totals = totals.reach(&mut job, 0, true)?;
         job.desc.o = out.reach_by(&mut job, true)?;
         job.desc.f = job.reach(&fbuf, 0, false)?;
         for k in 0..WITNESS_PROBES {
             job.desc.w[k] = job.reach(bufs.get(k).unwrap_or(&dummy), 0, false)?;
-            job.desc.wf[k] = match fars.get(k) {
-                Some(f) => job.reach(f, 0, false)?,
-                None => 0,
-            };
+            job.desc.wf[k] = reach_far(&mut job, fars.get(k).and_then(Option::as_ref))?;
         }
         // A semi-join's scatter reads no arena, counters or names.
         job.desc.a = job.reach(&dummy, 0, false)?;
@@ -3563,6 +3593,8 @@ impl Batch {
         job.desc.s = job.reach(&work.buffer, 0, true)?;
         job.desc.d = atoms.reach(&mut job)?;
         job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
+        // The store's kept cache: its block, all of it, written by the host too (decision 0751).
+        self.program.writes.push(cache.block);
         job.desc.r = job.reach(&rbuf, 0, false)?;
         job.desc.f = job.reach(&fbuf, 0, false)?;
         // Its arena's canonical table, where its texts are kept one value a content (decision 0661): P[6] says so.
@@ -3609,6 +3641,12 @@ impl Batch {
                   held: Option<(&DevRel, LatMap<'_>)>, sorted: Option<(&SortKey, Option<HeldBits<'_>>)>) -> Result<(), Error> {
         let (key, bits) = (sorted.map(|s| s.0), sorted.and_then(|s| s.1));
         assert!(cols.len() <= 16 && out.room() == table.room());
+        // Its statistics (`Words::stats`): its head's, or its own of counts alone.
+        let own_stats = match held.and_then(|h| h.1.stats).or(bits.and_then(|b| b.stats)) {
+            Some(_) => None,
+            None => Some(Words::stats(false, 0, 0)?),
+        };
+        let stats = held.and_then(|h| h.1.stats).or(bits.and_then(|b| b.stats)).or(own_stats.as_ref()).expect("its statistics");
         let places = (2 * table.room()).next_power_of_two().max(16);
         let mut d = [0u32; 32];
         d[0] = table.room() as u32;
@@ -3629,16 +3667,17 @@ impl Batch {
                 for (w, v) in [(26, r.at), (28, r.rows_at()), (30, map.at as u64)] {
                     (d[w], d[w + 1]) = (v as u32, (v >> 32) as u32);
                 }
+                if map.grows.is_none() {
+                    self.writes_map(&map);
+                }
+                // Its codec (decision 0747, step 3): in its method word's bits 4 on, a packed one's key its `HeadKeyP`;
+                // its method, its selector's (step 5), in bits 0..4.
+                assert_eq!(map.codec != SET_IDFP, map.key.is_some(), "a packed map's key");
+                d[25] |= map.codec << 4 | map.method.bits() | if map.filtered { DEDUP_FILTERED } else { 0 };
                 Some((r, bound(map.home)?))
             }
             None => None,
         };
-        // Split by its hashes (decision 0747, `Dedup<Cols, ByHash, Table, _>`): on the CPU, where its rows are many, its
-        // parts each one thread's.
-        let split = key.is_none() && table.room() >= split_rows() && join_on_cpu();
-        if split {
-            d[25] = 2;
-        }
         // Sorted (t58 increment A): its keys in the level's wide sort, no places.
         if let Some(k) = key {
             d[25] = 1;
@@ -3654,24 +3693,23 @@ impl Batch {
                 assert!(k.index_bits() == hb.bits && hb.bits <= HELD_BITS_MAX);
                 (d[23], d[24]) = (1, hb.bits);
                 (d[30], d[31]) = (hb.at as u32, (hb.at as u64 >> 32) as u32);
+                self.writes_bits(&hb);
                 Some(bound(hb.home)?)
             }
             None => None,
         };
         // Its places placed with its input where that is placed: twice its rows, a power of two (5d); and as many
         // again past them, each row's place (`dedup_claim_one`'s, its mark's), then its rows' hashes' low halves and
-        // high (its claim's, its mark's and its placing's: decision 0747). A sorted one has none. A split one's 9
-        // words a place (`dedup::SplitAt`).
-        let p = self.scratch(if table.placed() || key.is_some() { 16 } else { 4 * if split { 9 } else { 4 } * places })?;
+        // high (its claim's, its mark's and its placing's: decision 0747). A sorted one has none.
+        let p = self.scratch(if table.placed() || key.is_some() { 16 } else { 4 * 4 * places })?;
         let n = table.room() + 1;
         let mut job = Job::new(JobKind::Dedup, 0, Stage::default());
         job.dedup = Some(d);
         job.dedup_map = held.and_then(|(_, m)| m.grows);
         job.reads_placed(table, &[(3, DD_CAP)]);
         job.makes_placed(out, &[(3, DD_OCAP)]);
-        // 4 words a place (its places, its rows' places, their hashes' halves); a split one's 9: its parts' lists,
-        // hashes, slots and tables (`dedup::SplitAt`).
-        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: if split { 9 } else { 4 } });
+        // 4 words a place: its places, its rows' places, their hashes' halves.
+        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: 4 });
         job.desc.l = table.reach_by(&mut job, false)?;
         job.desc.totals = totals.reach(&mut job, 0, true)?;
         job.desc.h = p.reach(&mut job, 0, true)?;
@@ -3679,8 +3717,13 @@ impl Batch {
             job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
             (job.wide, job.key_bits, job.presorted) = (table.room(), k.bits, k.presorted);
         }
+        // A packed map's key, its rows packed by it (`set_pack`); a sorted one's is its sort's (ranked in its level).
+        if let Some(k) = held.and_then(|(_, m)| m.key).filter(|_| key.is_none()) {
+            job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
+        }
         job.desc.o = out.reach_by(&mut job, true)?;
-        let (mut reads, mut writes) = (vec![table.key(job.desc.l), job.desc.totals], vec![out.key(job.desc.o), job.desc.totals]);
+        job.desc.counters = stats.reach(&mut job, 0, true)?;
+        let (mut reads, mut writes) = (vec![table.key(job.desc.l), job.desc.totals], vec![out.key(job.desc.o), job.desc.totals, job.desc.counters]);
         if let Some((r, hb)) = hb {
             job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
             job.desc.vc = job.reach(&hb.buffer, 0, true)?;
@@ -3693,11 +3736,12 @@ impl Batch {
             writes.push(job.desc.vc);
             job.own.push(bb);
         }
-        // Its clear a thread for 4 places (`dedup_clear_one`); a sorted one's keys instead (`dedup_key_one`).
-        (job.n, job.count, job.scatter, job.clear, job.claim) = if key.is_some() { (n, n, n, 0, 0) } else { (n, n, n, places / 4, table.room()) };
-        job.part = if split { table.room() } else { 0 };
+        // Its clear a thread for 4 places (`dedup_clear_one`), and 64 at least: its statistics' registers, 4 a thread;
+        // a sorted one's keys instead (`dedup_key_one`).
+        (job.n, job.count, job.scatter, job.clear, job.claim) = if key.is_some() { (n, n, n, 0, 0) } else { (n, n, n, (places / 4).max(64), table.room()) };
         job.m = (Some(job.desc.totals + 4 * in_slot as u64), table.room());
         job.own_words.push(p);
+        job.own_words.extend(own_stats);
         job.order(&reads, &writes);
         self.queue(job)
     }
@@ -3962,8 +4006,9 @@ impl Batch {
         self.program.rooms.tail = Some(Tail { first: self.program.phases.len() as u32, grows: Vec::new(), jump: None });
         for &(h, r, nkeys, map, most, set) in heads {
             // Its items as its map's places at most; its masks the host's (none grows until it writes them).
-            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: if set { 8 } else { 0 }, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
+            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: if set { 8 } else { 0 }, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: map.codec, omask: u32::MAX,
                                 counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: map.at as u64 };
+            self.writes_map(&map);
             let hb = bound(map.home)?;
             let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
             job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
@@ -4022,6 +4067,14 @@ impl Batch {
         let mut refs = vec![0];
         let (mut reads, mut writes) = (Vec::new(), vec![ra]);
         let word = |job: &mut Job, at: &At<'_>, write: bool| at.reach(job, write);
+        // A relation's length it sets: a word of the relation's block its job writes (decision 0751).
+        for op in ops {
+            if let RoundOp::Add(At::Len(r), _) | RoundOp::Set(At::Len(r), _) = op {
+                if r.home.is_some() {
+                    self.program.writes.push((std::ptr::from_ref(&r.relation().rows.len) as usize, 4));
+                }
+            }
+        }
         for op in ops {
             let (to, from, code, n) = match op {
                 RoundOp::Add(to, from) => (word(&mut job, to, true)?, word(&mut job, from, false)?, 0u32, 1usize),
@@ -4036,10 +4089,6 @@ impl Batch {
                 RoundOp::Sum(to, from) => {
                     assert!(from.len <= to.len, "counts summed into fewer words");
                     (to.reach(&mut job, 0, true)?, from.reach(&mut job, 0, false)?, 5, from.len)
-                }
-                RoundOp::SumAt(to, from, at, n) => {
-                    assert!(at + n <= from.len && at + n <= to.len, "counts summed past their words");
-                    (to.reach(&mut job, 4 * *at as u64, true)?, from.reach(&mut job, 4 * *at as u64, false)?, 5, *n)
                 }
             };
             if to != 0 {
@@ -4083,8 +4132,10 @@ impl Batch {
     /// `lat_rehash_one`): a program's first work, so a round its gate stopped leaves nothing in it.
     pub(in crate::code_rule_dsl) fn set_map(&mut self, r: &DevRel, n: usize, map: LatMap<'_>) -> Result<(), Error> {
         assert!(map.places.is_power_of_two() && 2 * n <= map.places && r.cols <= 8);
-        let p = LatParams { top: 0, n: n as u32, had: 0, nkeys: r.cols as u32, code: 4, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: 0,
+        // Its statistics' held filter emptied and every row added (`had` 1: `a` is its statistics, `Words::stats`).
+        let p = LatParams { top: 0, n: n as u32, had: u32::from(map.stats.is_some()), nkeys: r.cols as u32, code: 4, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: map.codec, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 0 };
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
         job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
@@ -4092,9 +4143,19 @@ impl Batch {
         for d in [&mut job.desc.l, &mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v, &mut job.desc.g] {
             *d = job.desc.s;
         }
-        job.p = Some(lat_bytes(&p).to_vec());
+        if let Some(st) = map.stats {
+            job.desc.a = st.reach(&mut job, 0, true)?;
+        }
+        // Its codec `level`; a packed one's key's `HeadKeyP` past its `LatP`, for its rows' keys.
+        let mut bytes = lat_bytes(&p).to_vec();
+        if let Some(k) = map.key {
+            bytes.extend(k.words().iter().flat_map(|x| x.to_ne_bytes()));
+        }
+        job.p = Some(bytes);
         (job.count, job.clear, job.lattice) = (0, 0, [map.places, n]);
-        job.order(&[job.desc.s], &[job.desc.vc]);
+        let mut writes = vec![job.desc.vc];
+        writes.extend(map.stats.map(|_| job.desc.a));
+        job.order(&[job.desc.s], &writes);
         job.own.push(hb);
         self.queue(job)
     }
@@ -4108,8 +4169,9 @@ impl Batch {
     /// them there), so none is read or hashed again (decision 0747).
     pub(in crate::code_rule_dsl) fn set_place(&mut self, r: &DevRel, fresh: &Table, cap: usize, count: (usize, &Words), map: LatMap<'_>) -> Result<(), Error> {
         assert!(map.places.is_power_of_two() && r.cols <= 8 && fresh.slots > r.cols);
-        let p = LatParams { top: r.cols as i64, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: fresh.room() as u32, hmask: (map.places - 1) as u32, level: 0, omask: 0,
+        let p = LatParams { top: r.cols as i64, n: u32::MAX, had: u32::from(map.stats.is_some()), nkeys: r.cols as u32, code: 7, after: NONE, pmask: fresh.room() as u32, hmask: (map.places - 1) as u32, level: map.codec, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 4 * count.0 as u64 };
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
         // Its relation as `append_live` writes it (its block's wrap), so it runs after that copy.
@@ -4119,6 +4181,10 @@ impl Batch {
         for d in [&mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v] {
             *d = job.desc.s;
         }
+        // Its statistics' held filter, which it adds its rows to (`had` 1).
+        if let Some(st) = map.stats {
+            job.desc.a = st.reach(&mut job, 0, true)?;
+        }
         // Its rows' hashes' stride its room, or where it is placed its size script's.
         job.reads_placed(fresh, &[(4, LP_PMASK)]);
         job.desc.l = fresh.reach_by(&mut job, false)?;
@@ -4127,7 +4193,9 @@ impl Batch {
         // Its items as many as the round's rows (its count's word on the device), `cap` its threads as guessed.
         job.rows = Some((job.desc.g + 4 * count.0 as u64, 0));
         (job.count, job.clear, job.lattice, job.set_place) = (0, 0, [0, 0], cap);
-        job.order(&[job.desc.s, job.desc.g, fresh.key(job.desc.l)], &[job.desc.vc]);
+        let mut writes = vec![job.desc.vc];
+        writes.extend(map.stats.map(|_| job.desc.a));
+        job.order(&[job.desc.s, job.desc.g, fresh.key(job.desc.l)], &writes);
         job.own.push(hb);
         self.queue(job)
     }
@@ -4139,6 +4207,7 @@ impl Batch {
         assert!(key.index_bits() == bits.bits && bits.bits <= HELD_BITS_MAX && r.cols <= 8 && key.parts.iter().all(|p| (p.0 as usize) < r.cols));
         let p = LatParams { top: 0, n: n as u32, had: 0, nkeys: r.cols as u32, code: 6, after: NONE, pmask: 0, hmask: (words - 1) as u32, level: 0, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: bits.at as u64, h0_at: 0 };
+        self.writes_bits(&bits);
         let hb = bound(bits.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
         job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
@@ -4161,6 +4230,7 @@ impl Batch {
         let (omask, h0_at) = old.map_or((0, 0), |o| ((o.places - 1) as u32, o.at as u64));
         let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: 0, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at };
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         let ob = match old {
             Some(o) => bound(o.home)?,
@@ -4259,8 +4329,27 @@ impl Batch {
                 cut |= self.reached_otherwise(u)?;
             }
             if cut {
-                self.cut()?;
+                self.cut("a block reached through a grown wrap")?;
             }
+        }
+        // A job whose blocks would take its program past what a launch binds (decision 0749: 20, `BLOCK_SLOTS`), with
+        // the blocks a program's own buffers took (`OWN_BLOCKS`): the work encoded so far launches on its own, and this
+        // job, and the rest, after it on the one queue. A batch's stages each reaching a block of its own (the atoms'
+        // runs, a relation's chunks) made a program of 25 blocks on the dead-code run, which the launch refused.
+        // A program of rounds (`again_on_rewrap`) is one launch, cut by none.
+        {
+            let reached: Vec<u32> = job.uses.iter().filter(|(b, _)| !b.contents().is_null()).filter_map(|(b, _)| reference(b).ok()).map(|r| rerail_blocks::descriptor::split(r).0).collect();
+            let new = {
+                let mut n: Vec<u32> = reached.iter().copied().filter(|d| !self.program.blocks.contains(d)).collect();
+                n.sort_unstable();
+                n.dedup();
+                n.len()
+            };
+            let own = OWN_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
+            if !self.again_on_rewrap && new > 0 && !self.program.blocks.is_empty() && self.program.blocks.len() + new + own > BLOCK_SLOTS {
+                self.cut("a program's blocks past a launch's slots")?;
+            }
+            self.program.blocks.extend(reached);
         }
         // Held from now, as a launch encoded now would hold them: the level launches at its end, and a caller may drop
         // what the job reads or writes once it is queued (decision 0491 step 2).
@@ -4338,7 +4427,7 @@ impl Batch {
         let mut params: Vec<u8> = Vec::new();
         let mut put = |b: &[u8]| -> u64 {
             let at = params.len() as u64;
-            // copy: not block data: the jobs' parameter blocks, laid end to end.
+            // The jobs' parameter blocks, laid end to end.
             params.extend_from_slice(b);
             params.resize(params.len().next_multiple_of(16), 0);
             at
@@ -4533,8 +4622,7 @@ impl Batch {
                         let n = if what == PK_ROW_TEXT { threads(j).div_ceil(rows_a_group).max(1) } else { groups(threads(j)) };
                         // Its items as many as its rows' count needs, where its kernel's threads past them do nothing;
                         // else all of them (`per` 0).
-                        // A split dedup's mark: a part a group, whatever its rows.
-                        let word = j.rows_word().filter(|_| ROWS_ITEMS.contains(&what) && !(what == PK_DEDUP_MARK && j.part > 0)).or_else(|| clears[i].filter(|_| matches!(what, PK_DEDUP_CLEAR | PK_LAT_CLEAR | PK_LAT_MERGE))).or_else(|| tails[i].filter(|_| matches!(what, PK_LAT_HCLEAR | PK_LAT_REHASH)));
+                        let word = j.rows_word().filter(|_| ROWS_ITEMS.contains(&what)).or_else(|| clears[i].filter(|_| matches!(what, PK_DEDUP_CLEAR | PK_LAT_CLEAR | PK_LAT_MERGE))).or_else(|| tails[i].filter(|_| matches!(what, PK_LAT_HCLEAR | PK_LAT_REHASH)));
                         let (count, per, plus) = match word {
                             Some((count, plus)) => (count, rerail_accel_gpu::gpu::join::group() as u32, plus),
                             None => (0, 0, 0),
@@ -4615,7 +4703,6 @@ impl Batch {
             (JobKind::Map, PK_MAP, |j| j.count),
         ]);
         job_phase(prog, &[(JobKind::Dedup, PK_DEDUP_CLAIM, |j| j.claim)]);
-        job_phase(prog, &[(JobKind::Dedup, PK_DEDUP_PART, |j| j.part)]);
         // The wide sort's passes (t58 increment A), as the index sort's: each pass's tiles' histograms, their scan,
         // its tiles' keys and places at their places.
         // Its region and its keys are its size script's (`SortWords::wide`, `n`): its pointers none.
@@ -4638,12 +4725,9 @@ impl Batch {
         job_phase(prog, &[
             (JobKind::Stage, PK_STAGE_COUNT, |j| j.count),
             (JobKind::Scan, PK_SCAN_COUNT, |j| j.count),
-            (JobKind::Class, PK_CLASS_COUNT, |j| j.count),
-            (JobKind::ClassGrow, PK_CLASS_GROW, |j| j.count),
             (JobKind::Witness, PK_WITNESS_COUNT, |j| j.count),
             (JobKind::Row, PK_ROW_TEXT, |j| j.count),
-            // A split dedup's (`Job::part`), a part a group.
-            (JobKind::Dedup, PK_DEDUP_MARK, |j| if j.part > 0 { PARTS_MAX * rerail_accel_gpu::gpu::join::group() as usize } else { j.count }),
+            (JobKind::Dedup, PK_DEDUP_MARK, |j| j.count),
         ]);
         if total > 0 {
             let level = prog.scan_sized(total);
@@ -4658,7 +4742,6 @@ impl Batch {
                 (JobKind::Stage, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Witness, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Scan, PK_SCAN_SCATTER, |j| j.scatter),
-                (JobKind::Class, PK_CLASS_SCATTER, |j| j.scatter),
                 (JobKind::Row, PK_ROW_SCATTER, |j| j.scatter),
                 (JobKind::Dedup, PK_DEDUP_SCATTER, |j| j.scatter),
             ]);
@@ -4885,13 +4968,16 @@ impl Batch {
             &std::mem::take(&mut prog.dirs),
             &device_only,
         )?;
+        // The blocks its own buffers took past its jobs' (`OWN_BLOCKS`), the most of any program's so far.
+        let own = binds.slots.iter().map(|s| s.d).filter(|d| !prog.blocks.contains(d)).collect::<rustc_hash::FxHashSet<u32>>().len();
+        OWN_BLOCKS.fetch_max(own, std::sync::atomic::Ordering::Relaxed);
         let held = std::mem::replace(&mut self.queued_held, rerail_blocks::ledger::Fence::new());
         for (b, _) in &prog.uses {
             if !b.contents().is_null() {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, start: if budget.is_some() { dispatches } else { PROGRAM_BUDGET.min(dispatches) }, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
+        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, start: if budget.is_some() { dispatches } else { PROGRAM_BUDGET.min(dispatches) }, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes), rel_writes: std::mem::take(&mut prog.rel_writes),
                         text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -5034,6 +5120,19 @@ impl Batch {
             _ => None,
         };
         let pass = self.open()?;
+        // What its jobs write in blocks others write too: what a device keeping its own copy writes back (decision
+        // 0751).
+        for &(at, n) in &kit.writes {
+            pass.fence().writes_range(at, n);
+        }
+        for &r in &kit.rel_writes {
+            // SAFETY: a relation's descriptor its batch holds (`Batch::written`) until its work is done.
+            let rows = unsafe { &(*(r as *const rerail_blocks::relation::Relation)).rows };
+            rows.spans(0, u64::from(rows.reserved.load(std::sync::atomic::Ordering::Acquire)), |p, n| pass.fence().writes_range(p as usize, n));
+            for w in [&rows.len, &rows.needed] {
+                pass.fence().writes_range(std::ptr::from_ref(w) as usize, 4);
+            }
+        }
         // What its jobs reach by address, and its own buffers: resident for the launch.
         let mut seen = std::collections::HashSet::new();
         let uses = kit.uses.iter().map(|(b, write)| (b, if *write { Reach::Write } else { Reach::Read }));
@@ -5580,8 +5679,6 @@ pub(in crate::code_rule_dsl) enum RoundOp<'a> {
     Any(At<'a>),
     /// Each of `from`'s words added to `to`'s: a round's counts summed over the rounds.
     Sum(&'a Words, &'a Words),
-    /// Words `at..at + n` of `from` added to the same words of `to`: a stage's count words, summed over the rounds.
-    SumAt(&'a Words, &'a Words, usize, usize),
     /// Rows a stage made this round: the round's work, against `round_end`'s `narrow`.
     Work(At<'a>),
 }
@@ -5598,7 +5695,12 @@ const ROWS_LEN: u64 = std::mem::offset_of!(rerail_blocks::rows::Rows, len) as u6
 /// written to device memory, not even a table of the blocks': a buffer wrapped again (a block grown, an arena or a
 /// sort's room mapped further) is bound again (`rewrap`), and no record is written.
 /// The blocks a launch binds (`<ukl/blocks.h>`'s `UKL_BLOCK_SLOTS`).
-use rerail_ukl_rust::join_program::BLOCK_SLOTS;
+use rerail_blocks::descriptor::BLOCK_SLOTS;
+
+/// The most blocks a program's own buffers bound beside its jobs' (its descriptors, items, counts, arena, sorts' rooms,
+/// the open submission's residents), at least 8: what `Batch::queue` leaves of a launch's slots for them. Measured
+/// at each launch (`run_program`).
+static OWN_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(8);
 
 struct Binds {
     /// The buffers it binds, each its block's descriptor and offset there.
@@ -5647,6 +5749,9 @@ impl Binds {
             if b.contents().is_null() {
                 continue;
             }
+            // Bound as its whole wrap (a lease is a range of its region's buffer): a reference anywhere in it resolves
+            // at an offset from that buffer's first byte, never before it, which a backend binding the range alone
+            // (an OpenCL sub-buffer) could not reach.
             let (d, off) = rerail_blocks::descriptor::split(reference(b)?);
             slots.push(Slot::whole(d, u64::from(off), b));
         }
@@ -5660,9 +5765,9 @@ impl Binds {
             let buffer = unsafe { rerail_device::device::wrap_host_memory(device, p.start as *mut u8, p.end - p.start) }.map_err(|_| Error::BackendCapacity)?;
             Ok(Slot { d, off: (p.start - base) as u64, len: (p.end - p.start) as u64, buffer })
         };
-        // The blocks bound so far, by descriptor: a set, not a pass over every buffer for every reference (the CPU
-        // device's programs name thousands of each: 10,006 of 10,006 busy samples in `new`, tape_tests' document rules).
-        let mut bound: std::collections::HashSet<u32> = slots.iter().map(|s| s.d).collect();
+        // The descriptors bound, found by a lookup, not a pass over every slot for every reference: the CPU device's
+        // programs name thousands of each (10,006 of 10,006 busy samples in `new`, tape_tests' document rules).
+        let mut bound: rustc_hash::FxHashSet<u32> = slots.iter().map(|s| s.d).collect();
         for &r in named {
             let (d, off) = rerail_blocks::descriptor::split(r);
             if r != 0 && bound.insert(d) {
@@ -5705,14 +5810,21 @@ impl Binds {
         Ok(binds)
     }
 
-    /// The slot each block is bound at: its longest wrap here (the wraps of one block map the same pages), in
-    /// descriptor order. More blocks than a launch binds (`UKL_BLOCK_SLOTS`) is a design fault, refused loudly: a
-    /// launch reaches its blocks through its buffers alone.
+    /// The slot each block is bound at: the wrap here that begins first in it, the longest of those (the wraps of one
+    /// block map the same pages), in descriptor order. Every other wrap of the block lies within it, so a reference
+    /// into any resolves at an offset from its first byte (a backend may bind a buffer's own bytes alone: an OpenCL
+    /// sub-buffer). More blocks than a launch binds (`UKL_BLOCK_SLOTS`), or a block whose wraps no one of them covers,
+    /// is a design fault, refused loudly: a launch reaches its blocks through its buffers alone.
     fn blocks(&self) -> Vec<&Slot> {
         let mut by: Vec<&Slot> = self.slots.iter().collect();
-        by.sort_unstable_by_key(|s| (s.d, std::cmp::Reverse(s.len)));
+        by.sort_unstable_by_key(|s| (s.d, s.off, std::cmp::Reverse(s.len)));
+        for s in &self.slots {
+            let first = by.iter().find(|b| b.d == s.d).expect("its block's first wrap");
+            assert!(s.off + s.len <= first.off + first.len, "block {}: a wrap past its first, which a launch binds (decision 0749): its wraps (offset, bytes) {:?}", s.d, self.slots.iter().filter(|w| w.d == s.d).map(|w| (w.off, w.len)).collect::<Vec<_>>());
+        }
         by.dedup_by_key(|s| s.d);
-        assert!(by.len() <= BLOCK_SLOTS, "a program reaches {} blocks, past the {BLOCK_SLOTS} a launch binds (decision 0749)", by.len());
+        assert!(by.len() <= BLOCK_SLOTS, "a program reaches {} blocks, past the {BLOCK_SLOTS} a launch binds (decision 0749): (descriptor, bytes bound, kind, top) {:?}", by.len(),
+            by.iter().map(|s| { let p = rerail_blocks::ledger::placed_at(rerail_blocks::descriptor::host_base(s.d) as usize + s.off as usize); (s.d, s.len, p.as_ref().map(|p| p.kind), p.map(|p| p.top)) }).collect::<Vec<_>>());
         by
     }
 
@@ -5814,6 +5926,10 @@ struct Kit {
     rooms: Rooms,
     /// Whether the last growth grew a lattice head's map (`grow_rooms`): its release goes through the tail.
     maps_grown: bool,
+    /// What its jobs write in blocks others write too (`Program::writes`, `rel_writes`): declared on each submission it
+    /// launches in.
+    writes: Vec<(usize, usize)>,
+    rel_writes: Vec<usize>,
     /// The buffers its levels made resident in the open submission when it was launched (`Pass::resident`).
     resident: Vec<(Buffer, Reach)>,
     /// The phases its walk takes (`ProgP::end`): those before its tail (`Batch::lattice_tail`).
@@ -5840,6 +5956,9 @@ pub(in crate::code_rule_dsl) struct MapGrown {
     pub(in crate::code_rule_dsl) places: usize,
     pub(in crate::code_rule_dsl) old_at: u64,
     pub(in crate::code_rule_dsl) old_places: usize,
+    /// The new map's host address and its slots' bytes: what its folds and dedups write (decision 0751).
+    pub(in crate::code_rule_dsl) addr: usize,
+    pub(in crate::code_rule_dsl) bytes: usize,
 }
 
 /// A gate's room's growth (`Batch::gate_rooms`), between its program's launches, once a round's rows passed it: its
@@ -5957,6 +6076,8 @@ impl Kit {
             // SAFETY: its parameters' first word (`IxParams::n`), within the buffer; no work of the program runs.
             unsafe { ix.params.contents().cast::<u8>().add(ix.at as usize).cast::<u32>().write_unaligned(rows) };
             ix.rows.set(rows);
+            // Its rows where they now lie: what the program's index builds write from its next launch (decision 0751).
+            self.writes.push((ix.home.block.base_ptr() as usize + new, rerail_blocks::relation::index_rows_bytes(rows as usize)));
             moved.push((ix.home.clone(), old, new));
         }
         // Each block grown wrapped again where it outgrew its wrap: what the program reaches of it re-pointed.
@@ -5997,6 +6118,10 @@ impl Kit {
         for (old, at, new) in remapped {
             self.rebind_at(at, &new, |b| same(b, &old))?;
         }
+        // Each map grown, where it lies: what its folds and dedups write from the next launch (decision 0751).
+        for m in &maps {
+            self.writes.push((m.addr, m.bytes));
+        }
         self.maps_grown = !maps.is_empty();
         if self.maps_grown {
             let tail = self.rooms.tail.as_ref().expect("a program whose maps grow has a tail");
@@ -6005,7 +6130,7 @@ impl Kit {
             // first growth's old: the maps between them hold none until this tail runs).
             for (key, params, at) in &tail.grows {
                 let first = maps.iter().filter(|m| m.key == *key).min_by_key(|m| m.old_places).map(|m| (m.old_at, m.old_places));
-                let g = maps.iter().filter(|m| m.key == *key).max_by_key(|m| m.places).map(|m| MapGrown { key: m.key, at: m.at, places: m.places, old_at: first.expect("its first growth").0, old_places: first.expect("its first growth").1 });
+                let g = maps.iter().filter(|m| m.key == *key).max_by_key(|m| m.places).map(|m| MapGrown { key: m.key, at: m.at, places: m.places, addr: m.addr, bytes: m.bytes, old_at: first.expect("its first growth").0, old_places: first.expect("its first growth").1 });
                 // SAFETY: the growth's `LatParams`, within its parameters buffer; no work of the program runs.
                 unsafe {
                     let b = params.contents().cast::<u8>().add(*at as usize);
@@ -6124,13 +6249,9 @@ const PK_RADIX_HIST: u32 = 3;
 const PK_RADIX_SCATTER: u32 = 4;
 /// A sorted dedup's keys (t58 increment A, `dedup_key_one`).
 const PK_DEDUP_KEY: u32 = 32;
-/// A split dedup's rows into its parts' lists (decision 0747, the CPU's: `rerail_ukl_rust::join_program::dedup`), after
-/// the class items (the join program's 35 to 37): no kind of `join_stages.uglykl`.
-const PK_DEDUP_PART: u32 = 38;
-/// A split dedup's parts at most, and its mark's threads a part (each part a group, `GROUP`): the join program's.
-const PARTS_MAX: usize = 256;
-/// The fewest rows a dedup is split for (`dedup_with`).
-const SPLIT_ROWS: usize = 1 << 14;
+/// A held map's dedup read behind its held filter (`LatMap::filtered`): its words' `sorted` bit 8, past its codec (the
+/// kernels' `DEDUP_FILTERED`).
+const DEDUP_FILTERED: u32 = 1 << 8;
 const PK_SET_PLACE: u32 = 33;
 /// A scan's candidates found once (`scan_prep_one`), before its level's size script.
 const PK_SCAN_PREP: u32 = 34;
@@ -6143,9 +6264,8 @@ const HK_ODD: WordAt = WordAt::word(69);
 /// A job's phases (`JobKind::phase`): copies, indexes, the rest.
 const PHASES: u8 = 3;
 
-/// The memory buffers reach (`contents`), each with a buffer it is reached through, every other use of it one mapping
-/// with that one (`one_wrap`, an equivalence); None where it is reached through two mappings
-/// (`Batch::reached_otherwise`). No address is read (decision 0749). `seen`: a program's uses noted so far.
+/// The memory buffers reach (`contents`), each with a wrap it is reached through: `None` where it is reached through
+/// two that are not one mapping (`one_wrap`; `Batch::reached_otherwise`). `seen`: a program's uses noted so far.
 #[derive(Default)]
 struct Wraps {
     by: rustc_hash::FxHashMap<usize, Option<Buffer>>,
@@ -6155,14 +6275,14 @@ struct Wraps {
 impl Wraps {
     fn note(&mut self, b: &Buffer) {
         let e = self.by.entry(b.contents() as usize).or_insert_with(|| Some(b.clone()));
-        if e.as_ref().is_some_and(|one| !one_wrap(one, b)) {
+        if e.as_ref().is_some_and(|u| !one_wrap(u, b)) {
             *e = None;
         }
     }
 
-    /// Whether memory `mem` is reached through another mapping than `b`'s.
-    fn other_than(&self, mem: usize, b: &Buffer) -> bool {
-        self.by.get(&mem).is_some_and(|one| one.as_ref().is_none_or(|one| !one_wrap(one, b)))
+    /// Whether `b`'s memory is reached through another wrap than `b`.
+    fn other_than(&self, b: &Buffer) -> bool {
+        self.by.get(&(b.contents() as usize)).is_some_and(|e| e.as_ref().is_none_or(|u| !one_wrap(u, b)))
     }
 }
 
@@ -6235,8 +6355,8 @@ impl SortKey {
     }
 }
 
-/// The largest held bitmap's index bits (`HeldBits`): 2^24 rows, 2 MB.
-pub(in crate::code_rule_dsl) const HELD_BITS_MAX: u32 = 24;
+/// The largest held bitmap's index bits (`HeldBits`): 2^24 rows, 2 MB (`dedup::BITMAP_BITS_MAX`, the classes' too).
+pub(in crate::code_rule_dsl) const HELD_BITS_MAX: u32 = rerail_join_classes::dedup::BITMAP_BITS_MAX;
 
 /// A recursive set head's rows as a bitmap of every row its key's bounds allow (t58 increment A), in its relation's
 /// block: a row's bit at its key's index bits (`SortKey::index_bits`, its parts less their least, end to end). Made
@@ -6248,6 +6368,8 @@ pub(in crate::code_rule_dsl) struct HeldBits<'a> {
     /// Its first word's byte offset in its block, and its words (`2^bits / 32`, at least one).
     pub(in crate::code_rule_dsl) at: usize,
     pub(in crate::code_rule_dsl) bits: u32,
+    /// Its head's dedup statistics (`Words::stats`; no held filter: the bitmap is exact).
+    pub(in crate::code_rule_dsl) stats: Option<&'a Words>,
 }
 
 impl HeldBits<'_> {
@@ -6283,14 +6405,10 @@ const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
 const PK_IX_OFFS: u32 = 30;
 const PK_IX_MARK: u32 = 31;
-// After `PK_SCAN_PREP` (34): the class items are the CPU device's Rust alone, no kind of the UKL source.
-const PK_CLASS_COUNT: u32 = 35;
-const PK_CLASS_SCATTER: u32 = 36;
-const PK_CLASS_GROW: u32 = 37;
 /// The phases whose items are their jobs' rows' (`Job::rows_word`): each kernel's threads past its rows do nothing.
 /// Not a row's text (its SIMD groups stride its rows), an index (its sort is of every key), a clear, a fold's map or
 /// places, a scan's or a sort's tiles.
-const ROWS_ITEMS: [u32; 19] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_DEDUP_PART, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
+const ROWS_ITEMS: [u32; 18] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
                                PK_ROW_SCATTER, PK_DEDUP_SCATTER, PK_LAT_CLAIM, PK_LAT_BEST, PK_IX_KEY, PK_IX_PLACE, PK_IX_MARK];
 
 /// Each phase's word saying it is quiet (1): it writes none of the count words the phases that can follow it are
@@ -6298,9 +6416,9 @@ const ROWS_ITEMS: [u32; 19] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_D
 /// next phase needs and finishes it in place (`join_stages`' `phase_quiet`). Its followers: the phase after it, and
 /// past it each a count of none passes over (every segment `SEG_EMPTY`). Its writes: its scatters' counts
 /// (`scatter_words`, a job's by its descriptor); a phase of a gate, a sum, a round, a size script, a scan's
-/// candidates, a class job, a set's places or a lattice fold's is never quiet (their ops, claims and words are not
+/// candidates, a set's places or a lattice fold's is never quiet (their ops, claims and words are not
 /// followed here). Measured, that costs nothing: each such phase that ran more than one group was followed by one a
-/// sharing finisher runs inline, which needs the dispatch's end here anyway. The Rust program checks the flags (`join_program`'s `quiet_checked`, test builds).
+/// sharing finisher runs inline, which needs the dispatch's end here anyway.
 fn quiet_phases(phases: &[[u32; 4]], items: &[[u32; 4]], segs: &[SegAt], scatter_words: &[Vec<u64>]) -> Vec<u32> {
     let counts = |q: usize| segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().filter(|g| g.per & !SEG_EMPTY != 0).map(|g| g.count);
     let passed_over = |q: usize| phases[q][3] != 0 && segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().all(|g| g.per & SEG_EMPTY != 0);
@@ -6318,7 +6436,7 @@ fn quiet_phases(phases: &[[u32; 4]], items: &[[u32; 4]], segs: &[SegAt], scatter
             let quiet = items[phases[p][0] as usize..(phases[p][0] + phases[p][1]) as usize].iter().all(|it| {
                 let (kind, which) = (it[0] >> 24, (it[0] & 0xff_ffff) as usize);
                 match kind {
-                    PK_GATE | PK_SUM | PK_ROUND | PK_SIZE | PK_SCAN_PREP | PK_CLASS_COUNT | PK_CLASS_SCATTER | PK_CLASS_GROW | PK_SET_PLACE => false,
+                    PK_GATE | PK_SUM | PK_ROUND | PK_SIZE | PK_SCAN_PREP | PK_SET_PLACE => false,
                     PK_LAT_HCLEAR | PK_LAT_REHASH | PK_LAT_CLEAR | PK_LAT_CLAIM | PK_LAT_BEST | PK_LAT_MERGE => false,
                     PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_DEDUP_SCATTER => scatter_words.get(which).is_some_and(|w| w.iter().all(|w| !read.contains(w))),
                     _ => true,
@@ -6350,8 +6468,11 @@ const SEG_EMPTY: u32 = 1 << 31;
 /// before it set them, a chain of them a launch (decision 0674). A phase reads what the phases before it wrote.
 #[derive(Default)]
 struct Program {
-    /// The memory its uses reach, with a buffer it reaches each through (`Batch::reached_otherwise`).
+    /// The memory its uses reach, with the address it reaches each through (`Batch::reached_otherwise`).
     wraps: Wraps,
+    /// The blocks its jobs reach, its queued jobs' too, by descriptor (`Batch::queue`): with its own buffers' (`OWN_BLOCKS`),
+    /// what its launch binds (decision 0749).
+    blocks: rustc_hash::FxHashSet<u32>,
     /// It goes on from a program before it (`Batch::cut`, or an index that one builds): its jobs read what that one's
     /// wrote, so it runs once that one is whole (`Batch::held`).
     continues: bool,
@@ -6403,6 +6524,14 @@ struct Program {
     rooms: Rooms,
     /// Its runs, where its batch captures (`Batch::label`).
     labels: Vec<super::join_capture::Label>,
+    /// What its jobs write in blocks others write too (an index's room, a relation's rows and their counts, a key
+    /// map's slots, a bitmap's words, the store's kept cache), each its bytes (address, length): declared on each
+    /// submission it launches in (`Fence::writes_range`), so a device keeping its own copy writes back those and
+    /// nothing else of a block (decision 0751). The blocks are held by its binds.
+    writes: Vec<(usize, usize)>,
+    /// The relations its jobs write rows of (`Batch::writes`), by their descriptors' addresses: their rows' chunks and
+    /// counts declared at each launch (`Kit::declare`). Each held by the batch's `written`.
+    rel_writes: Vec<usize>,
 }
 
 impl Program {
@@ -6747,7 +6876,7 @@ pub(in crate::code_rule_dsl) fn rooms_mapped() -> Option<usize> {
         return Some(n);
     }
     let leased_from = rerail_accel::gpu::shared::device().or_else(|_| rerail_accel_gpu::gpu::join::device());
-    (leased_from.is_ok_and(rerail_device::device::map_commits) || rerail_accel::gpu::shared::is_on_host()).then_some(0)
+    leased_from.is_ok_and(rerail_device::device::map_commits).then_some(0)
 }
 
 /// Whether mapping a reserved arena's pages commits real memory on this run's device (Metal's do;
@@ -6856,9 +6985,9 @@ struct JobDesc {
     cnt: u64,
     /// Its words, some its level's size script writes (`word_at!`).
     at: JobWords,
-    /// The blocks the far bases of the relations it reads lie in (decision 0353 step 6, `DevRel::far`), by address:
-    /// `rf` the stage's probed relation's (a copy's or an index's, `l`'s), `wf` the witness probes'. 0: none, its own
-    /// block.
+    /// The far links of the relations it reads (decision 0353 step 6, `DevRel::far_link`, `reach_far`): each a
+    /// reference to the link in its relation's block, its far base's block bound beside. `rf` the stage's probed
+    /// relation's (a copy's or an index's, `l`'s), `wf` the witness probes'. 0: a chain in its own block alone.
     rf: u64,
     wf: [u64; WITNESS_PROBES],
 }
@@ -6936,11 +7065,6 @@ enum JobKind {
     /// A placed table its level's size script places (`Job::o_rows`): no items of its own (a union's, its rows its
     /// sources' total: `Batch::append_rows`).
     Place,
-    /// A class item (`Batch::class_item`): its class counted (`PK_CLASS_COUNT`, its count the level's scan's), then
-    /// its rows copied where its count placed its table (`PK_CLASS_SCATTER`).
-    Class,
-    /// A class item run straight into its table's room (`PK_CLASS_GROW`), the gate holding it to that room.
-    ClassGrow,
 }
 
 impl JobKind {
@@ -6977,8 +7101,6 @@ struct Job {
     scatter: usize,
     clear: usize,
     claim: usize,
-    /// A split dedup's (`Dedup::sorted` 2, decision 0747): its rows into its parts' lists, a thread a row; 0: not one.
-    part: usize,
     /// An index's buckets, its keys' span in the level's sort.
     buckets: usize,
     /// A sorted dedup's (t58 increment A): its rows at most, its keys' span in the level's wide sort; and its key's
@@ -7106,7 +7228,6 @@ impl Job {
             scatter: 0,
             clear: 0,
             claim: 0,
-            part: 0,
             buckets: 0,
             wide: 0,
             key_bits: 0,
@@ -7171,7 +7292,7 @@ impl Job {
     fn writes_placed(&mut self, t: &Table, caps: &[(usize, WordAt)]) {
         if let Some(p) = t.place.as_ref().filter(|_| t.placed()) {
             self.d_place = Some(p.clone());
-            // copy: not block data: the words of its parameter blocks its size script writes.
+            // The words of its parameter blocks its size script writes.
             self.d_caps.extend_from_slice(caps);
         }
     }
@@ -7207,7 +7328,7 @@ impl Job {
 
     /// The tables it reads and writes (their addresses).
     fn order(&mut self, reads: &[u64], writes: &[u64]) {
-        // copy: not block data: the tables' addresses.
+        // The tables' addresses.
         self.reads.extend_from_slice(reads);
         self.writes.extend_from_slice(writes);
     }
@@ -7558,7 +7679,6 @@ pub mod tests {
             let t0 = Table::one(&mut WordsSlab::new(), slots, &[]).unwrap();
             let t1 = Table::new(slots, na).unwrap();
             let mut scan = Stage { mode: JOIN, nbinds: 2, ..Stage::default() };
-            // copy: not block data (a test's literal stage)
             scan.bind_slot[..2].copy_from_slice(&[0, 1]);
             scan.bind_kind[..2].copy_from_slice(&[BIND_RIGHT, BIND_RIGHT]);
             scan.bind_idx[..2].copy_from_slice(&[0, 1]);
@@ -7608,13 +7728,10 @@ pub mod tests {
     /// keys. Built once: the next request, in the same batch or a later one, finds it the relation's own.
     #[test]
     fn the_devices_index_of_a_relation_is_the_hosts() {
-        // The process's device's builder, where it has one, and the join program's Rust on the host (`on_host`, a
-        // run bound to the CPU), wherever it runs.
+        // The process's device's builder, where it has one.
         if rerail_accel_gpu::gpu::join::device().is_ok() {
             devices_index_is_the_hosts();
         }
-        let _host = rerail_accel::gpu::shared::on_host();
-        devices_index_is_the_hosts();
     }
 
     fn devices_index_is_the_hosts() {
@@ -7657,7 +7774,7 @@ pub mod tests {
             let (d, w) = (r.index_at(ix.index as usize), h.index_at(hosts));
             // The case is a GPU's buffer binding: the host's reads its block where it lies, and a CPU device binds a
             // block's whole reservation (`Block::device_buffer`), which no index is past.
-            if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
+            if std::ptr::eq(dev, &placed) && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
                 // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
                 // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
@@ -7826,29 +7943,29 @@ pub mod tests {
         let (c0, c1) = (rows(n, 31, 97), rows(n, 32, 13));
         let vals = |lo: usize, hi: usize| -> Vector<i64> { (lo..hi).flat_map(|i| [c0[i], c1[i]]).collect() };
         let mut start = FactRows::new(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         start.extend_from_slice(&vals(0, 3_000));
         let kept = start.freeze(3_000);
         let mut first = kept.shared(3_000);
         let mut fork = kept.shared(3_000);
-        // copy: not block data: a test's rows
+        // A test's rows
         first.extend_from_slice(&vals(3_000, 3_100));
-        // copy: not block data: a test's rows
+        // A test's rows
         fork.extend_from_slice(&vals(3_000, 4_000));
         // A fork of the fork (step 8): frozen, its writer taken, forked again.
         let kept = fork.freeze(4_000);
         let mut again = kept.shared(4_000);
         let mut fork = kept.shared(4_000);
-        // copy: not block data: a test's rows
+        // A test's rows
         again.extend_from_slice(&vals(0, 10));
-        // copy: not block data: a test's rows
+        // A test's rows
         fork.extend_from_slice(&vals(4_000, n));
         let b = fork.in_block().expect("bound");
         assert!(b.relation().continues() && b.relation().base().is_some_and(|r| r.continues()), "a continuation of a continuation");
         assert!(b.rows == n as u32, "a continuation bound whole");
         let dev = DevRel::in_block(&b, 2).unwrap();
         let mut host = FactRows::new(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         host.extend_from_slice(&vals(0, n));
         let host = DevRel::in_block(&host.in_block().unwrap(), 2).unwrap();
         for cols in [vec![0usize], vec![1, 0]] {
@@ -7892,18 +8009,18 @@ pub mod tests {
         let (c0, c1) = (rows(n, 41, 97), rows(n, 42, 13));
         let vals = |lo: usize, hi: usize| -> Vec<i64> { (lo..hi).flat_map(|i| [c0[i], c1[i]]).collect() };
         let mut kept = FactRows::living(2, Life::Kept);
-        // copy: not block data: a test's rows
+        // A test's rows
         kept.extend_from_slice(&vals(0, 3_000));
         let mut chain = kept.freeze(3_000);
         let mut run = FactRows::living(2, Life::Run);
-        // copy: not block data: a test's rows
+        // A test's rows
         run.extend_from_slice(&vals(3_000, n));
         chain.append_part(run.last_in_block().unwrap().part.unwrap());
         let b = chain.in_block().expect("bound");
         assert!(b.far().is_some() && b.rows == n as u32, "a chain bound whole, its base in another block");
         let dev = DevRel::in_block(&b, 2).unwrap();
         let mut host = FactRows::new(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         host.extend_from_slice(&vals(0, n));
         let host = DevRel::in_block(&host.in_block().unwrap(), 2).unwrap();
         for cols in [vec![0usize], vec![1, 0]] {
@@ -7951,7 +8068,7 @@ pub mod tests {
         let cs: Vec<Vector<i64>> = (0..4).map(|c| rows(n, 51 + c as u64, 37 + 11 * c as i64)).collect();
         let vals: Vec<i64> = (0..n).flat_map(|i| cs.iter().map(move |c| c[i])).collect();
         let mut held = FactRows::new(4);
-        // copy: not block data: a test's rows
+        // A test's rows
         held.extend_from_slice(&vals);
         let dev = DevRel::in_block(&held.in_block().unwrap(), 4).unwrap();
         let mut keys: Vec<Vec<usize>> = (0..4).map(|c| vec![c]).collect();
@@ -7959,7 +8076,7 @@ pub mod tests {
         keys.push(vec![0, 1, 2]);
         assert_eq!(keys.len(), rerail_blocks::relation::ADDED_INDEXES + 1);
         let mut host = FactRows::new(4);
-        // copy: not block data: a test's rows
+        // A test's rows
         host.extend_from_slice(&vals);
         let host = DevRel::in_block(&host.in_block().unwrap(), 4).unwrap();
         for (i, cols) in keys.iter().enumerate() {
@@ -8134,7 +8251,7 @@ pub mod tests {
         let distinct = batch.table(2, cap).unwrap();
         batch.dedup(&t, &[2, 1], 0, 1, &totals, &distinct).unwrap();
         // The second, cut from it: its rows copied by its count.
-        batch.cut().unwrap();
+        batch.cut("the test's second program").unwrap();
         batch.copy(Rows::Table(&distinct), cap, Some((1, &totals)), &[Col::From(0), Col::From(1)], Rows::Table(&out), 0, None).unwrap();
         let done = batch.finish().unwrap();
         assert!(done.remaps > 0 && done.programs >= 2, "the first program parked at its arena, the second cut from it: {:?}", (done.remaps, done.programs));
@@ -8155,10 +8272,51 @@ pub(in crate::code_rule_dsl) struct LatMap<'a> {
     pub(in crate::code_rule_dsl) home: &'a std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>,
     pub(in crate::code_rule_dsl) at: usize,
     pub(in crate::code_rule_dsl) places: usize,
+    /// Its slots' bytes, from `at`.
+    pub(in crate::code_rule_dsl) bytes: usize,
     /// The head whose map this is, where it grows as its program's rounds reach it (`Grown::maps`): a fold of it is
     /// re-pointed at its map grown.
     pub(in crate::code_rule_dsl) grows: Option<usize>,
+    /// A set head's dedup statistics (`Words::stats`): its rounds' counts, its batch's registers and filter, and its
+    /// held rows' filter, which its placings add to.
+    pub(in crate::code_rule_dsl) stats: Option<&'a Words>,
+    /// A set head's map's codec (decision 0747, step 3; the kernels' `SET_*`): `SET_IDFP` (a lattice's map too), or a
+    /// packed one, its rows packed by `key` (`set_codec`).
+    pub(in crate::code_rule_dsl) codec: u32,
+    pub(in crate::code_rule_dsl) key: Option<&'a SortKey>,
+    /// A set head's dedup's method, its selector's (`SetMethod`).
+    pub(in crate::code_rule_dsl) method: SetMethod,
+    /// Whether its dedup reads its held filter before its map (decision 0747, step 6: `Filtered`), its selector's:
+    /// its words' bit 8 (`DEDUP_FILTERED`), on in a round its hash pass estimates few of its rows held.
+    pub(in crate::code_rule_dsl) filtered: bool,
 }
+
+/// A set head's dedup's method, as its selector chose it (decision 0747, step 5: `setfix::device::choose`): its words'
+/// `sorted` bits 0..4 (the kernels' `dedup_method`). `Claim`: a table of places every candidate claims; `Proven`: every candidate its
+/// key's first (each rule's rows distinct, one rule into the head); `One`: its first candidate alone (every row the
+/// same). The last two claim nothing: their hashes are kept for their held probe and their placing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::code_rule_dsl) enum SetMethod {
+    #[default]
+    Claim,
+    Proven,
+    One,
+}
+
+impl SetMethod {
+    /// Its words' `sorted` bits.
+    fn bits(self) -> u32 {
+        match self {
+            SetMethod::Claim => 0,
+            SetMethod::Proven => 3,
+            SetMethod::One => 4,
+        }
+    }
+}
+
+/// A set head's map's codecs (the kernels' `SET_*`), its slot's words and its codec by its key's bits: the one
+/// definition every engine's dedup reads (`rerail_join_classes::dedup`, decision 0747).
+pub(in crate::code_rule_dsl) use rerail_join_classes::dedup::{SET_IDFP, SET_P32, SET_P64, set_codec, set_slot};
 
 /// A lattice the device folds by (`Batch::lattice_fold`): 0 min, 1 max, 2 flat, 3 shortlex (its values arena texts,
 /// decision 0307); its top; `widen`'s count.
@@ -8220,6 +8378,7 @@ impl Batch {
         // Its rows are written by the fold, through the writer (decision 0463): checked when the batch is done.
         self.writes(r, "a lattice's held rows");
         // The map's block as it is now (reaching its slots), kept until the work completes.
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         // Its rows written in place, bounded by their chunks (decision 0463): checked when the work completes.
         self.writes(r, "a lattice's held rows");
@@ -8288,19 +8447,4 @@ fn lat_bytes(p: &LatParams) -> &[u8] {
     unsafe { std::slice::from_raw_parts((p as *const LatParams).cast::<u8>(), std::mem::size_of::<LatParams>()) }
 }
 
-
-#[cfg(test)]
-mod join_rust {
-    /// The join program's Rust (`rerail_ukl_rust::join_program`, decision 0567) was written from this source: each view
-    /// format's program text, as `program_pipe` assembles it off Metal, has a digest it runs for. A change to the
-    /// source is a change to that Rust too.
-    #[test]
-    fn the_join_programs_rust_is_of_this_source() {
-        let digests: Vec<u64> = [0, 16, rerail_clif::view::F16Z_FORMAT]
-            .iter()
-            .map(|&f| rerail_ukl_rust::digest(&super::program_source(f), &[]))
-            .collect();
-        assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
-    }
-}
 

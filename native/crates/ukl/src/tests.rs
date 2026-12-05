@@ -61,7 +61,7 @@ fn same_as_clang(backend: Backend, main: &str, min_tokens: usize) {
         let show = |v: &[String]| v[k.saturating_sub(8)..(k + 8).min(v.len())].join(" ");
         panic!("token {k} differs (ours {}, clang {}):\n  ours:  {}\n  clang: {}", a.len(), b.len(), show(&a), show(&b));
     }
-    assert!(a.len() > min_tokens, "too few tokens ({}) for {main}", a.len());
+    assert!(a.len() >= min_tokens, "too few tokens ({}) for {main}", a.len());
 }
 
 /// Each library header alone, for each backend: it takes what it needs by `#include`, and preprocesses as clang does.
@@ -71,9 +71,10 @@ fn every_library_header_stands_alone_on_every_backend() {
     let backends = [Backend::Metal { version: 310 }, Backend::Cuda { sm: 121 }, Backend::Cuda { sm: 70 }, Backend::Hip { wave: 32 }, Backend::Hip { wave: 64 }, Backend::Cpu, Backend::OpenCl, Backend::Vec];
     for backend in backends {
         // A body is included by its header, with its parameters, and refuses to stand alone.
-        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
-            // The shim's tokens, at least, and the header's own.
-            same_as_clang(backend, &format!("{dir}/{name}"), 300);
+        for (name, text) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !TIER2_TEMPLATES.contains(n)) {
+            // The shim's tokens, at least, and the header's own; a header that includes nothing (a generated one of
+            // constants, `ukl/delta/layout.h`) has its own alone.
+            same_as_clang(backend, &format!("{dir}/{name}"), if text.contains("#include") { 300 } else { 0 });
         }
     }
 }
@@ -81,44 +82,84 @@ fn every_library_header_stands_alone_on_every_backend() {
 /// The parameters a header takes from the grammar that includes it, as JSON's printed tier defines them.
 const PARAMETERS: &[(&str, &str, &str)] = &[("ukl/lex_run.h", "UKL_LEX_LANES", "4u"), ("ukl/lex_run.h", "UKL_LEX_TYPES", "3u"), ("ukl/lex_run.h", "UKL_LEX_CARRIES", "uint32_t")];
 
-/// The grammar a header takes from the file that includes it, where its parameters are functions and types too: the
-/// least grammar of each, defined before its include, as the printed tiers define theirs.
-const GRAMMARS: &[(&str, &str)] = &[(
-    // `<ukl/long.h>`: a region of `"`…`"` with `\\` its escape, and a check of digits (two states, 0 then 1).
-    "ukl/long.h",
-    "#include <ukl/backend.h>\n\
-     typedef struct TestLongR { bool ok; uint32_t v; } TestLongR;\n\
-     UKL_INLINE TestLongR test_long_piece(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t lo, uint32_t hi, uint32_t esc, uint32_t a, UKL_PRIVATE uint32_t* out)\n\
-     { TestLongR r; r.ok = true; r.v = 0u; for (uint32_t j = lo; j < hi; j++) { if (src[j] == 0x22u && a == 0u) { r.ok = false; r.v = j; break; } } out[0] = s + esc; return r; }\n\
-     UKL_INLINE uint32_t test_long_step(uint32_t q, uint32_t b) { return (b >= 0x30u && b <= 0x39u) ? 1u : q; }\n\
-     UKL_INLINE bool test_long_ends(uint32_t b) { return !(b >= 0x30u && b <= 0x39u); }\n\
-     UKL_INLINE void test_long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b, UKL_PRIVATE uint32_t* t) { t[0] = s; t[1] = b + src[s]; }\n\
-     #define UKL_LONG_R TestLongR\n\
-     #define UKL_LONG_ARM(b) ((b) == 0x22u ? 1u : ((b) >= 0x30u && (b) <= 0x39u) ? 2u : 0u)\n\
-     #define UKL_LONG_REGION_KIND 0u\n\
-     #define UKL_LONG_CHECK_KIND 1u\n\
-     #define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) test_long_piece(src, s, lo, hi, esc, a, out)\n\
-     #define UKL_LONG_STEP(q, b) test_long_step(q, b)\n\
-     #define UKL_LONG_CLASS(b) (((b) >= 0x30u && (b) <= 0x39u) ? 1u : 0u)\n\
-     #define UKL_LONG_NEXT(q, k) ((k) == 1u ? 1u : (q))\n\
-     #define UKL_LONG_STATES 2u\n\
-     #define UKL_LONG_CLASSES 2u\n\
-     #define UKL_LONG_FINAL 0x2u\n\
-     #define UKL_LONG_ENDS(b) test_long_ends(b)\n\
-     #define UKL_LONG_SUM_WORDS 8u\n\
-     #define UKL_LONG_ESC 0x5cu\n\
-     #define UKL_LONG_SHORT(src, s, b, t) test_long_short(src, s, b, t)\n",
-)];
+/// A header whose includer defines what it reads is included as its includers do: after a small grammar of its
+/// parameters (`<ukl/long.h>`'s, the tier 2 template's: a region of one piece walker and a check of three states; B's
+/// two kinds of bracket), after the views' reads (`<ukl/view_walks.h>`, as the join stages include it).
+const INCLUDERS: &[(&str, &str)] = &[
+    (
+        "ukl/long.h",
+    r"#include <ukl/backend.h>
+typedef struct gate_R { bool ok; uint32_t v; } gate_R;
+UKL_TABLE uint8_t gate_NEXT[6] = {1, 2, 2, 255, 255, 2};
+UKL_INLINE gate_R gate_piece(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t lo, uint32_t hi, bool esc, uint32_t a, UKL_PRIVATE uint32_t* out)
+{
+    gate_R r;
+    r.ok = !esc && a <= lo && src[lo] != 0u;
+    r.v = lo;
+    out[0] = 1u;
+    out[1] = s;
+    out[2] = hi;
+    out[3] = 0u;
+    return r;
+}
+UKL_INLINE uint32_t gate_step(uint32_t q, uint32_t b) { return b == 0x30u ? q : 0xffu; }
+UKL_INLINE bool gate_ends(uint32_t b) { return b == 0x20u; }
+UKL_INLINE void gate_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b, UKL_PRIVATE uint32_t* t) { t[0] = s + (src[s] == b ? 1u : 0u); }
+#define UKL_LONG_R gate_R
+#define UKL_LONG_ARM(b) ((b) == 0x22u ? 1u : (b) == 0x30u ? 2u : 0u)
+#define UKL_LONG_REGION_KIND 0u
+#define UKL_LONG_CHECK_KIND 4u
+#define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) gate_piece(src, s, lo, hi, esc, a, out)
+#define UKL_LONG_STEP(q, b) gate_step(q, b)
+#define UKL_LONG_CLASS(b) ((b) == 0x30u ? 1u : 0u)
+#define UKL_LONG_NEXT(q, k) ((uint32_t)gate_NEXT[(q) * 2u + (k)])
+#define UKL_LONG_STATES 3u
+#define UKL_LONG_CLASSES 2u
+#define UKL_LONG_FINAL 0x4u
+#define UKL_LONG_ENDS(b) gate_ends(b)
+#define UKL_LONG_SUM_WORDS 6u
+#define UKL_LONG_ESC 0x5cu
+#define UKL_LONG_SHORT(src, s, b, t) gate_short(src, s, b, t)
+#include <ukl/long.h>
+",
+    ),
+    (
+        "ukl/brackets.h",
+        r"#include <ukl/backend.h>
+#define UKL_B_BRACKET(b) ((b) == 0x5bu ? 2u : (b) == 0x5du ? 1u : (b) == 0x7bu ? 4u : (b) == 0x7du ? 3u : 0u)
+#define UKL_B_KIND_BITS 1u
+#define UKL_B_DEPTH 64u
+#include <ukl/brackets.h>
+",
+    ),
+    (
+        "ukl/view_walks.h",
+        r"#include <ukl/backend.h>
+#define CLIF_VIEW_SPACE UKL_GLOBAL
+#include <ukl/reads/relation.h>
+#include <ukl/reads/view.h>
+#include <ukl/view_walks.h>
+",
+    ),
+];
+
+/// The headers whose includer is a crate above this one, which holds their gate: a delta operation's (`ukl/delta/`),
+/// after the descriptor table's reads and the phase arguments (`rerail-delta-device`'s
+/// `the_delta_headers_are_opencl_c_1_2`).
+const ELSEWHERE: &str = "ukl/delta/";
+
+/// The headers a grammar's printed tier 2 includes after its tables and parameters (JSON's, `rerail-json-aot`'s
+/// `tier2.uglykl`: its step table, its walk's functions, its writer's widths), each refusing to be included without
+/// them. Their gate is the tier's, in `rerail-gpu`: `json_tier2_is_opencl_c_1_2`, and each device's compile of the tier.
+const TIER2_TEMPLATES: &[&str] = &["ukl/part1.h", "ukl/part1_run.h", "ukl/part2.h", "ukl/part2_run.h", "ukl/part2_walk.h", "ukl/finish_run.h", "ukl/writer_mid.h"];
 
 /// The OpenCL gate (decision 0440 §3.5): each library header, preprocessed for OpenCL, is OpenCL C 1.2 that clang's
 /// front end accepts: with the SIMD group emulated (width 32), and at width 1.
 #[test]
 fn every_library_header_is_opencl_c_1_2() {
     let dir = format!("{}/lib", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let tmp = std::env::temp_dir().join(format!("rerail-ukl-cl-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
     for width in ["32u", "8u", "1u"] {
-        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
+        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !n.starts_with(ELSEWHERE) && !TIER2_TEMPLATES.contains(n)) {
             let main = format!("{dir}/{name}");
             // A header with a grammar's parameters (the printer defines them before it is included) takes a grammar's.
             let mut p = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width));
@@ -127,25 +168,18 @@ fn every_library_header_is_opencl_c_1_2() {
                     p = p.define(n, Some(v));
                 }
             }
-            // A header with a grammar of functions and types: after the least grammar (`GRAMMARS`).
-            let src = match GRAMMARS.iter().find(|(header, _)| header == name) {
-                Some((_, grammar)) => {
-                    let at = format!("{dir}/<grammar of {name}>");
-                    p.file(at.as_str(), format!("{grammar}#include <{name}>\n")).run(&at)
-                }
+            let src = match INCLUDERS.iter().find(|(header, _)| header == name) {
+                Some((_, includer)) => p.file("/mem/includer.cl", *includer).run("/mem/includer.cl"),
                 None => p.run(&main),
             }
             .unwrap_or_else(|e| panic!("{e}"));
-            let file = tmp.join(format!("{}.cl", name.replace('/', "_")));
-            std::fs::write(&file, &src).unwrap();
-            let Ok(o) = Command::new("clang").args(["-x", "cl", "-cl-std=CL1.2", "-fsyntax-only", "-Werror=implicit-function-declaration"]).arg(&file).output() else {
+            let Some(checked) = opencl_c_1_2(&format!("{name} at width {width}"), &src) else {
                 eprintln!("no clang here: {name} preprocessed for OpenCL, not compiled");
                 return;
             };
-            assert!(o.status.success(), "{name} at width {width} is not OpenCL C 1.2 ({}):\n{}", file.display(), String::from_utf8_lossy(&o.stderr).lines().take(30).collect::<Vec<_>>().join("\n"));
+            checked.unwrap_or_else(|e| panic!("not OpenCL C 1.2: {e}"));
         }
     }
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 /// The library's functions, preprocessed for each C++ GPU backend, are each defined once: a name and its parameters'

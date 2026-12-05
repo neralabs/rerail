@@ -23,12 +23,40 @@ impl<'a> Rows<'a> {
     /// A probe read as found (`Cands::Stream`) gives each match to `f` as the source finds it, and keeps the matches in
     /// the step's list (`last`) for its next probe of the same key; where the source refuses the read, its ids.
     pub(super) fn each(self, cands: Cands<'_>, need: u64, last: &mut LastProbe, mut f: impl FnMut(u32, RowRef<'a>) -> bool) -> bool {
+        if last.keys_seen.is_none() {
+            return self.each_found(cands, need, last, f);
+        }
+        // Measured (`repeats_on`): the candidates the ask read, for its class.
+        let mut n = 0u64;
+        let scan = last.keys_seen.as_deref().is_some_and(|ks| ks.scan);
+        let mut ids: Vec<u32> = Vec::new();
+        let r = self.each_found(cands, need, last, |id, row| {
+            n += 1;
+            if scan { ids.push(id) }
+            f(id, row)
+        });
+        note_cands(Some(&mut *last), n);
+        if let Some(ks) = last.keys_seen.as_deref_mut() {
+            for id in ids { ks.row(id) }
+        }
+        r
+    }
+
+    fn each_found(self, cands: Cands<'_>, need: u64, last: &mut LastProbe, mut f: impl FnMut(u32, RowRef<'a>) -> bool) -> bool {
         if let Cands::Stream(s) = cands {
             // A lone match is kept as itself; the step's list (the probe before's, where nothing holds it now) from
             // a second match on, as `View::find_read` keeps them.
             let mut list = last.spare.take().filter(|l| Arc::strong_count(l) == 1);
             let (mut first, mut n, mut hit) = (None, 0usize, false);
+            // Its rows as the source lists them, checked where the run checks (`check_listed`): ascending.
+            let (listed, mut prev) = (last.settings().listed, None::<u32>);
             let read = s.view.read_each(&s, need, &mut last.cursor, &mut |id, vals| {
+                if listed {
+                    if let Some(p) = prev && id < p {
+                        listing_violated(s.view.of().unwrap_or("?view"), "lookup_read_at", p, id);
+                    }
+                    prev = Some(id);
+                }
                 n += 1;
                 if n == 1 {
                     first = Some((id, vals));
@@ -54,6 +82,9 @@ impl<'a> Rows<'a> {
                 last.spare = list;
                 let mut ids = last.ids();
                 s.view.find_keyed_into(s.cols, &s.key[..s.len], s.lead, Arc::get_mut(&mut ids).expect("the step's own list"));
+                if listed {
+                    check_listed(s.view, "lookup", None, ids.iter().copied());
+                }
                 hit = ids.iter().any(|&id| f(id, self.row_need(id, need)));
                 if let Some((_, q)) = &mut last.memo { Probed::put(q, Probed::Ids(ids), &mut last.spare_ids); }
                 return hit;
@@ -98,6 +129,22 @@ impl<'a> Rows<'a> {
     }
 }
 
+/// A view's source's rows `ids` as its lookup `read` listed them, checked against the order the `Source` interface
+/// states for them (`ProbeSettings::listed`, `RERAIL_ORDER_VERIFY`; the Class Executor plan, §4): ascending, or where
+/// `by` is a source column (a range lookup by value, `RangeListing::Value`), on its values, ties ascending. A row out
+/// of that order is a violation (`listing_violated`), said once.
+pub(super) fn check_listed(v: &View, read: &str, by: Option<usize>, ids: impl IntoIterator<Item = u32>) {
+    let mut last: Option<(i64, u32)> = None;
+    for r in ids {
+        let k = by.map_or(0, |c| v.src.value(r as usize, c));
+        if let Some(l) = last && (k, r) < l {
+            listing_violated(v.of().unwrap_or("?view"), read, l.1, r);
+            return;
+        }
+        last = Some((k, r));
+    }
+}
+
 /// `stream`: the caller reads the candidates through `Rows::each`, which reads a view's probe as the source finds its
 /// rows (`Cands::Stream`); else a read probe's rows are listed first (`Cands::Read`).
 /// A probe of `v` by `cols` (`key`) read into the step as found (`Cands::Stream`), by column `lead`: the memo is its
@@ -108,7 +155,6 @@ fn stream_probe<'a>(v: &'a View, cols: &'a [usize], lead: usize, key: &[i64], la
     match &mut last.memo {
         Some((mk, q)) => {
             mk.clear();
-            // copy: not block data (a probe key's values, kept to compare the next probe with)
             mk.extend_from_slice(key);
             Probed::put(q, Probed::Pending, &mut last.spare_ids);
         }
@@ -133,8 +179,12 @@ pub(super) fn exact_cols(j: &JoinRule, src: &Src, membership: bool) -> u64 {
     if ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
         return 1 << ix.cols[0];
     }
+    // The bitmap form's candidates hold each bitmapped column's value.
+    if !ix.value_bits.is_empty() {
+        return ix.value_bits.iter().fold(0, |m, &(at, _)| m | 1 << ix.cols[at]);
+    }
     if let Some(index) = ix.runs(rel) {
-        return index.cols.iter().take_while(|c| ix.cols.contains(c)).fold(0, |m, &c| m | 1 << c);
+        return index.key_cols()[..index.served(|c| ix.cols.contains(c))].iter().fold(0, |m, &c| m | 1 << c);
     }
     if rel.view.is_none() {
         0
@@ -270,7 +320,61 @@ pub(super) fn filter_rejects(j: &JoinRule, src: &Src, keys: &[(usize, Key)], tes
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
+    if !spike_walk::on() || !matches!(src, Src::In(..)) || keys.is_empty() {
+        return candidates_of(j, src, store, key, keys, hints, last, need, within, stream);
+    }
+    let t0 = std::time::Instant::now();
+    let out = candidates_of(j, src, store, key, keys, hints, last, need, within, stream);
+    let (rel, ix) = match src { Src::In(r, x) => j.src_in(r, x), _ => unreachable!() };
+    let form = if ix.blocked() { 0 } else if ix.ordered.is_some() { 1 } else if ix.chain.is_some() { 2 } else if !ix.value_bits.is_empty() { 3 } else { 4 };
+    spike_walk::add(form + if rel.view.is_some() { 5 } else { 0 }, t0.elapsed().as_nanos() as u64);
+    out
+}
+
+/// A spike (`RERAIL_SPIKE_INDEX`): the walk's probes of an input by the index it reads (a block hash index, an order a
+/// reader made, a kept chain, value bitmaps, other; a derived input's, then a view's): probes, ns, printed every 2^18
+/// probes as `O125 walk probes`, the last line the run's.
+mod spike_walk {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    const FORMS: [&str; 10] = ["block", "order", "chain", "bits", "other", "view block", "view order", "view chain", "view bits", "view other"];
+    static T: [[AtomicU64; 2]; 10] = [const { [const { AtomicU64::new(0) }; 2] }; 10];
+    static N: AtomicU64 = AtomicU64::new(0);
+    /// An order's search alone (`find_at`, within `candidates`), an order made at open and a kept chain: searches,
+    /// ns, candidates, the relation's rows, the columns its prints are of.
+    static LOOKUP: [[AtomicU64; 5]; 2] = [const { [const { AtomicU64::new(0) }; 5] }; 2];
+    pub(super) fn lookup(chain: usize, ns: u64, cands: u64, rows: u64, printed: u64) {
+        for (t, v) in LOOKUP[chain].iter().zip([1, ns, cands, rows, printed]) {
+            t.fetch_add(v, Relaxed);
+        }
+    }
+    pub(super) fn on() -> bool {
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+        *ON
+    }
+    pub(super) fn add(form: usize, ns: u64) {
+        T[form][0].fetch_add(1, Relaxed);
+        T[form][1].fetch_add(ns, Relaxed);
+        if N.fetch_add(1, Relaxed).trailing_zeros() >= 18 {
+            let line: Vec<String> = FORMS.iter().zip(&T).filter(|(_, t)| t[0].load(Relaxed) > 0).map(|(f, t)| format!("{f} {} {}", t[0].load(Relaxed), t[1].load(Relaxed))).collect();
+            eprintln!("O125 walk probes (probes ns): {} || an order's search, made at open | a chain (searches ns candidates rows printed): {}", line.join(" | "), LOOKUP.iter().map(|l| l.iter().map(|t| t.load(Relaxed).to_string()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | "));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
     let _kind = rerail_prof::work::doing(rerail_prof::work::PROBE);
+    // Measured (`repeats_on`): the ask's key against the step's earlier ones; a range's bounds are part of it. A scan
+    // (no key), within a range or not, is classed by the rows it reads (`KeysSeen::row`): its runs read other rows.
+    if let Some(ks) = last.keys_seen.as_deref_mut() {
+        match within {
+            Some((c, lo, hi)) if !key.is_empty() => {
+                let w = [c as i64, lo.map_or(i64::MIN, |x| x.0), lo.map_or(0, |x| x.1 as i64), hi.map_or(i64::MAX, |x| x.0), hi.map_or(0, |x| x.1 as i64)];
+                ks.key(&key.iter().copied().chain(w).collect::<Vec<i64>>());
+            }
+            _ => ks.key(key),
+        }
+    }
     match src {
         Src::In(rel, ix) => {
             let (rel, ix) = j.src_in(rel, ix);
@@ -295,15 +399,27 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
             {
                 (Rows::In(rel), Cands::Slice(ids))
             }
+            // The bitmap form: the rows holding each bitmapped column's value, the other key columns checked by the step.
+            else if !ix.value_bits.is_empty() {
+                let mut keyed = [(&*ix.value_bits[0].1, 0i64); MAX_KEY];
+                for (j, (at, b)) in ix.value_bits.iter().enumerate() {
+                    keyed[j] = (&**b, key[*at]);
+                }
+                (Rows::In(rel), Cands::Bits(bitmaps::holding(&keyed[..ix.value_bits.len()])))
+            }
             else if let Some(index) = ix.runs(rel) {
                 // An order answering the key's columns, or leading with some of them (`chain_lead`: every key
                 // is checked): the key's values in the order's column order.
-                let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+                let m = index.served(|c| ix.cols.contains(c));
                 let mut buf = [0i64; MAX_KEY];
                 let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
-                let found = index.find_at(&rel.rows, rel.k, permuted(&index.cols[..m], at, &mut buf), None, hints);
+                let t0 = spike_walk::on().then(std::time::Instant::now);
+                let found = index.find_at(&rel.rows, rel.k, permuted(&index.key_cols()[..m], at, &mut buf), None, hints);
+                if let Some(t0) = t0 {
+                    spike_walk::lookup(usize::from(ix.chain.is_some()), t0.elapsed().as_nanos() as u64, found.len() as u64, rel.len() as u64, index.printed_cols() as u64);
+                }
                 let found = match within {
-                    Some((c, lo, hi)) if m == keys.len() && index.cols.get(m) == Some(&c) => {
+                    Some((c, lo, hi)) if m == keys.len() && index.key_cols().get(m) == Some(&c) => {
                         if settings.noted { probed::note(&format!("{} range", rel.name.get().map_or("?input", String::as_str)), std::iter::once(c)); }
                         found.within(&rel.rows, rel.k, c, lo, hi)
                     }
@@ -332,13 +448,25 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                     return (Rows::Source(v), Cands::Range(0, u32::from(h)));
                 }
                 let rows = v.src.lookup_all(&eq[..ix.cols.len()]).unwrap_or_default();
+                if settings.listed {
+                    check_listed(v, "lookup_all", None, rows.iter().map(|&r| r as u32));
+                }
                 (Rows::Source(v), Cands::Owned(rows.into_iter().map(|r| r as u32).collect()))
             }
             else if ix.sorted && let Some(v) = &rel.view {
                 // From where the last probe of this step was (`hints`, unused by a source otherwise): probes
                 // in the column's order are a merge over it (decision 0456 K7).
                 let (c, k) = (v.cols[ix.cols[ix.lead]], key[ix.lead]);
-                (Rows::Source(v), match v.src.sorted_range_at(c, k, &mut hints[0]) { Some(r) => Cands::Range(r.start, r.end), None => Cands::Slice(v.src.sorted_rows(c, k).unwrap_or(&[])) })
+                (Rows::Source(v), match v.src.sorted_range_at(c, k, &mut hints[0]) {
+                    Some(r) => Cands::Range(r.start, r.end),
+                    None => {
+                        let rows = v.src.sorted_rows(c, k).unwrap_or(&[]);
+                        if settings.listed {
+                            check_listed(v, "sorted_rows", None, rows.iter().copied());
+                        }
+                        Cands::Slice(rows)
+                    }
+                })
             }
             else if ix.source && let Some(v) = &rel.view {
                 // A membership step's test (`Step::Atom`'s `exact`: every key column, nothing read): whether a row has
@@ -347,13 +475,17 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                 if stream && need == 0 && v.keys_tested(&ix.cols) {
                     let found = v.tests_keys(&ix.cols, key, ix.lead, &mut last.cursor).unwrap_or_else(|| {
                         let mut hit = false;
-                        v.each_keyed(&ix.cols, key, ix.lead, &mut |r| hit = hit || ix.cols.iter().zip(key).all(|(&c, &k)| v.src.value(r as usize, v.cols[c]) == k));
+                        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                        v.each_keyed(&ix.cols, key, ix.lead, &mut |r| hit = hit || ix.cols.iter().zip(key).all(|(&c, &k)| v.src.value_memo(r as usize, v.cols[c], &mut memo) == k));
                         hit
                     });
                     return (Rows::Source(v), Cands::Range(0, u32::from(found)));
                 }
                 let probed = match &mut last.memo {
-                    Some((k, p)) if k.as_slice() == key && !matches!(&*p, Probed::Pending) && !matches!(&*p, Probed::Read(_, n) if *n != need) => p.clone(),
+                    Some((k, p)) if k.as_slice() == key && !matches!(&*p, Probed::Pending) && !matches!(&*p, Probed::Read(_, n) if *n != need) => {
+                        last.hits += 1;
+                        p.clone()
+                    }
                     _ => {
                         // A step's rows are read as the probe finds them, with the columns it reads (none for
                         // a test): a source that reads in place answers without a list of ids; one that does
@@ -372,17 +504,24 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                         }
                         let read = v.find_read(&ix.cols, key, ix.lead, need, &mut last.cursor, &mut last.spare);
                         let p = match read {
-                            Some(rows) => Probed::Read(rows, need),
+                            Some(rows) => {
+                                if let (true, Found::Many(list)) = (settings.listed, &rows) {
+                                    check_listed(v, "lookup_read_at", None, list.iter().map(|&(r, _)| r));
+                                }
+                                Probed::Read(rows, need)
+                            }
                             None => {
                                 let mut ids = last.ids();
                                 v.find_keyed_into(&ix.cols, key, ix.lead, Arc::get_mut(&mut ids).expect("the step's own list"));
+                                if settings.listed {
+                                    check_listed(v, "lookup", None, ids.iter().copied());
+                                }
                                 Probed::Ids(ids)
                             }
                         };
                         match &mut last.memo {
                             Some((k, q)) => {
                                 k.clear();
-                                // copy: not block data (a probe key's values, kept to compare the next probe with)
                                 k.extend_from_slice(key);
                                 Probed::put(q, p.clone(), &mut last.spare_ids);
                             }
@@ -425,14 +564,16 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
 
 /// A first scan's rows `lo..hi` of an input, those whose column `c` lies in the range: where they are in `c`'s
 /// order, two searches; where the input is a view whose source reads a range of that column (`range_lookup`, the
-/// node views' own column), the source's rows in it. No row outside it is walked; the comparisons stay as filters.
+/// node views' own column), the source's rows in it, listed as its `range_indexed` states (`listing_of`). No row
+/// outside it is walked; the comparisons stay as filters.
 /// `rr_ann_node(n) :- kind(n, _), n >= a, n < b` read all of `kind` (4.46 M rows) for the annotations' 2,454.
 pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) -> (Rows<'a>, Cands<'a>) {
     let (Some((c, a, b)), Rows::In(r)) = (within, rows) else { return (rows, Cands::Range(lo, hi)) };
     if hi <= lo {
         return (rows, Cands::Range(lo, hi));
     }
-    if r.sorted.within(&[c], lo, hi) == [(lo, hi)] {
+    // Its recorded order (`InRel::orders`: a view's, its rows as they are laid).
+    if r.orders().within(&[c], lo, hi) == [(lo, hi)] {
         let at = |p: usize| rows.row(p as u32).at(c);
         let s = a.map_or(lo as usize, |(x, eq)| rerail_blocks::order::split_at_pos(lo as usize, hi as usize, |p| if eq { at(p) < x } else { at(p) <= x }));
         let e = b.map_or(hi as usize, |(x, eq)| rerail_blocks::order::split_at_pos(s, hi as usize, |p| if eq { at(p) <= x } else { at(p) < x }));
@@ -442,9 +583,13 @@ pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) 
         && let Some(v) = &r.view
         && v.ids.is_none()
         && v.eqs.is_empty()
-        && v.src.range_indexed(v.cols[c])
+        && let Some(listing) = v.src.range_indexed(v.cols[c])
         && let Some(ids) = v.src.range_lookup(v.cols[c], a, b)
     {
+        if cfg!(debug_assertions) || order_verify() {
+            let by = (listing == crate::code_rule_dsl::facts::vtab::RangeListing::Value).then_some(v.cols[c]);
+            check_listed(v, "range_lookup", by, ids.iter().map(|&i| i as u32));
+        }
         return (Rows::Source(v), Cands::Owned(ids.into_iter().map(|i| i as u32).collect()));
     }
     (rows, Cands::Range(lo, hi))
@@ -458,6 +603,26 @@ pub(super) struct Asked {
     bits: Option<Option<crate::code_rule_dsl::facts::vtab::ValueBits>>,
     hints: [u32; runs::HINTS],
     last: LastProbe,
+    /// Measured (`repeats_on`): its step's asks against its earlier ones (`KeysSeen`).
+    keys_seen: Option<Box<KeysSeen>>,
+    /// Whether repeats are measured (`repeats_on`), read at its first test: it is asked for every row.
+    repeats: Option<bool>,
+}
+
+impl Asked {
+    /// `repeats_on`, read once.
+    fn repeats(&mut self) -> bool {
+        *self.repeats.get_or_insert_with(repeats_on)
+    }
+
+    /// Measured (`repeats_on`): its step's `KeysSeen`, made at its first ask (`step`, one of `j`'s steps).
+    fn measured(&mut self, j: &JoinRule, step: &Step) -> Option<&mut KeysSeen> {
+        if !self.repeats() { return None }
+        if self.keys_seen.is_none() {
+            self.keys_seen = j.steps.iter().position(|s| std::ptr::eq(s, step)).and_then(|at| KeysSeen::of(j, at));
+        }
+        self.keys_seen.as_deref_mut()
+    }
 }
 
 /// A test (an atom of an input that binds nothing) asked as the index's probe alone, `slots` the row's values: whether
@@ -476,6 +641,11 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
     }
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
+    if asked.repeats() {
+        let key = std::mem::take(&mut asked.key);
+        if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
+        asked.key = key;
+    }
     if let Some(found) = node_bits_test(j, src, keys, tests, asked.key.first().copied().unwrap_or(0), &mut asked.hints[0]) {
         return found;
     }
@@ -516,6 +686,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
 /// step has no such read: the caller asks row by row.
 pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>, asked: &mut Asked) -> Option<(u64, u64)> {
     let Step::Atom { src: Src::In(rel, ix), keys, tests, binds, neg } = step else { return None };
+    if let Some(ks) = asked.measured(j, step) { ks.chunk() }
     // A test of a bound node against a constant (`kind(n, K)`) over a view: its bit in the bits the source built
     // ahead, as a row's test reads it (`value_bits_test`, decision 0723 step 1), no row of the view read.
     if j.src_in(rel, ix).0.view.is_some()
@@ -530,7 +701,7 @@ pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: 
     };
     let (rel0, ix0) = j.src_in(rel, ix);
     let _kind = rerail_prof::work::doing(rerail_prof::work::DERIVED);
-    let Some((col, s)) = one_key else { return ask_derived_chunk(rel0, ix0, step, test, chunk) };
+    let Some((col, s)) = one_key else { return ask_derived_chunk(rel0, ix0, step, test, chunk, asked.keys_seen.as_deref_mut()) };
     // The key's values: a column of the chunk (a test fused so reads the row, `rowcode::fused`).
     let kc = test.slots.iter().find_map(|&(x, b)| match b { rowcode::Bind::Column(k) if x == *s => Some(k), _ => None })?;
     let (rel, ix) = j.src_in(rel, ix);
@@ -539,12 +710,14 @@ pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: 
     let (n, verdict, looks) = (chunk.rows, chunk.verdict, chunk.looks);
     let (mut none, mut one) = (0u64, 0u64);
     // Each alive row's verdict from `found(v)`, its look columns from `got` (input column `c`'s value).
-    let mut each = |columns: &mut [Vector<i64>], alive: &mut [u64], found: &mut dyn FnMut(i64, &mut [i64; super::READ]) -> bool| {
+    let mut each = |columns: &mut [Vector<i64>], alive: &mut [u64], seen: Option<&mut KeysSeen>, found: &mut dyn FnMut(i64, &mut [i64; super::READ]) -> bool| {
         let mut got = [0i64; super::READ];
+        let mut seen = seen;
         for r in 0..n {
             if alive[r / 64] >> (r % 64) & 1 == 0 {
                 continue;
             }
+            if let Some(ks) = seen.as_deref_mut() { ks.key(&[columns[kc][r]]) }
             let hit = found(columns[kc][r], &mut got);
             if hit { one += 1 } else { none += 1 }
             if hit != *neg {
@@ -558,20 +731,20 @@ pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: 
         }
     };
     match &rel.view {
-        None if ix.cols.len() != 1 || ix.cols[0] != *col => return ask_derived_chunk(rel, ix, step, test, chunk),
+        None if ix.cols.len() != 1 || ix.cols[0] != *col => return ask_derived_chunk(rel, ix, step, test, chunk, asked.keys_seen.as_deref_mut()),
         None if !lookup => {
             if ix.node_bits_has(rel, 0, &mut 0).is_none() {
-                return ask_derived_chunk(rel, ix, step, test, chunk);
+                return ask_derived_chunk(rel, ix, step, test, chunk, asked.keys_seen.as_deref_mut());
             }
             run_counts().chunk_asks[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            each(chunk.columns, chunk.alive, &mut |v, _| ix.node_bits_has(rel, v, hint).unwrap_or(false));
+            each(chunk.columns, chunk.alive, asked.keys_seen.as_deref_mut(), &mut |v, _| ix.node_bits_has(rel, v, hint).unwrap_or(false));
         }
         None => {
             if rel.k > super::READ || !ix.by_value_kind() || ix.by_value(rel, 0, &mut 0).is_none() {
-                return ask_derived_chunk(rel, ix, step, test, chunk);
+                return ask_derived_chunk(rel, ix, step, test, chunk, asked.keys_seen.as_deref_mut());
             }
             run_counts().chunk_asks[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            each(chunk.columns, chunk.alive, &mut |v, got| {
+            each(chunk.columns, chunk.alive, asked.keys_seen.as_deref_mut(), &mut |v, got| {
                 let Some(&id) = ix.by_value(rel, v, hint).and_then(|ids| ids.first()) else { return false };
                 let row = rel.at(id as usize);
                 for (c, o) in got.iter_mut().enumerate().take(rel.k) {
@@ -599,7 +772,7 @@ fn chunk_rows_only(alive: &mut [u64], n: usize) {
 /// parameters or constants): its keys hashed, a pass over each word of the chunk; their candidates found at once, by
 /// the input's sorted hash (`SortedHash::candidates_word`, the index a walk's test reads) or by its block's hashed
 /// index (`Relation::group`); each candidate checked against its row, a lookup's values written from it.
-fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>) -> Option<(u64, u64)> {
+fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>, mut seen: Option<&mut KeysSeen>) -> Option<(u64, u64)> {
     let _kind = rerail_prof::work::doing(rerail_prof::work::DERIVED);
     let Step::Atom { keys, tests, binds, neg, .. } = step else { return None };
     let (neg, lookup) = (*neg, !binds.is_empty());
@@ -609,7 +782,7 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
         return None;
     }
     let sorted = ix.runs_kind() && sorted_hash_on();
-    let block = ix.block.as_ref().filter(|_| !sorted);
+    let block = if sorted { None } else { ix.block_of(rel) };
     if !sorted && block.is_none() {
         return None;
     }
@@ -657,6 +830,10 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
                 (None, Some((ib, i))) => ib.relation().group(*i, hs[b]),
                 (None, None) => &[],
             };
+            if let Some(ks) = seen.as_deref_mut() {
+                ks.hashed(hs[b]);
+                ks.cands(cands.len() as u64);
+            }
             let hit = cands.iter().copied().find(|&id| {
                 if is_dead(&rel.dead, id) {
                     return false;
@@ -761,6 +938,11 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
     };
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
+    if asked.repeats() {
+        let key = std::mem::take(&mut asked.key);
+        if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
+        asked.key = key;
+    }
     let need = binds.iter().fold(0u64, |m, &(c, _)| m | 1 << c) | keys.iter().fold(0u64, |m, &(c, _)| m | 1 << c) | tests.iter().fold(0u64, |m, &(c, c0)| m | 1 << c | 1 << c0);
     if let Src::In(rel, _) = src && j.bound(rel).view.is_some() {
         super::run_counts().keyed_looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -794,6 +976,6 @@ pub(super) fn by_value_on() -> bool {
 
 /// Whether a test of a derived input's whole key asks its sorted hash: `RERAIL_SORTED_HASH=off` (a measurement aid,
 /// the run's setting) asks its index runs, as before.
-fn sorted_hash_on() -> bool {
+pub(super) fn sorted_hash_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SORTED_HASH").map_or(true, |v| v != "off"))
 }

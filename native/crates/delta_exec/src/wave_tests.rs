@@ -1,0 +1,449 @@
+//! The single-file wave's checks (J2): P2 reading l0's tape gives P2.
+
+use super::*;
+use crate::chains::chains;
+use crate::contract::push_layer;
+use crate::kform::shape;
+use crate::tests::Fx;
+use crate::trace::Trace;
+use std::collections::BTreeSet;
+
+/// The self-reading check (B§5): P2, the program L1 made from l0 (`k0_pass`'s rows), run as a program over l0's own
+/// tape, gives P2's rows again, each once: each relation its single-file rules derive (all but `k_order`, whose rule
+/// reads `boot` across files: J3).
+#[test]
+fn p2_reads_p2() {
+    let mut fx = Fx::new();
+    let d = fx.doc(crate::L0, "bootstrap-l0.rerail");
+    let p2 = fx.rows(&d, 1).unwrap();
+    let mut heads = [None; 8];
+    for (k, rs) in p2.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
+        let mut t = Trace::new(&shape(k)).unwrap();
+        let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
+        heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs).unwrap());
+    }
+    let ch = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap();
+    assert_eq!((ch.answer.single, ch.answer.unported), (13, 0), "l0's thirteen single-file rules, each its chain");
+    let doc = crate::k0::K0Doc { module: 1, src: fx.place(&d.ids.source), tape: fx.place(&d.ids.tape), syms: fx.place(&d.syms).block };
+    let docs = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, &[doc]).unwrap();
+    let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
+    let runs: [BlockId; 8] = core::array::from_fn(|k| Trace::new(&shape(k)).unwrap().open(&mut fx.dir, p2[k].len() + 64));
+    single_file(&fx.ops, &mut fx.dir, &ch, docs.first, lang, &runs).unwrap();
+    for k in 0..7 {
+        let l = fx.dir.read("t", &[runs[k]]).unwrap();
+        let r = Runs::new(l.block(0));
+        let got: BTreeSet<Vec<i64>> = (0..r.len())
+            .map(|i| {
+                assert_eq!(r.diff(i), 1);
+                (0..RELATIONS[k].1).map(|c| r.get(i, c)).collect()
+            })
+            .collect();
+        assert_eq!(got.len(), r.len(), "{}: each row once", RELATIONS[k].0);
+        assert_eq!(got, p2[k], "{}: P2's rows", RELATIONS[k].0);
+    }
+}
+
+/// The wave as a delta operator (B§4's file grain, its reader the wave), over l0 on disk: P2, the K-form L1 makes of
+/// l0, read by its wave over its own copy of l0, cold, gives L1's rows of l0 (but `k_order`'s, the cross-file wave's);
+/// and an edited l0's delta is the diff of two cold runs (L1's law), the gone tape's rows retracted, the new read.
+#[test]
+fn p2s_wave_over_an_edited_l0_is_the_diff_of_two_cold_runs() {
+    use crate::boot::DocSet;
+    use crate::contract::{Bench, GlobalIn, Instance, oracle_rows, reference};
+    use crate::files::World;
+    use crate::files::tests::{root, write};
+    const PATH: &str = "bootstrap-l0.rerail";
+    const MODULE: &str = "bootstrap-l0";
+    let mut bench = Bench::new().unwrap();
+    let atoms = crate::sym::Atoms::new(&mut bench.dir);
+    let rows = |bench: &Bench, inst: &Instance| -> Vec<BTreeSet<Vec<i64>>> { inst.outs.iter().map(|t| oracle_rows(&bench.dir, t, t.head()).unwrap()).collect() };
+    // P2: L1 over l0, cold.
+    let (r1, s1) = root("j2-p2");
+    let mut l1_docs = DocSet::new(World::new(r1, s1, &bench.dir, [None; 3]).unwrap(), &bench.dir, None, None).unwrap();
+    let mut l1 = Instance::new(&crate::l1::L1, &mut bench.dir).unwrap();
+    crate::boot::run(&crate::l1::L1, &mut l1, PATH, MODULE, atoms, &mut l1_docs, &mut bench, None).unwrap();
+    let p2 = rows(&bench, &l1);
+    let heads: [Option<BlockId>; 8] = l1.heads().try_into().unwrap();
+    let ch = chains(&bench.ops, &mut bench.dir, &heads, atoms.0).unwrap();
+    let lang = crate::intern::language(&bench.ops, &mut bench.dir).unwrap();
+    let wave = crate::l1::FileGrain(Wave { chains: ch, lang });
+    // The wave over its own copy of l0, cold.
+    let (root2, s2) = root("j2-wave");
+    let mut docs = DocSet::new(World::new(root2.clone(), s2, &bench.dir, [None; 3]).unwrap(), &bench.dir, None, None).unwrap();
+    let mut inst = Instance::new(&wave, &mut bench.dir).unwrap();
+    let (pins, ..) = crate::boot::run(&wave, &mut inst, PATH, MODULE, atoms, &mut docs, &mut bench, None).unwrap();
+    let cold = rows(&bench, &inst);
+    for k in 0..7 {
+        assert_eq!(cold[k], p2[k], "{}: the wave's rows of l0 are L1's", RELATIONS[k].0);
+    }
+    assert!(cold[7].is_empty(), "k_order: the cross-file wave's");
+    // l0 edited: a rule changed.
+    let [_, changed, _] = crate::boot::chain_edits();
+    write(&root2.join(PATH), &changed, 20);
+    let (tape0, atoms0) = (docs.tape.head(), u64::from(atoms.count(&bench.dir)));
+    // The run's before, held as a reader holds a generation (the run rolls it up at its end).
+    let _before = bench.dir.block(tape0.unwrap()).unwrap();
+    let (_, doc, work) = crate::boot::run(&wave, &mut inst, PATH, MODULE, atoms, &mut docs, &mut bench, Some(&pins)).unwrap();
+    assert!(!doc.is_identity());
+    assert_eq!(work.rows_read, 2, "the gone document's kept rows retracted, the new tape read whole: {work:?}");
+    let ins = [(&docs.tape, tape0, docs.tape.head())];
+    let g = [GlobalIn { block: atoms.0, before: Some(atoms0), after: u64::from(atoms.count(&bench.dir)) }];
+    let want = reference(&wave, &mut bench.cx(), &ins, &g).unwrap();
+    let after = rows(&bench, &inst);
+    let mut changes = 0;
+    for k in 0..RELATIONS.len() {
+        let (b, a) = (&cold[k], &after[k]);
+        let (added, gone): (BTreeSet<_>, BTreeSet<_>) = (a.difference(b).cloned().collect(), b.difference(a).cloned().collect());
+        assert_eq!((&added, &gone), (&want[k].added, &want[k].gone), "{}", RELATIONS[k].0);
+        changes += added.len() + gone.len();
+    }
+    assert!(changes > 0, "the edit changed the wave's rows");
+}
+
+/// Four cross-file rules over two input relations (J3: the Rebuild Plan's §10, step 1): a self-join and a join with a
+/// filter, each projecting `y` away (counted heads); a join keeping every variable, and a source of `_` (set heads,
+/// rechecked: `starts`' lost rows often derived again).
+const TWO_RULES: &str = "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\nlink(x, y, t) :- edge(x, y), label(y, t).\nstarts(x) :- edge(x, _).\n";
+
+/// A counts port's symbol: never a rule's relation (a counts entry is found by its head's entry, not by name).
+const COUNTS: u32 = u32::MAX - 1;
+
+/// `TWO_RULES`' ports: `edge` and `label` in; `two`, `tagged`, `link` and `starts` out, then `two`'s and `tagged`'s
+/// counts (their columns and a count).
+struct TwoRules;
+
+fn cols(n: usize) -> rerail_blocks::layer::Shape {
+    rerail_blocks::layer::Shape::run(vec![rerail_blocks::layer::ColType::I64; n], (0..n as u16).collect(), None)
+}
+
+fn pair() -> rerail_blocks::layer::Shape {
+    cols(2)
+}
+
+impl crate::contract::PortSet for TwoRules {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 6;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        let outs = vec![
+            Port { name: "two", shape: pair() },
+            Port { name: "tagged", shape: pair() },
+            Port { name: "link", shape: cols(3) },
+            Port { name: "starts", shape: cols(1) },
+            Port { name: "two#counts", shape: cols(3) },
+            Port { name: "tagged#counts", shape: cols(3) },
+        ];
+        Ports { ins: vec![Port { name: "edge", shape: pair() }, Port { name: "label", shape: pair() }], globals: Vec::new(), outs }
+    }
+}
+
+/// `TWO_RULES` as the cross-file wave's operator.
+fn two_rules_op(fx: &mut Fx) -> Cross<TwoRules> {
+    let ch = lowered(fx, &[("two.rerail", TWO_RULES)]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "every rule cross-file");
+    let outs = vec![fx.s("two") as u32, fx.s("tagged") as u32, fx.s("link") as u32, fx.s("starts") as u32, COUNTS, COUNTS];
+    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5)], stratum: None, ports: core::marker::PhantomData }
+}
+
+/// Each row's derivations among `derived` (a row once a derivation): the rows, and their counts as `(row, count)`.
+fn counted(derived: impl Iterator<Item = Vec<i64>>) -> (BTreeSet<Vec<i64>>, BTreeSet<Vec<i64>>) {
+    let mut n = std::collections::BTreeMap::<Vec<i64>, i64>::new();
+    for r in derived {
+        *n.entry(r).or_default() += 1;
+    }
+    (n.keys().cloned().collect(), n.into_iter().map(|(mut r, c)| {
+        r.push(c);
+        r
+    }).collect())
+}
+
+/// `TWO_RULES`' rows over `edge` and `label`, in its ports' order.
+fn two_rules_rows(edge: &BTreeSet<Vec<i64>>, label: &BTreeSet<Vec<i64>>) -> Vec<BTreeSet<Vec<i64>>> {
+    let (two, two_n) = counted(edge.iter().flat_map(|a| edge.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], b[1]])));
+    let (tagged, tagged_n) = counted(edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1] && b[1] != 3).map(move |b| vec![a[0], b[1]])));
+    let link = edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], a[1], b[1]])).collect();
+    let starts = edge.iter().map(|a| vec![a[0]]).collect();
+    vec![two, tagged, link, starts, two_n, tagged_n]
+}
+
+/// The program of `docs` lowered into its chains on `fx`: its K-form read by L1, then `chains`.
+fn lowered(fx: &mut Fx, docs: &[(&str, &str)]) -> Chains {
+    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+    for (k, &(path, src)) in docs.iter().enumerate() {
+        let d = fx.doc(src, path);
+        for (r, got) in fx.rows(&d, k as i64 + 1).unwrap().into_iter().enumerate() {
+            rows[r].extend(got);
+        }
+    }
+    let mut heads = [None; 8];
+    for (k, rs) in rows.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
+        let mut t = Trace::new(&shape(k)).unwrap();
+        let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
+        heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs).unwrap());
+    }
+    chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap()
+}
+
+/// A chain of edits of `ports` input relations of pairs over a small domain (so rows join, come and go): each step
+/// some rows gone and some added, every fourth the identity.
+fn fact_chain(seed: u64, ports: usize, steps: usize) -> crate::contract::Chain {
+    let mut z = seed;
+    let mut next = move || {
+        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        rerail_blocks::layer::mix(z)
+    };
+    let mut live: Vec<BTreeSet<Vec<i64>>> = vec![BTreeSet::new(); ports];
+    (0..steps)
+        .map(|s| {
+            (0..ports)
+                .map(|p| {
+                    let mut step: Vec<(Vec<i64>, i32)> = Vec::new();
+                    if s % 4 == 3 {
+                        return step;
+                    }
+                    let gone: Vec<Vec<i64>> = live[p].iter().filter(|_| next().is_multiple_of(3)).cloned().collect();
+                    for r in gone {
+                        live[p].remove(&r);
+                        step.push((r, -1));
+                    }
+                    for _ in 0..next() % 6 + 1 {
+                        let r = vec![(next() % 5) as i64, (next() % 5) as i64];
+                        if !live[p].contains(&r) && !step.iter().any(|(x, _)| *x == r) {
+                            live[p].insert(r.clone());
+                            step.push((r, 1));
+                        }
+                    }
+                    step
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// J3's check: four rules over a few facts as a delta operator, its every law (L1 against the reference, L2, L3 against
+/// a cold run, L4, L5) over chains of fact edits, its cache dropped at several steps.
+#[test]
+fn two_rules_over_a_few_facts_keep_the_laws() {
+    let mut fx = Fx::new();
+    let op = two_rules_op(&mut fx);
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..4 {
+        let chain = fact_chain(seed, 2, 10);
+        for drop_at in [1, 3] {
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
+            // The cold rows against the rules joined here, at every state.
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| two_rules_rows(&live[0], &live[1]));
+            let globals = vec![Vec::new(); heads.len()];
+            if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+                panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
+            }
+        }
+    }
+}
+
+/// Two rules with negations (J4: the Rebuild Plan's §10, step 2, an anti-join whose matches come and go): a set head
+/// whose negation has a `_`, and a counted head whose negations have a constant and read `edge` against itself (so a
+/// term's steps read a negation on the kept side).
+const NEG_RULES: &str = "lone(x, y) :- edge(x, y), !label(y, _).\nbare(x) :- edge(x, y), !label(y, 3), !edge(y, x).\n";
+
+/// `NEG_RULES`' ports: `edge` and `label` in; `lone`, `bare` and `bare`'s counts out.
+struct NegRules;
+
+impl crate::contract::PortSet for NegRules {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 3;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        let outs = vec![Port { name: "lone", shape: pair() }, Port { name: "bare", shape: cols(1) }, Port { name: "bare#counts", shape: pair() }];
+        Ports { ins: vec![Port { name: "edge", shape: pair() }, Port { name: "label", shape: pair() }], globals: Vec::new(), outs }
+    }
+}
+
+/// J4's check of negation: `NEG_RULES` as a delta operator over chains of fact edits (labels and reverse edges come and
+/// go, so the negations' matches do), every law kept, its cold rows the rules'.
+#[test]
+fn negations_whose_matches_come_and_go_keep_the_laws() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("neg.rerail", NEG_RULES)]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "both rules cross-file");
+    let outs = vec![fx.s("lone") as u32, fx.s("bare") as u32, COUNTS];
+    let op: Cross<NegRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![None, Some(2)], stratum: None, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..4 {
+        let chain = fact_chain(seed, 2, 10);
+        for drop_at in [1, 3] {
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
+                let (edge, label) = (&live[0], &live[1]);
+                let lone = edge.iter().filter(|a| !label.iter().any(|l| l[0] == a[1])).cloned().collect();
+                let (bare, bare_n) = counted(edge.iter().filter(|a| !label.contains(&vec![a[1], 3]) && !edge.contains(&vec![a[1], a[0]])).map(|a| vec![a[0]]));
+                vec![lone, bare, bare_n]
+            });
+            let globals = vec![Vec::new(); heads.len()];
+            if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+                panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
+            }
+        }
+    }
+}
+
+/// Each port's live rows at each state of `chain` (the first, ∅).
+fn live_states(chain: &crate::contract::Chain) -> Vec<Vec<BTreeSet<Vec<i64>>>> {
+    let ports = chain.first().map_or(0, Vec::len);
+    let mut live = vec![BTreeSet::new(); ports];
+    let mut out = vec![live.clone()];
+    for step in chain {
+        for (p, rows) in step.iter().enumerate() {
+            for (r, d) in rows {
+                if *d > 0 {
+                    assert!(live[p].insert(r.clone()), "a chain adds a live row");
+                } else {
+                    assert!(live[p].remove(r), "a chain removes a row not live");
+                }
+            }
+        }
+        out.push(live.clone());
+    }
+    out
+}
+
+/// The operator's cold run at each state of `chain` gives the rows `want` derives from that state's live rows.
+fn cold_rows_are<O: crate::contract::DeltaOp>(op: &O, bench: &mut crate::contract::Bench, ins: &[Trace], heads: &[Vec<Option<BlockId>>], chain: &crate::contract::Chain, want: impl Fn(&[BTreeSet<Vec<i64>>]) -> Vec<BTreeSet<Vec<i64>>>) {
+    let mut cx = crate::contract::Cx { ops: &bench.ops, dir: &mut bench.dir, blobs: &bench.blobs };
+    for (k, live) in live_states(chain).iter().enumerate() {
+        let at: Vec<(&Trace, Option<BlockId>)> = ins.iter().zip(&heads[k]).map(|(t, h)| (t, *h)).collect();
+        let got = crate::contract::apply(op, &mut cx, &at, &[]).unwrap();
+        assert_eq!(got, want(live), "the cold rows at state {k}");
+    }
+}
+
+/// `k_order`'s ports: `boot(path, k)` and the document set in, `k_order(d, k)` out and its counts.
+struct Order;
+
+/// `k_order`'s counts' shape: its columns and a count.
+fn order_counts() -> rerail_blocks::layer::Shape {
+    let mut s = shape(7);
+    s.columns.push(rerail_blocks::layer::ColType::I64);
+    s.order.push(2);
+    s
+}
+
+fn boot_shape() -> rerail_blocks::layer::Shape {
+    use rerail_blocks::layer::{ColType, IndexSpec, Shape};
+    let mut s = Shape::run(vec![ColType::I32, ColType::I32], vec![0, 1], None);
+    s.indexes = vec![IndexSpec::Hash(vec![0]), IndexSpec::Hash(vec![1])];
+    s
+}
+
+impl crate::contract::PortSet for Order {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 2;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        let outs = vec![Port { name: "k_order", shape: shape(7) }, Port { name: "k_order#counts", shape: order_counts() }];
+        Ports { ins: vec![Port { name: "boot", shape: boot_shape() }, Port { name: "doc", shape: crate::l1::tape_shape() }], globals: Vec::new(), outs }
+    }
+}
+
+/// J3's check over a program's own data: l0's `k_order(d, k) :- boot(p, k), doc(d, p, _)` lowered with l0's other
+/// rules, run as the cross-file wave over a `boot` trace and the document set (l0 and two of the data-layer lint
+/// programs, each in two versions): a chain of edits of both, every law kept, its cold rows the join's.
+#[test]
+fn k_order_over_boot_and_doc_keeps_the_laws() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("bootstrap-l0.rerail", crate::L0)]);
+    let datalog = |src: &'static str| src.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect::<String>();
+    let files = [
+        ("bootstrap-l0.rerail", crate::L0.to_string()),
+        ("data-layer-classvar-check.rerail", datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-classvar-check.rerail"))),
+        ("data-layer-forwardref.rerail", datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-forwardref.rerail"))),
+    ];
+    // Each file's tape row in two versions (the second edited), as document `d`.
+    let mut rows = Vec::new();
+    for (k, (path, src)) in files.iter().enumerate() {
+        let d = k as i64 + 1;
+        let versions: Vec<Vec<i64>> = [src.clone(), format!("{src}\n// edited\n")]
+            .iter()
+            .map(|v| {
+                let doc = fx.doc(v, path);
+                crate::l1::tape_row(d, fx.s(path), 0, &doc.ids, &doc.syms).to_vec()
+            })
+            .collect();
+        rows.push(versions);
+    }
+    let path = |k: usize| fx.s(files[k].0);
+    let boot = |k: usize, s: i64| vec![path(k), s];
+    let (doc, edit) = (|k: usize| rows[k][0].clone(), |k: usize| rows[k][1].clone());
+    let chain: crate::contract::Chain = vec![
+        vec![vec![(boot(0, 0), 1), (boot(1, 1), 1)], vec![(doc(0), 1), (doc(1), 1)]],
+        vec![vec![(boot(2, 2), 1)], vec![]],
+        vec![vec![], vec![(doc(2), 1)]],
+        vec![vec![], vec![(doc(1), -1), (edit(1), 1)]],
+        vec![vec![(boot(1, 1), -1), (boot(1, 5), 1)], vec![]],
+        vec![vec![], vec![(doc(0), -1)]],
+        vec![vec![], vec![]],
+        vec![vec![(boot(0, 0), -1), (boot(2, 2), -1), (boot(2, 3), 1)], vec![(doc(2), -1), (edit(2), 1), (doc(0), 1)]],
+        vec![vec![(boot(1, 5), -1)], vec![(edit(1), -1)]],
+    ];
+    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32, COUNTS], docs: Some(1), counts: vec![Some(1)], chains: ch, stratum: None, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for drop_at in [1, 4] {
+        let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[boot_shape(), crate::l1::tape_shape()], &chain).unwrap();
+        cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
+            let (rows, counts) = counted(live[0].iter().flat_map(|b| live[1].iter().filter(move |t| t[crate::l1::TAPE_PATH] == b[0]).map(move |t| vec![t[0], b[1]])));
+            vec![rows, counts]
+        });
+        let globals = vec![Vec::new(); heads.len()];
+        if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+            panic!("cache dropped at {drop_at}: {b:?}");
+        }
+    }
+}
+
+/// P1's doubling test ("Deltas at the core", §15): the same chain of edits over a state of N facts, and over one of 2N
+/// (a disjoint copy beside them, its values offset so that nothing of it joins the edits' rows): each edit's work
+/// (the rows its steps read, its probes, the rows it wrote) is the same, not doubled. The first step, which loads the
+/// state, is left out.
+#[test]
+fn work_is_the_edits_not_the_state() {
+    let mut fx = Fx::new();
+    let op = two_rules_op(&mut fx);
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    // A state of facts over a domain of 5 (the live rows after a few edits), then edits of it (rows gone and added).
+    let live = live_states(&fact_chain(7, 2, 6)).pop().unwrap();
+    let first: Vec<Vec<(Vec<i64>, i32)>> = live.iter().map(|rows| rows.iter().map(|r| (r.clone(), 1)).collect()).collect();
+    let mut edits = fact_chain(11, 2, 9);
+    edits.remove(0);
+    // Each edit restricted to what it can do to the base's live rows: gone rows live, added rows not.
+    let mut now = live.clone();
+    for step in &mut edits {
+        for (p, rows) in step.iter_mut().enumerate() {
+            rows.retain(|(r, d)| if *d > 0 { now[p].insert(r.clone()) } else { now[p].remove(r) });
+        }
+    }
+    let copy: Vec<Vec<(Vec<i64>, i32)>> = first.iter().map(|rows| rows.iter().map(|(r, d)| (r.iter().map(|v| v + 1000).collect(), *d)).collect()).collect();
+    let doubled: Vec<Vec<(Vec<i64>, i32)>> = first.iter().zip(&copy).map(|(a, b)| a.iter().chain(b).cloned().collect()).collect();
+    let mut works = Vec::new();
+    for first in [first.clone(), doubled] {
+        let chain: crate::contract::Chain = std::iter::once(first).chain(edits.iter().cloned()).collect();
+        let (ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
+        let mut inst = crate::contract::Instance::new(&op, &mut bench.dir).unwrap();
+        let mut w = Vec::new();
+        for k in 0..chain.len() {
+            let ports: Vec<crate::contract::InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
+            let got = inst.step(&op, &mut bench.cx(), &ports, &[], None).unwrap();
+            w.push((got.rows_read, got.probes, got.rows_written));
+        }
+        works.push(w);
+    }
+    eprintln!("(rows read, probes, rows written) a step, at N: {:?}\nat 2N: {:?}", works[0], works[1]);
+    assert!(works[0][1..].iter().any(|w| w.1 > 0), "the edits probe: {:?}", works[0]);
+    assert_eq!(works[0][1..], works[1][1..], "each edit's (rows read, probes, rows written), at N and at 2N");
+    assert!(works[1][0].2 > works[0][0].2, "the first step loads twice the state: {:?} {:?}", works[0][0], works[1][0]);
+}

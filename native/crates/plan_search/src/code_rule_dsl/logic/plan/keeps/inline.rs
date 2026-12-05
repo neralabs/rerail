@@ -104,10 +104,10 @@ pub fn inline(base: &Arc<Version>, order: &[RuleId], inline: &BTreeSet<String>) 
 /// Each relation's columns whose values all lie below a value: (column, value), from its `rr_below_<column>_<value>`
 /// qualifiers. Hiding states one for each column only shown documents fill (decision 0058's bound, `hide`'s
 /// `host_columns`).
-type Below = BTreeMap<RelId, Vec<(usize, i64)>>;
+pub type Below = BTreeMap<RelId, Vec<(usize, i64)>>;
 
 /// `v`'s `Below`.
-fn below(v: &Arc<Version>) -> Below {
+pub fn below(v: &Arc<Version>) -> Below {
     let mut out = Below::new();
     let Ok(d) = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::super::fields::FieldsData>(v) else { return out };
     for &(r, w) in d.about.qualifiers.iter() {
@@ -155,16 +155,15 @@ pub fn count(v: &Version, reader: RuleRef<'_>, at: usize, defs: &[RuleRef<'_>]) 
 /// The copies `unfold` makes of each read in `reads` (a reader and the read's place) of a relation whose rules are
 /// `defs`, named as a first pass names them: an overlay of `base` that adds them (a candidate the pricing plans, kept
 /// by no one), and each read's copies by their ids in it.
-pub fn copies(base: &Arc<Version>, reads: &[(RuleId, usize)], defs: &[RuleId]) -> Result<(Arc<Version>, Vec<Vec<RuleId>>), String> {
+pub fn copies(base: &Arc<Version>, reads: &[(RuleId, usize)], defs: &[RuleId], below: &Below) -> Result<(Arc<Version>, Vec<Vec<RuleId>>), String> {
     let ds: Vec<RuleRef<'_>> = defs.iter().map(|&d| base.rule(d).expect("a def")).collect();
     let mut b = Builder::on(base);
-    let below = below(base);
     let mut out = Vec::new();
     for &(id, at) in reads {
         let reader = base.rule(id).expect("a reader");
         let read = reader.body().nth(at).and_then(|l| l.atom()).expect("a read");
         // Each read's copies within the bound a rule copied once has left in `inline` (`RULE_COPIES`).
-        out.push(unfold(&mut b, base, reader, at, read, &ds, 0, super::RULE_COPIES, &below)?.unwrap_or_default());
+        out.push(unfold(&mut b, base, reader, at, read, &ds, 0, super::RULE_COPIES, below)?.unwrap_or_default());
     }
     let (v, _, order) = b.finish_placing()?;
     if let Some(order) = order {
@@ -207,12 +206,28 @@ fn unfold(b: &mut Builder<'_>, v: &Version, reader: RuleRef<'_>, at: usize, read
             let mut matched: BTreeSet<Slot> = BTreeSet::new();
             // The def's head variables read as the reader's, by the reader's slots.
             let mut as_reader: BTreeMap<Slot, Slot> = BTreeMap::new();
+            // A head variable the head names once, read as a constant: the constant itself in the copy, not a fresh
+            // variable equal to it. `kind(f, "function_definition")` through `kind(n, k) :- node(_, n, k, _, _)` is
+            // `node(_, f, "function_definition", _, _)`: the planner prices a constant column of the atom from its
+            // first step, where `k_i0_1 = "function_definition"` binds nothing before a join. As an equality, a
+            // definition's `node` was priced as every node (37 k rows) first, so each of 54 documents crossed with the
+            // 650 nodes of the kind (35,100 rows) before `docof` kept 650.
+            let mut consts: BTreeMap<Slot, T<'static>> = BTreeMap::new();
+            let once = |s: Slot| def.head().args().filter(|t| t.var() == Some(s)).count() == 1;
             for (h, r) in def.head().args().zip(&read_args) {
                 match (h, *r) {
                     (_, TermRef::Wild) => {}
                     (TermRef::Var(s), TermRef::Var(x)) if matched.insert(s) => {
                         as_reader.insert(s, x);
                         to.insert(s, v.text(reader.var(x)).to_owned());
+                    }
+                    (TermRef::Var(s), c @ (TermRef::Int(_) | TermRef::Str(_) | TermRef::Branded(_))) if once(s) && matched.insert(s) => {
+                        consts.insert(s, match c {
+                            TermRef::Int(i) => T::Int(i),
+                            TermRef::Branded(k) => T::Branded(k),
+                            TermRef::Str(a) => T::StrAtom(b.atom(v.text(a))),
+                            _ => unreachable!("a constant"),
+                        });
                     }
                     _ => eqs.push((h, *r)),
                 }
@@ -230,7 +245,7 @@ fn unfold(b: &mut Builder<'_>, v: &Version, reader: RuleRef<'_>, at: usize, read
                     if matches!(r, TermRef::Var(_)) && !matches!(h, TermRef::Var(_)) { (rt, ht) } else { (ht, rt) }
                 })
                 .collect();
-            let mut rn = Renamed { to: &names };
+            let mut rn = Renamed { to: &names, consts: &consts };
             let mut keep = Until { at, k: 0 };
             // A literal the def shares with the reader (its head's variables are the reader's), or with an earlier copy's,
             // written once: a second `!kind(s, …)` or id bound is a step every row of the plan passes again.
@@ -464,11 +479,13 @@ impl Rewrite for Until {
 /// A def's literal written into a reader's copy: each of its variables renamed (`keeps::rename_all`).
 struct Renamed<'a> {
     to: &'a BTreeMap<Slot, AtomId>,
+    /// Head variables read as constants: the constant in their place (`unfold`).
+    consts: &'a BTreeMap<Slot, T<'static>>,
 }
 
 impl Rewrite for Renamed<'_> {
     fn term(&mut self, _site: Site<'_>, t: TermRef<'_>) -> Option<T<'static>> {
-        t.var().map(|s| T::VarAtom(self.to[&s]))
+        t.var().map(|s| self.consts.get(&s).cloned().unwrap_or(T::VarAtom(self.to[&s])))
     }
     fn var(&mut self, s: Slot) -> Option<AtomId> {
         self.to.get(&s).copied()

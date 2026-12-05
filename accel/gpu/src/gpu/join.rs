@@ -102,14 +102,12 @@ pub struct Column {
     pub rows: usize,
 }
 
-/// The device the join programs run on here (`shared::join_layer`): the host's where they run on the host
-/// (`shared::on_host`), else the process's (`shared::device`).
+/// The device the join programs run on: the process's (`shared::device`).
 pub fn device() -> Result<&'static rerail_device::device::Device, String> {
-    shared::join_layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
+    shared::layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
-/// `b` as the join programs' device binds it (`device`): a pooled lease of the process's GPU as the host's wrap of
-/// it by its address, where they run on the host (`shared::on_host`).
+/// `b` as the join programs' device binds it (`device`).
 fn bound_here(b: &Buffer) -> Buffer {
     match device() {
         Ok(d) => rerail_device::device::on_device(d, b),
@@ -235,16 +233,12 @@ fn pipes() -> Arc<Pipes> {
 /// source is compiled once, into one library, and each of its kernels made from that library. A kernel that does not
 /// compile is fatal (decision 0382): the run stops, naming it, and no caller runs another path on it.
 pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> Result<Arc<Pipe>, String> {
-    let host = shared::is_on_host();
-    let key = format!("join {}{variant} {name}", if host { "host " } else { "" });
+    let key = format!("join {variant} {name}");
     if let Some(p) = pipes().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(p));
     }
     device()?;
-    let function = match host {
-        true => rerail_accel::score::phase("compile", || super::kernels::host_function(&source(), name)),
-        false => rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None)),
-    };
+    let function = rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None));
     // Launched at `group()` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
     // as a kernel that does not compile is.
     if let Some(most) = function.max_threads_per_group() {
@@ -686,7 +680,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), caches: RefCell::new(Vec::new()), shares: shared::join_shares_within_dispatch(), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), caches: RefCell::new(Vec::new()), shares: shared::join_shares_within_dispatch(), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -694,6 +688,12 @@ impl Pass {
     }
 
     /// The launches made so far (a chain one, decision 0674).
+    /// Its submission's fence: what a use its launches' binds do not name is declared on (a chunk its work writes,
+    /// `Fence::writes_chunk`).
+    pub fn fence(&self) -> &std::sync::Arc<rerail_blocks::ledger::Fence> {
+        self.queue.fence()
+    }
+
     pub fn dispatches(&self) -> usize {
         self.dispatches.get()
     }
@@ -712,8 +712,9 @@ impl Pass {
     /// between two (Metal's over buffers: its blocks are reached by address, which no binding tracks), so each
     /// dispatch, its counts' read too, sees the writes of those before it; the CPU's, CUDA's and OpenCL's queues run
     /// in order. One launch in the ledger, however many phases (the user's); its resident buffers declared once, on
-    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase's indirect launch is the
-    /// framework's (decision 0731: a device-side enqueue, else the re-dispatcher), at most `CHAIN_GROUPS` groups.
+    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase runs as the device's indirect
+    /// launches do (`rerail_device::device::indirect`, decision 0731: a device-side enqueue, else `CHAIN_GROUPS` groups
+    /// that run its count's groups between them, the shims' re-dispatcher).
     pub fn chain_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
         for (p, &offset) in offsets.iter().enumerate() {
             if p > 0 && self.error.borrow().is_none() {
@@ -723,12 +724,23 @@ impl Pass {
         }
     }
 
+    /// `chain_at` going on from the chain before it in this pass, in the same launch: its phases after that chain's
+    /// (a memory barrier before each), none charged. A stratum's rules' chains, one launch (decision 0603): no host
+    /// step between them, as between a chain's own phases.
+    pub fn chain_on(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
+        for &offset in offsets {
+            if self.error.borrow().is_none() {
+                self.queue.memory_barrier();
+            }
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(false));
+        }
+    }
+
     /// A launch's buffers held and its charge to the budget, before it is enqueued: past the budget, the hard failure
-    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first, the one charged) is charged as
-    /// its chain's (decision 0674).
+    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first) is charged as the chain's: its
+    /// buffers held once, at its first dispatch (every later one binds the same buffers in the same pass, whose fence
+    /// holds them already: each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
     fn charge(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], grid: &Grid<'_>, chained: Option<bool>) {
-        // Held once a chain, at its first dispatch: every later one binds the same buffers in the same pass, whose
-        // fence holds them already (each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
         if chained != Some(false) {
             for (i, (b, _)) in buffers.iter().enumerate() {
                 self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
@@ -1488,8 +1500,10 @@ pub enum StatCol<'a> {
     Host(&'a [i64]),
     /// Values the device holds: `rows` of them at value `at` of `buffer`, or, with `col`, column `col` of the
     /// `rerail_blocks` relation whose descriptor is `at` bytes into the block `buffer` binds (decision 0325).
-    /// `far`: the block its relation's chain reaches past `buffer`'s (decision 0353 step 6), else `buffer`.
-    Device { buffer: &'a Buffer, at: usize, rows: usize, col: Option<u32>, far: &'a Buffer },
+    /// `far`: the block its relation's chain reaches past `buffer`'s (decision 0353 step 6), else `buffer`; `link`:
+    /// the offset in `buffer`'s block of the chain's far link, whose base the kernel reads in `far`
+    /// (`<ukl/rel_far.h>`), 0 none.
+    Device { buffer: &'a Buffer, at: usize, rows: usize, col: Option<u32>, far: &'a Buffer, link: u32 },
 }
 
 impl StatCol<'_> {
@@ -1524,7 +1538,7 @@ pub fn column_stats_of(cols: &[StatCol<'_>], k: usize) -> Result<Vec<ColStats>, 
     let wide: Vec<usize> = got.iter().enumerate().filter(|(_, g)| g.is_none()).map(|(i, _)| i).collect();
     if !wide.is_empty() {
         let again: Vec<StatCol<'_>> = wide.iter().map(|&i| match &cols[i] {
-            StatCol::Device { buffer, at, rows, col, far } => StatCol::Device { buffer, at: *at, rows: *rows, col: *col, far },
+            StatCol::Device { buffer, at, rows, col, far, link } => StatCol::Device { buffer, at: *at, rows: *rows, col: *col, far, link: *link },
             StatCol::Host(v) => StatCol::Host(v),
         }).collect();
         for (i, g) in wide.into_iter().zip(stats_round(&again, k, true)?) {
@@ -1556,7 +1570,7 @@ fn stats_round(cols: &[StatCol<'_>], k: usize, wide: bool) -> Result<Vec<Option<
                 reads.push(c);
                 got
             }
-            StatCol::Device { buffer, at, rows: _, col, far } => {
+            StatCol::Device { buffer, at, rows: _, col, far, link } => {
                 let spans = fixed("col_span")?;
                 let based = fixed("col_base")?;
                 let narrow = fixed("col_narrow")?;
@@ -1567,9 +1581,9 @@ fn stats_round(cols: &[StatCol<'_>], k: usize, wide: bool) -> Result<Vec<Option<
                 let span = Held::new(16)?;
                 let width = if wide { Width::W64 } else { Width::W32 };
                 let keys = Held::new(width.bytes() * n)?;
-                pass.run(&spans, &[buffer, &part.buffer, far], &[nn, lo, hi, rel_col], &[], tiles);
+                pass.run(&spans, &[buffer, &part.buffer, far], &[nn, lo, hi, rel_col, *link], &[], tiles);
                 pass.run(&based, &[&part.buffer, &span.buffer], &[tiles as u32], &[], 1);
-                pass.run(&narrow, &[buffer, &span.buffer, &keys.buffer, far], &[nn, lo, hi, u32::from(wide), rel_col], &[], groups(n));
+                pass.run(&narrow, &[buffer, &span.buffer, &keys.buffer, far], &[nn, lo, hi, u32::from(wide), rel_col, *link], &[], groups(n));
                 let buf = keys.buffer.clone();
                 keep.extend([part, keys]);
                 (buf, width, if wide { 64 } else { 32 }, Err(span))
@@ -1963,7 +1977,7 @@ impl ProbeOne {
             }
             // SAFETY: `n` pairs at `at`, inside the arena (the device checked the capacity), written by it.
             let flat = unsafe { std::slice::from_raw_parts(arena.pairs.buffer.contents().cast::<[u32; 2]>().add(at as usize), n as usize) };
-            // copy: not block data: the pairs read back from the device arena, as `read` does (gpu/mod.rs)
+            // The pairs read back from the device arena, as `read` does (gpu/mod.rs)
             out.extend_from_slice(flat);
         }
         let _ = self.nl;
@@ -2029,16 +2043,29 @@ pub struct Fused {
     used: Vec<Buffer>,
 }
 
-/// The blocks of `used` as a kernel binds them (decision 0749): each block once, by the first buffer of it (a lease is
-/// a range of its region's buffer, bound as that buffer at its offset), and their row (`blkd`: each block's
-/// descriptor and that buffer's offset from the block's first byte). More blocks than a launch binds is an error.
+/// The blocks of `used` as a kernel binds them (decision 0749): each block once, by its whole wrap (a lease is a range
+/// of its region's buffer: the whole begins at or before every lease of it, so a reference into any resolves at an
+/// offset from its first byte, which a backend binding a range alone, an OpenCL sub-buffer, could not reach before
+/// it), and their row (`blkd`: each block's descriptor and that buffer's offset from the block's first byte). More
+/// blocks than a launch binds, or a block reached through two wraps neither covering the other, is an error.
 fn bound_blocks(used: &[Buffer]) -> Result<(Vec<Buffer>, Held), String> {
     let mut blocks: Vec<(u32, u64, Buffer)> = Vec::new();
     for b in used {
-        let c = b.contents() as usize;
-        let (d, base) = rerail_blocks::ledger::of_address(c).ok_or("a fused join's buffer in no block (decision 0740)")?.named();
-        if !blocks.iter().any(|s| s.0 == d) {
-            blocks.push((d, (c - base) as u64, b.clone()));
+        let whole = b.whole();
+        let c = whole.contents() as usize;
+        let (d, base) = rerail_blocks::ledger::of_address(b.contents() as usize).ok_or("a fused join's buffer in no block (decision 0740)")?.named();
+        let off = (c - base) as u64;
+        match blocks.iter_mut().find(|s| s.0 == d) {
+            None => blocks.push((d, off, whole)),
+            Some(s) if s.2.same(&whole) => {}
+            Some(s) => {
+                let (end, was_end) = (off + whole.length(), s.1 + s.2.length());
+                if off <= s.1 && end >= was_end {
+                    *s = (d, off, whole);
+                } else if !(s.1 <= off && was_end >= end) {
+                    return Err(format!("block {d}: two wraps, neither covering the other (decision 0749)"));
+                }
+            }
         }
     }
     if blocks.len() > rerail_gpu::kernels::BLOCK_SLOTS {
@@ -2199,6 +2226,7 @@ impl Fused {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::bloom::BloomW;
     use super::*;
 
     fn rows(n: usize, seed: u64, modulus: i64, high: i64) -> Vec<i64> {
@@ -2499,7 +2527,7 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         use rerail_blocks::bloom::{Bloom, hash};
         let right: Vec<i64> = (0..20_000i64).map(|i| i * 6 - 50_000).collect();
         let left: rerail_blocks::vector::Vector<i64> = (0..60_000i64).map(|i| i * 3 - 80_000).collect();
-        // copy: not block data (a test's literal keys)
+        // A test's literal keys
         let own = Keyed::sort(vec![Column::upload(&right).unwrap()]).unwrap();
         own.settle();
         let words = screen_words(right.len()).unwrap();
@@ -2514,7 +2542,7 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         // SAFETY: the screen's words, 64 bytes on, written by its sort's submission, which completed.
         let on_device = unsafe { std::slice::from_raw_parts(f.held.buffer.contents().cast::<u8>().add(64).cast::<u64>(), words) };
         assert!((0..words).all(|i| on_device[i] == host.word(i)), "the device's screen is the host's filter");
-        // copy: not block data (a test's literal keys)
+        // A test's literal keys
         let mut kept = Keyed::sort(vec![Column::upload(&right).unwrap()]).unwrap();
         kept.screen_by(block.device_buffer(dev).unwrap(), at, Box::new(block.clone()));
         let mut want = rerail_accel::rows::join(&[&left], &[&right]);
@@ -2522,7 +2550,7 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         assert!(!want.is_empty());
         let raw = rerail_accel::col::Col::from(left.clone());
         for right in [&own, &kept] {
-            // copy: not block data (a test's literal keys)
+            // A test's literal keys
             let mut got = probe(&[Column::upload(&left).unwrap()], right, 0).unwrap().pairs;
             got.sort_unstable();
             assert_eq!(got, want, "a probe");

@@ -112,12 +112,16 @@ la_ctx_class(k) :- la_cls(k, _, _), field(k, "superclasses", al), child(al, b, _
 la_ctx_class(k) :- la_cls(k, _, _), ast_parent(k, o), la_ctx_class(o).
 // la_base_name(b, s): the method _expr_name: a name through the module's imports, an attribute's name, a call's
 // function; anything else by its text (the script's ast.unparse).
+// Built for the expressions asked (la_ask_bn): a class's bases, and a call's function under one; not every node.
+.decl la_ask_bn(b: node)
+la_ask_bn(b) :- la_cls(k, _, _), field(k, "superclasses", al), child(al, b, _), !kind(b, "keyword_argument").
+la_ask_bn(g) :- la_ask_bn(b), kind(b, "call"), field(b, "function", g).
 .decl la_base_name(b: node, s: symbol)
-la_base_name(b, q) :- kind(b, "identifier"), text(b, x), docof(b, d), la_imp(d, x, q).
-la_base_name(b, x) :- kind(b, "identifier"), text(b, x), docof(b, d), !la_imp(d, x, _).
-la_base_name(b, a) :- attr_of(b, _, a).
-la_base_name(b, s) :- kind(b, "call"), field(b, "function", g), la_base_name(g, s).
-la_base_name(b, s) :- kind(b, k), k != "identifier", k != "attribute", k != "call", text(b, s).
+la_base_name(b, q) :- la_ask_bn(b), kind(b, "identifier"), text(b, x), docof(b, d), la_imp(d, x, q).
+la_base_name(b, x) :- la_ask_bn(b), kind(b, "identifier"), text(b, x), docof(b, d), !la_imp(d, x, _).
+la_base_name(b, a) :- la_ask_bn(b), attr_of(b, _, a).
+la_base_name(b, s) :- la_ask_bn(b), kind(b, "call"), field(b, "function", g), la_base_name(g, s).
+la_base_name(b, s) :- la_ask_bn(b), kind(b, k), k != "identifier", k != "attribute", k != "call", text(b, s).
 // la_native(F, x): parameter x is annotated psycopg.Cursor, psycopg.AsyncCursor or sqlite3.Cursor (subscripted
 // or not), through the module's imports.
 .decl la_native(f: node, x: symbol)
@@ -272,9 +276,23 @@ la_asg(s, x, v, "elt") :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t),
 .decl la_site(n: node)
 la_site(c) :- la_call(_, c).
 la_site(s) :- la_asg(s, _, _, _).
-// la_vis(n, x, s, v, how): s comes before n in a walked block that holds n.
+// la_vq(n, e): an expression whose state at site n an ask may read; la_vn(n, x): the names among them. A superset of
+// every ask (la_need and each la_ask_*): its seeds are theirs with their callee tests dropped (la_callee reads la_rhs),
+// and where an ask follows a name's latest value (la_rhs) it follows every visible one (la_vis). So it reads no
+// aggregate, and la_vis, built for its names alone, is whole for each one asked: la_rhs's count over it is exact.
+// A seed of an `extensible` la_ask_* (lazy-architecture.rerail's) has its la_vq rule beside it.
+.decl la_vq(n: node, e: node) extensible
+la_vq(c, f) :- la_call(_, c), field(c, "function", f).
+la_vq(n, g) :- la_vq(n, e), kind(e, "call"), field(e, "function", g).
+la_vq(n, m) :- la_vq(n, e), kind(e, "parenthesized_expression"), unparen(e, m).
+la_vq(n, a) :- la_vq(n, e), la_cb_part(e, a).
+la_vq(n, v) :- la_vn(n, x), la_vis(n, x, _, v, _).
+la_vq(s, v) :- la_vn(n, x), la_vis(n, x, s, v, _).
+.decl la_vn(n: node, x: symbol)
+la_vn(n, x) :- la_vq(n, e), kind(e, "identifier"), text(e, x).
+// la_vis(n, x, s, v, how): s comes before n in a walked block that holds n; for the names asked at n (la_vn).
 .decl la_vis(n: node, x: symbol, s: node, v: node, how: symbol)
-la_vis(n, x, s, v, h) :- la_site(n), la_asg(s, x, v, h), la_stmt(_, b, s), within(n, b),
+la_vis(n, x, s, v, h) :- la_site(n), la_vn(n, x), la_asg(s, x, v, h), la_stmt(_, b, s), within(n, b),
     node(_, s, _, _, e), node(_, n, _, st, _), e <= st.
 // la_rhs(n, x, v): x's value at n: its latest visible plain assignment (local_rhs).
 .decl la_rhs(n: node, x: symbol, v: node)
@@ -485,10 +503,13 @@ la_argc(c, k) :- kind(c, "call"), k = count : { la_arg(c, _, _) }.
 la_sarg(c, i, v) :- la_arg(c, i, a), plain_str(a, v).
 // la_ename(e, s): the module-level _expr_name: a dotted chain as written; a broken chain keeps only what follows
 // the break (`f().LazyResult` gives "LazyResult"); anything else "".
+// Built for the expressions asked (la_ask_en, seeded where it is read) and the objects of the attributes among them.
+.decl la_ask_en(e: node) extensible
+la_ask_en(o) :- la_ask_en(e), attr_of(e, o, _).
 .decl la_ename(e: node, s: symbol)
-la_ename(e, x) :- kind(e, "identifier"), text(e, x).
-la_ename(e, s) :- attr_of(e, o, a), la_ename(o, p), (p = "", s = a ; p != "", s = cat(p, ".", a)).
-la_ename(e, "") :- kind(e, k), k != "identifier", k != "attribute".
+la_ename(e, x) :- la_ask_en(e), kind(e, "identifier"), text(e, x).
+la_ename(e, s) :- la_ask_en(e), attr_of(e, o, a), la_ename(o, p), (p = "", s = a ; p != "", s = cat(p, ".", a)).
+la_ename(e, "") :- la_ask_en(e), kind(e, k), k != "identifier", k != "attribute".
 // la_ext(e): rooted at self or cls through attributes, subscripts and calls (_expr_is_external_state).
 .decl la_ext(e: node)
 la_ext(e) :- kind(e, "identifier"), (text(e, "self") ; text(e, "cls")).

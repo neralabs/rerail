@@ -1,0 +1,1872 @@
+// The trace's operations (`rerail_delta_twins::trace`): `consolidate`, a run's `(row, diff)` pairs into a new layer
+// over the trace's newest; `merge`, the newest layers into one over the layer below them. Both write the layer as P§12
+// has it, where it lies in its block (`<ukl/delta/relw.h>`, `<ukl/delta/sketch.h>`): its rows continuing the layer
+// below, its partitions' change and its kills by partition, each frozen with its ranges and row index, each column's
+// sketch of the state it ends, the header last.
+//
+// They run as the twins' phases do (`TRACE_UKL`), each across its items: the source sorted (each chunk's items ranked,
+// then merge passes), each run of equal rows summed, the rows out counted, scanned and placed by chunk, each one's
+// kill searched for in the state below; the partitions started, numbered and their digests summed by scans, the kills
+// sorted by partition; each column's range reduced by chunk; each hashed index's rows hashed, sorted by bucket and
+// placed, their buckets found and their marks set; then the freeze, each column's sketch, the header last. They write
+// the Open encoding of a trace (levels too: a run's row added that leaves its key at two levels refused, 0364) whose
+// declared indexes are `Hash`, `Order` and `Bloom` ones (AD-005: an
+// order's elements join the hashed indexes' sort, ranked by their key's values, and are placed as its ids, fences
+// and prints; a Bloom filter's words are cleared, then each row's bits set); a launch of another shape is refused
+// (`FAULT`).
+#include <ukl/delta/trace.h>
+#include <ukl/delta/runs.h>
+#include <ukl/delta/relw.h>
+#include <ukl/delta/sketch.h>
+#include <ukl/delta/par.h>
+#include <ukl/delta/packw.h>
+
+#define T_OUT 1u
+#define T_CTL 2u
+
+// ---- the source -----------------------------------------------------------------------------------------------------
+
+// The rows a layer is made from: a run's δ runs (`consolidate`), or the merged members (`merge`, newest first: a
+// layer's own rows, then its kills; a delta's pairs, each with its diff, AD-004), and the layer below the new one (a
+// fold takes every delta, so it is a layer).
+typedef struct Src {
+    DT t;
+    CBlk runs, shape;
+    uint32_t head, count, below, n;
+} Src;
+
+// A merged member's kills: a layer's; a delta has none (its pairs carry their diffs).
+UKL_INLINE uint32_t layer_kills_n(Layer l) { return l.delta ? 0u : rel_end(l.gone) - rel_start(l.gone); }
+
+UKL_INLINE Src src_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, bool cons) {
+    Src s;
+    s.t = t;
+    if (cons) {
+        s.runs = SLOT(0);
+        s.shape = s.runs + RUNS_SHAPE_AT;
+        s.below = PARAMS(ConsolidateP).below;
+        s.n = runs_len(s.runs);
+        s.head = NONE;
+        s.count = 0u;
+        return s;
+    }
+    MergeP q = PARAMS(MergeP);
+    s.runs = 0;
+    s.head = q.head;
+    s.count = q.count;
+    s.below = q.below;
+    s.shape = blk(t, q.head) + (is_delta(blk(t, q.head)) ? RUNS_SHAPE_AT : LAYER_SHAPE_AT);
+    s.n = 0u;
+    uint32_t k = q.head;
+    for (uint32_t j = 0u; j < q.count; j++) {
+        Layer l = layer_of(t, k);
+        s.n += l.end - l.start + layer_kills_n(l);
+        k = l.below;
+    }
+    return s;
+}
+
+UKL_INLINE uint32_t src_arity(Src s) { return U32(s.shape, SHAPE_ARITY_AT); }
+
+// Merged item `i`: its layer, and its own row's id (`*kill` false) or the id it kills.
+UKL_INLINE Layer src_item(Src s, uint32_t i, UKL_PRIVATE uint32_t* id, UKL_PRIVATE bool* kill) {
+    Layer l = layer_of(s.t, s.head);
+    for (uint32_t j = 0u;; j++) {
+        uint32_t own = l.end - l.start, kills = layer_kills_n(l);
+        if (i < own + kills || j + 1u == s.count) {
+            *kill = i >= own;
+            *id = *kill ? (uint32_t)rel_get(l.gone, rel_start(l.gone) + i - own, 1u) : l.start + i;
+            return l;
+        }
+        i -= own + kills;
+        l = layer_of(s.t, l.below);
+    }
+}
+
+UKL_INLINE int64_t src_get(Src s, uint32_t i, uint32_t c) {
+    if (s.runs != 0) return runs_get(s.runs, i, c);
+    uint32_t id;
+    bool kill;
+    Layer l = src_item(s, i, &id, &kill);
+    return kill ? state_get(s.t, s.head, id, c) : layer_get(l, id, c);
+}
+
+UKL_INLINE int32_t src_diff(Src s, uint32_t i) {
+    if (s.runs != 0) return runs_sign(s.runs, i);
+    uint32_t id;
+    bool kill;
+    Layer l = src_item(s, i, &id, &kill);
+    return kill ? -1 : l.delta ? runs_sign(l.rows, id - l.start) : 1;
+}
+
+// Items `i` and `j` compared in the canonical order: -1, 0 or 1.
+UKL_INLINE int32_t src_cmp(Src s, uint32_t i, uint32_t j) {
+    for (uint32_t k = 0u, a = src_arity(s); k < a; k++) {
+        uint32_t c = s.shape[SHAPE_ORDER_AT + k];
+        int64_t x = src_get(s, i, c), y = src_get(s, j, c);
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return 0;
+}
+UKL_INLINE bool src_less(Src s, uint32_t i, uint32_t j) {
+    int32_t o = src_cmp(s, i, j);
+    return o < 0 || (o == 0 && i < j);
+}
+
+// Declared index `x` of the shape: its kind, and its key's columns.
+UKL_INLINE uint32_t shape_ix_kind(CBlk shape, uint32_t x) { return U32(shape, SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES); }
+UKL_INLINE uint32_t shape_ix_key(CBlk shape, uint32_t x, UKL_PRIVATE uint32_t* key) {
+    uint32_t at = SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES, nk = U32(shape, at + 4u);
+    for (uint32_t t = 0u; t < nk; t++) key[t] = shape[at + 8u + t];
+    return nk;
+}
+
+// Whether the kernels write the source's shape: Open, its declared indexes `Hash` ones (the relation's own, built at
+// its freeze), `Order` and `Bloom` ones.
+UKL_INLINE bool src_written(Src s) {
+    bool known = true;
+    for (uint32_t x = 0u; x < U32(s.shape, SHAPE_NIDX_AT); x++) {
+        uint32_t kind = shape_ix_kind(s.shape, x);
+        known = known && (kind == IX_HASH || kind == IX_BLOOM || kind == IX_PERM || (kind & ~(IX_FENCES | IX_PRINTS)) == IX_ORDER);
+    }
+    // Every encoding (AD-005 step 4); a permutation index is a packed layer's (`layer_write::encode_open`).
+    uint32_t enc = U32(s.shape, SHAPE_ENCODING_AT);
+    bool perms = false;
+    for (uint32_t x = 0u; x < U32(s.shape, SHAPE_NIDX_AT); x++) perms = perms || shape_ix_kind(s.shape, x) == IX_PERM;
+    return known && enc <= ENC_DICT && !(enc == ENC_RANGED && perms) && src_arity(s) <= MAX_COLS;
+}
+
+// The layer's indexes' keys, as its directory's entries hold them: the hashed ones (`LayerSpec::rows`: each `Hash`
+// index's, then its row index, every column, when they are at most `MAX_KEY` and no `Hash` index is it), `nh` of
+// them; then each `Order` index's (`try_add_order`'s entries, after them), its kind's fences and prints. Their count.
+// Past them, sorted as an order's ids are but in no directory entry (`ne`, a column each: `extra_col`), each `Perm`
+// index's column (its positions by value, `packed::plan_perm`), then, in a Dict layer, every column (its distinct
+// values, sorted, and each value's place among them: `IntFrom::plan`), the first `np` the permutations'.
+typedef struct Keys {
+    uint32_t n, nh, ne, np, len[MAX_IX + 1u], kind[MAX_IX + 1u], cols[MAX_IX + 1u][MAX_KEY];
+} Keys;
+
+// The column of sorted extra `j` (`Keys`): the `j`th `Perm` index's, else a Dict layer's column `j - np`.
+UKL_INLINE uint32_t extra_col(CBlk shape, uint32_t j) {
+    for (uint32_t x = 0u; x < U32(shape, SHAPE_NIDX_AT); x++)
+        if (shape_ix_kind(shape, x) == IX_PERM && j-- == 0u) return shape[SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES + 8u];
+    return j;
+}
+
+UKL_INLINE Keys keys_of(Src s) {
+    Keys k;
+    k.n = 0u;
+    uint32_t a = src_arity(s), nidx = U32(s.shape, SHAPE_NIDX_AT);
+    bool every = false;
+    for (uint32_t x = 0u; x < nidx; x++) {
+        if (shape_ix_kind(s.shape, x) != IX_HASH) continue;
+        uint32_t nk = shape_ix_key(s.shape, x, k.cols[k.n]);
+        bool all = nk == a;
+        for (uint32_t t = 0u; t < nk && all; t++) all = k.cols[k.n][t] == t;
+        every = every || all;
+        k.kind[k.n] = IX_HASH;
+        k.len[k.n++] = nk;
+    }
+    if (a <= MAX_KEY && !every) {
+        for (uint32_t t = 0u; t < a; t++) k.cols[k.n][t] = t;
+        k.kind[k.n] = IX_HASH;
+        k.len[k.n++] = a;
+    }
+    k.nh = k.n;
+    for (uint32_t x = 0u; x < nidx; x++) {
+        uint32_t kind = shape_ix_kind(s.shape, x);
+        if ((kind & IX_ORDER) == 0u) continue;
+        k.kind[k.n] = kind;
+        k.len[k.n] = shape_ix_key(s.shape, x, k.cols[k.n]);
+        k.n++;
+    }
+    k.np = 0u;
+    for (uint32_t x = 0u; x < nidx; x++) k.np += U32(s.shape, SHAPE_ENCODING_AT) != ENC_OPEN && shape_ix_kind(s.shape, x) == IX_PERM ? 1u : 0u;
+    k.ne = k.np + (U32(s.shape, SHAPE_ENCODING_AT) == ENC_DICT ? a : 0u);
+    return k;
+}
+
+// ---- the work: past the header in the new block's body, and past the working sketches in the scratch slot ----------
+
+// The new block's: its words, then its arrays of `n` (the source's items) and of its `ch` chunks: the sorted order
+// (two arrays, merged from one into the other; the kills' order after them), each place's segment sum, each chunk's
+// rows out and rows added before it, each row out's item, sign, kill and rows added before it, its partition start,
+// each partition's first row out, and each row out's partition (in `seg`, once the rows are placed).
+#define W_NOUT 0u
+#define W_NADD 4u
+#define W_REFUSED 8u
+#define W_SORT 12u
+#define W_NPART 20u
+#define W_KSORT 24u
+#define W_XSORT 32u
+#define W_DIGEST 40u
+#define W_ROWS 64u
+
+UKL_INLINE uint32_t r64(uint32_t x) { return (x + 63u) & ~63u; }
+
+typedef struct Work {
+    Blk b;
+    uint32_t n, ch, pa, pb, seg, cc, ac, net, sgn, kid, ab, st, ps, ad;
+} Work;
+
+UKL_INLINE Work work_of(Blk out, uint32_t n) {
+    Work w;
+    w.b = out + r64(BODY_AT + LAYER_BODY);
+    w.n = n;
+    w.ch = (n + DELTA_CHUNK - 1u) / DELTA_CHUNK;
+    uint32_t at = W_ROWS;
+    w.pa = at; at = r64(at + 4u * n);
+    w.pb = at; at = r64(at + 4u * n);
+    w.seg = at; at = r64(at + 4u * n);
+    w.cc = at; at = r64(at + 4u * (w.ch + 1u));
+    w.ac = at; at = r64(at + 4u * (w.ch + 1u));
+    w.net = at; at = r64(at + 4u * n);
+    w.sgn = at; at = r64(at + 4u * n);
+    w.kid = at; at = r64(at + 4u * n);
+    w.ab = at; at = r64(at + 4u * (n + 1u));
+    w.st = at; at = r64(at + 4u * n);
+    w.ps = at; at = r64(at + 4u * (n + 1u));
+    w.ad = at;
+    return w;
+}
+#define W(w, f, i) U32((w).b, (w).f + 4u * (i))
+UKL_INLINE bool refused(Work w) { return U32(w.b, W_REFUSED) != 0u; }
+UKL_INLINE uint32_t n_out(Work w) { return U32(w.b, W_NOUT); }
+UKL_INLINE uint32_t n_add(Work w) { return U32(w.b, W_NADD); }
+
+// The first refusal (`trace::REFUSED_*`) kept.
+UKL_INLINE void refuse(Work w, uint32_t why) { ukl_atomic_cas((UKL_GLOBAL uint32_t*)(w.b + W_REFUSED), 0u, why); }
+
+// The new layer's own rows, read where they lie: an Open layer's in its rows relation; an encoded one's in the source
+// (AD-005 step 4: row `i` is source item `addsrc[i]`, `place`'s, as the twin's `Added` reads them to encode them; its
+// encoded form is written from them, and the rows read the same either way).
+typedef struct Own {
+    CBlk out, wb;
+    uint32_t rows, ad;
+    bool enc;
+    Src s;
+} Own;
+UKL_INLINE Own own_of(Src s, CBlk out) {
+    Own o;
+    o.out = out;
+    o.wb = out + r64(BODY_AT + LAYER_BODY);
+    o.rows = (uint32_t)U64(out, LAYER_ROWS_AT);
+    o.ad = work_of((Blk)out, s.n).ad;
+    o.enc = U32(s.shape, SHAPE_ENCODING_AT) != ENC_OPEN;
+    o.s = s;
+    return o;
+}
+UKL_INLINE uint32_t own_len(Own o) { return o.enc ? U32(o.wb, W_NADD) : rel_own_len(o.out, o.rows); }
+UKL_INLINE int64_t own_get(Own o, uint32_t i, uint32_t c) { return o.enc ? src_get(o.s, U32(o.wb, o.ad + 4u * i), c) : rel_own(o.out, o.rows, i, c); }
+// Own row `i`'s hash on the `nk` columns `key` (`hash::key_hash`), and whether rows `i` and `j` agree on them.
+UKL_INLINE uint64_t ow_hash(Own o, uint32_t i, UKL_PRIVATE const uint32_t* key, uint32_t nk) {
+    uint64_t h = KEY_SEED;
+    for (uint32_t t = 0u; t < nk; t++) h = clif_rel_key_mix(o.out, 0u, h, (uint64_t)own_get(o, i, key[t]));
+    return h;
+}
+UKL_INLINE bool ow_same(Own o, uint32_t i, uint32_t j, UKL_PRIVATE const uint32_t* key, uint32_t nk) {
+    for (uint32_t t = 0u; t < nk; t++)
+        if (own_get(o, i, key[t]) != own_get(o, j, key[t])) return false;
+    return true;
+}
+SK_GROUP_ADD(sk_group_add_own, Own, own_len, own_get)
+
+// The scratch slot's, past its working sketches: each row out's digest's sum over its chunk's rows out before it, and
+// each chunk's sum before it (its total last); each column range's part over a chunk of `STAT_ROWS` rows; and the
+// indexes' elements (an index's rows, index by index, then the sorted extras'): each one's hash (a hashed index's),
+// and their order (two arrays); then an encoded layer's (`enc`).
+#define STAT_ROWS 1024u
+UKL_INLINE uint32_t stat_max(uint32_t n) { return (MAX_COLS + 8u) * (n / STAT_ROWS + 1u); }
+
+// An encoded layer's work (AD-005 step 4), over its `na` rows in groups of `GROUP` (`G` of them): its lines, each a
+// sequence of `na` values (`NL`: each column, then each sorted extra's values in its order, then its positions);
+// each line's groups' statistics, six forms a group (`gr`: `ENC_REC` bytes each); each sequence's (a line's form, or
+// a ranged column's range of `RANGE` rows: `R` a line) statistics (`sq`: `ENC_TOT` bytes); each permutation's keys'
+// and starts' groups' and sequences' (`grb`, `sqb`: `GB` groups each); each extra's run starts and their values
+// (`rs`, `kv`); and the words' regions (`rg`: their count and words, then `ENC_REG` bytes each).
+#define ENC_GROUP 128u
+#define ENC_FORMS 6u
+#define ENC_REC 64u
+#define ENC_TOT 128u
+#define ENC_REG 32u
+
+typedef struct Sw {
+    Blk b;
+    uint32_t dg, ds, sp, xh, xa, xb, end;
+    uint32_t gr, sq, grb, sqb, rs, kv, rg;
+    uint32_t na, a, enc, np, ne, nd, G, GB, R, NL;
+} Sw;
+
+UKL_INLINE Sw sw_of(Blk scratch, Src s, uint32_t na) {
+    Sw x;
+    x.b = scratch;
+    Keys k = keys_of(s);
+    uint32_t n = s.n, nx = (k.n + k.ne) * na;
+    uint32_t at = r64(BODY_AT) + (4u << 20), ch = (n + DELTA_CHUNK - 1u) / DELTA_CHUNK;
+    x.dg = at; at = r64(at + 8u * n);
+    x.ds = at; at = r64(at + 8u * (ch + 1u));
+    x.sp = at; at = r64(at + 16u * stat_max(n));
+    x.xh = at; at = r64(at + 8u * nx);
+    x.xa = at; at = r64(at + 4u * nx);
+    x.xb = at; at = r64(at + 4u * nx);
+    x.na = na;
+    x.a = src_arity(s);
+    x.enc = U32(s.shape, SHAPE_ENCODING_AT);
+    x.np = k.np;
+    x.ne = k.ne;
+    x.nd = k.n;
+    x.G = (na + ENC_GROUP - 1u) / ENC_GROUP;
+    x.GB = (na + ENC_GROUP) / ENC_GROUP;
+    x.R = x.enc == ENC_RANGED ? (na + (1u << RANGE_BITS) - 1u) >> RANGE_BITS : 1u;
+    x.NL = x.enc == ENC_OPEN ? 0u : x.a + 2u * x.ne;
+    uint32_t nreg = x.enc == ENC_RANGED ? 2u * x.a * x.R : 4u * x.a + 6u * x.np;
+    x.gr = at; at = r64(at + ENC_REC * ENC_FORMS * x.NL * x.G);
+    x.sq = at; at = r64(at + ENC_TOT * ENC_FORMS * x.NL * x.R);
+    x.grb = at; at = r64(at + ENC_REC * 2u * x.np * x.GB);
+    x.sqb = at; at = r64(at + ENC_TOT * 2u * x.np);
+    x.rs = at; at = r64(at + 4u * x.ne * (na + 1u));
+    x.kv = at; at = r64(at + 8u * x.ne * na);
+    x.rg = at; at = r64(at + 64u + ENC_REG * nreg);
+    x.end = at;
+    return x;
+}
+
+// ---- the sorts' orders --------------------------------------------------------------------------------------------
+
+// The source's items in the canonical order, ties by item.
+DELTA_CHUNK_RANK(src_rank, Src, src_less)
+DELTA_MERGE_PLACE(src_place, Src, src_less)
+
+// The rows out by partition, then kill (an added row's NONE last), then row out.
+typedef struct KCtx {
+    Blk b;
+    uint32_t pn, kid;
+} KCtx;
+UKL_INLINE KCtx kctx(Work w) {
+    KCtx c;
+    c.b = w.b;
+    c.pn = w.seg;
+    c.kid = w.kid;
+    return c;
+}
+UKL_INLINE bool kill_less(KCtx c, uint32_t x, uint32_t y) {
+    uint32_t px = U32(c.b, c.pn + 4u * x), py = U32(c.b, c.pn + 4u * y);
+    if (px != py) return px < py;
+    uint32_t kx = U32(c.b, c.kid + 4u * x), ky = U32(c.b, c.kid + 4u * y);
+    if (kx != ky) return kx < ky;
+    return x < y;
+}
+DELTA_CHUNK_RANK(kill_rank, KCtx, kill_less)
+DELTA_MERGE_PLACE(kill_place, KCtx, kill_less)
+
+// An index's elements (`e`: index `e / live`, row `e % live`) by index, then a hashed index's by bucket (its hash
+// under the mask), an order's by its key's values (its entry's columns), then row: an order's ids in its key's
+// order, ties by id (the twin's `orders`).
+typedef struct XCtx {
+    Blk b;
+    CBlk out;
+    uint32_t xh, live, mask, nh, nd, ixe;
+    Own o;
+} XCtx;
+UKL_INLINE bool ix_less(XCtx c, uint32_t x, uint32_t y) {
+    uint32_t ix = x / c.live, iy = y / c.live;
+    if (ix != iy) return ix < iy;
+    if (ix >= c.nd) {
+        // A sorted extra: its one column.
+        uint32_t col = extra_col(c.o.s.shape, ix - c.nd);
+        int64_t vx = own_get(c.o, x % c.live, col), vy = own_get(c.o, y % c.live, col);
+        return vx != vy ? vx < vy : x < y;
+    }
+    if (ix >= c.nh) {
+        uint32_t e = c.ixe + ix * INDEX_BYTES, nk = U32(c.out, e + INDEX_NCOLS_AT);
+        for (uint32_t t = 0u; t < nk; t++) {
+            uint32_t col = *(CLIF_BLOCK_SPACE const uint16_t*)(c.out + e + INDEX_KEY_AT + 2u * t);
+            int64_t vx = own_get(c.o, x % c.live, col), vy = own_get(c.o, y % c.live, col);
+            if (vx != vy) return vx < vy;
+        }
+        return x < y;
+    }
+    uint32_t bx = (uint32_t)U64(c.b, c.xh + 8u * x) & c.mask, by = (uint32_t)U64(c.b, c.xh + 8u * y) & c.mask;
+    if (bx != by) return bx < by;
+    return x < y;
+}
+DELTA_CHUNK_RANK(ix_rank, XCtx, ix_less)
+DELTA_MERGE_PLACE(ix_place, XCtx, ix_less)
+
+// ---- the phases -----------------------------------------------------------------------------------------------------
+//
+// Each one over its items, a lane or a threadgroup an item (`TRACE_UKL`): the work's words a phase reads were written
+// by the phases before it, so a phase's items are counted after them (and none, once refused).
+
+// `sort`: the source checked (a shape the kernels write), the work's words set; each item placed in its chunk.
+UKL_INLINE uint32_t sort_items(Src s, Work w, UKL_GLOBAL uint32_t* meter) {
+    if (!src_written(s)) { FAULT(1u); return 0u; }
+    U32(w.b, W_REFUSED) = 0u;
+    delta_sort_start(w.b, W_SORT);
+    delta_sort_start(w.b, W_KSORT);
+    delta_sort_start(w.b, W_XSORT);
+    return s.n;
+}
+
+// `segments`: at each place that starts a run of equal rows, the run's diffs summed (past ±1 refused, a zero dropped).
+UKL_INLINE void phase_segments(Src s, Work w, uint32_t i) {
+    uint32_t perm = delta_sort_from(w.b, W_SORT, w.pa, w.pb);
+#define P_(j) U32(w.b, perm + 4u * (j))
+    if (i > 0u && src_cmp(s, P_(i - 1u), P_(i)) == 0) { I32(w.b, w.seg + 4u * i) = 0; return; }
+    int32_t sum = 0;
+    for (uint32_t j = i; j < s.n && (j == i || src_cmp(s, P_(j), P_(i)) == 0); j++) sum += src_diff(s, P_(j));
+#undef P_
+    if (sum < -1 || sum > 1) refuse(w, TRACE_REFUSED_SUM);
+    I32(w.b, w.seg + 4u * i) = sum < -1 ? -1 : sum > 1 ? 1 : sum;
+}
+
+// `open`'s encoded form laid out (`packed::writer::lay_out`, `ranged::writer::lay_out`): its descriptors claimed and
+// cleared (the twin claims them clear), their counts and spans. Its place in the block, or NONE.
+UKL_INLINE void enc_clear(Blk out, uint32_t at, uint32_t bytes) {
+    for (uint32_t q = 0u; q < bytes; q += 4u) U32(out, at + q) = 0u;
+}
+UKL_INLINE uint32_t enc_open(Src s, Blk out, uint32_t na, UKL_GLOBAL uint32_t* meter) {
+    uint32_t a = src_arity(s), a1 = a > 1u ? a : 1u;
+    if (U32(s.shape, SHAPE_ENCODING_AT) == ENC_RANGED) {
+        uint32_t nr = (na + (1u << RANGE_BITS) - 1u) >> RANGE_BITS, nr1 = nr > 1u ? nr : 1u;
+        uint32_t root = claim(meter, T_OUT, RANGED_BYTES, RANGED_ALIGN), rc = claim(meter, T_OUT, RCOL_BYTES * a1, RCOL_ALIGN);
+        if (root == NONE || rc == NONE) return NONE;
+        enc_clear(out, root, RANGED_BYTES);
+        enc_clear(out, rc, RCOL_BYTES * a1);
+        U32(out, root + RANGED_ARITY_AT) = a;
+        U32(out, root + RANGED_N_AT) = na;
+        for (uint32_t c = 0u; c < a; c++) {
+            uint32_t col = rc + c * RCOL_BYTES, ic = claim(meter, T_OUT, IC_BYTES * nr1, IC_ALIGN);
+            if (ic == NONE) return NONE;
+            enc_clear(out, ic, IC_BYTES * nr1);
+            U32(out, col + RCOL_N_AT) = na;
+            U32(out, col + RCOL_PARTS_AT) = 1u;
+            span_set(out, col + RCOL_RANGES_AT, ic, nr, IC_ALIGN);
+        }
+        span_set(out, root + RANGED_COLS_AT, rc, a, RCOL_ALIGN);
+        return root;
+    }
+    uint32_t np = keys_of(s).np, np1 = np > 1u ? np : 1u;
+    uint32_t root = claim(meter, T_OUT, PACKED_BYTES, PACKED_ALIGN), cp = claim(meter, T_OUT, PCOL_BYTES * a1, PCOL_ALIGN), ip = claim(meter, T_OUT, PIX_BYTES * np1, PIX_ALIGN);
+    if (root == NONE || cp == NONE || ip == NONE) return NONE;
+    enc_clear(out, root, PACKED_BYTES);
+    enc_clear(out, cp, PCOL_BYTES * a1);
+    enc_clear(out, ip, PIX_BYTES * np1);
+    uint32_t nk = a < 8u ? a : 8u;
+    U32(out, root + PACKED_ARITY_AT) = a;
+    U32(out, root + PACKED_N_AT) = na;
+    U32(out, root + PACKED_NOKEY_AT) = nk;
+    for (uint32_t t = 0u; t < nk; t++) *(CLIF_BLOCK_SPACE uint16_t*)(out + root + PACKED_OKEY_AT + 2u * t) = (uint16_t)s.shape[SHAPE_ORDER_AT + t];
+    for (uint32_t j = 0u; j < np; j++) U32(out, ip + j * PIX_BYTES + PIX_COL_AT) = extra_col(s.shape, j);
+    U32(out, root + PACKED_NINDEX_AT) = np;
+    span_set(out, root + PACKED_COLS_AT, cp, a, PCOL_ALIGN);
+    span_set(out, root + PACKED_INDEXES_AT, ip, np, PIX_ALIGN);
+    return root;
+}
+
+// `open`: the layer's three relations made in its block (its rows continuing the layer below), the freeze's
+// directories laid out, its rows added and its kills claimed, the header laid out, open; the scratch the later phases
+// work in reached.
+UKL_INLINE void phase_open(Src s, Work w, Blk out, Sw x, uint32_t scratch_k, UKL_GLOBAL uint32_t* meter) {
+    uint32_t a = src_arity(s), no = n_out(w), na = n_add(w), ng = no - na;
+    uint32_t widths[MAX_COLS];
+    for (uint32_t c = 0u; c < a; c++) widths[c] = s.shape[SHAPE_TYPES_AT + c] == 1u ? 8u : ROWS_I32;
+    const uint32_t pw[6] = {ROWS_I32, 8u, 4u, 4u, 4u, 4u}, gw[2] = {ROWS_I32, 4u};
+    uint32_t rows = rel_create(out, meter, T_OUT, widths, a, s.shape[SHAPE_ORDER_AT], na);
+    uint32_t parts = rel_create(out, meter, T_OUT, pw, 6u, 0u, no);
+    uint32_t gone = rel_create(out, meter, T_OUT, gw, 2u, 0u, ng);
+    if (rows == NONE || parts == NONE || gone == NONE) return;
+    if (s.below != NONE) {
+        Layer lb = layer_of(s.t, s.below);
+        rel_continue_far(out, rows, s.below, (uint32_t)U64(blk(s.t, s.below), LAYER_ROWS_AT), lb.end);
+    }
+    if (!rel_open(out, meter, T_OUT, rows, keys_of(s).n, true) || !rel_open(out, meter, T_OUT, parts, 0u, false) || !rel_open(out, meter, T_OUT, gone, 0u, false)) return;
+    // An encoded layer's rows lie in its encoded form, not its relation's (`layer_write::encode_open`).
+    bool enc = U32(s.shape, SHAPE_ENCODING_AT) != ENC_OPEN;
+    if ((!enc && !rel_claim_rows(out, meter, T_OUT, rows, na)) || !rel_claim_rows(out, meter, T_OUT, gone, ng)) return;
+    U64(out, LAYER_LEN_AT) = LAYER_BODY;
+    U32(out, LAYER_MAGIC_AT) = LAYER_MAGIC;
+    U32(out, LAYER_STATE_AT) = LAYER_OPEN;
+    U64(out, LAYER_ROWS_AT) = rows;
+    U64(out, LAYER_PARTS_AT) = parts;
+    U64(out, LAYER_GONE_AT) = gone;
+    for (uint32_t q = LAYER_ADDED_AT; q < LAYER_SHAPE_AT; q += 4u) U32(out, q) = 0u;
+    for (uint32_t q = 0u; q < SHAPE_BYTES; q += 4u) U32(out, LAYER_SHAPE_AT + q) = U32(s.shape, q);
+    if (enc) {
+        uint32_t at = enc_open(s, out, na, meter);
+        if (at == NONE) return;
+        U64(out, LAYER_ENC_AT) = at;
+    }
+    REACH(scratch_k, x.end);
+}
+UKL_INLINE uint32_t rows_rel(CBlk out) { return (uint32_t)U64(out, LAYER_ROWS_AT); }
+UKL_INLINE uint32_t parts_rel(CBlk out) { return (uint32_t)U64(out, LAYER_PARTS_AT); }
+UKL_INLINE uint32_t gone_rel(CBlk out) { return (uint32_t)U64(out, LAYER_GONE_AT); }
+
+// `place`, a chunk a threadgroup: each row out's item, sign and rows added before it, at its place (the chunk's rows
+// out before it and the group's scan); each row added's values at its own. The chunk in rounds of the group's threads:
+// one where they are as many as its rows (a GPU's 64), two on the CPU's 32.
+UKL_INLINE void phase_place(Src s, Work w, Blk out, uint32_t k, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
+    uint32_t outs = W(w, cc, k), adds = W(w, ac, k);
+    for (uint32_t base = 0u; base < DELTA_CHUNK; base += lsz) {
+        uint32_t i = k * DELTA_CHUNK + base + lid;
+        int32_t v = base + lid < DELTA_CHUNK && i < s.n ? I32(w.b, w.seg + 4u * i) : 0;
+        UklScan o = ukl_tg_exclusive_sum(v != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        UklScan a = ukl_tg_exclusive_sum(v > 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        if (v != 0) {
+            uint32_t at = outs + o.exclusive, added = adds + a.exclusive, item = U32(w.b, delta_sort_from(w.b, W_SORT, w.pa, w.pb) + 4u * i);
+            W(w, net, at) = item;
+            W(w, sgn, at) = v > 0 ? 1u : 0xFFFFFFFFu;
+            W(w, ab, at) = added;
+            // Open: the row's values at its place; encoded: its item, its values written by the encoding's phases.
+            if (v > 0 && U32(s.shape, SHAPE_ENCODING_AT) != ENC_OPEN) W(w, ad, added) = item;
+            else if (v > 0)
+                for (uint32_t c = 0u, n = src_arity(s); c < n; c++) rel_put(out, rows_rel(out), added, c, src_get(s, item, c));
+        }
+        outs += o.total;
+        adds += a.total;
+    }
+}
+// Whether layer `l`'s row `id` is item `i`, in every column.
+UKL_INLINE bool row_is(Src s, Layer l, uint32_t id, uint32_t i) {
+    for (uint32_t c = 0u, a = src_arity(s); c < a; c++)
+        if (layer_get(l, id, c) != src_get(s, i, c)) return false;
+    return true;
+}
+
+// Layer `l`'s own row that is item `i`, or NONE: found by its rows' first index on that index's key (an ordered one's
+// range by binary search on its column; a hashed one's bucket), else among them all.
+UKL_INLINE uint32_t own_row(Src s, Layer l, uint32_t i) {
+    if (l.end == l.start) return NONE;
+    if (U32(l.rows, REL_NINDEX_AT) == 0u) {
+        for (uint32_t id = l.start; id < l.end; id++)
+            if (row_is(s, l, id, i)) return id;
+        return NONE;
+    }
+    CBlk ix = l.rows + span_at(l.rows, REL_INDEXES_AT, 8u);
+    uint32_t nk = U32(ix, INDEX_NCOLS_AT);
+    if (U32(ix, INDEX_ORDERED_AT) != 0u) {
+        uint32_t c = *(CLIF_BLOCK_SPACE const uint16_t*)(ix + INDEX_KEY_AT);
+        int64_t v = src_get(s, i, c);
+        uint32_t lo = l.start, hi = l.end;
+        while (lo < hi) {
+            uint32_t m = (lo + hi) / 2u;
+            if (layer_get(l, m, c) < v) lo = m + 1u; else hi = m;
+        }
+        for (; lo < l.end && layer_get(l, lo, c) == v; lo++)
+            if (row_is(s, l, lo, i)) return lo;
+        return NONE;
+    }
+    uint64_t h = KEY_SEED;
+    for (uint32_t t = 0u; t < nk; t++) h = clif_rel_key_mix(l.rows, 0u, h, (uint64_t)src_get(s, i, *(CLIF_BLOCK_SPACE const uint16_t*)(ix + INDEX_KEY_AT + 2u * t)));
+    uint64_t g = clif_rel_group(l.rows, 0u, 0u, h);
+    for (uint32_t q = 0u; q < (uint32_t)g; q++) {
+        uint32_t id = clif_rel_group_row(l.rows, 0u, 0u, (uint32_t)(g >> 32) + q);
+        if (row_is(s, l, id, i)) return id;
+    }
+    return NONE;
+}
+
+// The live row of the state at `head` that is item `i`, or NONE: a layer's own row of it, taken when no layer above
+// kills it.
+UKL_INLINE uint32_t live_row(Src s, uint32_t head, uint32_t i) {
+    for (uint32_t k = head; k != NONE;) {
+        Layer l = layer_of(s.t, k);
+        uint32_t found = own_row(s, l, i);
+        if (found != NONE && state_live(s.t, head, found)) return found;
+        k = l.below;
+    }
+    return NONE;
+}
+
+// ---- levels (0364): a key live at one level ------------------------------------------------------------------------
+
+// The shape's key, apart from its level: the canonical order less its last column (`Shape::key_order`), 4 bits a
+// column.
+UKL_INLINE uint64_t key_cols(CBlk shape, uint32_t n) {
+    uint64_t cols = 0u;
+    for (uint32_t j = 0u; j < n; j++) cols |= (uint64_t)shape[SHAPE_ORDER_AT + j] << (4u * j);
+    return cols;
+}
+// Whether items `a` and `b` hold one key.
+UKL_INLINE bool same_key(Src s, uint64_t cols, uint32_t n, uint32_t a, uint32_t b) {
+    for (uint32_t j = 0u; j < n; j++) {
+        uint32_t c = (uint32_t)(cols >> (4u * j)) & (MAX_COLS - 1u);
+        if (src_get(s, a, c) != src_get(s, b, c)) return false;
+    }
+    return true;
+}
+// Whether row out `o`, added by a run, leaves its key live at one level (the twin's `one_level`): no other row of the
+// run adds the key, and each live row below of the key is one the run kills, at its level. The run's rows of a key
+// lie together in the rows out (the level is last in the canonical order): `o`'s neighbours.
+UKL_INLINE bool one_level(Src s, Work w, uint32_t o) {
+    uint32_t n = src_arity(s) - 1u, i = W(w, net, o), lo = o, hi = o + 1u;
+    uint64_t cols = key_cols(s.shape, n);
+    while (lo > 0u && same_key(s, cols, n, W(w, net, lo - 1u), i)) lo--;
+    while (hi < n_out(w) && same_key(s, cols, n, W(w, net, hi), i)) hi++;
+    for (uint32_t q = lo; q < hi; q++)
+        if (q != o && W(w, sgn, q) == 1u) return false;
+    Probe p = probe_of_cols(s.t, s.below, s.runs, i, cols, n);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        int64_t lv = state_get(s.t, s.below, id, n);
+        bool killed = false;
+        for (uint32_t q = lo; q < hi && !killed; q++) killed = W(w, sgn, q) != 1u && src_get(s, W(w, net, q), n) == lv;
+        if (!killed) return false;
+    }
+    return true;
+}
+
+// `kills`: row out `o`'s kill, the live row below it removes; a row gone that is not live below, or a row added that
+// already is, refused; a run's row added that leaves its key at two levels, refused.
+UKL_INLINE void phase_kill(Src s, Work w, uint32_t o) {
+    uint32_t i = W(w, net, o), live = live_row(s, s.below, i);
+    bool gone = W(w, sgn, o) != 1u;
+    if (gone && live == NONE) refuse(w, TRACE_REFUSED_GONE);
+    if (!gone && live != NONE) refuse(w, TRACE_REFUSED_ADDED);
+    if (!gone && s.runs != 0 && U32(s.shape, SHAPE_LEVELS_AT) != 0u && !one_level(s, w, o)) refuse(w, TRACE_REFUSED_LEVELS);
+    W(w, kid, o) = gone ? live : NONE;
+}
+
+
+
+// One row's hash in a set's digest (`hash::row_digest`).
+UKL_INLINE uint64_t item_digest(Src s, uint32_t i) {
+    uint64_t h = KEY_SEED;
+    for (uint32_t c = 0u, a = src_arity(s); c < a; c++) h = clif_rel_key_mix((CLIF_BLOCK_SPACE const uint8_t*)0, 0u, h, (uint64_t)src_get(s, i, c));
+    return clif_rel_key_mix((CLIF_BLOCK_SPACE const uint8_t*)0, 0u, h, 0x5eedu);
+}
+
+
+
+// Row out `o`'s partition: its item's value in the partition column (0 without one).
+UKL_INLINE int64_t part_of(Src s, Work w, uint32_t o) {
+    uint32_t pc = U32(s.shape, SHAPE_PARTITION_AT);
+    return pc == NONE ? 0 : src_get(s, W(w, net, o), pc);
+}
+
+// `pstarts`: whether row out `o` starts a partition (the rows out lie in the canonical order, the partition first).
+UKL_INLINE void phase_pstarts(Src s, Work w, uint32_t o) { W(w, st, o) = o == 0u || part_of(s, w, o) != part_of(s, w, o - 1u) ? 1u : 0u; }
+
+// `pscan` (one threadgroup): the starts numbered, each partition's first row out (the end after the last), each row
+// out's partition (into `seg`); a row of `parts` claimed a partition.
+UKL_INLINE void phase_pscan(Work w, Blk out, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch, UKL_GLOBAL uint32_t* meter __UKL_PARAMS) {
+    uint32_t n = n_out(w), run = 0u;
+    for (uint32_t base = 0u; base < n; base += lsz) {
+        uint32_t o = base + lid, f = o < n ? W(w, st, o) : 0u;
+        UklScan r = ukl_tg_exclusive_sum(f, lid, lsz, scratch __UKL_ARGS);
+        if (o < n) {
+            if (f != 0u) W(w, ps, run + r.exclusive) = o;
+            W(w, seg, o) = run + r.exclusive + f - 1u;
+        }
+        run += r.total;
+    }
+    if (lid != 0u) return;
+    W(w, ps, run) = n;
+    U32(w.b, W_NPART) = run;
+    rel_claim_rows(out, meter, T_OUT, parts_rel(out), run);
+}
+
+// `digests`, a chunk of rows out a threadgroup: each row out's digest (taken for a row gone), summed over the rows out
+// of its chunk before it; the chunk's sum. The chunk in rounds of the group's threads, as `place`'s.
+UKL_INLINE void phase_digests(Src s, Work w, Sw x, uint32_t k, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
+    uint32_t n = n_out(w);
+    uint64_t run = 0u;
+    for (uint32_t base = 0u; base < DELTA_CHUNK; base += lsz) {
+        uint32_t o = k * DELTA_CHUNK + base + lid;
+        bool in = base + lid < DELTA_CHUNK && o < n;
+        uint64_t d = 0u;
+        if (in) {
+            d = item_digest(s, W(w, net, o));
+            d = W(w, sgn, o) == 1u ? d : 0u - d;
+        }
+        UklScan64 r = ukl_tg_exclusive_sum_u64(d, lid, lsz, sh __UKL_ARGS);
+        if (in) U64(x.b, x.dg + 8u * o) = run + r.exclusive;
+        run += r.total;
+    }
+    if (lid == 0u) U64(x.b, x.ds + 8u * k) = run;
+}
+
+// `dscan` (one threadgroup): the chunks' sums scanned, the total after them and into the work.
+UKL_INLINE void phase_dscan(Work w, Sw x, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
+    uint32_t n = (n_out(w) + DELTA_CHUNK - 1u) / DELTA_CHUNK;
+    uint64_t run = 0u;
+    for (uint32_t base = 0u; base < n; base += lsz) {
+        uint32_t k = base + lid;
+        uint64_t v = k < n ? U64(x.b, x.ds + 8u * k) : 0u;
+        UklScan64 r = ukl_tg_exclusive_sum_u64(v, lid, lsz, sh __UKL_ARGS);
+        if (k < n) U64(x.b, x.ds + 8u * k) = run + r.exclusive;
+        run += r.total;
+    }
+    if (lid != 0u) return;
+    U64(x.b, x.ds + 8u * n) = run;
+    U64(w.b, W_DIGEST) = run;
+}
+
+// The digests of rows out `0..o` summed.
+UKL_INLINE uint64_t digest_before(Work w, Sw x, uint32_t o) {
+    uint32_t n = n_out(w);
+    if (o == n) return U64(x.b, x.ds + 8u * ((n + DELTA_CHUNK - 1u) / DELTA_CHUNK));
+    return U64(x.b, x.ds + 8u * (o / DELTA_CHUNK)) + U64(x.b, x.dg + 8u * o);
+}
+
+// Partition `q`'s rows out `[s, e)`: its first row added, rows added, kills, and where its kills start.
+typedef struct Part {
+    uint32_t s, e, first, added, kills, kills_at;
+} Part;
+UKL_INLINE Part part_at(Work w, uint32_t q) {
+    Part r;
+    r.s = W(w, ps, q);
+    r.e = W(w, ps, q + 1u);
+    r.first = W(w, ab, r.s);
+    r.added = W(w, ab, r.e) - r.first;
+    r.kills = (r.e - r.s) - r.added;
+    r.kills_at = r.s - r.first;
+    return r;
+}
+
+// `parts`, a partition an item: its change (P§11.2's partition index), `parts(part, digest, added, gone, first,
+// kills_at)`.
+UKL_INLINE void phase_parts(Src s, Work w, Sw x, Blk out, uint32_t q) {
+    Part r = part_at(w, q);
+    const int64_t row[6] = {part_of(s, w, r.s), (int64_t)(digest_before(w, x, r.e) - digest_before(w, x, r.s)), r.added, r.kills, r.first, r.kills_at};
+    for (uint32_t c = 0u; c < 6u; c++) rel_put(out, parts_rel(out), q, c, row[c]);
+}
+
+// `gone`, a place of the rows out in the kills' order an item: a partition's kills, ascending, at its `kills_at` of
+// `gone(part, id)` (an added row's NONE sorted after them).
+UKL_INLINE void phase_gone(Src s, Work w, Blk out, uint32_t q) {
+    uint32_t o = U32(w.b, delta_sort_from(w.b, W_KSORT, w.pa, w.pb) + 4u * q);
+    Part r = part_at(w, W(w, seg, o));
+    uint32_t j = q - r.s;
+    if (j >= r.kills) return;
+    rel_put(out, gone_rel(out), r.kills_at + j, 0u, part_of(s, w, r.s));
+    rel_put(out, gone_rel(out), r.kills_at + j, 1u, W(w, kid, o));
+}
+
+// ---- the ranges: a column's chunk of rows a threadgroup, then a column a lane -------------------------------------
+
+// The relations whose columns' ranges are taken: the layer's rows, `parts`, `gone`; each one's columns, and chunks of
+// `STAT_ROWS` rows.
+typedef struct Stats {
+    uint32_t rel[3], cols[3], chunks[3];
+    Own o;
+} Stats;
+UKL_INLINE Stats stats_of(Src s, CBlk out) {
+    Stats r;
+    uint32_t a = src_arity(s);
+    r.o = own_of(s, out);
+    r.rel[0] = rows_rel(out);
+    r.rel[1] = parts_rel(out);
+    r.rel[2] = gone_rel(out);
+    r.cols[0] = a;
+    r.cols[1] = 6u;
+    r.cols[2] = 2u;
+    for (uint32_t q = 0u; q < 3u; q++) r.chunks[q] = ((q == 0u ? own_len(r.o) : rel_own_len(out, r.rel[q])) + STAT_ROWS - 1u) / STAT_ROWS;
+    return r;
+}
+UKL_INLINE uint32_t stat_items(Stats r) { return r.cols[0] * r.chunks[0] + r.cols[1] * r.chunks[1] + r.cols[2] * r.chunks[2]; }
+
+// `stats`, item `k` (a relation's column's chunk, in that order): the chunk's least and greatest values.
+UKL_INLINE void phase_stats(Blk out, Sw x, Stats r, uint32_t k, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
+    uint32_t q = 0u, item = k;
+    while (item >= r.cols[q] * r.chunks[q]) {
+        item -= r.cols[q] * r.chunks[q];
+        q++;
+    }
+    uint32_t c = item / r.chunks[q], chunk = item % r.chunks[q], n = q == 0u ? own_len(r.o) : rel_own_len(out, r.rel[q]);
+    uint32_t hi_row = (chunk + 1u) * STAT_ROWS < n ? (chunk + 1u) * STAT_ROWS : n;
+    int64_t lo = 0x7FFFFFFFFFFFFFFFll, hi = -0x7FFFFFFFFFFFFFFFll - 1;
+    for (uint32_t j = chunk * STAT_ROWS + lid; j < hi_row; j += lsz) {
+        int64_t v = q == 0u ? own_get(r.o, j, c) : rel_own(out, r.rel[q], j, c);
+        lo = v < lo ? v : lo;
+        hi = v > hi ? v : hi;
+    }
+    lo = (int64_t)ukl_tg_reduce64(UKL_MIN_I64, (uint64_t)lo, lid, lsz, sh __UKL_ARGS);
+    hi = (int64_t)ukl_tg_reduce64(UKL_MAX_I64, (uint64_t)hi, lid, lsz, sh __UKL_ARGS);
+    if (lid != 0u) return;
+    I64(x.b, x.sp + 16u * k) = lo;
+    I64(x.b, x.sp + 16u * k + 8u) = hi;
+}
+
+// `ranges`, a column an item (the rows', then `parts`', then `gone`'s): its chunks' ranges into its statistics.
+UKL_INLINE void phase_ranges(Blk out, Sw x, Stats r, uint32_t k) {
+    uint32_t q = 0u, c = k, base = 0u;
+    while (c >= r.cols[q]) {
+        base += r.cols[q] * r.chunks[q];
+        c -= r.cols[q];
+        q++;
+    }
+    base += c * r.chunks[q];
+    int64_t lo = 0x7FFFFFFFFFFFFFFFll, hi = -0x7FFFFFFFFFFFFFFFll - 1;
+    for (uint32_t j = 0u; j < r.chunks[q]; j++) {
+        int64_t l = I64(x.b, x.sp + 16u * (base + j)), h = I64(x.b, x.sp + 16u * (base + j) + 8u);
+        lo = l < lo ? l : lo;
+        hi = h > hi ? h : hi;
+    }
+    uint32_t sp = span_at(out, r.rel[q] + REL_STATS_AT, 8u);
+    I64(out, sp + 16u * c) = lo;
+    I64(out, sp + 16u * c + 8u) = hi;
+}
+
+// ---- the hashed indexes (`rel_index`'s, made by phases): elements hashed, sorted by bucket, placed, marked ----------
+
+// The rows' indexes: their keys, the rows (`live`, ids from `br`), the buckets (a power of two at least `live`).
+typedef struct Ix {
+    Keys keys;
+    uint32_t rows, live, br, cap;
+    Own o;
+} Ix;
+UKL_INLINE Ix ix_of(Src s, CBlk out) {
+    Ix r;
+    r.keys = keys_of(s);
+    r.rows = rows_rel(out);
+    r.o = own_of(s, out);
+    r.live = own_len(r.o);
+    r.br = U32(out, r.rows + REL_BASE_ROWS_AT);
+    r.cap = 1u;
+    while (r.cap < r.live) r.cap *= 2u;
+    return r;
+}
+// Index `k`'s directory entry, and whether it is an ordered one (no buckets).
+UKL_INLINE uint32_t ix_entry(CBlk out, Ix r, uint32_t k) { return span_at(out, r.rows + REL_INDEXES_AT, 8u) + k * INDEX_BYTES; }
+UKL_INLINE bool ix_ordered(CBlk out, Ix r, uint32_t k) { return U32(out, ix_entry(out, r, k) + INDEX_ORDERED_AT) != 0u; }
+UKL_INLINE XCtx xctx(Sw x, Ix r, CBlk out) {
+    XCtx c;
+    c.b = x.b;
+    c.out = out;
+    c.xh = x.xh;
+    c.live = r.live;
+    c.mask = r.cap - 1u;
+    c.nh = r.keys.nh;
+    c.nd = r.keys.n;
+    c.ixe = span_at(out, r.rows + REL_INDEXES_AT, 8u);
+    c.o = r.o;
+    return c;
+}
+
+// `ixopen` (one item): each index's entry: its key; an order's (`try_add_order`'s: its ids, its fences when its kind
+// keeps them, a lead every `ORDER_FENCE` ids, and its prints when it keeps them, one an id) claimed; an ordered entry
+// for a hashed key of the one sort column, else its buckets' starts and its rows and marks claimed.
+UKL_INLINE void phase_ixopen(Blk out, Ix r, UKL_GLOBAL uint32_t* meter) {
+    for (uint32_t k = 0u; k < r.keys.n; k++) {
+        uint32_t ix = ix_entry(out, r, k), nk = r.keys.len[k];
+        U32(out, ix + INDEX_NCOLS_AT) = nk;
+        for (uint32_t q = 0u; q < nk; q++) *(CLIF_BLOCK_SPACE uint16_t*)(out + ix + INDEX_KEY_AT + 2u * q) = (uint16_t)r.keys.cols[k][q];
+        if (k >= r.keys.nh) {
+            uint32_t kind = r.keys.kind[k], nf = (kind & IX_FENCES) != 0u ? (r.live + ORDER_FENCE - 1u) / ORDER_FENCE : 0u;
+            uint32_t np = (kind & IX_PRINTS) != 0u ? r.live : 0u;
+            uint32_t ids = claim(meter, T_OUT, 4u * r.live, 8u), fences = claim(meter, T_OUT, 8u * nf, 8u), prints = claim(meter, T_OUT, np, 8u);
+            if (ids == NONE || fences == NONE || prints == NONE) return;
+            U32(out, ix + INDEX_ORDERED_AT) = INDEX_ORDER;
+            span_set(out, ix + INDEX_ROWS_AT, ids, r.live, 4u);
+            span_set(out, ix + INDEX_FENCES_AT, fences, nf, 8u);
+            span_set(out, ix + INDEX_PRINTS_AT, prints, np, 1u);
+            continue;
+        }
+        if (nk == 1u && U32(out, r.rows + REL_NOKEY_AT) == 1u && *(CLIF_BLOCK_SPACE uint16_t*)(out + r.rows + REL_OKEY_AT) == r.keys.cols[k][0]) {
+            U32(out, ix + INDEX_ORDERED_AT) = 1u;
+            continue;
+        }
+        uint32_t offs = claim(meter, T_OUT, 4u * (r.cap + 1u), 8u), rows = claim(meter, T_OUT, 8u * (r.live > 1u ? r.live : 1u), 8u);
+        if (offs == NONE || rows == NONE) return;
+        U64(out, ix + INDEX_MASK_AT) = (uint64_t)(r.cap - 1u);
+        span_set(out, ix + INDEX_OFFS_AT, offs, r.cap + 1u, 4u);
+        span_set(out, ix + INDEX_ROWS_AT, rows, r.live, 4u);
+        span_set(out, ix + INDEX_MARKS_AT, rows + 4u * r.live, r.live, 4u);
+    }
+}
+
+// ---- the Bloom filters (`blocks::bloom`, the twin's `orders`): each one's words for the layer's rows, cleared, then
+// each row's key's bits set ------------------------------------------------------------------------------------------
+
+// The shape's Bloom indexes: how many, the `j`th's index, and index `x`'s key's columns (read where the shape lies).
+UKL_INLINE uint32_t shape_ix_n(CBlk shape, uint32_t x) { return U32(shape, SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES + 4u); }
+UKL_INLINE uint32_t shape_ix_col(CBlk shape, uint32_t x, uint32_t t) { return shape[SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES + 8u + t]; }
+UKL_INLINE uint32_t blooms_n(CBlk shape) {
+    uint32_t n = 0u;
+    for (uint32_t x = 0u; x < U32(shape, SHAPE_NIDX_AT); x++) n += shape_ix_kind(shape, x) == IX_BLOOM ? 1u : 0u;
+    return n;
+}
+UKL_INLINE uint32_t bloom_x(CBlk shape, uint32_t j) {
+    for (uint32_t x = 0u; x < U32(shape, SHAPE_NIDX_AT); x++)
+        if (shape_ix_kind(shape, x) == IX_BLOOM && j-- == 0u) return x;
+    return NONE;
+}
+// A filter's words for `n` keys (`layer::bloom_words`): about ten bits a key, a power of two.
+UKL_INLINE uint32_t bloom_words(uint32_t n) {
+    uint32_t w = (n * 10u + 63u) / 64u, p = 1u;
+    while (p < w) p *= 2u;
+    return p;
+}
+// Own row `i`'s key on index `x` as a filter places it (`bloom::hash` of `layer::bloom_key`: one column's value, else
+// the key's digest, `hash::row_digest`).
+UKL_INLINE uint64_t own_bloom_hash(Own o, CBlk shape, uint32_t x, uint32_t i) {
+    uint32_t nk = shape_ix_n(shape, x);
+    int64_t key = own_get(o, i, shape_ix_col(shape, x, 0u));
+    if (nk > 1u) {
+        uint64_t h = KEY_SEED;
+        for (uint32_t t = 0u; t < nk; t++) h = clif_rel_key_mix((CBlk)0, 0u, h, (uint64_t)own_get(o, i, shape_ix_col(shape, x, t)));
+        key = (int64_t)clif_rel_key_mix((CBlk)0, 0u, h, 0x5eedu);
+    }
+    return clif_bloom_hash((CBlk)0, 0u, (uint64_t)key);
+}
+
+// `bloom_open` (one thread, after `ixopen`): each filter's descriptor and words claimed (`BloomW::try_create`), its
+// offset in the layer's header (`LayerHead::blooms`).
+UKL_INLINE void phase_bloom_open(Src s, Blk out, Ix r, UKL_GLOBAL uint32_t* meter) {
+    for (uint32_t j = 0u, nb = blooms_n(s.shape); j < nb; j++) {
+        uint32_t w = bloom_words(r.live), desc = claim(meter, T_OUT, BLOOM_DESC_BYTES, 64u), words = claim(meter, T_OUT, 8u * w, 64u);
+        if (desc == NONE || words == NONE) return;
+        span_set(out, desc, words, w, 8u);
+        U64(out, LAYER_BLOOMS_AT + 8u * bloom_x(s.shape, j)) = desc;
+    }
+}
+// The filters' words, `nb` filters of `w` each: word `k`'s place.
+UKL_INLINE uint32_t bloom_word_at(CBlk out, CBlk shape, uint32_t w, uint32_t k) {
+    uint32_t desc = (uint32_t)U64(out, LAYER_BLOOMS_AT + 8u * bloom_x(shape, k / w));
+    return span_at(out, desc, 8u) + 8u * (k % w);
+}
+// `bloom_clear`, a filter's word an item.
+UKL_INLINE void phase_bloom_clear(Src s, Blk out, Ix r, uint32_t k) { U64(out, bloom_word_at(out, s.shape, bloom_words(r.live), k)) = 0u; }
+// `bloom_set`, a filter's row an item (`k`: filter `k / live`, row `k % live`): its key's bits, an atomic or a half.
+UKL_INLINE void phase_bloom_set(Src s, Blk out, Ix r, uint32_t k) {
+    uint32_t j = k / r.live, x = bloom_x(s.shape, j), w = bloom_words(r.live);
+    uint64_t h = own_bloom_hash(r.o, s.shape, x, k % r.live), m = clif_bloom_mask((CBlk)0, 0u, h);
+    uint32_t at = bloom_word_at(out, s.shape, w, j * w + ((uint32_t)(h >> 32) & (w - 1u)));
+    if ((uint32_t)m != 0u) ukl_atomic_or((UKL_GLOBAL uint32_t*)(out + at), (uint32_t)m);
+    if ((uint32_t)(m >> 32) != 0u) ukl_atomic_or((UKL_GLOBAL uint32_t*)(out + at + 4u), (uint32_t)(m >> 32));
+}
+
+// `ixhash`, an element an item: its row's hash on its index's key.
+UKL_INLINE void phase_ixhash(Blk out, Sw x, Ix r, uint32_t e) {
+    uint32_t k = e / r.live;
+    U64(x.b, x.xh + 8u * e) = k >= r.keys.n || ix_ordered(out, r, k) ? 0u : ow_hash(r.o, e % r.live, r.keys.cols[k], r.keys.len[k]);
+}
+
+// An order's print of own row `i` on its key (`order::print_vals`): 8 bits of a hash of its values in order.
+UKL_INLINE uint32_t own_print(Own o, uint32_t i, UKL_PRIVATE const uint32_t* key, uint32_t nk) {
+    uint64_t h = ORDER_PRINT_SEED;
+    for (uint32_t t = 0u; t < nk; t++) h = (h ^ (uint64_t)own_get(o, i, key[t])) * ORDER_PRINT_MUL;
+    return (uint32_t)(h >> 56);
+}
+
+// `ixplace`, a place of the elements in their order an item: a hashed index's row and mark there; an order's id, its
+// print, and at every `ORDER_FENCE`th place its fence (the row's lead).
+UKL_INLINE void phase_ixplace(Blk out, Sw x, Ix r, uint32_t sorted, uint32_t q) {
+    uint32_t k = q / r.live, at = q % r.live;
+    if (k >= r.keys.n) return;
+    uint32_t ix = ix_entry(out, r, k);
+    uint32_t e = U32(x.b, sorted + 4u * q);
+    if (k >= r.keys.nh) {
+        uint32_t row = e % r.live;
+        U32(out, span_at(out, ix + INDEX_ROWS_AT, 4u) + 4u * at) = r.br + row;
+        if (span_len(out, ix + INDEX_PRINTS_AT) != 0u)
+            *(CLIF_BLOCK_SPACE uint8_t*)(out + span_at(out, ix + INDEX_PRINTS_AT, 1u) + at) = (uint8_t)own_print(r.o, row, r.keys.cols[k], r.keys.len[k]);
+        if (span_len(out, ix + INDEX_FENCES_AT) != 0u && at % ORDER_FENCE == 0u)
+            I64(out, span_at(out, ix + INDEX_FENCES_AT, 8u) + 8u * (at / ORDER_FENCE)) = own_get(r.o, row, r.keys.cols[k][0]);
+        return;
+    }
+    if (ix_ordered(out, r, k)) return;
+    U32(out, span_at(out, ix + INDEX_ROWS_AT, 4u) + 4u * at) = r.br + e % r.live;
+    U32(out, span_at(out, ix + INDEX_MARKS_AT, 4u) + 4u * at) = (uint32_t)(U64(x.b, x.xh + 8u * e) >> 32) & ~INDEX_MARK_SAME;
+}
+
+// `ixoffs`, an index's bucket an item (`cap + 1` an index): where its rows start among its index's places.
+UKL_INLINE void phase_ixoffs(Blk out, Sw x, Ix r, uint32_t sorted, uint32_t item) {
+    uint32_t k = item / (r.cap + 1u), bucket = item % (r.cap + 1u), ix = ix_entry(out, r, k);
+    if (ix_ordered(out, r, k)) return;
+    uint32_t lo = 0u, hi = r.live;
+    while (lo < hi) {
+        uint32_t m = (lo + hi) / 2u, e = U32(x.b, sorted + 4u * (k * r.live + m));
+        if (((uint32_t)U64(x.b, x.xh + 8u * e) & (r.cap - 1u)) < bucket) lo = m + 1u; else hi = m;
+    }
+    U32(out, span_at(out, ix + INDEX_OFFS_AT, 4u) + 4u * bucket) = lo;
+}
+
+// `ixmarks`, a place an item: whether its bucket's previous place of its tag, among the `MARK_REACH` before it, holds
+// its key (decision 0671).
+UKL_INLINE void phase_ixmarks(Blk out, Sw x, Ix r, uint32_t sorted, uint32_t q) {
+    uint32_t k = q / r.live, at = q % r.live;
+    if (k >= r.keys.n) return;
+    uint32_t ix = ix_entry(out, r, k);
+    if (ix_ordered(out, r, k)) return;
+    uint32_t e = U32(x.b, sorted + 4u * q);
+    uint64_t h = U64(x.b, x.xh + 8u * e);
+    uint32_t lo = U32(out, span_at(out, ix + INDEX_OFFS_AT, 4u) + 4u * ((uint32_t)h & (r.cap - 1u))), tag = (uint32_t)(h >> 32) & ~INDEX_MARK_SAME;
+    for (uint32_t u = at; u > lo && u + INDEX_MARK_REACH > at; u--) {
+        uint32_t f = U32(x.b, sorted + 4u * (k * r.live + u - 1u));
+        if (((uint32_t)(U64(x.b, x.xh + 8u * f) >> 32) & ~INDEX_MARK_SAME) != tag) continue;
+        if (ow_same(r.o, f % r.live, e % r.live, r.keys.cols[k], r.keys.len[k])) U32(out, span_at(out, ix + INDEX_MARKS_AT, 4u) + 4u * at) |= INDEX_MARK_SAME;
+        break;
+    }
+}
+
+// `freeze` (one item): the rows, `parts` and `gone` sealed.
+UKL_INLINE void phase_freeze(Src s, Blk out) {
+    rel_seal(out, rows_rel(out), s.shape[SHAPE_ORDER_AT], keys_of(s).n);
+    // An encoded layer's rows live in its encoded form (`layer_write::seal`).
+    U32(out, rows_rel(out) + REL_LIVE_AT) = own_len(own_of(s, out));
+    rel_seal(out, parts_rel(out), 0u, 0u);
+    rel_seal(out, gone_rel(out), 0u, 0u);
+}
+
+// `sketch`, a column a threadgroup: its sketch of the state the layer ends, the layer below's with its rows added and
+// its kills taken, worked in the scratch slot's region of the column, settled into the layer's block. The arrays its
+// kept bytes decode into are cleared, and its bytes counted and written, across the group; one thread decodes them; the
+// rows are added and the kills taken across the group as the twin's order has them (`sk_group_add`,
+// `sk_group_remove`; the twin's `layer_write::sketch_change`).
+UKL_INLINE void phase_sketch(Src s, Blk out, Blk scratch_blk, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch, UKL_LOCAL uint32_t* sh, UKL_GLOBAL uint32_t* meter __UKL_PARAMS) {
+    Sk k = (Sk)(scratch_blk + ((BODY_AT + 63u) & ~63u) + c * SKETCH_WORK);
+    CBlk bb = 0;
+    uint32_t from = NONE, end = 0u;
+    if (s.below != NONE) {
+        bb = blk(s.t, s.below);
+        uint32_t rel = (uint32_t)U64(bb, LAYER_ROWS_AT), dir = span_at(bb, rel + REL_SKETCHES_AT, 1u);
+        if (span_len(bb, rel + REL_SKETCHES_AT) > 8u * c && span_len(bb, dir + 8u * c) > 0u) {
+            from = span_at(bb, dir + 8u * c, 1u);
+            end = from + span_len(bb, dir + 8u * c);
+        }
+    }
+    if (from != NONE) sk_clear_form(k, bb, from, end, lid, lsz);
+    ukl_tg_barrier();
+    uint32_t rows = rows_rel(out), gone = gone_rel(out);
+    if (lid == 0u) {
+        sk_clear(k);
+        if (from != NONE && !sk_decode_cleared(k, bb, from, end)) sk_clear(k);
+    }
+    ukl_tg_barrier_device();
+    sk_group_add_own(k, own_of(s, out), c, lid, lsz, scratch __UKL_ARGS);
+    sk_group_remove(k, s.t, s.below, out, gone, c, lid, lsz, scratch __UKL_ARGS);
+    uint32_t len = sk_group_emit(k, 0, 0u, lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u) sh[0] = claim(meter, T_OUT, len, 8u);
+    ukl_tg_barrier();
+    uint32_t at = sh[0];
+    if (at == NONE) return;
+    sk_group_emit(k, out, at, lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u) span_set(out, span_at(out, rows + REL_SKETCHES_AT, 1u) + 8u * c, at, len, 1u);
+}
+
+// The newest layers due to merge after one of `size` rows and kills over `below` (`trace::due_to_merge`). Counts of
+// a relation's rows, whose ids are 32 bits: `2 * acc <= n` asked as `acc <= n / 2`, which cannot pass 32 bits.
+UKL_INLINE uint32_t due_to_merge(DT t, uint32_t below, uint32_t size) {
+    uint32_t acc = size, k = 1u;
+    for (uint32_t id = below; id != NONE;) {
+        CBlk b = blk(t, id);
+        uint32_t n = U32(b, LAYER_ADDED_AT) + U32(b, LAYER_NGONE_AT);
+        if (acc <= n / 2u) break;
+        acc += n;
+        k++;
+        id = layer_of(t, id).below;
+    }
+    return k;
+}
+
+// `scan` (one threadgroup): the chunks' counts scanned, the totals after them: rows out, rows added.
+UKL_INLINE void phase_scan(Work w, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
+    uint32_t out = delta_group_scan(w.b, w.cc, w.ch, lid, lsz, scratch __UKL_ARGS);
+    uint32_t add = delta_group_scan(w.b, w.ac, w.ch, lid, lsz, scratch __UKL_ARGS);
+    if (lid != 0u) return;
+    W(w, cc, w.ch) = out;
+    W(w, ac, w.ch) = add;
+    U32(w.b, W_NOUT) = out;
+    U32(w.b, W_NADD) = add;
+    W(w, ab, out) = add;
+}
+
+// `seal` (one item): the header committed, its counts and digest (the partitions' summed, `dscan`'s) unless refused;
+// consolidate's control.
+UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl) {
+    uint32_t why = U32(w.b, W_REFUSED), added = 0u, gone = 0u;
+    if (why == 0u) {
+        added = own_len(own_of(s, out));
+        gone = rel_own_len(out, gone_rel(out));
+        U32(out, LAYER_ADDED_AT) = added;
+        U32(out, LAYER_NGONE_AT) = gone;
+        U32(out, LAYER_NPARTS_AT) = rel_own_len(out, parts_rel(out));
+        U64(out, LAYER_DIGEST_AT) = U64(w.b, W_DIGEST);
+        // The state's digest (B3): its own plus the layer below's.
+        U64(out, LAYER_STATE_DIGEST_AT) = U64(w.b, W_DIGEST) + (s.below != NONE ? U64(blk(s.t, s.below), LAYER_STATE_DIGEST_AT) : 0ull);
+        U32(out, LAYER_STATE_AT) = LAYER_COMMITTED;
+    }
+    if (ctl == 0) return;
+    U64(ctl, BODY_AT) = TRACE_CONTROL_BYTES;
+    U64(ctl, BODY_AT + 8u) = why;
+    U64(ctl, BODY_AT + 16u) = n_out(w);
+    U64(ctl, BODY_AT + 24u) = added;
+    U64(ctl, BODY_AT + 32u) = gone;
+    U64(ctl, BODY_AT + 40u) = why == 0u ? due_to_merge(s.t, s.below, added + gone) : 0u;
+    // The pairs it took in (AD-003 B1: the writers' count, the commit's answer).
+    U64(ctl, TRACE_PAIRS_AT) = runs_len(s.runs);
+}
+
+// ---- the encoded rows (AD-005 step 4: `layer_write::encode_open`, `encode_col`, `encode_perm`) ----------------------
+//
+// An encoded layer's rows are written as the twin writes them: the same forms chosen from the same statistics, so a
+// layer reads the same whichever side wrote it. Its columns (each form `packed::plan_col` weighs: whole, split at
+// `ID_SPLIT`, less column 0's), its sorted extras' values and positions (`Keys`), and its permutations' keys and
+// starts are sequences; each one's statistics (`Stats`) are its groups' of `GROUP` values, joined in order; the
+// encodings are chosen from them in one thread (a few arithmetic steps a column), which claims their words; then each
+// word is made from the values whose bits lie in it.
+
+UKL_INLINE uint32_t enc_min(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+// Whether column `c` may be relative to column 0 (`packed::rel_to`, under the order its first 8 columns record): 0
+// never (column 0 itself, or in an order column 0 does not lead), 1 where a less-constant order is kept (searched
+// within a column-0 value: its differences must not wrap), 2 anywhere (off the order).
+UKL_INLINE uint32_t enc_rel(CBlk shape, uint32_t a, uint32_t c) {
+    if (c == 0u) return 0u;
+    bool in = false;
+    for (uint32_t t = 0u; t < (a < 8u ? a : 8u); t++) in = in || shape[SHAPE_ORDER_AT + t] == c;
+    return !in ? 2u : shape[SHAPE_ORDER_AT] == 0u ? 1u : 0u;
+}
+
+// Line `l`'s forms: a packed column's six (or three, when it may not be relative), any other line's one; a Dict
+// layer's extras' positions none (it has no permutation for them).
+UKL_INLINE uint32_t enc_forms(Sw x, CBlk shape, uint32_t l) {
+    if (l < x.a) return x.enc != ENC_PACKED ? 1u : enc_rel(shape, x.a, l) != 0u ? 6u : 3u;
+    if (l >= x.a + x.ne && l - x.a - x.ne >= x.np) return 0u;
+    return 1u;
+}
+
+// A column's value read as form `f` (`packed::form_of`) from its value `x` and column 0's `b`: whole, its high and low
+// parts at `ID_SPLIT`, and each less column 0's same.
+UKL_INLINE int64_t enc_form(uint32_t f, int64_t x, int64_t b) {
+    int64_t m = ((int64_t)1 << ID_SPLIT) - 1;
+    if (f == 0u) return x;
+    if (f == 1u) return x >> ID_SPLIT;
+    if (f == 2u) return x & m;
+    if (f == 3u) return (int64_t)((uint64_t)x - (uint64_t)b);
+    if (f == 4u) return (int64_t)((uint64_t)(x >> ID_SPLIT) - (uint64_t)(b >> ID_SPLIT));
+    return (x & m) - (b & m);
+}
+
+// A sequence: what its values are (a column's form from row `off`, an extra's values or positions in its order, its
+// distinct values or their starts), its length, and where its groups' statistics lie (a group each `stride` bytes).
+#define SQ_COL 0u
+#define SQ_U 1u
+#define SQ_PM 2u
+#define SQ_KV 3u
+#define SQ_ST 4u
+typedef struct Seq {
+    uint32_t kind, l, f, j, off, len, recs, stride;
+} Seq;
+
+// The phases' view: the layer's own rows, the scratch's work, and the sorted elements' order.
+typedef struct Enc {
+    Own o;
+    Sw x;
+    uint32_t sorted;
+} Enc;
+UKL_INLINE Enc enc_of(Src s, Work w, CBlk out, Sw x) {
+    Enc e;
+    e.o = own_of(s, out);
+    e.x = x;
+    e.sorted = delta_sort_from(w.b, W_XSORT, x.xa, x.xb);
+    return e;
+}
+
+// Group `g` of line `l`'s form `f` (`ENC_REC` bytes): its least and greatest, its residuals' range, `GROUPS`' bits
+// before it, its runs (and, in form 0's, whether a difference from column 0 wraps) and the runs before it.
+UKL_INLINE uint32_t rec_a(Sw x, uint32_t l, uint32_t g, uint32_t f) { return x.gr + ((l * x.G + g) * ENC_FORMS + f) * ENC_REC; }
+UKL_INLINE uint32_t rec_b(Sw x, uint32_t j, uint32_t p, uint32_t g) { return x.grb + ((2u * j + p) * x.GB + g) * ENC_REC; }
+// A sequence's statistics (`ENC_TOT` bytes): a line's form's over a range (`r`), a permutation's keys' or starts'.
+UKL_INLINE uint32_t tot_a(Sw x, uint32_t l, uint32_t r, uint32_t f) { return x.sq + ((l * x.R + r) * ENC_FORMS + f) * ENC_TOT; }
+UKL_INLINE uint32_t tot_b(Sw x, uint32_t j, uint32_t p) { return x.sqb + (2u * j + p) * ENC_TOT; }
+
+// Extra `j`'s row at place `i` of its order.
+UKL_INLINE uint32_t enc_row(Enc e, uint32_t j, uint32_t i) { return U32(e.x.b, e.sorted + 4u * ((e.x.nd + j) * e.x.na + i)) % e.x.na; }
+
+// Line `l`'s form `f`, over range `r` (a ranged column's) or whole.
+UKL_INLINE Seq seq_line(Sw x, uint32_t l, uint32_t f, uint32_t r) {
+    Seq q;
+    q.kind = l < x.a ? SQ_COL : l < x.a + x.ne ? SQ_U : SQ_PM;
+    q.l = l;
+    q.f = f;
+    q.j = l < x.a ? 0u : l < x.a + x.ne ? l - x.a : l - x.a - x.ne;
+    q.off = x.enc == ENC_RANGED ? r << RANGE_BITS : 0u;
+    q.len = x.enc == ENC_RANGED ? enc_min(1u << RANGE_BITS, x.na - q.off) : x.na;
+    q.recs = rec_a(x, l, q.off / ENC_GROUP, f);
+    q.stride = ENC_FORMS * ENC_REC;
+    return q;
+}
+// Permutation `j`'s keys (`p` 0: its column's distinct values, sorted) or starts (1: where each one's positions
+// start, and the rows past the last).
+UKL_INLINE Seq seq_b(Sw x, uint32_t j, uint32_t p) {
+    Seq q;
+    q.kind = p == 0u ? SQ_KV : SQ_ST;
+    q.l = j;
+    q.f = p;
+    q.j = j;
+    q.off = 0u;
+    q.len = U32(x.b, tot_a(x, x.a + j, 0u, 0u) + 56u) + p;
+    q.recs = rec_b(x, j, p, 0u);
+    q.stride = ENC_REC;
+    return q;
+}
+
+// Sequence `q`'s value at `i` (a column's whole), and column 0's beside a column's where its forms are relative.
+UKL_INLINE int64_t enc_b(Enc e, Seq q, uint32_t i, bool rel) { return rel && q.kind == SQ_COL ? own_get(e.o, q.off + i, 0u) : 0; }
+UKL_INLINE int64_t enc_raw(Enc e, Seq q, uint32_t i) {
+    if (q.kind == SQ_COL) return own_get(e.o, q.off + i, q.l);
+    if (q.kind == SQ_U) return own_get(e.o, enc_row(e, q.j, i), extra_col(e.o.s.shape, q.j));
+    if (q.kind == SQ_PM) return (int64_t)enc_row(e, q.j, i);
+    if (q.kind == SQ_KV) return I64(e.x.b, e.x.kv + 8u * (q.j * e.x.na + i));
+    return (int64_t)U32(e.x.b, e.x.rs + 4u * (q.j * (e.x.na + 1u) + i));
+}
+UKL_INLINE int64_t seq_val(Enc e, Seq q, uint32_t i) {
+    int64_t v = enc_raw(e, q, i);
+    return q.kind == SQ_COL ? enc_form(q.f, v, enc_b(e, q, i, q.f >= 3u)) : v;
+}
+
+// `enc`, a line's group an item (every form of the line in one read of its values, column 0's beside them where its
+// forms are relative): each form's statistics over the group, from the line through its sequence's first and last.
+UKL_INLINE void phase_enc(Enc e, uint32_t item) {
+    uint32_t l = item / e.x.G, g = item % e.x.G, nf = enc_forms(e.x, e.o.s.shape, l);
+    if (nf == 0u) return;
+    Seq q = seq_line(e.x, l, 0u, e.x.enc == ENC_RANGED ? (g * ENC_GROUP) >> RANGE_BITS : 0u);
+    uint32_t i0 = g * ENC_GROUP - q.off, i1 = enc_min(q.len, i0 + ENC_GROUP);
+    bool rel = nf == 6u;
+    // Each form's line, and its group's statistics so far (`Grp`'s, a field an array: one value a lane).
+    int64_t first[ENC_FORMS], slope[ENC_FORMS], lo[ENC_FORMS], hi[ENC_FORMS], prev[ENC_FORMS];
+    uint64_t rll[ENC_FORMS], rhl[ENC_FORMS];
+    int64_t rlh[ENC_FORMS], rhh[ENC_FORMS];
+    uint32_t runs[ENC_FORMS];
+    int64_t x0 = enc_raw(e, q, 0u), b0 = enc_b(e, q, 0u, rel), x1 = enc_raw(e, q, q.len - 1u), b1 = enc_b(e, q, q.len - 1u, rel);
+    bool has = i0 > 0u, wraps = false;
+    int64_t xp = has ? enc_raw(e, q, i0 - 1u) : 0, bp = has ? enc_b(e, q, i0 - 1u, rel) : 0;
+    for (uint32_t f = 0u; f < nf; f++) {
+        first[f] = enc_form(f, x0, b0);
+        slope[f] = enc_slope(first[f], enc_form(f, x1, b1), q.len);
+        lo[f] = 0x7FFFFFFFFFFFFFFFll;
+        hi[f] = -0x7FFFFFFFFFFFFFFFll - 1;
+        prev[f] = enc_form(f, xp, bp);
+        rll[f] = ~(uint64_t)0u;
+        rlh[f] = 0x7FFFFFFFFFFFFFFFll;
+        rhl[f] = 0u;
+        rhh[f] = -0x7FFFFFFFFFFFFFFFll - 1;
+        runs[f] = 0u;
+    }
+    for (uint32_t i = i0; i < i1; i++) {
+        int64_t v = enc_raw(e, q, i), b = enc_b(e, q, i, rel), d = (int64_t)((uint64_t)v - (uint64_t)b);
+        wraps = wraps || (rel && ((v ^ b) & (v ^ d)) < 0);
+        for (uint32_t f = 0u; f < nf; f++) {
+            int64_t y = enc_form(f, v, b);
+            lo[f] = y < lo[f] ? y : lo[f];
+            hi[f] = y > hi[f] ? y : hi[f];
+            runs[f] += !has || y != prev[f] ? 1u : 0u;
+            prev[f] = y;
+            I128 r = enc_resid(y, first[f], i, slope[f]), rl, rh;
+            rl.lo = rll[f];
+            rl.hi = rlh[f];
+            rh.lo = rhl[f];
+            rh.hi = rhh[f];
+            rl = i128_min(rl, r);
+            rh = i128_max(rh, r);
+            rll[f] = rl.lo;
+            rlh[f] = rl.hi;
+            rhl[f] = rh.lo;
+            rhh[f] = rh.hi;
+        }
+        has = true;
+    }
+    for (uint32_t f = 0u; f < nf; f++) {
+        uint32_t at = rec_a(e.x, l, g, f);
+        I64(e.x.b, at) = lo[f];
+        I64(e.x.b, at + 8u) = hi[f];
+        U64(e.x.b, at + 16u) = rll[f];
+        I64(e.x.b, at + 24u) = rlh[f];
+        U64(e.x.b, at + 32u) = rhl[f];
+        I64(e.x.b, at + 40u) = rhh[f];
+        U32(e.x.b, at + 56u) = runs[f] | (f == 0u && wraps ? 1u << 16 : 0u);
+    }
+}
+
+// A sequence's groups joined in order (`Stats::join`, `Stats::scan`'s groups closed): its statistics, at `tot`; each
+// group's `GROUPS` bits and runs before it, into its record.
+UKL_INLINE void enc_join(Enc e, Seq q, uint32_t tot) {
+    Blk b = e.x.b;
+    EncStats s;
+    s.lo = 0x7FFFFFFFFFFFFFFFll;
+    s.hi = -0x7FFFFFFFFFFFFFFFll - 1;
+    s.ghi = s.hi;
+    s.rlo = i128_top();
+    s.rhi = i128_bottom();
+    s.gbits = 0u;
+    s.runs = 0u;
+    s.n = q.len;
+    bool wraps = false;
+    for (uint32_t g = 0u; g * ENC_GROUP < q.len; g++) {
+        uint32_t at = q.recs + g * q.stride, len = enc_min(ENC_GROUP, q.len - g * ENC_GROUP);
+        int64_t lo = I64(b, at), hi = I64(b, at + 8u);
+        I128 rl, rh;
+        rl.lo = U64(b, at + 16u);
+        rl.hi = I64(b, at + 24u);
+        rh.lo = U64(b, at + 32u);
+        rh.hi = I64(b, at + 40u);
+        uint32_t w = U32(b, at + 56u);
+        U64(b, at + 48u) = s.gbits;
+        U32(b, at + 60u) = s.runs;
+        s.lo = lo < s.lo ? lo : s.lo;
+        s.hi = hi > s.hi ? hi : s.hi;
+        s.ghi = lo > s.ghi ? lo : s.ghi;
+        s.rlo = i128_min(s.rlo, rl);
+        s.rhi = i128_max(s.rhi, rh);
+        s.runs += w & 0xFFFFu;
+        s.gbits += (uint64_t)len * enc_bits((uint64_t)hi - (uint64_t)lo);
+        wraps = wraps || (w >> 16) != 0u;
+    }
+    s.first = q.len == 0u ? 0 : seq_val(e, q, 0u);
+    s.slope = q.len == 0u ? 0 : enc_slope(s.first, seq_val(e, q, q.len - 1u), q.len);
+    I64(b, tot) = s.lo;
+    I64(b, tot + 8u) = s.hi;
+    U64(b, tot + 16u) = s.rlo.lo;
+    I64(b, tot + 24u) = s.rlo.hi;
+    U64(b, tot + 32u) = s.rhi.lo;
+    I64(b, tot + 40u) = s.rhi.hi;
+    U64(b, tot + 48u) = s.gbits;
+    U32(b, tot + 56u) = s.runs;
+    U32(b, tot + 60u) = s.n;
+    I64(b, tot + 64u) = s.ghi;
+    I64(b, tot + 72u) = s.first;
+    I64(b, tot + 80u) = s.slope;
+    U32(b, tot + 88u) = wraps ? 1u : 0u;
+}
+UKL_INLINE EncStats enc_stats(CBlk b, uint32_t tot) {
+    EncStats s;
+    s.lo = I64(b, tot);
+    s.hi = I64(b, tot + 8u);
+    s.rlo.lo = U64(b, tot + 16u);
+    s.rlo.hi = I64(b, tot + 24u);
+    s.rhi.lo = U64(b, tot + 32u);
+    s.rhi.hi = I64(b, tot + 40u);
+    s.gbits = U64(b, tot + 48u);
+    s.runs = U32(b, tot + 56u);
+    s.n = U32(b, tot + 60u);
+    s.ghi = I64(b, tot + 64u);
+    s.first = I64(b, tot + 72u);
+    s.slope = I64(b, tot + 80u);
+    return s;
+}
+
+// `encsum`, a sequence of the lines an item (a line's form over the layer, or a ranged column's over a range).
+UKL_INLINE void phase_encsum(Enc e, uint32_t item) {
+    uint32_t f = item % ENC_FORMS, r = (item / ENC_FORMS) % e.x.R, l = item / ENC_FORMS / e.x.R;
+    if (f >= enc_forms(e.x, e.o.s.shape, l)) return;
+    enc_join(e, seq_line(e.x, l, f, r), tot_a(e.x, l, r, f));
+}
+
+// `encruns`, an extra's group an item: each run that starts in it (a value unlike the one before it, in the extra's
+// order) at its place among them (the runs before the group, `encsum`'s): its start, and its value (the extra's
+// distinct values, sorted); and past the last, the rows.
+UKL_INLINE void phase_encruns(Enc e, uint32_t item) {
+    uint32_t gs = e.x.G > 1u ? e.x.G : 1u, j = item / gs, g = item % gs;
+    Seq q = seq_line(e.x, e.x.a + j, 0u, 0u);
+    uint32_t rs = e.x.rs + 4u * j * (e.x.na + 1u), kv = e.x.kv + 8u * j * e.x.na;
+    if (g == 0u) U32(e.x.b, rs + 4u * U32(e.x.b, tot_a(e.x, e.x.a + j, 0u, 0u) + 56u)) = e.x.na;
+    uint32_t i0 = g * ENC_GROUP, i1 = enc_min(e.x.na, i0 + ENC_GROUP);
+    if (i0 >= i1) return;
+    uint32_t k = U32(e.x.b, rec_a(e.x, e.x.a + j, g, 0u) + 60u);
+    int64_t prev = i0 > 0u ? seq_val(e, q, i0 - 1u) : 0;
+    for (uint32_t i = i0; i < i1; i++) {
+        int64_t v = seq_val(e, q, i);
+        if (i == 0u || v != prev) {
+            U32(e.x.b, rs + 4u * k) = i;
+            I64(e.x.b, kv + 8u * k) = v;
+            k++;
+        }
+        prev = v;
+    }
+}
+
+// `enckeys`, a permutation's keys' or starts' group an item: its statistics.
+UKL_INLINE void phase_enckeys(Enc e, uint32_t item) {
+    uint32_t g = item % e.x.GB, p = (item / e.x.GB) % 2u, j = item / e.x.GB / 2u;
+    Seq q = seq_b(e.x, j, p);
+    uint32_t i0 = g * ENC_GROUP, i1 = enc_min(q.len, i0 + ENC_GROUP);
+    if (i0 >= i1) return;
+    int64_t first = seq_val(e, q, 0u), slope = enc_slope(first, seq_val(e, q, q.len - 1u), q.len);
+    int64_t lo = 0x7FFFFFFFFFFFFFFFll, hi = -0x7FFFFFFFFFFFFFFFll - 1, prev = i0 > 0u ? seq_val(e, q, i0 - 1u) : 0;
+    I128 rl = i128_top(), rh = i128_bottom();
+    uint32_t runs = 0u;
+    for (uint32_t i = i0; i < i1; i++) {
+        int64_t v = seq_val(e, q, i);
+        lo = v < lo ? v : lo;
+        hi = v > hi ? v : hi;
+        runs += i == 0u || v != prev ? 1u : 0u;
+        prev = v;
+        I128 r = enc_resid(v, first, i, slope);
+        rl = i128_min(rl, r);
+        rh = i128_max(rh, r);
+    }
+    uint32_t at = rec_b(e.x, j, p, g);
+    I64(e.x.b, at) = lo;
+    I64(e.x.b, at + 8u) = hi;
+    U64(e.x.b, at + 16u) = rl.lo;
+    I64(e.x.b, at + 24u) = rl.hi;
+    U64(e.x.b, at + 32u) = rh.lo;
+    I64(e.x.b, at + 40u) = rh.hi;
+    U32(e.x.b, at + 56u) = runs;
+}
+
+// The words' regions (`rg`): each a column part's data or runs words, which sequence they hold, and the words before.
+// Its sequence: a line's form over a range (`cls` 0: `l`, `f`, `r`), a permutation's keys or starts (1: `l` its
+// index, `f` which), or a Dict column's codes and distinct values (2: `l` its column, `f` its extra).
+UKL_INLINE void enc_region(Sw x, uint32_t ic, uint32_t words, uint32_t region, uint32_t cls, uint32_t l, uint32_t f, uint32_t r) {
+    uint32_t k = U32(x.b, x.rg), at = x.rg + 64u + k * ENC_REG;
+    U32(x.b, at) = ic;
+    U32(x.b, at + 4u) = words;
+    U32(x.b, at + 8u) = U32(x.b, x.rg + 4u);
+    U32(x.b, at + 12u) = region;
+    U32(x.b, at + 16u) = cls;
+    U32(x.b, at + 20u) = l;
+    U32(x.b, at + 24u) = f;
+    U32(x.b, at + 28u) = r;
+    U32(x.b, x.rg) = k + 1u;
+    U32(x.b, x.rg + 4u) += words;
+}
+
+// Choice `ch` at descriptor `ic` (`writer::put`, `IntCol::lay_out_at`): its fields, its words one claim (its data,
+// then its runs'), each of their regions one of the words phase's. False when the block has no room.
+UKL_INLINE bool enc_put(Blk out, Sw x, uint32_t ic, Choice ch, uint32_t cls, uint32_t l, uint32_t f, uint32_t r, UKL_GLOBAL uint32_t* meter) {
+    U32(out, ic + IC_TAG_AT) = ch.tag;
+    U32(out, ic + IC_BITS_AT) = ch.bits;
+    U32(out, ic + IC_N_AT) = ch.n;
+    U32(out, ic + IC_RBITS_AT) = ch.rbits;
+    U32(out, ic + IC_NRUNS_AT) = ch.nruns;
+    U32(out, ic + IC_NRUNS_AT + 4u) = 0u;
+    I64(out, ic + IC_BASE_AT) = ch.base;
+    I64(out, ic + IC_SLOPE_AT) = ch.slope;
+    I64(out, ic + IC_RMIN_AT) = ch.rmin;
+    span_set(out, ic + IC_DATA_AT, 0u, 0u, 8u);
+    span_set(out, ic + IC_RUNS_AT, 0u, 0u, 8u);
+    if (ch.tag == COL_CONST) return true;
+    uint32_t dw = (uint32_t)ch.data_words, rw = (uint32_t)ch.runs_words, at = claim(meter, T_OUT, 8u * (dw + rw), 8u);
+    if (at == NONE) return false;
+    span_set(out, ic + IC_DATA_AT, at, dw, 8u);
+    enc_region(x, ic, dw, 0u, cls, l, f, r);
+    if (rw == 0u) return true;
+    span_set(out, ic + IC_RUNS_AT, at + 8u * dw, rw, 8u);
+    enc_region(x, ic, rw, 1u, cls, l, f, r);
+    return true;
+}
+
+// The floor's sample of a column's `n` rows (`packed::plan_col`): `ENC_SAMPLE` rows from each `ENC_STRIDE`th, whole
+// groups each (a stride and a sample are groups'). Its rows, and line `l`'s form `f`'s statistics over them: the groups'
+// records joined (`Stats::join`), on the line of the form's exact statistics at `tot` (`Stats::piece`'s, of every row).
+#define ENC_SAMPLE 256u
+#define ENC_STRIDE 2048u
+UKL_INLINE uint32_t enc_sampled(uint32_t n) {
+    uint32_t m = 0u;
+    for (uint32_t a = 0u; a < n; a += ENC_STRIDE) m += enc_min(a + ENC_SAMPLE, n) - a;
+    return m;
+}
+UKL_INLINE EncStats enc_sample(Enc e, uint32_t l, uint32_t f, uint32_t n, uint32_t tot) {
+    CBlk b = e.x.b;
+    EncStats s = enc_stats(b, tot);
+    s.lo = 0x7FFFFFFFFFFFFFFFll;
+    s.hi = -0x7FFFFFFFFFFFFFFFll - 1;
+    s.ghi = s.hi;
+    s.rlo = i128_top();
+    s.rhi = i128_bottom();
+    s.gbits = 0u;
+    s.runs = 0u;
+    s.n = enc_sampled(n);
+    for (uint32_t a = 0u; a < n; a += ENC_STRIDE)
+        for (uint32_t g = a / ENC_GROUP; g * ENC_GROUP < enc_min(a + ENC_SAMPLE, n); g++) {
+            uint32_t at = rec_a(e.x, l, g, f), len = enc_min(ENC_GROUP, n - g * ENC_GROUP);
+            int64_t lo = I64(b, at), hi = I64(b, at + 8u);
+            I128 rl, rh;
+            rl.lo = U64(b, at + 16u);
+            rl.hi = I64(b, at + 24u);
+            rh.lo = U64(b, at + 32u);
+            rh.hi = I64(b, at + 40u);
+            s.lo = lo < s.lo ? lo : s.lo;
+            s.hi = hi > s.hi ? hi : s.hi;
+            s.ghi = lo > s.ghi ? lo : s.ghi;
+            s.rlo = i128_min(s.rlo, rl);
+            s.rhi = i128_max(s.rhi, rh);
+            s.runs += U32(b, at + 56u) & 0xFFFFu;
+            s.gbits += (uint64_t)len * enc_bits((uint64_t)hi - (uint64_t)lo);
+        }
+    return s;
+}
+// Whether a difference from column 0 wraps in the sample (form 0's groups' records say it).
+UKL_INLINE bool enc_sample_wraps(Enc e, uint32_t l, uint32_t n) {
+    bool w = false;
+    for (uint32_t a = 0u; a < n; a += ENC_STRIDE)
+        for (uint32_t g = a / ENC_GROUP; g * ENC_GROUP < enc_min(a + ENC_SAMPLE, n); g++) w = w || (U32(e.x.b, rec_a(e.x, l, g, 0u) + 56u) >> 16) != 0u;
+    return w;
+}
+
+// The encoding `choose` takes for a sequence's statistics (`Stats::choice`).
+UKL_INLINE Choice enc_choice(CBlk b, uint32_t tot) { return enc_pick(enc_sizes(enc_stats(b, tot), 0xFFFFFFFFu)); }
+
+// What a planned column takes in a block (`ColPlan::cost`): each part's words, and the alignment a part may cost.
+UKL_INLINE uint64_t enc_cost(Choice a, Choice b, bool two) { return choice_bytes(a) + 128u + (two ? choice_bytes(b) + 128u : 0u); }
+
+// `encplan` (one thread): each permutation's keys' and starts' statistics joined; then each column's encoding (a
+// packed one's form the smallest of `plan_col`'s; a Dict layer's as a column read at random, `IntFrom::plan`; a ranged
+// one's each range's), each permutation's three, written into their descriptors, their words claimed.
+UKL_INLINE void phase_encplan(Enc e, Blk out, UKL_GLOBAL uint32_t* meter) {
+    CBlk shape = e.o.s.shape;
+    U32(e.x.b, e.x.rg) = 0u;
+    U32(e.x.b, e.x.rg + 4u) = 0u;
+    for (uint32_t j = 0u; j < e.x.np; j++)
+        for (uint32_t p = 0u; p < 2u; p++) enc_join(e, seq_b(e.x, j, p), tot_b(e.x, j, p));
+    uint32_t root = (uint32_t)U64(out, LAYER_ENC_AT);
+    if (e.x.enc == ENC_RANGED) {
+        uint32_t cols = span_at(out, root + RANGED_COLS_AT, RCOL_ALIGN);
+        for (uint32_t c = 0u; c < e.x.a; c++) {
+            uint32_t ranges = span_at(out, cols + c * RCOL_BYTES + RCOL_RANGES_AT, IC_ALIGN);
+            for (uint32_t r = 0u; r < e.x.R; r++)
+                if (!enc_put(out, e.x, ranges + r * IC_BYTES, enc_choice(e.x.b, tot_a(e.x, c, r, 0u)), 0u, c, 0u, r, meter)) return;
+        }
+        return;
+    }
+    uint32_t cols = span_at(out, root + PACKED_COLS_AT, PCOL_ALIGN), ixs = span_at(out, root + PACKED_INDEXES_AT, PIX_ALIGN);
+    for (uint32_t c = 0u; c < e.x.a; c++) {
+        uint32_t pc = cols + c * PCOL_BYTES;
+        if (e.x.enc == ENC_DICT) {
+            uint32_t j = e.x.np + c;
+            Choice ch = enc_for_reads(enc_stats(e.x.b, tot_a(e.x, c, 0u, 0u)), U32(e.x.b, tot_a(e.x, e.x.a + j, 0u, 0u) + 56u));
+            if (!enc_put(out, e.x, pc + PCOL_HI_AT, ch, ch.tag == COL_DICT ? 2u : 0u, c, ch.tag == COL_DICT ? j : 0u, 0u, meter)) return;
+            continue;
+        }
+        // `packed::plan_col`: whole; and, past a few rows whose values span past 2^ID_SPLIT, the other forms (split at
+        // `ID_SPLIT`, and where it may be, less column 0's whole or split) judged on the floor's sample of the rows,
+        // the one judged smallest (if smaller than whole there) taken if smaller than whole by its exact statistics.
+        Choice whole = enc_choice(e.x.b, tot_a(e.x, c, 0u, 0u)), h = whole, lw = whole;
+        uint32_t split = 0u, rel = 0u, fh = 0u, fl = 0u;
+        EncStats w = enc_stats(e.x.b, tot_a(e.x, c, 0u, 0u));
+        uint32_t n = e.x.na, may = enc_rel(shape, e.x.a, c);
+        if (n > 16u && w.hi >= w.lo && (uint64_t)w.hi - (uint64_t)w.lo >= ((uint64_t)1u << ID_SPLIT)) {
+            uint32_t pick = 3u;
+            uint32_t from[3] = {1u, 3u, 4u}, to[3] = {3u, 4u, 6u};
+            uint64_t least = choice_bytes(enc_pick(enc_sizes(enc_sample(e, c, 0u, n, tot_a(e.x, c, 0u, 0u)), 0xFFFFFFFFu))) + 128u;
+            bool swraps = may != 0u && enc_sample_wraps(e, c, n);
+            for (uint32_t j = 0u; j < 3u; j++) {
+                if ((j > 0u && may == 0u) || (j == 1u && may != 2u && swraps)) continue;
+                uint64_t est = 0u;
+                for (uint32_t f = from[j]; f < to[j]; f++) est += choice_bytes(enc_pick(enc_sizes(enc_sample(e, c, f, n, tot_a(e.x, c, 0u, f)), 0xFFFFFFFFu))) + 128u;
+                if (est < least) {
+                    least = est;
+                    pick = j;
+                }
+            }
+            bool wraps = U32(e.x.b, tot_a(e.x, c, 0u, 0u) + 88u) != 0u;
+            if (pick < 3u && !(pick == 1u && may != 2u && wraps)) {
+                Choice ch = enc_choice(e.x.b, tot_a(e.x, c, 0u, from[pick]));
+                Choice cl = pick == 1u ? ch : enc_choice(e.x.b, tot_a(e.x, c, 0u, from[pick] + 1u));
+                if (enc_cost(ch, cl, pick != 1u) < enc_cost(whole, whole, false)) {
+                    h = ch;
+                    lw = cl;
+                    split = pick == 1u ? 0u : ID_SPLIT;
+                    rel = pick == 0u ? 0u : 1u;
+                    fh = from[pick];
+                    fl = pick == 1u ? 0u : from[pick] + 1u;
+                }
+            }
+        }
+        U32(out, pc + PCOL_SPLIT_AT) = split;
+        U32(out, pc + PCOL_REL_AT) = rel;
+        if (!enc_put(out, e.x, pc + PCOL_HI_AT, h, 0u, c, fh, 0u, meter)) return;
+        if (split != 0u && !enc_put(out, e.x, pc + PCOL_LO_AT, lw, 0u, c, fl, 0u, meter)) return;
+    }
+    for (uint32_t j = 0u; j < e.x.np; j++) {
+        uint32_t ix = ixs + j * PIX_BYTES;
+        if (!enc_put(out, e.x, ix + PIX_KEYS_AT, enc_choice(e.x.b, tot_b(e.x, j, 0u)), 1u, j, 0u, 0u, meter)) return;
+        if (!enc_put(out, e.x, ix + PIX_STARTS_AT, enc_choice(e.x.b, tot_b(e.x, j, 1u)), 1u, j, 1u, 0u, meter)) return;
+        if (!enc_put(out, e.x, ix + PIX_PERM_AT, enc_choice(e.x.b, tot_a(e.x, e.x.a + e.x.ne + j, 0u, 0u)), 0u, e.x.a + e.x.ne + j, 0u, 0u, meter)) return;
+    }
+}
+
+// Run `k`'s first position in sequence `q` (its group by the runs before each, then its place in it).
+UKL_INLINE uint32_t enc_run_start(Enc e, Seq q, uint32_t k) {
+    CBlk b = e.x.b;
+    uint32_t lo = 0u, hi = (q.len + ENC_GROUP - 1u) / ENC_GROUP;
+    while (hi - lo > 1u) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (U32(b, q.recs + mid * q.stride + 60u) <= k) lo = mid; else hi = mid;
+    }
+    uint32_t i0 = lo * ENC_GROUP, i1 = enc_min(q.len, i0 + ENC_GROUP), at = U32(b, q.recs + lo * q.stride + 60u);
+    int64_t prev = i0 > 0u ? seq_val(e, q, i0 - 1u) : 0;
+    for (uint32_t i = i0; i < i1; i++) {
+        int64_t v = seq_val(e, q, i);
+        if (i == 0u || v != prev) {
+            if (at == k) return i;
+            at++;
+        }
+        prev = v;
+    }
+    return i1;
+}
+
+// Word `k` of a region: the bits of each field of its encoding that lie in it (`encode::write`'s).
+UKL_INLINE uint64_t enc_word(Enc e, CBlk out, uint32_t ic, Seq q, uint32_t region, uint32_t dj, uint32_t k) {
+    uint32_t tag = U32(out, ic + IC_TAG_AT), bits = U32(out, ic + IC_BITS_AT), n = U32(out, ic + IC_N_AT);
+    uint32_t rbits = U32(out, ic + IC_RBITS_AT), nruns = U32(out, ic + IC_NRUNS_AT);
+    int64_t base = I64(out, ic + IC_BASE_AT), slope = I64(out, ic + IC_SLOPE_AT), rmin = I64(out, ic + IC_RMIN_AT);
+    uint64_t w = 0u;
+    if (tag == COL_PACK || tag == COL_LINE) {
+        if (bits == 0u) return 0u;
+        for (uint32_t i = enc_first_field(k, bits), end = enc_end_field(k, bits, n); i < end; i++) {
+            uint64_t v = (uint64_t)seq_val(e, q, i) - (uint64_t)base;
+            if (tag == COL_LINE) v = v - (uint64_t)ic_line(i, slope) - (uint64_t)rmin;
+            w |= enc_field_bits((uint64_t)i * bits, bits, v, k);
+        }
+        return w;
+    }
+    if (tag == COL_RUNS) {
+        uint32_t b = region == 0u ? bits : rbits;
+        for (uint32_t r = enc_first_field(k, b), end = enc_end_field(k, b, nruns); r < end; r++) {
+            uint32_t at = enc_run_start(e, q, r);
+            uint64_t v = region == 0u ? (uint64_t)seq_val(e, q, at) - (uint64_t)base : (uint64_t)at;
+            w |= enc_field_bits((uint64_t)r * b, b, v, k);
+        }
+        return w;
+    }
+    if (tag == COL_GROUPS) {
+        CBlk sb = e.x.b;
+        uint32_t ng = nruns;
+        if (region == 0u) {
+            // The last group whose residuals start at or before the word, then each one that starts within it.
+            uint64_t w0 = (uint64_t)k * 64u;
+            uint32_t lo = 0u, hi = ng;
+            while (hi - lo > 1u) {
+                uint32_t mid = (lo + hi) / 2u;
+                if (U64(sb, q.recs + mid * q.stride + 48u) <= w0) lo = mid; else hi = mid;
+            }
+            for (uint32_t g = lo; g < ng; g++) {
+                uint32_t r = q.recs + g * q.stride;
+                uint64_t p = U64(sb, r + 48u);
+                if (p >= w0 + 64u) break;
+                int64_t glo = I64(sb, r);
+                uint32_t wd = enc_bits((uint64_t)I64(sb, r + 8u) - (uint64_t)glo), len = enc_min(ENC_GROUP, n - g * ENC_GROUP);
+                if (wd == 0u) continue;
+                uint32_t j0 = p >= w0 ? 0u : (uint32_t)((w0 - p) / wd), j1 = enc_min(len, (uint32_t)((w0 + 63u - p) / wd) + 1u);
+                if (p > w0 + 63u) j1 = 0u;
+                for (uint32_t t = j0; t < j1; t++) {
+                    uint64_t v = (uint64_t)seq_val(e, q, g * ENC_GROUP + t) - (uint64_t)glo;
+                    w |= enc_field_bits(p + (uint64_t)t * wd, wd, v, k);
+                }
+            }
+            return w;
+        }
+        // Each group's minimum less the column's, then from `E` each one's entry: its residuals' offset and width.
+        if (bits > 0u)
+            for (uint32_t g = enc_first_field(k, bits), end = enc_end_field(k, bits, ng); g < end; g++)
+                w |= enc_field_bits((uint64_t)g * bits, bits, (uint64_t)I64(sb, q.recs + g * q.stride) - (uint64_t)base, k);
+        uint64_t E = ic_words(ng, bits) * 64u, w0 = (uint64_t)k * 64u;
+        if (w0 + 64u <= E) return w;
+        uint32_t g0 = w0 > E ? (uint32_t)((w0 - E) / rbits) : 0u, g1 = enc_min(ng, (uint32_t)((w0 + 63u - E) / rbits) + 1u);
+        for (uint32_t g = g0; g < g1; g++) {
+            uint32_t r = q.recs + g * q.stride;
+            uint32_t wd = enc_bits((uint64_t)I64(sb, r + 8u) - (uint64_t)I64(sb, r));
+            uint64_t v = (U64(sb, r + 48u) << COL_WIDTH_BITS) | wd;
+            w |= enc_field_bits(E + (uint64_t)g * rbits, rbits, v, k);
+        }
+        return w;
+    }
+    if (tag == COL_DICT) {
+        CBlk kv = e.x.b + e.x.kv + 8u * dj * e.x.na;
+        if (region == 1u) {
+            for (uint32_t r = enc_first_field(k, bits), end = enc_end_field(k, bits, nruns); r < end; r++)
+                w |= enc_field_bits((uint64_t)r * bits, bits, (uint64_t)I64(kv, 8u * r) - (uint64_t)base, k);
+            return w;
+        }
+        // Each value's place among the distinct values.
+        for (uint32_t i = enc_first_field(k, rbits), end = enc_end_field(k, rbits, n); i < end; i++) {
+            int64_t v = seq_val(e, q, i);
+            uint32_t lo = 0u, hi = nruns;
+            while (lo < hi) {
+                uint32_t mid = (lo + hi) / 2u;
+                if (I64(kv, 8u * mid) < v) lo = mid + 1u; else hi = mid;
+            }
+            w |= enc_field_bits((uint64_t)i * rbits, rbits, (uint64_t)lo, k);
+        }
+        return w;
+    }
+    return 0u;
+}
+
+// `encwords`, a word an item: its region (the last whose words start at or before it), then the word.
+UKL_INLINE void phase_encwords(Enc e, Blk out, uint32_t item) {
+    uint32_t lo = 0u, hi = U32(e.x.b, e.x.rg);
+    while (hi - lo > 1u) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (U32(e.x.b, e.x.rg + 64u + mid * ENC_REG + 8u) <= item) lo = mid; else hi = mid;
+    }
+    uint32_t at = e.x.rg + 64u + lo * ENC_REG, ic = U32(e.x.b, at), region = U32(e.x.b, at + 12u), cls = U32(e.x.b, at + 16u);
+    uint32_t l = U32(e.x.b, at + 20u), f = U32(e.x.b, at + 24u), r = U32(e.x.b, at + 28u), k = item - U32(e.x.b, at + 8u);
+    Seq q = seq_line(e.x, cls == 1u ? 0u : l, cls == 2u ? 0u : f, r);
+    if (cls == 1u) q = seq_b(e.x, l, f);
+    uint32_t words = span_at(out, ic + (region == 0u ? IC_DATA_AT : IC_RUNS_AT), 8u);
+    U64(out, words + 8u * k) = enc_word(e, out, ic, q, region, cls == 2u ? f : 0u, k);
+}
+// ---- the kernels, of each operation ---------------------------------------------------------------------------------
+//
+// A phase's count kernel reads the work its earlier phases wrote (none once the launch is over: what it reads may be
+// unwritten); its items' kernels, the same.
+
+#define TR                                                                                                          \
+    Src s = src_of(t, slots, p, CONS);                                                                              \
+    Work w = work_of(SLOT(T_OUT), s.n);                                                                             \
+    Blk out = SLOT(T_OUT)
+#define TRX                                                                                                         \
+    TR;                                                                                                             \
+    Sw x = sw_of(SLOT(SCRATCH), s, n_add(w))
+#define ITEMS(name) DELTA_COUNT(name##_items) {
+#define GATE(n) (refused(w) ? 0u : (n))
+#define KC(w) kctx(w)
+
+// A fused phase's parts, each over its own items (the phase over the most of them).
+UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
+#define NX ((keys_of(s).n + keys_of(s).ne) * n_add(w))
+// The filters' words, and their rows (a filter's row an item).
+#define NBW (blooms_n(s.shape) * bloom_words(n_add(w)))
+#define NBR (blooms_n(s.shape) * n_add(w))
+
+#define TRACE_KERNELS(op)                                                                                           \
+    ITEMS(op##_sort) TR; return sort_items(s, w, meter); }                                                          \
+    DELTA_LANES(op##_sort) { DELTA_ITEM(k); TR; W(w, pa, src_rank(s, s.n, k)) = k; }                                 \
+    ITEMS(op##_passes) TR; return delta_sort_items(w.b, W_SORT, s.n); }                                             \
+    DELTA_LANES(op##_passes) { DELTA_ITEM(k); TR; src_place_pass(s, w.b, W_SORT, w.b, w.pa, w.pb, s.n, k); }         \
+    DELTA_AGAIN(op##_passes) { TR; return delta_sort_again(w.b, W_SORT, s.n); }                                     \
+    ITEMS(op##_segments) TR; return s.n; }                                                                          \
+    DELTA_LANES(op##_segments) { DELTA_ITEM(k); TR; phase_segments(s, w, k); }                                       \
+    ITEMS(op##_count) TR; return w.ch; }                                                                            \
+    DELTA_GROUPS(op##_count) {                                                                                      \
+        DELTA_GROUP_ITEM(k);                                                                                        \
+        TR;                                                                                                         \
+        /* the chunk in rounds of the group's threads, as `place`'s */                                             \
+        uint32_t nz = 0u, pos = 0u;                                                                                 \
+        for (uint32_t base = 0u; base < DELTA_CHUNK; base += lsz) {                                                 \
+            uint32_t j = k * DELTA_CHUNK + base + lid;                                                              \
+            int32_t v = base + lid < DELTA_CHUNK && j < s.n ? I32(w.b, w.seg + 4u * j) : 0;                         \
+            nz += ukl_tg_sum(v != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                                       \
+            pos += ukl_tg_sum(v > 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                                       \
+        }                                                                                                           \
+        if (lid == 0u) { W(w, cc, k) = nz; W(w, ac, k) = pos; }                                                     \
+    }                                                                                                               \
+    /* the counts scanned (one group), then the layer opened and its indexes' entries (one thread) */               \
+    ITEMS(op##_open) return 1u; }                                                                                   \
+    DELTA_GROUPS(op##_open) {                                                                                       \
+        DELTA_GROUP_ITEM(k);                                                                                        \
+        TR;                                                                                                         \
+        phase_scan(w, lid, lsz, scratch __UKL_ARGS);                                                                \
+        if (lid != 0u || refused(w)) return;                                                                        \
+        Sw x = sw_of(SLOT(SCRATCH), s, n_add(w));                                                                       \
+        phase_open(s, w, out, x, SCRATCH, meter);                                                                   \
+        if (!DELTA_STOPPED) phase_ixopen(out, ix_of(s, out), meter);                                                \
+        if (!DELTA_STOPPED) phase_bloom_open(s, out, ix_of(s, out), meter);                                         \
+    }                                                                                                               \
+    ITEMS(op##_place) TR; return GATE(w.ch); }                                                                      \
+    DELTA_GROUPS(op##_place) { DELTA_GROUP_ITEM(k); TR; phase_place(s, w, out, k, lid, lsz, scratch __UKL_ARGS); }  \
+    /* each row out's kill and partition start; each index element's hash; each filter's word cleared */             \
+    ITEMS(op##_rowsout) TR; return GATE(umax(umax(n_out(w), NX), NBW)); }                                           \
+    DELTA_LANES(op##_rowsout) {                                                                                     \
+        DELTA_ITEM(k);                                                                                              \
+        TRX;                                                                                                        \
+        if (k < n_out(w)) { phase_kill(s, w, k); phase_pstarts(s, w, k); }                                          \
+        if (k < NX) phase_ixhash(out, x, ix_of(s, out), k);                                                         \
+        if (k < NBW) phase_bloom_clear(s, out, ix_of(s, out), k);                                                   \
+    }                                                                                                               \
+    ITEMS(op##_digests) TR; return GATE((n_out(w) + DELTA_CHUNK - 1u) / DELTA_CHUNK); }                             \
+    DELTA_GROUPS(op##_digests) { DELTA_GROUP_ITEM(k); TRX; phase_digests(s, w, x, k, lid, lsz, sh __UKL_ARGS); }    \
+    /* the partitions numbered, the digests' chunks scanned (one group) */                                          \
+    ITEMS(op##_pscan) TR; return GATE(1u); }                                                                        \
+    DELTA_GROUPS(op##_pscan) {                                                                                      \
+        DELTA_GROUP_ITEM(k);                                                                                        \
+        TRX;                                                                                                        \
+        phase_pscan(w, out, lid, lsz, scratch, meter __UKL_ARGS);                                                   \
+        phase_dscan(w, x, lid, lsz, sh __UKL_ARGS);                                                                 \
+    }                                                                                                               \
+    /* each partition's change; each row out and index element placed in its chunk of its sort */                   \
+    ITEMS(op##_ranks) TR; return GATE(umax(umax(U32(w.b, W_NPART), n_out(w)), NX)); }                               \
+    DELTA_LANES(op##_ranks) {                                                                                       \
+        DELTA_ITEM(k);                                                                                              \
+        TRX;                                                                                                        \
+        if (k < U32(w.b, W_NPART)) phase_parts(s, w, x, out, k);                                                    \
+        if (k < n_out(w)) W(w, pa, kill_rank(KC(w), n_out(w), k)) = k;                                              \
+        if (k < NX) U32(x.b, x.xa + 4u * ix_rank(xctx(x, ix_of(s, out), out), NX, k)) = k;                               \
+    }                                                                                                               \
+    /* the kills' and the indexes' merge passes, a lane an element of either */                                      \
+    ITEMS(op##_xpasses) TR; return GATE(delta_sort_items(w.b, W_KSORT, n_out(w)) + delta_sort_items(w.b, W_XSORT, NX)); } \
+    DELTA_LANES(op##_xpasses) {                                                                                     \
+        DELTA_ITEM(k);                                                                                              \
+        TRX;                                                                                                        \
+        uint32_t kc = delta_sort_items(w.b, W_KSORT, n_out(w));                                                     \
+        if (k < kc) kill_place_pass(KC(w), w.b, W_KSORT, w.b, w.pa, w.pb, n_out(w), k);                             \
+        else ix_place_pass(xctx(x, ix_of(s, out), out), w.b, W_XSORT, x.b, x.xa, x.xb, NX, k - kc);                      \
+    }                                                                                                               \
+    DELTA_AGAIN(op##_xpasses) {                                                                                     \
+        TR;                                                                                                         \
+        if (refused(w)) return false;                                                                               \
+        bool kills = delta_sort_again(w.b, W_KSORT, n_out(w)), ixs = delta_sort_again(w.b, W_XSORT, NX);            \
+        return kills || ixs;                                                                                        \
+    }                                                                                                               \
+    /* the kills placed; each index's rows and marks placed, its buckets' starts; each filter's rows' bits set */    \
+    ITEMS(op##_places) TR; return GATE(umax(umax(umax(n_out(w), NX), keys_of(s).n * (ix_of(s, out).cap + 1u)), NBR)); } \
+    DELTA_LANES(op##_places) {                                                                                      \
+        DELTA_ITEM(k);                                                                                              \
+        TRX;                                                                                                        \
+        uint32_t sorted = delta_sort_from(w.b, W_XSORT, x.xa, x.xb);                                                \
+        if (k < NBR) phase_bloom_set(s, out, ix_of(s, out), k);                                                     \
+        if (k < n_out(w)) phase_gone(s, w, out, k);                                                                 \
+        if (k < NX) phase_ixplace(out, x, ix_of(s, out), sorted, k);                                                \
+        if (k < keys_of(s).n * (ix_of(s, out).cap + 1u)) phase_ixoffs(out, x, ix_of(s, out), sorted, k);            \
+    }                                                                                                               \
+    /* an encoded layer's rows (AD-005 step 4): each line's group's statistics; each sequence's joined, the runs and   \
+       widths before each group; each extra's run starts and values; each permutation's keys' and starts' groups'; \
+       the encodings chosen and their words claimed (one thread); each word */                                      \
+    ITEMS(op##_enc) TRX; return GATE(x.NL * x.G); }                                                                 \
+    DELTA_LANES(op##_enc) { DELTA_ITEM(k); TRX; phase_enc(enc_of(s, w, out, x), k); }                               \
+    ITEMS(op##_encsum) TRX; return GATE(x.NL * x.R * ENC_FORMS); }                                                  \
+    DELTA_LANES(op##_encsum) { DELTA_ITEM(k); TRX; phase_encsum(enc_of(s, w, out, x), k); }                         \
+    ITEMS(op##_encruns) TRX; return GATE(x.ne * (x.G > 1u ? x.G : 1u)); }                                           \
+    DELTA_LANES(op##_encruns) { DELTA_ITEM(k); TRX; phase_encruns(enc_of(s, w, out, x), k); }                       \
+    ITEMS(op##_enckeys) TRX; return GATE(2u * x.np * x.GB); }                                                       \
+    DELTA_LANES(op##_enckeys) { DELTA_ITEM(k); TRX; phase_enckeys(enc_of(s, w, out, x), k); }                       \
+    ITEMS(op##_encplan) TRX; return GATE(x.NL != 0u ? 1u : 0u); }                                                   \
+    DELTA_LANES(op##_encplan) { DELTA_ITEM(k); TRX; phase_encplan(enc_of(s, w, out, x), out, meter); }              \
+    ITEMS(op##_encwords) TRX; return GATE(x.NL != 0u ? U32(x.b, x.rg + 4u) : 0u); }                                 \
+    DELTA_LANES(op##_encwords) { DELTA_ITEM(k); TRX; phase_encwords(enc_of(s, w, out, x), out, k); }                \
+    ITEMS(op##_stats) TR; return GATE(stat_items(stats_of(s, out))); }                                   \
+    DELTA_GROUPS(op##_stats) { DELTA_GROUP_ITEM(k); TRX; phase_stats(out, x, stats_of(s, out), k, lid, lsz, sh __UKL_ARGS); } \
+    /* each column's range; each index place's mark */                                                              \
+    ITEMS(op##_ranges) TR; return GATE(umax(src_arity(s) + 8u, NX)); }                                              \
+    DELTA_LANES(op##_ranges) {                                                                                      \
+        DELTA_ITEM(k);                                                                                              \
+        TRX;                                                                                                        \
+        if (k < src_arity(s) + 8u) phase_ranges(out, x, stats_of(s, out), k);                            \
+        if (k < NX) phase_ixmarks(out, x, ix_of(s, out), delta_sort_from(w.b, W_XSORT, x.xa, x.xb), k);             \
+    }                                                                                                               \
+    ITEMS(op##_sketch) TR; return GATE(src_arity(s)); }                                                             \
+    DELTA_GROUPS(op##_sketch) { DELTA_GROUP_ITEM(c); TR; phase_sketch(s, out, SLOT(SCRATCH), c, lid, lsz, scratch, sh, meter __UKL_ARGS); } \
+    /* the freeze, the header */                                                                                    \
+    ITEMS(op##_seal) return 1u; }                                                                                   \
+    DELTA_LANES(op##_seal) {                                                                                        \
+        DELTA_ITEM(k);                                                                                              \
+        TR;                                                                                                         \
+        if (CONS && U32(s.runs, RUNS_NEEDED_AT) != 0u) refuse(w, TRACE_REFUSED_OUTGREW);                            \
+        if (!refused(w)) phase_freeze(s, out);                                                                      \
+        phase_seal(s, w, out, CONTROL);                                                                             \
+        if (!refused(w)) DELTA_SEAL(T_OUT, U64(out, LAYER_LEN_AT));                                                 \
+        if (refused(w)) FAULT(DELTA_REFUSED | U32(w.b, W_REFUSED));                                                 \
+    }
+
+#define CONS true
+#define SCRATCH 3u
+#define CONTROL SLOT(T_CTL)
+TRACE_KERNELS(consolidate)
+#undef CONS
+#undef SCRATCH
+#undef CONTROL
+
+#define CONS false
+#define SCRATCH 2u
+#define CONTROL ((Blk)0)
+TRACE_KERNELS(merge)
+#undef CONS
+#undef SCRATCH
+#undef CONTROL

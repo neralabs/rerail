@@ -7,167 +7,260 @@
 //! whose print is the key's: about one row read a probe, where a bisection read about eight, each a decode of the
 //! row's sealed chunk.
 
-use std::cmp::Ordering;
+// The sorted orders' reads: the floor's one definition (`rerail_delta_core::order`).
+pub use rerail_delta_core::order::*;
 
-/// Ids between fences.
-pub const FENCE: usize = 64;
-
-/// A key's print: 8 bits of a hash of its values in order.
-#[inline]
-pub fn print_vals(vals: impl Iterator<Item = i64>) -> u8 {
-    let h = vals.fold(0x2545_F491_4F6C_DD1Du64, |h, v| (h ^ v as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
-    (h >> 56) as u8
+/// The order rows lie in (the design "Planned Row Orders", step 4): every row stored is in one, and there is no
+/// value for none. It leads with a column, or with the hash of one or more columns (`Lead`), then the columns
+/// `then` in turn; rows tied on all of those lie as their writer wrote them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Order {
+    lead: Lead,
+    then: crate::vector::Vector<usize>,
 }
 
-/// A whole key's print (its values in the order's column order), as its rows' are.
-#[inline]
-pub fn print_of_key(key: &[i64]) -> u8 {
-    print_vals(key.iter().copied())
+/// What an `Order` sorts by first.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Lead {
+    /// A column's value.
+    Col(usize),
+    /// The hash (`crate::mix` from `crate::SEED`) of columns `first` and `more`, in turn; ties by those columns.
+    Hash { first: usize, more: crate::vector::Vector<usize> },
 }
 
-/// Each byte of `w` equal to `b`, as its top bit (the lowest set bit marks the first exactly).
-#[inline]
-fn bytes_eq(w: u64, b: u8) -> u64 {
-    let x = w ^ (b as u64 * 0x0101_0101_0101_0101);
-    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
-}
-
-/// The word of `prints` at `at` (bytes past `to` read as `pad`): eight prints a word.
-#[inline]
-fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
-    if at + 8 <= to {
-        return u64::from_le_bytes(prints[at..at + 8].try_into().expect("eight prints"));
+impl Order {
+    /// In order on column `first`, then on `then` in turn.
+    pub fn on(first: usize, then: &[usize]) -> Order {
+        Order { lead: Lead::Col(first), then: then.iter().copied().collect() }
     }
-    let mut b = [pad; 8];
-    b[..to - at].copy_from_slice(&prints[at..to]);
-    u64::from_le_bytes(b)
-}
 
-/// The first position in `from..to` whose print is `p` (`eq`) or is not (`!eq`); `to` if none.
-#[inline]
-fn first_print(prints: &[u8], from: usize, to: usize, p: u8, eq: bool) -> usize {
-    let mut at = from;
-    while at < to {
-        let w = word(prints, at, to, if eq { !p } else { p });
-        let m = if eq { bytes_eq(w, p) } else { !bytes_eq(w, p) & 0x8080_8080_8080_8080 };
-        if m != 0 {
-            return (at + (m.trailing_zeros() / 8) as usize).min(to);
-        }
-        at += 8;
+    /// In order on every one of `k` columns in turn, from column 0 (a row of no columns: on column 0, which every row
+    /// ties on).
+    pub fn every(k: usize) -> Order {
+        Order::on(0, &(1..k.max(1)).collect::<Vec<_>>())
     }
-    to
-}
 
-/// The span of positions `lo..hi` whose ids hold the whole key printed `p` (`is_key` reads a position's row): the
-/// first print `p` that is the key starts it, and it ends at the last such before the prints stop being `p`. A
-/// key's ids are next to each other in the order, so only prints equal by chance (one in 256) are read besides
-/// the span's ends.
-#[inline]
-pub fn print_span(prints: &[u8], lo: usize, hi: usize, p: u8, is_key: impl Fn(usize) -> bool) -> (usize, usize) {
-    let mut at = lo;
-    let s = loop {
-        let q = first_print(prints, at, hi, p, true);
-        if q >= hi {
-            return (hi, hi);
-        }
-        if is_key(q) {
-            break q;
-        }
-        at = q + 1;
-    };
-    let mut e = first_print(prints, s + 1, hi, p, false);
-    while e > s + 1 && !is_key(e - 1) {
-        e -= 1;
+    /// In order on the hash of columns `first` and `more`, then on `then` in turn.
+    pub fn hashed(first: usize, more: &[usize], then: &[usize]) -> Order {
+        Order { lead: Lead::Hash { first, more: more.iter().copied().collect() }, then: then.iter().copied().collect() }
     }
-    (s, e)
-}
 
-/// The first position of `v` (partitioned: `less` holds before it, not from it) not `less`: a galloping search from
-/// `start`, forward or back, so its cost grows with the distance from `start`, not with `v`'s length.
-#[inline]
-pub fn gallop<T>(v: &[T], start: usize, less: impl Fn(&T) -> bool) -> usize {
-    let n = v.len();
-    let start = start.min(n);
-    if start < n && less(&v[start]) {
-        // Forward: the first not `less` is past `start`.
-        let mut step = 1;
-        let mut lo = start + 1;
-        while lo + step <= n && less(&v[lo + step - 1]) {
-            lo += step;
-            step *= 2;
+    /// The order on `cols` in turn, where `cols` names one at least: a derivation that carries no column (a head that
+    /// drops its scan's leading column) has no order to record, and its plan chooses one to write in.
+    pub fn of_cols(cols: &[usize]) -> Option<Order> {
+        let (&first, then) = cols.split_first()?;
+        Some(Order::on(first, then))
+    }
+
+    /// What it sorts by first.
+    pub fn lead(&self) -> &Lead {
+        &self.lead
+    }
+
+    /// The columns it orders by values, in turn, past a hashed lead (`then`), or from the leading column.
+    pub fn value_cols(&self) -> impl Iterator<Item = usize> + '_ {
+        let first = match self.lead {
+            Lead::Col(c) => Some(c),
+            Lead::Hash { .. } => None,
+        };
+        first.into_iter().chain(self.then.iter().copied())
+    }
+
+    /// The hashed columns of a hashed lead.
+    pub fn hash_cols(&self) -> Option<impl Iterator<Item = usize> + '_> {
+        match &self.lead {
+            Lead::Col(_) => None,
+            Lead::Hash { first, more } => Some(std::iter::once(*first).chain(more.iter().copied())),
         }
-        let hi = (lo + step).min(n);
-        lo + v[lo..hi].partition_point(|x| less(x))
-    } else {
-        // Back: the first not `less` is at or before `start`.
-        let mut step = 1;
-        let mut hi = start;
-        while hi >= step && !less(&v[hi - step]) {
-            hi -= step;
-            step *= 2;
+    }
+
+    /// Whether it is led by values (no hash): its value columns are then every column it orders by.
+    pub fn by_values(&self) -> bool {
+        matches!(self.lead, Lead::Col(_))
+    }
+
+    /// A row's hash of a hashed lead's columns (`value` reads its columns), as the order sorts by it.
+    pub fn hash_of(&self, value: &dyn Fn(usize) -> i64) -> Option<u64> {
+        self.hash_cols().map(|cs| cs.fold(crate::SEED, |h, c| crate::mix(h, value(c))))
+    }
+
+    /// How row `a` compares with row `b` (each read by column) in this order: by the lead's hash first where it is
+    /// hashed, then by its hashed columns, then by `then`; rows equal on all of those compare equal.
+    pub fn cmp(&self, a: &dyn Fn(usize) -> i64, b: &dyn Fn(usize) -> i64) -> std::cmp::Ordering {
+        if let (Some(ha), Some(hb)) = (self.hash_of(a), self.hash_of(b)) {
+            let by = ha.cmp(&hb).then_with(|| self.hash_cols().into_iter().flatten().map(|c| a(c).cmp(&b(c))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
+            if by.is_ne() {
+                return by;
+            }
         }
-        let lo = hi.saturating_sub(step);
-        lo + v[lo..hi].partition_point(|x| less(x))
+        self.value_cols().map(|c| a(c).cmp(&b(c))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+    }
+
+    /// Whether row `a` may come before row `b` in this order (not after it).
+    pub fn le(&self, a: &dyn Fn(usize) -> i64, b: &dyn Fn(usize) -> i64) -> bool {
+        self.cmp(a, b).is_le()
     }
 }
 
-/// The first position in `lo..hi` where `less` stops holding (it holds before it, not from it).
-#[inline]
-pub fn split_at_pos(mut lo: usize, mut hi: usize, less: impl Fn(usize) -> bool) -> usize {
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if less(mid) { lo = mid + 1 } else { hi = mid }
+/// How rows `0..len` lie: runs back to back from row 0, each in its `Order`, together every row. A source's rows (each
+/// document's a run of a view of the tape), a relation's (a run a writer's write). Only no rows have no run.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Laid {
+    /// Each run's end and order: run `i` is rows `ends[i - 1]..ends[i]` (from 0).
+    runs: Vec<(u32, Order)>,
+}
+
+impl Laid {
+    /// No rows.
+    pub fn no_rows() -> Laid {
+        Laid { runs: Vec::new() }
     }
-    lo
-}
 
-/// The positions of an order of `n` ids that hold leading value `lead`, by its fences: from the block before the
-/// first fence at or past it, to the block of the first fence past it.
-#[inline]
-pub fn fence_span(fences: &[i64], n: usize, lead: i64) -> (usize, usize) {
-    let a = fences.partition_point(|&f| f < lead);
-    let b = a + fences[a..].partition_point(|&f| f == lead);
-    (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))
-}
+    /// Rows `0..n` in one run, in `order`.
+    pub fn one(n: u32, order: Order) -> Laid {
+        let mut l = Laid::no_rows();
+        l.push(n, order);
+        l
+    }
 
-/// The positions of an order of `n` ids whose rows hold `key` on the order's first `key.len()` columns (`key` not
-/// empty): `cmp(i, m)` compares position `i`'s row on the order's first `m` columns with `key[..m]`. The span by the
-/// fences; within it, `within`'s.
-#[inline]
-pub fn find(n: usize, fences: &[i64], prints: &[u8], printed: usize, key: &[i64], cmp: impl Fn(usize, usize) -> Ordering) -> (usize, usize) {
-    let (lo, hi) = fence_span(fences, n, key[0]);
-    within(lo, hi, prints, printed, key, cmp)
-}
-
-/// The positions in `lo..hi` (a span the key's rows lie in) whose rows hold `key`. Where the order prints its first
-/// `printed` columns (`prints`, a print a position) and the key holds them, the span of their print is found by the
-/// prints, eight a word, reading only the rows whose print is the key's (`print_span`); a longer key is then bisected
-/// within that span alone. Else the span is bisected. Bisection reads a row a step, a sealed chunk's decode: the prints
-/// leave one row read where there were about seven (t56 step 7 C).
-#[inline]
-pub fn within(lo: usize, hi: usize, prints: &[u8], printed: usize, key: &[i64], cmp: impl Fn(usize, usize) -> Ordering) -> (usize, usize) {
-    let m = key.len();
-    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed {
-        let (s, e) = print_span(prints, lo, hi, print_of_key(&key[..printed]), |i| cmp(i, printed).is_eq());
-        if m == printed || s == e {
-            return (s, e);
+    /// Rows `len()..len() + n` in `order`: joined to the last run where it is in the same order and `joins` (its
+    /// last row is not past the first of these). The order is copied only where it starts a run: callers push a row
+    /// at a time.
+    pub fn push_joined(&mut self, n: u32, order: &Order, joins: bool) {
+        if n == 0 {
+            return;
         }
-        (s, e)
-    } else {
-        (lo, hi)
-    };
-    let s = split_at_pos(lo, hi, |i| cmp(i, m) == Ordering::Less);
-    let e = split_at_pos(s, hi, |i| cmp(i, m) == Ordering::Equal);
-    (s, e)
+        let end = self.len() + n;
+        match self.runs.last_mut() {
+            Some((e, o)) if joins && o == order => *e = end,
+            _ => self.runs.push((end, order.clone())),
+        }
+    }
+
+    /// Rows `0..n` (`value(row, column)` reads them) whose writer wrote them in `order`: a run where a row falls below
+    /// the one before it.
+    pub fn stated(n: u32, order: Order, value: &dyn Fn(u32, usize) -> i64) -> Laid {
+        let mut l = Laid::no_rows();
+        for r in 0..n {
+            let joins = r > 0 && order.le(&|c| value(r - 1, c), &|c| value(r, c));
+            l.push_joined(1, &order, joins);
+        }
+        l
+    }
+
+    /// Rows `len()..len() + n`, a run in `order`.
+    pub fn push(&mut self, n: u32, order: Order) {
+        if n > 0 {
+            self.runs.push((self.len() + n, order));
+        }
+    }
+
+    /// Rows `lo..hi`, numbered from 0, as they lie: its runs cut to them.
+    pub fn slice(&self, lo: u32, hi: u32) -> Laid {
+        let mut l = Laid::no_rows();
+        for (a, b, o) in self.within(lo, hi) {
+            l.push(b - a, o.clone());
+        }
+        l
+    }
+
+    /// Its rows less those of `gone` (ascending, each below `len()`), numbered from 0 again: each run less its rows
+    /// gone, in its order still (rows taken from an ordered run leave it ordered).
+    pub fn without(&self, gone: &[u32]) -> Laid {
+        let mut l = Laid::no_rows();
+        for (a, b, o) in self.runs() {
+            let out = gone.partition_point(|&g| g < b) - gone.partition_point(|&g| g < a);
+            l.push(b - a - out as u32, o.clone());
+        }
+        l
+    }
+
+    /// Its rows `ids`, in turn, numbered from 0: each in its run's order, joined to the row before where that row is
+    /// of the same run and lay before it.
+    pub fn picked(&self, ids: &[u32]) -> Laid {
+        // Rising ids (a relation's live rows): each run's are its rows picked, together, so counted a run at a time.
+        if ids.is_sorted_by(|a, b| a < b) {
+            let mut l = Laid::no_rows();
+            for (a, b, o) in self.runs() {
+                let k = ids.partition_point(|&i| i < b) - ids.partition_point(|&i| i < a);
+                l.push(k as u32, o.clone());
+            }
+            return l;
+        }
+        let ends: Vec<u32> = self.runs.iter().map(|r| r.0).collect();
+        let mut l = Laid::no_rows();
+        let mut last: Option<(usize, u32)> = None;
+        for &id in ids {
+            let r = ends.partition_point(|&e| e <= id);
+            let joins = last.is_some_and(|(lr, lid)| lr == r && lid < id);
+            l.push_joined(1, &self.runs[r].1, joins);
+            last = Some((r, id));
+        }
+        l
+    }
+
+    /// `other`'s runs after its own, each as it is (none joined).
+    pub fn extend(&mut self, other: &Laid) {
+        for (a, b, o) in other.runs() {
+            self.push(b - a, o.clone());
+        }
+    }
+
+    /// The rows it covers.
+    pub fn len(&self) -> u32 {
+        self.runs.last().map_or(0, |r| r.0)
+    }
+
+    /// Whether it covers no row.
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// Each run: its rows `lo..hi` and its order.
+    pub fn runs(&self) -> impl Iterator<Item = (u32, u32, &Order)> + '_ {
+        let mut lo = 0;
+        self.runs.iter().map(move |(hi, o)| {
+            let r = (lo, *hi, o);
+            lo = *hi;
+            r
+        })
+    }
+
+    /// The runs of rows `lo..hi`, each cut to them.
+    pub fn within(&self, lo: u32, hi: u32) -> impl Iterator<Item = (u32, u32, &Order)> + '_ {
+        self.runs().filter(move |&(a, b, _)| a < hi && b > lo).map(move |(a, b, o)| (a.max(lo), b.min(hi), o))
+    }
+
+    /// The order of every row of `lo..hi`, where one run holds them all.
+    pub fn one_order(&self, lo: u32, hi: u32) -> Option<&Order> {
+        let mut it = self.within(lo, hi);
+        let (a, b, o) = it.next()?;
+        (a == lo && b == hi).then_some(o)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An order of runs of equal keys, searched by fences alone and by fences and prints, finds each key's span as a
-    /// scan does, for keys present and absent, and keys whose rows cross fences: by its first column (printed on it),
-    /// and by both columns (printed on the first alone, or on both).
+    /// Rising ids keep each run's rows picked as one run of its order, runs with none picked gone; ids out of order
+    /// split where one falls behind the one before.
+    #[test]
+    fn picked_rows_keep_their_runs() {
+        let mut l = Laid::no_rows();
+        l.push(4, Order::on(0, &[]));
+        l.push(3, Order::on(1, &[]));
+        l.push(5, Order::on(0, &[]));
+        let runs = |l: &Laid| l.runs().map(|(a, b, o)| (a, b, o.clone())).collect::<Vec<_>>();
+        assert_eq!(runs(&l.picked(&[0, 2, 3, 8, 9, 11])), vec![(0, 3, Order::on(0, &[])), (3, 6, Order::on(0, &[]))]);
+        assert_eq!(runs(&l.picked(&[1, 5, 6, 7])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(1, &[])), (3, 4, Order::on(0, &[]))]);
+        assert_eq!(runs(&l.picked(&[3, 1, 2])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(0, &[]))]);
+    }
+
+    /// An order of runs of equal keys, searched by fences alone, by fences and prints, and with no fences (AD-005: an
+    /// `Order` index may keep none), finds each key's span as a scan does, for keys present and absent, and keys whose
+    /// rows cross fences: by its first column (printed on it), and by both columns (printed on the first alone, or on
+    /// both).
     #[test]
     fn an_orders_search_finds_a_scans_span() {
         // Rows (3k, j): each lead 3k held k % 5 + 1 times (150 more for some, crossing fences), j its place among them.
@@ -190,6 +283,8 @@ mod tests {
         for lead_key in -2..1210i64 {
             let key = [lead_key];
             assert_eq!(find(n, &fences, &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
+            assert_eq!(find(n, &[], &[], 0, &key, cmp(&key)), span(&key), "no fences, key {key:?}");
+            same(find(n, &[], &lead, 1, &key, cmp(&key)), span(&key), &format!("no fences, printed on the lead, key {key:?}"));
             same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
             same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, a lead key {key:?} (bisected)"));
             for j in [-1, 0, 2, 7, 160] {
@@ -198,6 +293,25 @@ mod tests {
                 same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
                 same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, key {key:?}"));
             }
+        }
+    }
+    /// A span longer than `PRINTED_SPAN_MOST` (an order whose lead holds one value for most of its rows) is bisected, not
+    /// read print by print, and finds what a scan finds: each key's span, present or absent, printed on both columns.
+    #[test]
+    fn a_long_span_is_bisected_to_a_scans_span() {
+        // Rows (1, j / 3) for 18,000 rows: one lead, a span of nearly the whole order; then (2, 0).
+        let mut rows: Vec<[i64; 2]> = (0..18_000i64).map(|j| [1, j / 3]).collect();
+        rows.push([2, 0]);
+        let n = rows.len();
+        assert!(n > PRINTED_SPAN_MOST);
+        let fences: Vec<i64> = rows.iter().step_by(FENCE).map(|r| r[0]).collect();
+        let both: Vec<u8> = rows.iter().map(|r| print_vals(r.iter().copied())).collect();
+        let held = &rows;
+        let cmp = |key: &[i64]| { let key = key.to_vec(); move |i: usize, m: usize| held[i][..m].cmp(&key[..m]) };
+        let span = |key: &[i64]| (rows.partition_point(|r| r[..key.len()] < *key), rows.partition_point(|r| r[..key.len()] <= *key));
+        for key in [[1, 0], [1, 1], [1, 2999], [1, 5999], [1, 6000], [1, -1], [2, 0], [0, 0]] {
+            let (got, want) = (find(n, &fences, &both, 2, &key, cmp(&key)), span(&key));
+            if want.0 == want.1 { assert_eq!(got.0, got.1, "key {key:?} (absent)") } else { assert_eq!(got, want, "key {key:?}") }
         }
     }
 }

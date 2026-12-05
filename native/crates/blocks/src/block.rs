@@ -18,9 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::*, fence};
 /// Apple Silicon's page: chunks of a page or more are page-aligned, so a part never written is never resident.
 pub const PAGE: usize = 16384;
 pub const MAGIC: u64 = u64::from_le_bytes(*b"RRBLOCK1");
-/// The layout a block's bytes are in. A block of another is not read (it is made again): 2, the key hash in 32-bit
-/// multiplies (`crate::mix`), so an index or map a block of 1 holds is placed by a hash no reader computes.
-pub const FORMAT: u32 = 2;
+/// The layout a block's bytes are in. A block of another is not read (it is made again): 3, its references 32-bit
+/// offsets and lengths (`RelSpan`, 8 bytes, 0686 flat 1), so a root of 2 (16-byte references) holds its fields where
+/// no reader reads them; 2, the key hash in 32-bit multiplies (`crate::mix`), so an index or map a block of 1 holds
+/// is placed by a hash no reader computes.
+pub const FORMAT: u32 = 3;
 pub const OPEN: u32 = 1;
 pub const FROZEN: u32 = 2;
 
@@ -35,6 +37,20 @@ pub mod kind {
     pub const ATOMS: u32 = 7;
     /// A space's kept facts (decision 0401 F1).
     pub const KEPT: u32 = 8;
+    /// A launch's descriptor table (decision 0736, Operations §2 E2): block id → where it lies on the device.
+    pub const DESC: u32 = 9;
+    /// An operation's control words: work, flags, measured work, needed sizes, refusals (Operations §7).
+    pub const CONTROL: u32 = 10;
+    /// An operator cache's header (P§11.3): the state it describes and its open mark, mutated in place.
+    pub const CACHE: u32 = 11;
+    /// A document's tape, as the rr parser wrote it (decision 0736, B4): a blob, read where it lies.
+    pub const TAPE: u32 = 12;
+    /// A device launch's count of its state reads, in the executor's validation mode (0736): a word its kernels add
+    /// to, found by the table's last row (`gens::WORK_ROW`).
+    pub const WORK: u32 = 13;
+    /// Not a block's kind: a slot's that takes a block of any kind (an operation over every block alike, as `refs`,
+    /// which writes a block's reference table).
+    pub const ANY: u32 = u32::MAX;
 }
 
 structure! {
@@ -66,9 +82,20 @@ pub trait Backing: Send + Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Whether it reads zero as it is handed over (a device's memory its device zeroed): a block over it is not dirty.
+    fn reads_zero(&self) -> bool {
+        false
+    }
     /// The device buffer over the whole of it, made once by its owner.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn buffer(&self) -> Option<rerail_device::device::Buffer> {
+        None
+    }
+    /// The block whose memory it is a chunk of, and the chunk's offset there (a directory's region, decision 0749): a
+    /// block over it is named by that block's descriptor (`Ledger::named`), and a device binds that block's one buffer
+    /// at the chunk's offset, never a wrap of the chunk's own pages (on Metal two wraps of the same pages are two
+    /// resources, which no hazard orders).
+    fn outer(&self) -> Option<(&Block, usize)> {
         None
     }
 }
@@ -120,6 +147,10 @@ pub struct Extent {
     pub kind: std::sync::atomic::AtomicU32,
     /// The file it is mapped from (`Block::map_file`): what a join capture names in place of copying its bytes.
     pub path: std::sync::OnceLock<std::path::PathBuf>,
+    /// The host's bytes are behind a device's copy of the block (its region's, 0440 §7.2): a read of them in place
+    /// (`bytes`) would see an old version. Its region sets and clears it as versions move; a host read goes through
+    /// the region, which brings the bytes it names (`Region::sync_host`, `sync_host_range`).
+    pub host_stale: std::sync::atomic::AtomicBool,
 }
 
 impl Extent {
@@ -137,10 +168,10 @@ pub fn freeze_copy(bytes: &mut [u8]) {
     }
     let n = bytes.len() as u64;
     let len = std::mem::offset_of!(Header, length);
-    // copy: derived (the copy's header field, written once here)
+    // The copy's header field, written once here
     bytes[len..len + 8].copy_from_slice(&n.to_ne_bytes());
     let state = std::mem::offset_of!(Header, state);
-    // copy: derived (the copy's header field, written once here)
+    // The copy's header field, written once here
     bytes[state..state + 4].copy_from_slice(&FROZEN.to_ne_bytes());
 }
 
@@ -161,8 +192,9 @@ pub struct Block {
     dirty: bool,
     /// It keeps a free list (decision 0342, its lists in its ledger): false for a bump block.
     listed: bool,
-    /// It kept a free list until its freeze: its reservation past its length is released then.
-    was_free_listed: bool,
+    /// Its reservation past its length is released at its freeze: a block that kept a free list until then, or an
+    /// operation's out block (`trimmed`), which takes exact claims from its top and keeps no list.
+    trims: bool,
     /// The device buffer this block is read through, kept: a buffer's first use maps it into the GPU's address
     /// space at about 20 ms a GiB (0266 §12), so it is made once and remade only when the block outgrows it.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -247,6 +279,8 @@ impl Block {
     }
 
     fn make(base: *mut u8, reserved: usize, top: usize, file: Option<File>, writable: bool, backing: Option<Box<dyn Backing>>) -> Block {
+        // Its references (`Rel`, `RelSpan`) are read by address: its bytes' provenance is exposed once, here.
+        let _ = base.expose_provenance();
         let dirty = backing.is_some();
         let ext = Arc::new(Extent { top: AtomicUsize::new(top), base: AtomicUsize::new(base as usize), ..Extent::default() });
         // Only an anonymous block's pages go to the OS: a slab's are the device buffer's, and a file's are written back.
@@ -262,7 +296,7 @@ impl Block {
             backing,
             dirty,
             listed: false,
-            was_free_listed: false,
+            trims: false,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             gpu: std::sync::Mutex::new(None),
         }
@@ -275,6 +309,14 @@ impl Block {
             self.listed = true;
             self.ledger.track(self.used());
         }
+        self
+    }
+
+    /// This block, its reservation past its length released at its freeze, with no free list: an operation's out
+    /// block (*Flat Views and Lifecycles* L4), whose claims are exact and taken from its top, so nothing in it is ever
+    /// given back but the tail, and its ledger tracks nothing of its chunks (no host bookkeeping as it is written).
+    pub fn trimmed(mut self) -> Block {
+        self.trims = true;
         self
     }
 
@@ -366,7 +408,7 @@ impl Block {
     ///
     /// # Safety
     /// `at..at + len` is the caller's, in this block.
-    pub unsafe fn clear_where_used(&self, at: usize, len: usize, fresh: bool) {
+    pub unsafe fn zero_where_used(&self, at: usize, len: usize, fresh: bool) {
         if !fresh {
             unsafe { std::ptr::write_bytes(self.base.add(at), 0, len) };
         }
@@ -474,7 +516,8 @@ impl Block {
     /// A block in memory it does not own: `backing`'s, which may be dirty. Freezing it does not protect it (a
     /// slab's pages are the pool's); its owner gets it back when the block is dropped.
     pub fn over(kind: u32, backing: Box<dyn Backing>) -> Block {
-        Block::over_with(kind, backing, true)
+        let dirty = !backing.reads_zero();
+        Block::over_with(kind, backing, dirty)
     }
 
     /// `over`, saying whether the backing may hold earlier bytes (`dirty`): a backing known to read zero (a new
@@ -498,6 +541,7 @@ impl Block {
         let used = self.used();
         assert!(backing.len() >= used, "a backing of {} bytes for a block of {used}", backing.len());
         let base = backing.base();
+        // An open block that outgrew its room, moved whole once (`grow_block`).
         unsafe { std::ptr::copy_nonoverlapping(self.base, base, used) };
         let b = Block::make(base, backing.len(), used, None, true, Some(backing));
         unsafe { b.header_mut().reserved = b.reserved as u64 };
@@ -516,7 +560,7 @@ impl Block {
     /// bound before the block grew, for a remap to find again (decision 0603).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn kept_device_buffer(&self, device: &rerail_device::device::Device) -> Option<(rerail_device::device::Buffer, usize)> {
-        if device.is_cpu() || self.backing.as_ref().is_some_and(|b| b.buffer().is_some()) {
+        if device.is_cpu() || self.backing.as_ref().is_some_and(|b| b.buffer().is_some() || b.outer().is_some()) {
             return None;
         }
         self.gpu.lock().unwrap().clone()
@@ -527,11 +571,23 @@ impl Block {
     /// only when the block has outgrown it).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn device_buffer(&self, device: &rerail_device::device::Device) -> Result<rerail_device::device::Buffer, String> {
-        // The host's (a CPU device, `rerail_accel::gpu::shared::host_layer`): its whole reservation by its address,
+        self.device_buffer_reaching(device, 0)
+    }
+
+    /// `device_buffer`, its wrap reaching `reach` bytes from the block's start at least (within its reservation): a
+    /// launch whose kernels claim room past the used bytes, up to the capacity it gives them (decision 0736 D6).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn device_buffer_reaching(&self, device: &rerail_device::device::Device, reach: usize) -> Result<rerail_device::device::Buffer, String> {
+        // A chunk of another block (a directory's region): that block's buffer, all of it, wrapped once, at the chunk's
+        // offset.
+        if let Some((o, at)) = self.backing.as_ref().and_then(|b| b.outer()) {
+            return Ok(o.device_buffer_reaching(device, o.reserved())?.range(at as u64, self.reserved as u64));
+        }
+        // A CPU device's: its whole reservation by its address,
         // which it never outgrows, its used pages committed
         // (decision 0353: the block's own bytes, read in place).
         if device.is_cpu() && !self.backing.as_ref().and_then(|b| b.buffer()).is_some_and(|b| b.is_cpu()) {
-            let used = (self.used().div_ceil(1 << 20) << 20).min(self.reserved);
+            let used = (self.used().max(reach).div_ceil(1 << 20) << 20).min(self.reserved);
             crate::mem::commit(self.base, used).map_err(|e| format!("committing a block's {used} bytes for the host: {e}"))?;
             // SAFETY: the reservation outlives the wrap: a kernel's bind is held by the block's ledger (decision 0487).
             return unsafe { rerail_device::device::wrap_host_memory(device, self.base, self.reserved) };
@@ -540,7 +596,7 @@ impl Block {
             return Ok(b);
         }
         let mut kept = self.gpu.lock().unwrap();
-        let used = self.used();
+        let used = self.used().max(reach).min(self.reserved);
         if let Some((b, len)) = kept.as_ref()
             && *len >= used
         {
@@ -562,7 +618,7 @@ impl Block {
     /// The bytes from its start that `device_buffer`'s last buffer covers: a kernel running with it reads no further.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn device_extent(&self) -> usize {
-        if self.backing.as_ref().and_then(|b| b.buffer()).is_some() {
+        if self.backing.as_ref().is_some_and(|b| b.buffer().is_some() || b.outer().is_some()) {
             return self.reserved;
         }
         self.gpu.lock().unwrap().as_ref().map_or(0, |k| k.1)
@@ -577,6 +633,12 @@ impl Block {
         h.state = OPEN;
         h.reserved = self.reserved as u64;
         self.ext.kind.store(kind, Relaxed);
+    }
+
+    /// The block whose memory it is a chunk of, and the chunk's offset there (`Backing::outer`): none for a block of
+    /// its own memory.
+    pub fn outer(&self) -> Option<(&Block, usize)> {
+        self.backing.as_ref().and_then(|b| b.outer())
     }
 
     /// Whether it lies in a slab of a pool's (`rerail_accel::gpu::shared::lease_block`), not memory of its own.
@@ -658,6 +720,35 @@ impl Block {
         shrunk
     }
 
+    /// `bytes` at `align` from the front, exact, as they lie (*Flat Views and Lifecycles* L4): an out block's claim,
+    /// over which its structure writes its own state. Never zeroed as it is handed out, in a dirty block too. `None`
+    /// when the block cannot hold them.
+    pub fn try_claim(&self, bytes: usize, align: usize) -> Option<usize> {
+        self.try_alloc(bytes, align)
+    }
+
+    /// `n` `T`s, claimed as `try_claim` claims (aligned to at least 8), as they lie.
+    pub fn try_claim_t<T>(&self, n: usize) -> Option<*mut T> {
+        self.try_claim(n * size_of::<T>(), align_of::<T>().max(8)).map(|at| self.ptr(at))
+    }
+
+    /// `try_claim_t` of a structure whose clear state is all zero bits (a count, an empty span), that state written
+    /// over its exact room by the structure itself.
+    pub fn try_claim_clear_t<T>(&self, n: usize) -> Option<*mut T> {
+        let p = self.try_claim_t::<T>(n)?;
+        // SAFETY: the claim just made, `n` `T`s, which nothing else holds.
+        unsafe { p.cast::<u8>().write_bytes(0, n * size_of::<T>()) };
+        Some(p)
+    }
+
+    /// `s`'s final form, settled into an exact claim of the block (`flat::Settle`; L4): where it lies. `None` when
+    /// the block cannot hold its need.
+    pub fn try_settle<S: crate::flat::Settle + ?Sized>(&self, s: &S) -> Option<&S::Final> {
+        let at = self.try_claim(s.need().bytes, 8)?;
+        // SAFETY: the block's memory, open and writable, lives as long as `self`; the claim is this call's alone.
+        Some(unsafe { &*crate::flat::settle_into(self.base, self.reserved, at, s) })
+    }
+
     /// Room for `n` `T`s, or `None` when the block cannot hold them: never zeroed (`try_alloc`).
     pub fn try_alloc_t<T>(&self, n: usize) -> Option<*mut T> {
         self.try_alloc(n * size_of::<T>(), align_of::<T>().max(8)).map(|at| self.ptr(at))
@@ -687,6 +778,35 @@ impl Block {
         self.base
     }
 
+    /// Its reserved bytes as the flat layer's region: where a reference inside it is set (`Rel::set`).
+    pub fn region(&self) -> rerail_delta_core::flat::Region<'_> {
+        // SAFETY: its reserved range, mapped while it lives; reached through atomics or by its one writer.
+        unsafe { rerail_delta_core::flat::Region::from_raw(self.base, self.reserved) }
+    }
+
+    /// Points the span at `s` (in this block) at the `n` `T`s from `target` (in this block). Refused (past its
+    /// offset's reach, misaligned, or outside the block) is a writer's bug, and panics naming why.
+    ///
+    /// # Safety
+    /// `s` is a span in this block that nothing else writes meanwhile.
+    pub unsafe fn span<T>(&self, s: *const rerail_delta_core::flat::RelSpan<T>, target: *const T, n: usize) {
+        let s = unsafe { &*s };
+        s.set(&self.region(), target, n).unwrap_or_else(|e| panic!("a span in a block to {n} items at {target:p}: {e:?}"));
+    }
+
+    /// Points the reference at `r` (in this block) at `target` (in this block; null: none), as `span`.
+    ///
+    /// # Safety
+    /// As `span`'s.
+    pub unsafe fn rel<T>(&self, r: *const rerail_delta_core::flat::Rel<T>, target: *const T) {
+        let r = unsafe { &*r };
+        if target.is_null() {
+            r.clear();
+            return;
+        }
+        r.set(&self.region(), target).unwrap_or_else(|e| panic!("a reference in a block to {target:p}: {e:?}"));
+    }
+
     /// Whether it may be written: an open block's, not a frozen file's mapping or a shared handle (`share`).
     pub fn is_writable(&self) -> bool {
         self.writable
@@ -694,6 +814,16 @@ impl Block {
 
     pub fn reserved(&self) -> usize {
         self.reserved
+    }
+
+    /// Its front moved to `end` at least: room a device's kernels claimed past it, in the bytes the launch bound them
+    /// (decision 0736 D6, `<ukl/delta/op.h>`'s `claim`), handed out as `try_claim` hands it out.
+    pub fn claimed_to(&self, end: usize) {
+        assert!(end <= self.reserved && self.writable, "a device's claims within a writable block's reservation");
+        let from = self.ext.top.fetch_max(end, AcqRel);
+        if end > from && self.listed {
+            self.ledger.taken_front(from, end - from);
+        }
     }
 
     /// Bytes used so far (the frozen length, once frozen).
@@ -713,6 +843,7 @@ impl Block {
     #[inline]
     pub fn bytes(&self, start: usize, end: usize) -> &[u8] {
         assert!(start <= end && end <= self.used());
+        assert!(!self.is_host_stale(), "a read in place of a block whose host bytes are behind a device's copy: read it through its region (sync_host_range)");
         unsafe { std::slice::from_raw_parts(self.base.add(start), end - start) }
     }
 
@@ -721,25 +852,47 @@ impl Block {
         self.alloc(0, align)
     }
 
-    /// Copies a range of another block in. It keeps the range's place within a page, so page-aligned chunks stay
-    /// page-aligned, and every self-relative reference inside it stays valid. Returns the copy's start.
-    pub fn copy_in(&self, src: &[u8], src_start: usize) -> usize {
-        let room = self.alloc(src.len() + PAGE, PAGE);
-        let dst = room + src_start % PAGE;
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.base.add(dst), src.len()) };
-        dst
+    /// Whether its memory is a file's (a kept block, a journal's): the host's bytes are what its file holds.
+    pub fn is_file(&self) -> bool {
+        self.file.is_some() || self.mapped
     }
 
-    /// Freezes: the length, then the state, written last. A file block is truncated to its length. An anonymous
-    /// block is made read-only, so a write after freeze faults instead of changing what readers see.
-    pub fn freeze(mut self) -> Frozen {
-        self.drop_free_list();
+    /// Whether its host bytes are behind a device's copy (`Extent::host_stale`).
+    #[inline]
+    pub fn is_host_stale(&self) -> bool {
+        self.ext.host_stale.load(Relaxed)
+    }
+
+    /// Marks its host bytes behind a device's copy, or current again (its region's, as versions move).
+    pub fn set_host_stale(&self, stale: bool) {
+        self.ext.host_stale.store(stale, Relaxed);
+    }
+
+    /// Its frozen length and state, written into its header: at its freeze, and again after a device's copy is
+    /// brought into host bytes that were behind (the copy's header was the open block's).
+    pub fn stamp_frozen(&self) {
         let len = self.used();
+        // SAFETY: a frozen block's header is written only here, by its freeze or its region's download, under the
+        // region's lock or before any reader exists; its pages are writable (a block frozen behind is not protected).
         unsafe {
-            let h = self.header_mut();
+            let h = &mut *(self.base as *mut Header);
             h.length = len as u64;
             fence(Release);
             std::ptr::write_volatile(&mut h.state, FROZEN);
+        }
+    }
+
+    /// Freezes: the length, then the state, written last. A file block is truncated to its length. An anonymous
+    /// block is made read-only, so a write after freeze faults instead of changing what readers see. A block whose
+    /// host bytes are behind a device's copy (`is_host_stale`) is frozen as a record: read-only from now on, its pages
+    /// left writable for the download that brings its bytes, which stamps its header (`stamp_frozen`).
+    pub fn freeze(mut self) -> Frozen {
+        self.drop_free_list();
+        let len = self.used();
+        let behind = self.is_host_stale();
+        assert!(!(behind && self.file.is_some()), "a file block frozen with its bytes on a device: bring them to the host first");
+        if !behind {
+            self.stamp_frozen();
         }
         if let Some(f) = &self.file {
             cut(f, len as u64).expect("truncate a journal block");
@@ -754,12 +907,14 @@ impl Block {
             if let Some((_, l)) = self.gpu.lock().unwrap().as_ref() {
                 keep = keep.max(*l);
             }
-            if self.was_free_listed && keep < self.reserved {
+            if self.trims && keep < self.reserved {
                 unsafe { crate::mem::release(self.base.add(keep), self.reserved - keep) };
                 self.reserved = keep;
                 self.ledger.resized(keep);
             }
-            unsafe { crate::mem::protect_read(self.base, self.reserved) };
+            if !behind {
+                unsafe { crate::mem::protect_read(self.base, self.reserved) };
+            }
         }
         let mut b = self;
         // Unix: nothing is left to truncate, and the mapping outlives the file's descriptor: it is closed.
@@ -781,7 +936,7 @@ impl Block {
         self.ledger.untrack_list();
         self.listed = false;
         self.ext.free.store(0, Relaxed);
-        self.was_free_listed = true;
+        self.trims = true;
     }
 
     /// Seals a block whose state is written later, by someone else (a deferrable slab, decision 0295 §1): its length
@@ -1024,15 +1179,6 @@ impl<T: crate::Pod> Cells<T> {
         Some(Cells(m.freeze()))
     }
 
-    /// `src` copied into `block`.
-    pub fn copied(block: &Arc<Block>, src: &[T]) -> Option<Self> {
-        Self::build(block, src.len(), |cells| {
-            // SAFETY: `cells` holds `src.len()` `T`s, apart from `src`.
-            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), cells.as_mut_ptr(), src.len()) };
-            src.len()
-        })
-    }
-
     /// The block it is in.
     pub fn block(&self) -> &Arc<Block> {
         self.0.region().block()
@@ -1148,6 +1294,61 @@ mod tests {
         assert_eq!((q.start, q.anon, q.path.as_deref()), (mbase, false, Some(path.as_path())));
         drop(m);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Memory that held earlier bytes (a recycled slab's): every byte `0xab`.
+    struct Dirty(*mut u8, std::alloc::Layout);
+
+    // SAFETY: its memory is its own.
+    unsafe impl Send for Dirty {}
+    // SAFETY: as above.
+    unsafe impl Sync for Dirty {}
+
+    impl Backing for Dirty {
+        fn base(&self) -> *mut u8 {
+            self.0
+        }
+        fn len(&self) -> usize {
+            self.1.size()
+        }
+    }
+
+    impl Drop for Dirty {
+        fn drop(&mut self) {
+            // SAFETY: allocated with this layout.
+            unsafe { std::alloc::dealloc(self.0, self.1) };
+        }
+    }
+
+    /// *Flat Views and Lifecycles* L4: an out block's claims are exact and handed out as they lie, in a dirty block
+    /// too (nothing zeroes them, nor counts a zeroing); a structure whose clear state is zero writes it over its exact
+    /// room; a final form settles into a claim of its need exactly.
+    #[test]
+    fn an_out_blocks_claims_are_exact_and_never_zeroed() {
+        use rerail_delta_core::sketch::{SketchW, WORK_BYTES, reading};
+        let layout = std::alloc::Layout::from_size_align(1 << 20, PAGE).unwrap();
+        // SAFETY: a non-zero size.
+        let base = unsafe { std::alloc::alloc(layout) };
+        unsafe { base.write_bytes(0xab, 1 << 20) };
+        let b = Block::over(kind::FACTS, Box::new(Dirty(base, layout))).trimmed();
+        let p: *mut u64 = b.try_claim_t(100).unwrap();
+        // As it lies: the dirty block's earlier bytes (in a debug build, `POISON` over them), never zero.
+        assert!((0..100).all(|i| unsafe { *p.add(i) } != 0), "a claim is handed out as it lies, not zeroed");
+        let q: *mut u32 = b.try_claim_clear_t(100).unwrap();
+        assert!((0..100).all(|i| unsafe { *q.add(i) } == 0), "a clear claim's structure wrote its zero state");
+        assert_ne!(unsafe { *q.add(100).cast::<u8>() }, 0, "and nothing past it");
+        let mut work = vec![0u64; WORK_BYTES / 8 + 1];
+        let bytes = unsafe { std::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u8>(), WORK_BYTES) };
+        let mut s = SketchW::over(bytes).unwrap();
+        for v in 0..1000 {
+            s.add(v % 37);
+        }
+        let used = b.used();
+        let kept = b.try_settle(&s).unwrap();
+        assert_eq!(b.used() - used.next_multiple_of(8), s.encoded_len().next_multiple_of(8), "a settle claims its need exactly");
+        assert_eq!(kept.len(), s.encoded_len());
+        let r = reading(kept).expect("its kept bytes read");
+        assert_eq!((r.rows, r.ndv), (1000, 37));
     }
 
     /// The descriptors this process has open.

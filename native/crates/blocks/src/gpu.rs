@@ -134,7 +134,8 @@ pub fn source() -> String {
 mod tests {
     use super::*;
     use crate::block::{Block, kind};
-    use crate::relation::{RelW, Spec, freeze};
+    use crate::relation::{RelW, RelationW, Spec, freeze};
+    use crate::rows::RowsW;
     use std::sync::Mutex;
 
     /// The kernels read a relation as the host does, through the reads written once (decision 0325): every row's
@@ -145,7 +146,7 @@ mod tests {
         use rerail_gpu::device::ComputeQueue;
         use rerail_gpu::kernels::{alloc, launch, read};
         let Some(shared) = rerail_gpu::shared::get() else { return };
-        let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
+        let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
         let lock = Mutex::new(());
         let base_block = Block::anon(kind::FACTS, 16 << 20);
         let base = Relation::create(&base_block, &spec, None);

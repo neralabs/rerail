@@ -56,7 +56,7 @@ impl ScopeTable {
     /// Ruff's visiting order: the scope's own bindings in document order, then those made from
     /// function bodies Ruff visits later (`global` placeholders, `nonlocal` writes).
     fn first(&self, scope: u32, name: &str, binding: &Binding) -> bool {
-        let Some(bindings) = self.scopes[scope as usize].bindings.get(name) else {
+        let Some(bindings) = self.bindings.of(scope, name) else {
             return false;
         };
         let order = |index: usize, binding: &Binding| (binding.deferred, index);

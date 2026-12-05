@@ -737,9 +737,9 @@ fn node_columns(v: &Version, matchers: &BTreeSet<String>, local: &BTreeSet<Strin
     // A line's span (`src_line`'s): no node, but the reads answer it in place (`LongTexts::text_any` its text, the
     // others none), so `text(sp, t)` of a line a rule binds reads that line, and no line's text is made for it
     // (`text_demand`: a `text` row of a line made every line's text, D411's docstring lines all of a file's).
-    for (rel, c) in [("src_line", 2), ("document_line", 1), ("document_line_by_number", 2)] {
-        if !derived.contains(rel) && v.declares(rel) {
-            cols.insert(rel.to_owned(), BTreeSet::from([c]));
+    for (rel, c) in line_columns(v) {
+        if !derived.contains(rel.as_str()) {
+            cols.insert(rel, c);
         }
     }
     for rel in matchers.iter().filter(|r| !derived.contains(r.as_str())) {
@@ -770,6 +770,12 @@ fn node_columns(v: &Version, matchers: &BTreeSet<String>, local: &BTreeSet<Strin
             return cols;
         }
     }
+}
+
+/// The line binders `v` reads (`src_line`'s span, 0724 §4's typed `document_line` and `document_line_by_number`) and
+/// their line columns.
+fn line_columns(v: &Version) -> HashMap<String, BTreeSet<usize>> {
+    [("src_line", 2), ("document_line", 1), ("document_line_by_number", 2)].into_iter().filter(|(rel, _)| v.declares(rel)).map(|(rel, c)| (rel.to_owned(), BTreeSet::from([c]))).collect()
 }
 
 /// The variables of `r` a positive atom binds in a column of `cols`: nodes.
@@ -896,7 +902,9 @@ impl RulePass for NodeReads {
         }
         let split = cx.get::<crate::code_rule_dsl::typing::file_local::FileLocal>()?;
         self.nodes = node_columns(v, &self.matchers, &split.local, &[]);
-        // Only core.rerail's read of a text answers a line's span (`LongTexts::text_any`); T's (`t_value`) a node's alone.
+        // core.rerail's read of a text answers a line's span (`LongTexts::text_any`), and so does T's (`node_read`: a
+        // line's id is read by `text_any`); `node_columns` binds a line in either shape. The other spans (a document's
+        // source, the token relations') are core.rerail's read's alone.
         let spans_read = self.of.iter().any(|&(rel, read)| rel == "text" && read == "rr_node_text_any");
         self.spans = if spans_read { node_columns(v, &self.matchers, &split.local, &LINE_SPANS) } else { self.nodes.clone() };
         (self.local, self.causes) = (split.local.clone(), split.causes.iter().map(|(r, c)| (r.clone(), c.clone())).collect());
@@ -964,9 +972,23 @@ impl RulePass for NodeReads {
             })
             .map(|(i, _)| i)
             .collect();
+        // A line's text the rule tests (`contains("x", t)`, `!prefix("#", t)`) stays an atom: the vocabulary answers the
+        // test once per string (`TextRelations`, `TEXT_COLUMNS`' `line_text`, cac49a0c71), where a read in place tests
+        // each row's. One no test reads (a measure, a copy out) is read in place, never made (9d0fe40fe7).
+        let lines = node_bound(v, r, &line_columns(v));
+        let tested_line = |l: &LitRef<'_>| match l.view() {
+            Lit::Atom(a) if !a.neg() => match args(a).as_slice() {
+                [TermRef::Var(sp), TermRef::Var(t)] if lines.contains(sp) => body.iter().any(|m| test_of(v, *m).is_some_and(|(_, xs, _)| matches!(xs.first(), Some(TermRef::Var(s)) if s == t))),
+                _ => false,
+            },
+            _ => false,
+        };
         let mut read: Vec<(usize, &'static str)> = Vec::new();
         for (i, l) in body.iter().enumerate() {
             match of(l) {
+                Some(("text", _, true)) if tested_line(l) => {
+                    self.kept.entry("text").or_default().entry(v.rel_name(r.head().rel()).to_owned()).or_insert_with(|| "a line's text it tests: the vocabulary answers the test".to_owned());
+                }
                 Some((_, f, true)) => read.push((i, f)),
                 Some((rel, _, false)) => {
                     let why = match l.view() {

@@ -151,8 +151,7 @@ pub(in crate::code_rule_dsl) struct Pending {
 
 /// The program's own buffers a launch binds, in `join_run`'s order, and the rest it reaches.
 pub(in crate::code_rule_dsl) struct Reached<'a> {
-    /// Each with its role and the bytes its pooled lease was asked for (`Held::asked`): past them, its last user's
-    /// (the size script's lease is rounded up to a pool's size).
+    /// The program's own buffers, each with the bytes a pooled lease was asked for (`Held::asked`).
     pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer, Option<usize>); 10],
     /// The blocks it binds (decision 0749), by slot: each one's buffer, its descriptor and the buffer's offset in it.
     pub(in crate::code_rule_dsl) blocks: Vec<(&'a Buffer, u32, u64)>,
@@ -417,15 +416,16 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // Words of a region of its own that point inside a region of its own or a lease (at most 64 MB: not a
     // reservation, whose range a pair of 32-bit values may fall in), at the host's address: an address its encoding
     // wrote (decision 0749: none is ever written to device memory), which a replay would read or write in the engine's
-    // memory. A capture holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as its
-    // owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads.
+    // memory. A capture holds none. Its encoding writes its own buffers alone: a lease or a block a job reaches is
+    // another's, written as far as its owner wrote it, and past that its last user's bytes (a lease is not zeroed),
+    // which no launch reads.
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
-    let mut unbound_in: Vec<(usize, usize, u64, Vec<usize>)> = Vec::new();
+    let mut unbound_in: Vec<(usize, usize, u64, Vec<(usize, usize)>)> = Vec::new();
     // Not the program's items or phases: their records are u32 words alone (`[u32; 4]`), never an address, but a pair
     // of them may fall in a region at a multiple of 2^32 (a reservation's piece: a hold at 120 << 32, which an item's
     // phase and segment 120 read as one word fell in).
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "lease" | "text" | "counts" | "items" | "phases")) {
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "lease" | "text" | "counts" | "block" | "items" | "phases")) {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);
@@ -434,7 +434,9 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                 }
                 // In a pooled region (decision 0749), only a lease's bytes: its header and the room no lease holds are
                 // a block's (a pair of 32-bit values falls there: a size op's `op` and register 9).
-                if let Some(t) = regions.iter().position(|t| t.base != 0 && t.len <= 64 << 20 && t.sparse() && t.base <= a && a < t.base + t.len)
+                // Nor one at a multiple of 4 GB (the M3 maps blocks at `0xd_0000_0000`): a pair of 32-bit values, the
+                // high one its base's top half, falls in it as an address would, and the two cannot be told apart.
+                if let Some(t) = regions.iter().position(|t| t.base != 0 && t.base % (1 << 32) != 0 && t.len <= 64 << 20 && t.sparse() && t.base <= a && a < t.base + t.len)
                     && !(regions[t].role == "lease" && rerail_blocks::ledger::placed_at(a).is_some_and(|p| p.kind != 0))
                 {
                     unbound += 1;
@@ -442,10 +444,10 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                         Some(u) => {
                             u.2 += 1;
                             if u.3.len() < 4 {
-                                u.3.push(o);
+                                u.3.push((o, a));
                             }
                         }
-                        None => unbound_in.push((i, t, 1, vec![o])),
+                        None => unbound_in.push((i, t, 1, vec![(o, a)])),
                     }
                 }
             }
@@ -476,7 +478,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         writeln!(w, "block {k} {} {off}", regions[i].name)?;
     }
     for (i, t, n, some) in &unbound_in {
-        let some: Vec<String> = some.iter().map(usize::to_string).collect();
+        let some: Vec<String> = some.iter().map(|(o, a)| format!("{o}:{a:#x}")).collect();
         writeln!(w, "unbound_in {} {} {n} {}", regions[*i].name, regions[*t].name, some.join(" "))?;
     }
     for l in labels {
@@ -510,7 +512,7 @@ fn within_budget(cfg: &Config, written: u64, more: u64) -> std::io::Result<()> {
 /// (0 where it was there). The bytes are read once, the digest the copy's: a block another thread writes meanwhile
 /// is named by what was written.
 fn write_block(cfg: &Config, bytes: &[u8]) -> std::io::Result<(String, u64)> {
-    // copy: not block data (a capture's frozen image of a block, for the lab alone)
+    // A capture's frozen image of a block, for the lab alone
     let mut copy = bytes.to_vec();
     let d = digest(&copy);
     let source = format!("blocks/{d:016x}.blk");

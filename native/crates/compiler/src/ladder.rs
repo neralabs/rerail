@@ -569,7 +569,7 @@ impl<'a> Writing<'a> {
     /// Tier 2 and the writer over `batch`, tier 1's run of `bytes` (`Parser::words16`): the tape's nodes, or `None`
     /// where it refuses. The tape goes back to the writer, the next one's room.
     pub fn words(&mut self, parser: &crate::native_cpu_stream::Parser, batch: &crate::native_cpu_block::Batch, bytes: &[u8]) -> Option<usize> {
-        let t = parser.words16(&mut self.w, batch, bytes, crate::native_cpu_stream::Out16 { lang: self.lang, numbers: &self.numbers, terminators: self.terminators, z: false }).ok()?;
+        let t = parser.words16(&mut self.w, batch, bytes, crate::native_cpu_stream::Out16 { lang: self.lang, numbers: &self.numbers, terminators: self.terminators, format: rerail_tape_format::Format::F16 }).ok()?;
         let n = t.len();
         self.w.recycle(t);
         Some(n)

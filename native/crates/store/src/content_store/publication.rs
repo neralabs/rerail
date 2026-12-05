@@ -1,5 +1,6 @@
 //! Bulk overlay publication: object preparation, identity resolution, and the publish transaction.
 
+use rerail_prof::code_rule_dsl::logic::profile::CarriedExt;
 use super::connection::retry_busy;
 use super::object_segments::{CODEC_RAW, Placing};
 use super::objects::validate_tape_payload;
@@ -113,7 +114,7 @@ impl ContentStore {
         }
         let identities = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| {
             publications
-                .par_iter()
+                .par_iter().carried()
                 .map(|publication| {
                     validate_relative_path(publication.path)?;
                     if publication.state_id <= 0 {

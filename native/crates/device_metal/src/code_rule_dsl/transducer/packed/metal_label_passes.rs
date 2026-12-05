@@ -13,6 +13,7 @@
 //! per sweep, each thread a file in node order, each result marking its label at once, so the
 //! sweeps follow the recursion's direction rather than one tree edge per round.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 #[path = "metal_label_patterns.rs"]
 pub mod patterns;
@@ -548,7 +549,7 @@ pub(in crate::code_rule_dsl) fn text_row(
 ) -> Option<std::sync::Arc<Vector<u32>>> {
     use rayon::prelude::*;
     let _texts = crate::code_rule_dsl::prof::Stage::start("size.texts");
-    let per_file = crate::code_rule_dsl::logic::profile::on_cores(|| files.par_iter().map(crate::code_rule_dsl::logic::profile::carried("size.text_file", |tape: &TapeDoc| walk.slot(program, slot, tape))).collect::<Option<Vec<_>>>())?;
+    let per_file = crate::code_rule_dsl::logic::profile::on_cores(|| files.par_iter().carried().map(crate::code_rule_dsl::logic::profile::carried("size.text_file", |tape: &TapeDoc| walk.slot(program, slot, tape))).collect::<Option<Vec<_>>>())?;
     let mut bits = rerail_blocks::vector![0_u32; words];
     for (file, base) in per_file.iter().zip(bases) {
         for (index, &word) in file.iter().enumerate() {
@@ -579,7 +580,7 @@ pub(in crate::code_rule_dsl) fn text_rows(
     // file's slots spread over the threads.
     let per_pair = crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..slots.len() * files.len())
-            .into_par_iter()
+            .into_par_iter().carried()
             // Each item in the caller's run (decision 0442): a walk's texts are the run's.
             .map(crate::code_rule_dsl::logic::profile::carried("size.text_pair", |pair: usize| {
                 let (walk, program, slot) = slots[pair / files.len()];
@@ -589,7 +590,7 @@ pub(in crate::code_rule_dsl) fn text_rows(
     });
     crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..slots.len())
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(|at| {
                 let mut bits = rerail_blocks::vector![0_u32; words];
                 for (file, base) in per_pair[at * files.len()..(at + 1) * files.len()].iter().zip(bases) {
@@ -1761,7 +1762,7 @@ fn run_in_pool(plan: &Plan<'_>, files: &[TapeDoc]) -> Result<Outcome, Error> {
                 .map(|tape| {
                     let mut nested = vec![0_usize; tape.transducer_len()];
                     let mut longest = 0;
-                    for (node, parent) in (0..tape.transducer_len() as u32).zip(tape.transducer_parents()) {
+                    tape.transducer_each_parent(|node, parent| {
                         let above = parent.map_or(0, |parent| nested[parent as usize]);
                         nested[node as usize] = above + usize::from(has(tape, node));
                         longest = longest.max(nested[node as usize]);
@@ -1772,7 +1773,7 @@ fn run_in_pool(plan: &Plan<'_>, files: &[TapeDoc]) -> Result<Outcome, Error> {
                                 longest = longest.max(run);
                             }
                         }
-                    }
+                    });
                     longest
                 })
                 .max()
@@ -2249,8 +2250,8 @@ fn tapes(
     let prefix_labels = rows.map_or(plan.labels, |(present, _)| present.len());
     // The labels, then the sweeps' round, failure and per group (by step) changes (`label_sweep`),
     // written in place with no host copy of the labels; then the scratch rows and tallies, each at
-    // 4,096 bytes (512 pairs), as a buffer offset is bound: OpenCL binds a region at a multiple of
-    // its base alignment, 4,096 bytes (Metal's 256). (Grammar classes are the tapes' codes.)
+    // 4,096 bytes (512 pairs), each bound at its offset in the block's buffer. (Grammar classes are
+    // the tapes' codes.)
     let at = |pairs: usize| pairs.div_ceil(512) * 512;
     let scratch_pair = at(1 + (prefix_labels * words + 2 + 2 * plan.steps.len()).div_ceil(2));
     let counts_pair = at(scratch_pair + scratch_words.div_ceil(2));
@@ -3264,15 +3265,13 @@ impl Runner<'_> {
         let (state, flags) = (self.tapes.supertypes.buffer().clone(), self.flags.buffer().clone());
         let (scratch, counts) = ((&state, self.tapes.scratch_at), (&state, self.tapes.counts_at));
         // The level's constraints, once for its pattern kernels (each group's binds them): the patterns' (variable,
-        // label) pairs and each fact item's file and slots' labels. copy: not block data (the level's task
-        // description). The facts' findings are read in their block (`facts`, Q289).
+        // label) pairs and each fact item's file and slots' labels. The facts' findings are read in their block (`facts`, Q289).
         let constraints = if matches.iter().any(|matches| !matches.is_empty()) { Some(self.upload(&constraints)?) } else { None };
         for (group, (matches, pattern_threads)) in matches.iter().zip(pattern_threads).enumerate() {
             if matches.is_empty() {
                 continue;
             }
             let task_count = (matches.len() / 6) as u32;
-            // copy: not block data (the group's task list).
             let (items, constraints) = (self.upload(matches)?, constraints.clone().ok_or(Error::BackendFailure)?);
             let docs = self.tapes.docs.clone();
             let root_words = self.root_words.as_ref().ok_or(Error::BackendFailure)?.buffer().clone();

@@ -30,7 +30,7 @@ fn a_kept_relation_is_read_where_it_lies() {
     let whole = entry("whole");
     assert_eq!((whole.digest(), whole.reads(), whole.len(), whole.width()), (77, vec![("q".to_owned(), 9)], 3, 2));
     let in_chain = bound.view().entry(&rerail_blocks::kept::FactKey { rel: "whole", ident: &[3; 32], part: super::super::DOCS_PART }).expect("kept").rows;
-    assert!(std::ptr::eq(whole.packed(), in_chain), "the entry's rows where they lie in the chain");
+    assert!(std::ptr::eq(whole.packed().packed, in_chain.packed) && whole.packed().first == in_chain.first, "the entry's rows where they lie in the chain");
     let rel = whole.rel(&atoms).expect("bound");
     assert!(rel.view_kind().is_some() && rel.in_block().is_none(), "a view of the entry, no rows of its own");
     let src = rel.source(vec!["a".into(), "b".into()]);
@@ -63,6 +63,17 @@ fn a_kept_inputs_granules_are_one_view_where_they_lie() {
     let src = rel.source(vec!["a".into(), "b".into()]);
     let rows: Vector<[i64; 2]> = (0..src.len()).map(|r| [src.value(r, 0), src.value(r, 1)]).collect();
     assert_eq!(rows, [[9, 1], [8, 1], [7, 2], [9, 2], [6, 2]], "each granule's rows in the order put, the granules in theirs");
+    // The same rows as columns across the granules (`Source::columns_in`, at a stride and offset), and a chunk at a
+    // time (`for_rows_in`), columns reordered.
+    let mut cols = [0i64; 2 * 6];
+    src.columns_in(1..5, &[1, 0], &mut cols, 6, 1);
+    assert_eq!(cols, [0, 1, 2, 2, 2, 0, 0, 8, 7, 9, 6, 0]);
+    let mut walked = Vec::new();
+    src.for_rows_in(0..5, &[1, 0], &mut |r, row| {
+        walked.push((r, row.to_vec()));
+        true
+    });
+    assert_eq!(walked, (0..5).map(|r| (r, vec![rows[r][1], rows[r][0]])).collect::<Vec<_>>());
     let mut found = src.lookup(0, &[9]).unwrap();
     found.sort_unstable();
     assert_eq!(found, [0, 3], "a probe across the granules");

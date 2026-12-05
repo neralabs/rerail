@@ -201,11 +201,15 @@ by any caller in the process, so two callers of different trust could not be kep
     forest's included (its prediction ran on the caller's thread). `scripts/check/check_machine_pool.py`
     (pre-commit) refuses a loop or call outside them, `build_global`, and a pool made where its list says no reason.
   - **Every job carries its maker's run** (2026-11-20, Q300). A loop splits by rayon's `join`, and a half another
-    pool thread steals ran there with no run and no bindings. rayon-core is patched (`native/vendor/rayon-core-1.13.0`,
-    PATCHES.md) so a job captures what its maker's thread carries when made (a `join` half, an `install`ed closure, a
-    spawned or scoped job) and enters it on the thread that runs it, left before the job says it is done. The engine's
-    carrier (`rerail_context::carry`) is `job_run`, installed when a machine is made; a thread with no run carries
-    nothing. It replaced `Inside`, the runs listed in a pool, which a stolen half could read only while every job in
+    pool thread steals ran there with no run and no bindings. It is carried on rayon's public API, as other projects
+    carry a context over rayon (2026-12-04; a vendored, patched rayon-core did it from 2026-11-20 and is gone: rayon is
+    crates.io's, never patched). `rerail_context::carry`: a loop's statement takes `.carried()`, an adaptor of
+    rayon's plumbing (`rayon::iter::plumbing`) that takes the run where the loop is made and enters it in each piece's
+    folder before any closure of the chain runs on it, in each reduction, and in a producer an adaptor below asks for;
+    a job is started by the entry points, which wrap its closure (`cores_spawn`, `cores_spawn_fifo`, `cores_join`, and
+    `cores_scope`'s `CoresScope::spawn`). `check_machine_pool.py` refuses a loop without `.carried()` and rayon's own
+    `spawn`/`join`/`scope`/`broadcast`. What it carries is `job_run` and the work account open where it was made; a
+    thread with no run carries nothing. A slice's `par_sort*` comparator runs in no run, so it reads none. It replaced `Inside`, the runs listed in a pool, which a stolen half could read only while every job in
     the pool was one run's: a corpus run's phase 0 beside its main program, profiled, was refused there. corpus0 x
     B-now, cold: 1,143.9 G instructions with it, 1,146-1,155 G before (an M3 under load); profiled, it completes.
   - A program's main thread is one of its machine's pool's (`Machine::here`): the CLI's `main` makes its machine so

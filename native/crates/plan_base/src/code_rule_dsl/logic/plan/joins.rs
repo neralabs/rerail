@@ -301,11 +301,14 @@ pub struct Memo {
     /// nothing the planner reads writes nothing.
     written: Overlay<[u64; 2], u64>,
     /// Proposals a one-shot process holds until its run ends (`propose`, `drain`): its line, orders, walked work.
-    // copy: not block data: the sections' handles, in the order they came.
+    // The sections' handles, in the order they came.
     held: Vec<(PlanKey, Arc<Section<Vec<Proposal>>>, Option<f64>)>,
     /// A device stage's rows out per row of its input's space, by rule (its spec's hash) and stage, as last filed:
     /// its next run's space is guessed from it (decision 0478 step 7, was the device's thread-local `GROWTH`).
     growth: Overlay<[u64; 2], f64>,
+    /// A recursive set head's rows at its component's end, the most a chunk saw, by its relation (`note_set_rows`):
+    /// the next chunk's map of it is made that size at once (decision 0747, step 5), not grown to it.
+    set_rows: Overlay<[u64; 2], f64>,
 }
 
 impl Memo {
@@ -323,7 +326,7 @@ impl Memo {
     /// Line `key`'s note, `f` applied: decoded, changed and encoded again; made where it has none.
     fn edit<R>(&mut self, key: PlanKey, f: impl FnOnce(&mut Note) -> R) -> R {
         let k = pk(key);
-        // copy: derived: a note decoded to be written again, as a plan rewritten is (decision 0628 §4).
+        // A note decoded to be written again, as a plan rewritten is (decision 0628 §4).
         let mut n = self.notes.get(&k).map_or_else(Note::default, |s| Note::decode(s.get(), &Names::NONE));
         let r = f(&mut n);
         if self.notes.insert(k, Arc::new(Section::of(&n))).is_none() {
@@ -354,6 +357,20 @@ pub fn chunk_memo(at: &Memo) -> Arc<ChunkMemo> {
     Arc::new(ChunkMemo { memo: RwLock::new(at.clone()), ops: Mutex::new(Vec::new()) })
 }
 
+/// Decision 0742 §2: the memo `at` with the writes of `layers` (strata's chunk memos) applied over it, each in the
+/// order it wrote them, in the layers' order: a stratum's memo, from its chunk's as it began and the writes of the
+/// strata it reads from. A write for the run's memo alone (`write_filed`) is not read in the chunk, so not here.
+/// Where no layer wrote, the memo `at` itself.
+pub fn memo_with(at: &Arc<Memo>, layers: &[&ChunkMemo]) -> Arc<Memo> {
+    let mut memo: Option<Memo> = None;
+    for l in layers {
+        for op in l.ops.lock().iter().filter(|op| !matches!(op, Op::Growth { .. })) {
+            op.apply(memo.get_or_insert_with(|| Memo::clone(at)));
+        }
+    }
+    memo.map_or_else(|| Arc::clone(at), Arc::new)
+}
+
 /// What a chunk wrote, for its filing.
 pub fn ops_of(c: &ChunkMemo) -> Vec<Op> {
     std::mem::take(&mut *c.ops.lock())
@@ -365,12 +382,33 @@ pub fn file_ops(mut ops: Vec<Op>) {
     if ops.is_empty() {
         return;
     }
-    ops.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.within(b)));
+    filing_order(&mut ops);
     let held = joins();
     let mut m = held.memo.write();
     for op in &ops {
         op.apply(&mut m);
     }
+}
+
+/// A chunk's writes in the order they are filed: each line's in the order it wrote them, the lines by key.
+fn filing_order(ops: &mut [Op]) {
+    ops.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.within(b)));
+}
+
+/// Decision 0742 §3: the memo `at` with a chunk's writes `ops` filed over it, as `file_ops` files them into the run's:
+/// the memo the chunks after it begin from, made of the filed chunks' writes alone (what the run wrote outside every
+/// chunk meanwhile, at its threads' times, is not in it). Where it wrote nothing, `at` itself.
+pub fn memo_filed(at: &Arc<Memo>, ops: &[Op]) -> Arc<Memo> {
+    if ops.is_empty() {
+        return Arc::clone(at);
+    }
+    let mut ops = ops.to_vec();
+    filing_order(&mut ops);
+    let mut memo = Memo::clone(at);
+    for op in &ops {
+        op.apply(&mut memo);
+    }
+    Arc::new(memo)
 }
 
 /// The memo of the chunk whose planning runs here (Q261): its view's, in the run's kept plans (`super::KeptPlans`).
@@ -408,6 +446,23 @@ pub fn note_growth(rule: u64, stage: usize, ratio: f64) {
     write_filed(Op::Growth { rule, stage, ratio });
 }
 
+/// A recursive set head's rows as an earlier chunk's component of it ended (`note_set_rows`), by its relation's key:
+/// the most seen.
+pub fn set_rows(head: u64) -> Option<f64> {
+    read(|m| m.set_rows.get(&[head, 0]).copied())
+}
+
+/// A set head's key in the memo of its rows (`set_rows`): its table's name, hashed (FNV-1a). The device's map and
+/// the planner's prior rows (`prior_stats`) both file by it.
+pub fn set_rows_key(table: &str) -> u64 {
+    table.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// A recursive set head's rows at its component's end, for the chunks after this one (`set_rows`): the most stands.
+pub fn note_set_rows(head: u64, rows: f64) {
+    write_filed(Op::SetRows { head, rows });
+}
+
 /// Writes `op` to the memo this thread reads; in a chunk, kept for its filing too. What `op` answers.
 fn write(op: Op) -> bool {
     match in_view() {
@@ -442,6 +497,8 @@ pub enum Op {
     TakeForced { key: PlanKey },
     /// `note_growth`.
     Growth { rule: u64, stage: usize, ratio: f64 },
+    /// `note_set_rows`.
+    SetRows { head: u64, rows: f64 },
 }
 
 impl Op {
@@ -450,6 +507,7 @@ impl Op {
             Op::Tried { key, .. } | Op::CutTrial { key, .. } | Op::Slow { key, .. } | Op::Exact { key, .. } | Op::Line { key, .. } | Op::Check { key, .. } | Op::TakeTrial { key } | Op::TakeForced { key } => *key,
             Op::Raise { key, .. } => key.unwrap_or(0),
             Op::Growth { rule, .. } => PlanKey::from(*rule),
+            Op::SetRows { head, .. } => PlanKey::from(*head),
         }
     }
 
@@ -458,6 +516,7 @@ impl Op {
     fn within(&self, other: &Op) -> std::cmp::Ordering {
         match (self, other) {
             (Op::Growth { stage: a, ratio: x, .. }, Op::Growth { stage: b, ratio: y, .. }) => a.cmp(b).then(x.total_cmp(y)),
+            (Op::SetRows { rows: x, .. }, Op::SetRows { rows: y, .. }) => x.total_cmp(y),
             _ => std::cmp::Ordering::Equal,
         }
     }
@@ -556,6 +615,11 @@ impl Op {
             Op::TakeForced { key } => m.forced.remove(&pk(*key)).is_some(),
             Op::Growth { rule, stage, ratio } => {
                 m.growth.insert([*rule, *stage as u64], *ratio);
+                true
+            }
+            Op::SetRows { head, rows } => {
+                let most = m.set_rows.get(&[*head, 0]).copied().map_or(*rows, |r| r.max(*rows));
+                m.set_rows.insert([*head, 0], most);
                 true
             }
         }
@@ -664,7 +728,7 @@ pub fn note(key: &PlanKey) -> Option<Note> {
     if !joins().noted.load(Relaxed) {
         return None;
     }
-    // copy: derived: a test's decoded note.
+    // A test's decoded note.
     read(|m| m.note(key).map(|n| Note::decode(n, &Names::NONE)))
 }
 
@@ -768,9 +832,11 @@ pub fn count_handoff(back: bool) {
 /// order at it. Its work over its price is a floor, as a cut trial's is (decision 0267): it was cut while it ran, and
 /// it raises the order's kept ratio, never lowers it. Not kept, the next chunk's plan took the same order at the same
 /// price (`pre_546` on hogql: priced 360 to 513 for 102 K rows of work, at each of its trips).
-/// Whether line `key` is flagged in the order it runs (`flag_slow`): checked no more in it.
+/// Whether line `key` is flagged in the order it runs (`flag_slow`): checked no more in it. Read in the chunk's memo
+/// where a chunk runs here (decision 0742 §3 item 8): the run's takes each chunk's flags as it is filed, at the
+/// threads' times, so whether a chunk saw a flag an earlier one raised was a race.
 pub fn flagged(key: PlanKey, order: &[Step]) -> bool {
-    joins().memo.read().flagged.get(&pk(key)) == Some(&order_key(&steps(order)))
+    read(|m| m.flagged.get(&pk(key)) == Some(&order_key(&steps(order))))
 }
 
 /// How a running line's rows missed its order's estimate, step by step (`step_miss`).
@@ -850,6 +916,29 @@ pub fn step_miss(est: &[f64], ran: &[(u64, u64)], search_work: f64) -> Option<Mi
 pub fn flag_slow(key: PlanKey, rule: u64, order: &[Step], est: f64, ran: f64) {
     run_counts().counts[FLAGS].fetch_add(1, Relaxed);
     write(Op::Slow { key, rule, order: steps(order), est, ran });
+}
+
+/// Q80's measure of a line's running order: the work and the lead rows of every cut it ran since it went on, not its
+/// last cut's alone. A line's lead rows may grow heavier towards their end (`public_candidate`'s `hierarchy` on the
+/// data layer: 17 rows of work a lead row at its first cut, 987 at its last); by its last cut alone the rows left were
+/// measured at the heaviest rows' rate, and a runner-up priced from the statistics, which run worse there, went on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UnderOrder {
+    work: f64,
+    done: u64,
+}
+
+impl UnderOrder {
+    /// A cut of the running order: its walk's `work` over its `done` lead rows. The order's work and lead rows so far.
+    pub fn cut(&mut self, work: u64, done: u64) -> (f64, u64) {
+        self.work += work as f64;
+        self.done += done;
+        (self.work, self.done)
+    }
+    /// Another order went on: its measure starts again.
+    pub fn placed(&mut self) {
+        *self = UnderOrder::default();
+    }
 }
 
 /// Q80: the order to put in place of a slow line's running order, where planning it again with the exact statistics
@@ -1406,7 +1495,7 @@ impl Drop for TakeHeld {
         let held = joins();
     let mut m = held.memo.write();
         for (key, orders, walked) in std::mem::take(&mut m.held) {
-            // copy: derived: the held orders decoded into the note that takes them.
+            // The held orders decoded into the note that takes them.
             take_proposals(&mut m, key, Vec::<Proposal>::decode(orders.get(), &Names::NONE), walked);
         }
     }
@@ -1551,7 +1640,7 @@ pub fn of_exact_row(ints: &[i64], rel: &str, cols: &str, c: [i64; 2]) -> Option<
 }
 
 /// The memo's notes for the store: each line's key and its note, as the memo holds it.
-// copy: not block data: the notes' handles.
+// The notes' handles.
 pub type Stored = Vec<(PlanKey, Arc<Section<Note>>)>;
 
 /// The store's notes, read: each note, its exact statistics, and the columns they raised.
@@ -1559,7 +1648,7 @@ pub type Loaded = (Vec<(PlanKey, Note)>, Vec<(PlanKey, u64, Sig, [i64; 2])>, Vec
 
 /// A stored note's exact statistics: `(key, rule, statistic, counts)`.
 pub fn exact_of(key: PlanKey, n: &ArchivedNote) -> Vec<(PlanKey, u64, Sig, [i64; 2])> {
-    // copy: derived: the statistics decoded for the store's rows.
+    // The statistics decoded for the store's rows.
     Vec::<(Sig, [i64; 2])>::decode(&n.exact, &Names::NONE).into_iter().map(|(s, c)| (key, n.rule, s, c)).collect()
 }
 

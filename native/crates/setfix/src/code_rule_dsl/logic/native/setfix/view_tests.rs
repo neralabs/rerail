@@ -9,7 +9,7 @@ use super::*;
 fn a_bound_input_named_like_a_sql_keyword_is_read_in_place() {
     let db = Connection::open_in_memory().unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![4, 7])]);
+    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![4, 7])], rerail_blocks::order::Order::on(0, &[]));
     modules.bind(&db, "plan", source).unwrap();
     let table = format!("main.{}", crate::code_rule_dsl::logic::sql::ident("plan"));
     assert_eq!(table, "main.\"plan\"");
@@ -36,7 +36,7 @@ fn unquote_reads_back_an_identifier() {
 fn an_export_named_like_an_input_is_read_in_place_by_the_inputs_column_names() {
     let db = Connection::open_in_memory().unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![4, 7]), Some(rerail_blocks::vector![40, 70])]);
+    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![4, 7]), Some(rerail_blocks::vector![40, 70])], rerail_blocks::order::Order::on(0, &[]));
     modules.bind(&db, "value", source).unwrap();
     let (n, v) = (crate::code_rule_dsl::logic::sql::select::sql_col("value", 0), crate::code_rule_dsl::logic::sql::select::sql_col("value", 1));
     assert_eq!((n.as_str(), v.as_str()), ("n", "v"), "the statement names `value`'s columns as the input's");
@@ -53,11 +53,11 @@ fn an_export_named_like_an_input_is_read_in_place_by_the_inputs_column_names() {
 fn an_export_named_like_an_input_is_bound_again_with_the_same_columns() {
     let db = Connection::open_in_memory().unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-    let source = |rows: Vector<i64>| crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rows.clone()), Some(rows)]);
+    let source = |rows: Vector<i64>| crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rows.clone()), Some(rows)], rerail_blocks::order::Order::on(0, &[]));
     modules.bind(&db, "value", source(rerail_blocks::vector![4])).unwrap();
     modules.bind(&db, "value", source(rerail_blocks::vector![4, 7])).expect("bound again, the same columns");
     assert_eq!(crate::code_rule_dsl::facts::vtab::bound_source(&db, "value").unwrap().len(), 2);
-    let other = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![1])]);
+    let other = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![1])], rerail_blocks::order::Order::on(0, &[]));
     assert!(modules.bind(&db, "value", other).is_err(), "another shape is refused");
 }
 
@@ -68,7 +68,7 @@ fn an_export_named_like_an_input_is_bound_again_with_the_same_columns() {
 fn a_filtered_view_finds_its_rows_on_its_first_scan() {
     let db = Connection::open_in_memory().unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![4, 7, 7]), Some(rerail_blocks::vector![1, 2, 3])]);
+    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![4, 7, 7]), Some(rerail_blocks::vector![1, 2, 3])], rerail_blocks::order::Order::on(0, &[]));
     modules.bind(&db, "pairs", source).unwrap();
     let some = view(&db, "main.pairs WHERE c0 = 7", "c1").expect("read in place, filtered");
     assert!(some.ids.as_ref().is_some_and(|ids| ids.get().is_none()), "no row is found to open it");
@@ -84,7 +84,7 @@ fn a_filtered_view_finds_its_rows_on_its_first_scan() {
 /// every column of every row for one column's distinct values (ep2's edit: 15% of its CPU).
 #[test]
 fn a_whole_views_estimate_is_its_sources() {
-    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 1, 2, 2, 3, 3]), Some(rerail_blocks::vector![5, 6, 7, 8, 9, 10])]);
+    let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 1, 2, 2, 3, 3]), Some(rerail_blocks::vector![5, 6, 7, 8, 9, 10])], rerail_blocks::order::Order::on(0, &[]));
     let held = InRel::over_source(Arc::clone(&source), vec![b'i', b'i']);
     let viewed = held.source(vec!["a".into(), "b".into()]);
     assert_eq!(viewed.estimated_matches(0, false), source.estimated_matches(0, false), "the source's estimate");
@@ -104,6 +104,7 @@ fn the_memory_profile_asks_no_view_its_length() {
     use crate::code_rule_dsl::facts::vtab::Source;
     struct Unasked;
     impl Source for Unasked {
+        fn laid(&self) -> rerail_blocks::order::Laid { panic!("the memory profile asked its order") }
         fn columns(&self) -> Vec<String> {
             vec!["n".into(), "a".into()]
         }
@@ -128,4 +129,93 @@ fn the_memory_profile_asks_no_view_its_length() {
     }
     let rel = InRel::over_source(Arc::new(Unasked), vec![b'i', b'i']);
     assert_eq!(rows_held(&rel), 0, "a view holds no rows of the run's");
+}
+
+/// Naming where the device reads a whole view over a source made on lookup (`device_read`, which a class's plan asks
+/// of every atom to know whether its part reads a view in place) makes none of its rows: a solvable axis answers from
+/// what it is (`whole_in_block`), and the reader of the block makes them. Asked through `in_block_whole`, the plans of
+/// the class-reads workload solved 10.7 s of axes no class read.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn naming_a_views_device_read_makes_no_rows_of_a_source_made_on_lookup() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            panic!("naming a device read asked a source made on lookup its order")
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("naming a device read asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn whole_in_block(&self) -> bool {
+            true
+        }
+        fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            panic!("naming a device read made a source's rows")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert_eq!(super::device_read(&rel, &[], true, super::STAGE_KEYS), super::DeviceRead::Block, "read in its block, once made");
+}
+
+/// Asking whether the device can read an axis by keys (`device_readable`, which a class's plan asks of a witness's
+/// atoms) chooses nothing: the stage that reads it chooses the batch's solve (`device_reads`, `complete_rows`). Chosen
+/// by the question, every later lookup of `within` by its node read the whole solve: 6.1 s of `del_conditional`'s
+/// class probes, where the walk read 0.2 s.
+#[test]
+fn asking_whether_the_device_reads_an_axis_chooses_no_solve() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            panic!("the question asked a source made on lookup its order")
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("the question asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn can_complete_rows(&self) -> bool {
+            true
+        }
+        fn complete_rows(&self) -> bool {
+            panic!("the question chose the axis's solve")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert_eq!(super::device_readable(&rel, 1, false), Ok(()), "readable by keys, once solved");
 }

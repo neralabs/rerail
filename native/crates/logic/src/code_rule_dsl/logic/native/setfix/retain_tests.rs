@@ -8,7 +8,7 @@ use super::*;
 /// panicked, "row 0 of a relation of 0 rows", and its live rows were none, so a kept stratum's put held no rows).
 #[test]
 fn a_relation_over_a_source_reads_its_rows_through_it() {
-    let src = super::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 2, 5]), Some(rerail_blocks::vector![3, 4, 0])]);
+    let src = super::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 2, 5]), Some(rerail_blocks::vector![3, 4, 0])], rerail_blocks::order::Order::on(0, &[]));
     let r = InRel::over_source(src, b"ii".to_vec());
     assert_eq!((r.len(), r.rows()), (3, 3));
     assert_eq!((0..3).map(|i| [r.value(i, 0), r.value(i, 1)]).collect::<Vec<_>>(), [[1, 3], [2, 4], [5, 0]], "its values");
@@ -44,12 +44,12 @@ fn a_digest_read_in_place_is_the_digest_of_the_copied_rows() {
     use crate::code_rule_dsl::logic::plan::{Cells, rows_digest};
     use crate::code_rule_dsl::logic::plan::corpus::retain::held_digest;
     let n = 3 * LIVE_BATCH + 17;
-    let mut rel = Rel::new("t", b"iii");
+    let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
     for i in 0..n as i64 {
         rel.push(&[i * 3 - 7, (i * 7919) % 1001 - 500, -i]);
     }
     let old = InRel::moved(rel);
-    let mut gone = Rel::new("g", b"iii");
+    let mut gone = Rel::new("g", b"iii", &[0, 1, 2]);
     for id in [0usize, 5, LIVE_BATCH - 1, LIVE_BATCH, 2 * LIVE_BATCH + 3, n - 1] {
         let r = old.row(id).to_vec();
         gone.push(&r);

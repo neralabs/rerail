@@ -36,7 +36,7 @@
 // below. The one value made from a node that may cross into the cross-file part (0677 as amended); the store maps its
 // atom as a symbol's (column type `p`).
 .type node_path <: number
-// A document's key (decision 0729): a function of its path. A variable in a `doc` column is bound by one (`doc`,
+// A document's key (decision 0729): its path's, the store's (AD-017). A variable in a `doc` column is bound by one (`doc`,
 // `docof`, a relation's declared `doc` column) and stands in no column of a place type. A per-file relation the
 // cross part reads declares one.
 .type doc <: number
@@ -141,7 +141,7 @@
 // interpolation replaced by the marker, a constant; a debug field's `x = ` stays literal text. The same hosts.
 .decl fstring_template(n: node, marker: symbol, v: symbol)
 .input doc, pkg, unpackaged, tape_error, path_part, file_name, node, kind, field, child, text, op, docof, line, unset, list_len
-.input value, str, strprefix, name, comment, static_value, value_type, value_type_of, fstring_piece, fstring_template
+.input value, str, strprefix, name, comment, static_value, static_value_type_of, value_type, value_type_of, fstring_piece, fstring_template
 
 // ---- text tests (built-in constraints) -----------------------------------------------------------------------
 // Most tests on text are not regexes: exact names, sets of names, prefixes, suffixes, path shapes. They are
@@ -314,6 +314,16 @@
 // derives the graph, or python/references_w.rerail, W's Rust graph (`RERAIL_REFERENCES`); both include
 // python/references-defs.rerail, which derives reference_def. Those files alone may add to them (`rr::DERIVED_BY`,
 // decision 0263's exception): another file is refused.
+// The program's `.references` setting (W's, decision 0483 R5), as facts its module states where it is lowered
+// (`rr::lower::findings::reference_setting_rows`, from the setting's JSON; stated empty without one), which
+// python/references.rerail says the meaning of. `extensible`, as option_item is: the program's facts reach the
+// library's rules that read them. A program writes none itself. Declared in python/references-defs.rerail, not
+// extensible, and given by the lowering's tail, they never reached those rules: the rules saw no setting (2026-12-03).
+.decl references_given(k: number) extensible
+.decl references_include(g: symbol) extensible
+.decl references_exclude(g: symbol) extensible
+.decl references_sibling(i: number, decorator: symbol, name: symbol, rename: symbol, by: symbol) extensible
+.decl references_field(rename: symbol, by: symbol) extensible
 
 // ---- tree structure (tape arithmetic, never Datalog recursion) -------------------------------------------------
 // These answer ancestor and sibling questions from node offsets. A recursive `ancestor` relation in Datalog

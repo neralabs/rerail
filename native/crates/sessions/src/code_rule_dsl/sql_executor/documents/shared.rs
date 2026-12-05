@@ -85,6 +85,10 @@ impl Shared {
     }
 }
 impl Source for Shared {
+    /// Its rows in its primary index's order: on `v`, then `t`.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::on(0, &[1]))
+    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         vec!["v".into(), "t".into()]
@@ -106,8 +110,9 @@ impl Source for Shared {
     fn indexed(&self, _: usize) -> bool {
         true
     }
-    fn range_indexed(&self, _: usize) -> bool {
-        true
+    /// Every column, for SQL's plan; no range lookup (`range_lookup`'s `None`): read as a scan, in row order.
+    fn range_indexed(&self, _: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
+        Some(crate::code_rule_dsl::facts::vtab::RangeListing::Rows)
     }
     fn lookup(&self, c: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
         Some(

@@ -44,6 +44,19 @@ pub const OWN: &str = "constants_run";
 /// settings and file-system reads, through other such relations and negations of them. Those the split already
 /// treats as constants (`constant_relations`: no request among them) are left to it.
 pub(super) fn foldable_of(v: &std::sync::Arc<Version>) -> Result<BTreeSet<String>> {
+    let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(v).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(v)));
+    foldable_by(v, &|fold, read| shape.reads_of.iter().filter(|(h, _)| !fold.contains(h.as_str())).flat_map(|(_, reads)| reads).for_each(|r| read(r)))
+}
+
+/// `foldable_of`, the relations the rules outside the fold read asked of `v`'s read graph (`cones::Graph`, its reads
+/// by head: an atom's or an aggregate's, as `Shape::reads_of`): a stage cut's layer holds the graph, and a `Shape`
+/// decoded every rule of each layer's program again.
+pub(super) fn foldable_in(v: &std::sync::Arc<Version>, graph: &crate::code_rule_dsl::logic::program_image::cones::Graph) -> Result<BTreeSet<String>> {
+    foldable_by(v, &|fold, read| graph.with_rules().filter(|&h| !fold.contains(v.rel_name(h))).flat_map(|h| graph.rule_reads_of(h)).for_each(|&x| read(v.rel_name(x))))
+}
+
+/// `foldable_of`, `outside` naming to `read` each relation the rules of the relations outside `fold` read.
+fn foldable_by(v: &std::sync::Arc<Version>, outside: &dyn Fn(&BTreeSet<String>, &mut dyn FnMut(&str))) -> Result<BTreeSet<String>> {
     use crate::code_rule_dsl::logic::program_image::{Lit, RuleRef};
     let input_names = v.input_names();
     let inputs: std::collections::HashSet<&str> = input_names.iter().map(String::as_str).collect();
@@ -119,10 +132,16 @@ pub(super) fn foldable_of(v: &std::sync::Arc<Version>) -> Result<BTreeSet<String
     // (`relations_named_like_sql_keywords_run`). One reading an earlier phase's export is not here: its rows are known
     // once that phase has run.
     let fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
-    let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(v).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(v)));
-    let read_outside: BTreeSet<&str> =
-        shape.reads_of.iter().filter(|(h, _)| !fold.contains(h.as_str())).flat_map(|(_, reads)| reads.iter().map(String::as_str)).chain(outputs.iter().map(String::as_str)).collect();
-    Ok(fold.into_iter().filter(|r| read_outside.contains(r.as_str())).collect())
+    // Those read by a rule outside the fold, or output.
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    let mut keep = |r: &str| {
+        if fold.contains(r) && !kept.contains(r) {
+            kept.insert(r.to_owned());
+        }
+    };
+    outputs.iter().for_each(|o| keep(o));
+    outside(&fold, &mut keep);
+    Ok(kept)
 }
 
 /// The option names the program's reads of `rel` (`option` or `option_item`) can match (decision 0665), or `None`
@@ -255,6 +274,29 @@ pub fn state_options(v: &mut std::sync::Arc<Version>, option: &[(String, String)
     Ok(stated)
 }
 
+/// The program's `.references` setting stated on the run's whole program (decision 0483 R5), as its options are
+/// (`state_options`): its facts (`lower::findings::reference_setting_rows`) replace the stated, empty relations of
+/// `python/references-defs.rerail`. That file is a module of the run's library (decision 0639 §1), lowered once for
+/// every program and with no setting of the program's, so the lowering's own statement of them reached no rule: the
+/// rules' graph had no sibling-link or constructor-field edge, which W's Rust's had (2,400 on the data layer's
+/// `all`, 69 dead-code findings of the rules' alone). Nothing without the setting, or where the program does not
+/// declare them.
+pub fn state_references(v: &mut std::sync::Arc<Version>) -> Result<()> {
+    use crate::code_rule_dsl::logic::rr::lower::findings::{reference_setting_rows, REFERENCE_SETTING};
+    let settings: Vec<String> = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(&**v).into_iter().filter(|(k, _)| k == "references").map(|(_, t)| t).collect();
+    if settings.is_empty() || !v.declares(REFERENCE_SETTING[0]) {
+        return Ok(());
+    }
+    let rows = reference_setting_rows(&settings).map_err(|e| super::super::Error::Plan(e.to_string()))?;
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    for rel in REFERENCE_SETTING.into_iter().filter(|r| v.declares(r)) {
+        let of: Vec<crate::code_rule_dsl::logic::front::List<Value>> = rows.iter().filter(|(r, _)| *r == rel).map(|(_, row)| row.clone().into()).collect();
+        b.fields().set_facts(rel, &of);
+    }
+    *v = b.finish().map(|(v, _)| v).map_err(super::super::Error::Plan)?;
+    Ok(())
+}
+
 /// The constants' run's program: its outputs are a copy of each wanted relation, made by a rule of its own. The copy
 /// reads the relation as any rule outside the requests' cone does, so the cone hands it on wherever it is made.
 pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<std::sync::Arc<Version>> {
@@ -307,7 +349,7 @@ pub fn fold(
     chunk_nodes: usize,
     typing: &Typing,
     options: &serde_json::Value,
-) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>)> {
+) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>, usize)> {
     if options.get(OWN).is_some() {
         return Ok(Default::default());
     }
@@ -327,10 +369,13 @@ pub fn fold(
     let reused = was_kept.is_some();
     // The plans the constants' run used, for the outer run's record (`Report::plans`): kept with the constants, so a
     // run that reuses them names the plans the run that derived them did, and records the same manifest (0252).
+    // The components the fold's own run solved natively (none where its rows were kept): the run's, as its program's.
+    let mut native = 0;
     let ((image, consulted), plans) = match was_kept {
         Some(kept) => kept,
         None => {
-            let (mut derived, mut plans) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            let (mut derived, mut plans, solved) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            native = solved;
             match &frame {
                 Some(frame) => keep(frame, &derived, &plans),
                 None => {
@@ -374,7 +419,7 @@ pub fn fold(
     crate::code_rule_dsl::logic::profile::decision("the run's constants (decision 0094 §6)", || {
         format!("{} relations made from no document, {} and given as facts: {}", wanted.len(), if reused { "kept from an earlier run (what they read is as it was)" } else { "derived first" }, wanted.iter().cloned().collect::<Vec<_>>().join(", "))
     });
-    Ok((consulted, plans, frame))
+    Ok((consulted, plans, frame, native))
 }
 
 /// The constants' outputs (one base image of the wanted relations' copies) and what their run
@@ -394,19 +439,20 @@ fn derive(
     typing: &Typing,
     options: &serde_json::Value,
     wanted: &BTreeSet<String>,
-) -> Result<(Derived, Vector<[u8; 32]>)> {
+) -> Result<(Derived, Vector<[u8; 32]>, usize)> {
     let mut own = if options.is_object() { options.clone() } else { serde_json::json!({}) };
     own[OWN] = serde_json::Value::Array(wanted.iter().map(|r| serde_json::Value::String(r.clone())).collect());
     own["inputFiles"] = serde_json::json!([]);
     let mut captured = Vec::new();
-    // A run of its own, whole, though it is asked inside a phase's preparation ahead (`phases::Ahead::apart`).
+    // Not the phase's own run, where one is under way or prepared ahead (`phases::Ahead::apart`): run whole, its
+    // program neither the phase's prepared ahead nor put in its place.
     let _apart = super::phases::Ahead::apart();
     let report: Report = super::run_handed(programs, read, None, root, None, Path::new(""), modes, binding,
         chunk_nodes, typing, &own, Some(&mut captured), Default::default())?;
     let copies: Vec<String> = wanted.iter().map(|rel| copy(rel)).collect();
     let stack = super::output::Image::stack(&captured).map_err(super::Error::Plan)?;
     let image = super::output::selected_base(&stack, copies.iter().map(String::as_str));
-    Ok(((image, report.consulted), report.plans))
+    Ok(((image, report.consulted), report.plans, report.native))
 }
 
 /// What the constants are keyed by, beside what their run consulted.

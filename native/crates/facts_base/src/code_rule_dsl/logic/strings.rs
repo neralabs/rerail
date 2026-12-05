@@ -269,8 +269,9 @@ pub struct Vocabulary {
     /// This run's first test: a run of tests compiled by an earlier run of the process names their groups in its cache.
     named: std::sync::OnceLock<()>,
     /// Per symbol, the tests it passes: the place of its words in `Seen::bits` (bit k is test k). Each string is
-    /// tested once per run.
-    seen: Mutex<Seen>,
+    /// tested once per run. Read shared: under a mutex each batch's `rows` held it over its whole batch, and the
+    /// batches' scans waited on one another (the 50-file data layer, 400 samples blocked).
+    seen: parking_lot::RwLock<Seen>,
     /// The strings tested, and the CPU (user + system seconds) testing them took.
     pub tested: Mutex<(usize, f64)>,
 }
@@ -325,7 +326,7 @@ impl Vocabulary {
 
     /// `symbols` not tested before (`strings(i)` the string of `symbols[i]`), tested by every test at once: each
     /// one's bits, kept (`seen`), held.
-    fn learn<'s>(&self, strings: impl Fn(usize) -> &'s str, symbols: &[u32]) -> std::sync::MutexGuard<'_, Seen> {
+    fn learn<'s>(&self, strings: impl Fn(usize) -> &'s str, symbols: &[u32]) -> parking_lot::RwLockReadGuard<'_, Seen> {
         let words = self.tests.len().div_ceil(64);
         let (mut tested, t0) = (0, crate::code_rule_dsl::prof::thread_usage());
         // The strings not seen before, tested by every test's plans at once (the text layer's vocabulary engine).
@@ -336,7 +337,7 @@ impl Vocabulary {
         // The positions in `symbols` of the symbols not seen before, each once.
         let mut fresh: Vector<u32> = Vector::new();
         {
-            let seen = self.seen.lock().unwrap();
+            let seen = self.seen.read();
             let mut queued: rerail_blocks::maps::BlockSet<u32> = Default::default();
             for (i, &sym) in symbols.iter().enumerate() {
                 if !seen.at.contains_key(&sym) && queued.put(sym) {
@@ -366,7 +367,10 @@ impl Vocabulary {
             total.0 += tested;
             total.1 += (t1.0 - t0.0) + (t1.1 - t0.1);
         }
-        let mut seen = self.seen.lock().unwrap();
+        if fresh.is_empty() {
+            return self.seen.read();
+        }
+        let mut seen = self.seen.write();
         for (j, &i) in fresh.iter().enumerate() {
             let sym = symbols[i as usize];
             if !seen.at.contains_key(&sym) {
@@ -375,7 +379,7 @@ impl Vocabulary {
                 seen.at.insert(sym, at);
             }
         }
-        seen
+        parking_lot::RwLockWriteGuard::downgrade(seen)
     }
 
     /// Of `strings` (distinct), the positions of those that pass test `k`: a test over strings the run answered
@@ -498,3 +502,8 @@ pub mod functions;
 pub mod git;
 
 // cratify: `tests` is rerail-logic's (it mounts it)
+
+/// Whether path `p` matches glob `g` as a rule's `glob(g, p)` tests it (`text::source::path_glob_matches`).
+pub fn path_glob(g: &str, p: &str) -> bool {
+    crate::code_rule_dsl::text::source::path_glob_matches(g, p)
+}

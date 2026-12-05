@@ -1550,7 +1550,7 @@ pub fn par_pieces<T: Sync, R: Send>(name: &'static str, items: &[T], min: usize,
     // On the machine's pool (decision 0442), whose threads the pieces are sized by.
     let pieces: Vec<Vec<R>> = on_cores(|| {
         let size = items.len().div_ceil(rayon::current_num_threads() * PIECES_PER_THREAD).max(min).max(1);
-        items.par_chunks(size).map(carried(name, f)).collect()
+        items.par_chunks(size).carried().map(carried(name, f)).collect()
     });
     let mut out = Vec::with_capacity(items.len());
     pieces.into_iter().for_each(|p| out.extend(p));
@@ -1805,7 +1805,7 @@ const INSIDE: u8 = 2;
 #[derive(Clone, Copy, Default)]
 struct Stage(u8);
 
-pub use rerail_context::{var, var_os, vars, Switches, AnyArc, Cores, is_main_thread, cores_scope, cores_spawn, cores_spawn_fifo, cores_threads, on_cores, Bound, Caller, Machine, bind, bind_here, bound, caller, holds, job_run, with_bound, read_bound, RUN, RunOwn, RunValues, Shared, default_shared, engine_pool, engine_thread, enter, left_run, run_ended, local, local_if_any, machine, misses, run_own, setting, shared, shared_here, shared_object, starter_object, with_local, with_shared, within};
+pub use rerail_context::{var, var_os, vars, Switches, AnyArc, Cores, is_main_thread, cores_join, cores_scope, cores_spawn, cores_spawn_fifo, cores_threads, on_cores, CarriedExt, CoresScope, Bound, Caller, Machine, bind, bind_here, bound, caller, holds, job_run, with_bound, read_bound, RUN, RunOwn, RunValues, Shared, default_shared, engine_pool, engine_thread, enter, left_run, run_ended, local, local_if_any, machine, misses, run_own, setting, shared, shared_here, shared_object, starter_object, with_local, with_shared, within};
 
 /// A run starts on this thread (`plan::corpus`): before its first wave, unless it is nested in a run inside its
 /// waves, until the guard drops.
@@ -2885,6 +2885,8 @@ pub fn hold_records() -> Option<Holding> {
 /// A run of its own for a test of the crates below `logic` (whose runs are `logic::run`'s), where none is under way.
 #[cfg(any(test, feature = "test-hooks"))]
 pub use rerail_context::test_run;
+/// A run's records its planning reads, filed in its chunks' order (decision 0742).
+pub use rerail_context::filed;
 
 /// Forgets everything recorded (a run's start).
 pub fn reset() {
@@ -3339,9 +3341,18 @@ pub mod tests {
         let can_rise = mark == 0 || now + (256 << 20) > mark + (32 << 20);
         {
             let _s = span(|| "sampler probe: a big allocation".into());
-            // Touched pages, held for several sampling periods.
+            // Touched pages, held until a sample saw them (at most 10 s): the sampler's pause grows with a slow
+            // sample's time (19 times it), so a fixed 120 ms hold on a loaded machine was slept through, and under
+            // Relax one of 3 s too.
             let big = std::hint::black_box(vec![7u8; 256 << 20]);
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            let t = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let seen = memory::SAMPLED.lock().unwrap().rise.iter().any(|(p, (r, _))| p.ends_with("sampler probe: a big allocation") && *r > 0);
+                if seen || !can_rise || t.elapsed() > std::time::Duration::from_secs(10) {
+                    break;
+                }
+            }
             drop(big);
         }
         let s = memory::SAMPLED.lock().unwrap();
@@ -3354,7 +3365,7 @@ pub mod tests {
             return;
         }
         let charged: Vec<&String> = s.rise.iter().filter(|(p, (r, _))| p.ends_with("sampler probe: a big allocation") && *r > 0).map(|(p, _)| p).collect();
-        assert!(!charged.is_empty(), "the rise is charged to the open span: {:?}", s.rise.keys().collect::<Vec<_>>());
+        assert!(!charged.is_empty(), "the rise is charged to the open span: {:?}; footprint and mark before {now} {mark}, after {:?}", s.rise.iter().filter(|(p, _)| p.contains("sampler probe")).collect::<Vec<_>>(), memory::footprint());
         drop(s);
         set(false);
     }
@@ -3486,29 +3497,6 @@ pub struct Report {
     /// Of those, the programs that placed its text heads once the host named their texts (`device::place_named`):
     /// one for a stratum run alone, one for a whole wave (its first stratum's report).
     pub named: u32,
-    /// Its runs by their shapes' classes (the join lab's design, §4), not the program's stages (`setfix::device`).
-    pub classed: u32,
-    /// Of the runs, those whose class ran beside their program and made its rows (`RERAIL_JOIN_CLASSES=check`).
-    pub class_checked: u32,
-    /// A program of rounds' rules run by their shapes' classes inside the program (`setfix::device::class_item`): its
-    /// round templates' class items.
-    pub class_items: u32,
-    /// The distinct rows class runs made (read back to the store, not placed: `place` would be a launch of its own).
-    pub class_rows: u64,
-    /// The view parts of the class runs (`rerail_join_classes::view`): stages that read a view in place by a class.
-    pub class_views: u32,
-    /// The node-text parts of the class runs (`rerail_join_classes::view::NodeText`): heads' texts a class made.
-    pub class_node_texts: u32,
-    /// The made-text parts of the class runs (`rerail_join_classes::text::MadeText`): cats, copies, digits, texts
-    /// between two, each into the run's book.
-    pub class_made_texts: u32,
-    /// The text-order parts of the class runs (`rerail_join_classes::text::TextCmp`): `str_cmp`s and `instr`s.
-    pub class_text_cmps: u32,
-    /// The text-test parts of the class runs (`rerail_join_classes::text::TextTest`, `TextOp`): automata's verdicts and
-    /// texts compared.
-    pub class_text_tests: u32,
-    /// The first run whose stages no built class fits, and why (`class::fits`'s error).
-    pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
     pub gpu_seconds: f64,
@@ -3542,6 +3530,39 @@ pub struct Report {
     /// Why the device refused the stratum (at open, or at run time: a table past its budget), which then ran on the
     /// CPU; `None` when it ran here.
     pub refused: Option<String>,
+    /// Rules the device's join classes ran (decision 0724 step 4), each its class's one chain of launches.
+    pub classes: u32,
+    /// Heads the join classes' launch sorted into their first order on the device, which the store took as they lie.
+    pub sorted_heads: u32,
+    /// The indexes its join classes built in their own launch (the fixes' "index builds in the classes"): those its
+    /// probes read and the rows a head holds, none of them built before.
+    pub class_indexes: u32,
+    /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
+    pub classes_refused: Option<&'static str>,
+    /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).
+    pub dedups: Vec<DedupStats>,
+}
+
+/// A set head's dedup statistics (decision 0747, the device's `Words::stats`): its last round's rows in, firsts (its
+/// distinct rows), held hits (firsts its relation held), kept rows, and rows its held filter passed in its hash pass;
+/// its rounds; and the estimates its hash pass makes before any probe: its distinct rows (its HyperLogLog registers),
+/// its relation's rows (its held filter's bits), and its distinct rows its relation holds (its distinct rows, as a
+/// share of its rows its held filter passed).
+#[derive(Clone, Debug, Default)]
+pub struct DedupStats {
+    pub head: usize,
+    pub rows_in: u32,
+    pub firsts: u32,
+    pub held: u32,
+    pub kept: u32,
+    pub may_held: u32,
+    pub rounds: u32,
+    /// Its map's codec (decision 0747, step 3; the device's `SET_*`): 0 a row id and fingerprint a place, 1 a row packed
+    /// into 31 bits, 2 into 63.
+    pub codec: u32,
+    pub distinct: Option<usize>,
+    pub held_keys: Option<f64>,
+    pub overlap: Option<f64>,
 }
 
 /// A count in three significant figures, with k, M or G.

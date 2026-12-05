@@ -251,6 +251,31 @@ pub(super) fn chunk_choices(at: &Arc<HashMap<[u8; 32], Chosen>>) -> Arc<ChunkCho
     Arc::new(ChunkChoices { at: Arc::clone(at), own: Default::default(), out: Default::default() })
 }
 
+/// Decision 0742 §2: the choices `at` with those `layers` (strata's) took, in their order: a stratum's, from its chunk's
+/// as it began and the choices of the strata it reads from. Where none took one, `at` itself.
+pub(super) fn with_layers(at: &Arc<HashMap<[u8; 32], Chosen>>, layers: &[&ChunkChoices]) -> Arc<HashMap<[u8; 32], Chosen>> {
+    let mut chosen: Option<HashMap<[u8; 32], Chosen>> = None;
+    for l in layers {
+        for (k, c) in l.own.lock().iter() {
+            chosen.get_or_insert_with(|| HashMap::clone(at)).insert(*k, c.clone());
+        }
+    }
+    chosen.map_or_else(|| Arc::clone(at), Arc::new)
+}
+
+/// Decision 0742 §3: the choices `at` with a chunk's `made` filed over them, as `file` files them into the process's:
+/// the choices the chunks after it begin from. Where it made none, `at` itself.
+pub(super) fn with_filed(at: &Arc<HashMap<[u8; 32], Chosen>>, made: &[([u8; 32], Chosen, bool)]) -> Arc<HashMap<[u8; 32], Chosen>> {
+    if made.is_empty() {
+        return Arc::clone(at);
+    }
+    let mut chosen = HashMap::clone(at);
+    for (k, c, _) in made {
+        chosen.insert(*k, c.clone());
+    }
+    Arc::new(chosen)
+}
+
 /// What a chunk chose (with whether it was made there), for its filing.
 pub(super) fn made_in(c: &ChunkChoices) -> Vec<([u8; 32], Chosen, bool)> {
     std::mem::take(&mut *c.out.lock())

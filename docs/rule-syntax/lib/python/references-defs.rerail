@@ -3,13 +3,8 @@
 // and W's Rust (python/references_w.rerail), so a definition's symbol is made one way whichever makes the graph.
 //
 // The program's `.references` setting (W's, decision 0483 R5) reaches the rules as facts the engine gives
-// (`rr::lower::findings`, from the setting's JSON; none without one); python/references.rerail says what each holds.
-
-.decl references_given(k: number)
-.decl references_include(g: symbol)
-.decl references_exclude(g: symbol)
-.decl references_sibling(i: number, decorator: symbol, name: symbol, rename: symbol, by: symbol)
-.decl references_field(rename: symbol, by: symbol)
+// (`rr::lower::findings`, from the setting's JSON; none without one), declared in core.rerail (`references_given` and
+// the rest); python/references.rerail says what each holds.
 
 // rf_dc: the kinds that make a definition.
 .decl rf_dc(kind: symbol)
@@ -34,9 +29,13 @@ rf_scope_out(d) :- doc(d, p, _), references_exclude(g), glob(g, p).
 // function. `class C: def m` in pkg.mod is pkg.mod.C.m; a function g in function f is pkg.mod.f.<locals>.g.
 .decl rf_qn(f: node, q: symbol)
 rf_qn(f, q) :- rf_def(f, x), !nearest(f, _, rf_dc), docof(f, d), rf_module(d, m), q = @dot(m, x).
-rf_qn(f, q) :- rf_def(f, x), nearest(f, s, rf_dc), kind(s, "class_definition"), rf_qn(s, p), q = @concat(p, ".", x).
-rf_qn(f, q) :- rf_def(f, x), nearest(f, s, rf_dc), kind(s, "function_definition"), rf_qn(s, p),
-    q = @concat(p, ".<locals>.", x).
+rf_qn(f, q) :- rf_nested(s, f, x), kind(s, "class_definition"), rf_qn(s, p), q = @concat(p, ".", x).
+rf_qn(f, q) :- rf_nested(s, f, x), kind(s, "function_definition"), rf_qn(s, p), q = @concat(p, ".<locals>.", x).
+// rf_nested(s, f, x): definition f, named x, is nested in definition s, the nearest around it. Made once, apart from
+// rf_qn's recursion: joined there, each round's names met `nearest`'s every node under s (84 a name on `all`) before
+// rf_def kept the definitions, 1.86 M rows made and dropped over 29 rounds.
+.decl rf_nested(s: node, f: node, x: symbol)
+rf_nested(s, f, x) :- rf_def(f, x), nearest(f, s, rf_dc).
 // rf_start(n, s): node n starts at byte s.
 .decl rf_start(n: node, s: number)
 rf_start(n, s) :- node(_, n, _, s, _).

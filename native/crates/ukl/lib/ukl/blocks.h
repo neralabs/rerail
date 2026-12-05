@@ -149,6 +149,35 @@ UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block(UklBlocks B, uint32_t desc)
     return (CLIF_BLOCK_SPACE uint8_t*)0;
 }
 
+// The search of `ukl_block_in` over the blocks `BS` (an expression naming a `UklBlocks`): the block of `desc`, or
+// none (0). One expression, no call and no variable: for a caller whose blocks are the same in every lane (the
+// delta's table), whose search is then the group's wherever it is called, as `ukl_block_in`'s (a call shared with the
+// tape's reads, each lane's own blocks) is not.
+#define UKL_BLOCK_OF(BS, desc) __UKL_BLOCK_OF_0(BS, desc)
+#define __UKL_BLOCK_OF_SLOT(BS, desc, k, rest)                                                                        \
+    ((BS).d[2u * k##u] == (desc) ? (BS).b##k - (BS).d[2u * k##u + 1u]                                                \
+                                 : (BS).d[2u * k##u] == 0u ? (CLIF_BLOCK_SPACE uint8_t*)0 : (rest))
+#define __UKL_BLOCK_OF_0(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 0, __UKL_BLOCK_OF_1(BS, desc))
+#define __UKL_BLOCK_OF_1(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 1, __UKL_BLOCK_OF_2(BS, desc))
+#define __UKL_BLOCK_OF_2(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 2, __UKL_BLOCK_OF_3(BS, desc))
+#define __UKL_BLOCK_OF_3(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 3, __UKL_BLOCK_OF_4(BS, desc))
+#define __UKL_BLOCK_OF_4(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 4, __UKL_BLOCK_OF_5(BS, desc))
+#define __UKL_BLOCK_OF_5(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 5, __UKL_BLOCK_OF_6(BS, desc))
+#define __UKL_BLOCK_OF_6(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 6, __UKL_BLOCK_OF_7(BS, desc))
+#define __UKL_BLOCK_OF_7(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 7, __UKL_BLOCK_OF_8(BS, desc))
+#define __UKL_BLOCK_OF_8(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 8, __UKL_BLOCK_OF_9(BS, desc))
+#define __UKL_BLOCK_OF_9(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 9, __UKL_BLOCK_OF_10(BS, desc))
+#define __UKL_BLOCK_OF_10(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 10, __UKL_BLOCK_OF_11(BS, desc))
+#define __UKL_BLOCK_OF_11(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 11, __UKL_BLOCK_OF_12(BS, desc))
+#define __UKL_BLOCK_OF_12(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 12, __UKL_BLOCK_OF_13(BS, desc))
+#define __UKL_BLOCK_OF_13(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 13, __UKL_BLOCK_OF_14(BS, desc))
+#define __UKL_BLOCK_OF_14(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 14, __UKL_BLOCK_OF_15(BS, desc))
+#define __UKL_BLOCK_OF_15(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 15, __UKL_BLOCK_OF_16(BS, desc))
+#define __UKL_BLOCK_OF_16(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 16, __UKL_BLOCK_OF_17(BS, desc))
+#define __UKL_BLOCK_OF_17(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 17, __UKL_BLOCK_OF_18(BS, desc))
+#define __UKL_BLOCK_OF_18(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 18, __UKL_BLOCK_OF_19(BS, desc))
+#define __UKL_BLOCK_OF_19(BS, desc) __UKL_BLOCK_OF_SLOT(BS, desc, 19, (CLIF_BLOCK_SPACE uint8_t*)0)
+
 // `ukl_block` of the blocks at `B` (a kernel's own, in its registers or its private memory): for readers that take
 // them by address, as the tape's reads do (`TapeBlocks`).
 UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block_in(UKL_PRIVATE const UklBlocks* B, uint32_t desc)
@@ -222,8 +251,10 @@ UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block8_in(UKL_PRIVATE const UklBlocks8*
     return (CLIF_BLOCK_SPACE uint8_t*)0;
 }
 
-// Where reference `r` refers to, in a register; 0 where `r` is none.
+// Where reference `r` refers to, in a register; 0 where `r` is none, or names a block the launch did not bind. The
+// block is found first and its offset added only to a block found: an offset added to no block (0) is undefined in C.
 UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_ref(UklBlocks B, uint64_t r)
 {
-    return r == 0ul ? (CLIF_BLOCK_SPACE uint8_t*)0 : ukl_block(B, (uint32_t)(r >> 32)) + (uint32_t)r;
+    CLIF_BLOCK_SPACE uint8_t* b = r == 0ul ? (CLIF_BLOCK_SPACE uint8_t*)0 : ukl_block(B, (uint32_t)(r >> 32));
+    return b == (CLIF_BLOCK_SPACE uint8_t*)0 ? b : b + (uint32_t)r;
 }

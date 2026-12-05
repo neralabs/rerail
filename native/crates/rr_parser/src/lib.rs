@@ -158,32 +158,24 @@ impl Compiled {
     /// it is not one: the word that refused the file.
     pub fn image(&self, src: &[u8]) -> Result<Tape, String> {
         let numbers = self.numbers();
-        written(self.parser.image16(src, rr::syntax::TERMINATORS, rr::tape::lang(), numbers, false)?)
+        self.parser.image16(src, rr::syntax::TERMINATORS, rr::tape::lang(), numbers, rerail_tape_format::Format::from_env())
     }
 
     /// `image` of file `i` of a device's run of tier 1 (`tier2_on::image16_on`).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn image_on(&self, run: &rerail_metal_programs::block_program::serial::Resident, i: usize) -> Result<Tape, String> {
         let numbers = self.numbers();
-        written(rerail_cpu_stream::tier2_on::image16_on(&self.parser, run, i, rr::syntax::TERMINATORS, rr::tape::lang(), numbers, false)?)
+        rerail_cpu_stream::tier2_on::image16_on(&self.parser, run, i, rr::syntax::TERMINATORS, rr::tape::lang(), numbers, rerail_tape_format::Format::from_env())
     }
 }
 
-/// A `.rerail` tape: format 16, with each block's presence.
-pub type Tape = rerail_tape_format::f16::Tape16;
+/// A `.rerail` tape, in the run's format (`RERAIL_TAPE`, the lean parser's), with each block's presence.
+pub type Tape = rerail_tape_format::f16::Written;
 
 /// The interpreter's tape of `nodes` over `src` (`stream::image16`): the meaning the compiled tiers' tapes are
 /// checked against.
 pub fn interpreted(nodes: &[rerail_compiler::stream::Node], extras: &[u16], src: &[u8]) -> Tape {
-    written(rerail_compiler::stream::image16(nodes, extras, rr::tape::lang(), rr::syntax::TERMINATORS, rerail_tape_format::RR_TAG, src).expect("the .rerail table numbers every code")).expect("format 16")
-}
-
-/// A written tape as format 16's (16z is never asked for here).
-fn written(w: rerail_tape_format::f16::Written) -> Result<Tape, String> {
-    match w {
-        rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) => Err("a 16z tape where format 16 was asked for".into()),
-    }
+    rerail_compiler::stream::image16(nodes, extras, rr::tape::lang(), rr::syntax::TERMINATORS, rerail_tape_format::RR_TAG, rerail_tape_format::Format::from_env(), src).expect("the .rerail table numbers every code")
 }
 
 // SAFETY: nothing changes a compiled parser once it is made. Its JIT module holds finished code
@@ -3038,7 +3030,7 @@ pub mod tests {
                     let _ = writing.words(p, b, f.as_bytes());
                 }),
                 // The JIT whole, as `rr_aot_against_jit` times it: tier 1, the tape, tier 2, the tape in format 16.
-                "image" => ours.iter().for_each(|f| n += p.image16(f.as_bytes(), super::rr::syntax::TERMINATORS, super::rr::tape::lang(), &numbers, false).map_or(0, |w| w.extent().len())),
+                "image" => ours.iter().for_each(|f| n += p.image16(f.as_bytes(), super::rr::syntax::TERMINATORS, super::rr::tape::lang(), &numbers, rerail_tape_format::Format::from_env()).map_or(0, |w| w.extent().len())),
                 other => panic!("RR_FORM={other}: lean, lexer, tier1, tier2 or image"),
             }
             rounds += 1;
@@ -3199,7 +3191,7 @@ pub mod tests {
             .collect();
         let numbers = one.tier2.numbers(super::rr::tape::lang());
         let tape_by = |p: &Parser, b: &rerail_cpu_block::native_cpu_block::Batch, f: &str, numbers: &rerail_cpu_stream::native_cpu_stream::Numbers| {
-            p.words16(&mut rerail_tape_format::f16::Writer::empty(), b, f.as_bytes(), rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers, terminators: super::rr::syntax::TERMINATORS, z: false }).map(|t| t.extent().to_vec())
+            p.words16(&mut rerail_tape_format::f16::Writer::empty(), b, f.as_bytes(), rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers, terminators: super::rr::syntax::TERMINATORS, format: rerail_tape_format::Format::from_env() }).map(|t| t.extent().to_vec())
         };
         let want: Vec<_> = batches.iter().zip(&files).map(|(b, f)| tape_by(one, b, f, &numbers)).collect();
         let asm = |text: &str| {
@@ -3548,7 +3540,7 @@ pub mod tests {
                 batch.call(&p.tier1);
                 lap(1, &mut t);
                 lap(2, &mut t);
-                let out = p.words16(&mut writer, &batch, b, rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers: &numbers, terminators: super::rr::syntax::TERMINATORS, z: false });
+                let out = p.words16(&mut writer, &batch, b, rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers: &numbers, terminators: super::rr::syntax::TERMINATORS, format: rerail_tape_format::Format::from_env() });
                 lap(3, &mut t);
                 let Ok(out) = out else {
                     refused += 1;
@@ -3574,7 +3566,7 @@ pub mod tests {
             let mut batch = Batch::new(&p.tier1, &[src.as_bytes()]);
             batch.call(&p.tier1);
             room += p.room(&batch);
-            if let Ok(t) = p.words16(&mut writer, &batch, src.as_bytes(), rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers: &numbers, terminators: super::rr::syntax::TERMINATORS, z: false }) {
+            if let Ok(t) = p.words16(&mut writer, &batch, src.as_bytes(), rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers: &numbers, terminators: super::rr::syntax::TERMINATORS, format: rerail_tape_format::Format::from_env() }) {
                 used += t.len();
                 writer.recycle(t);
             }
@@ -3854,7 +3846,7 @@ mod json_probe {
         let refs: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
         let lang = rerail_cpu_stream::ladder::lang_over(&json_split(Split::Tier1), &refs);
         let numbers = pa.tier2.numbers(&lang);
-        let files: Vec<Vec<u8>> = all.iter().filter(|f| pa.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, false).is_ok()).cloned().collect();
+        let files: Vec<Vec<u8>> = all.iter().filter(|f| pa.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::from_env()).is_ok()).cloned().collect();
         let bytes: usize = files.iter().map(Vec::len).sum();
         let mut rows = Vec::new();
         for (name, p) in [("A (tier 1 splits)", &pa), ("B (tier 2 splits)", &pb)] {
@@ -3945,7 +3937,7 @@ mod json_probe {
         let refs: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
         let lang = rerail_cpu_stream::ladder::lang_over(&json_split(Split::Tier2), &refs);
         let numbers = p.tier2.numbers(&lang);
-        let files: Vec<Vec<u8>> = if only.is_some() { Vec::new() } else { all.iter().filter(|f| p.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, false).is_ok()).cloned().collect() };
+        let files: Vec<Vec<u8>> = if only.is_some() { Vec::new() } else { all.iter().filter(|f| p.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::from_env()).is_ok()).cloned().collect() };
         let bytes: usize = files.iter().map(Vec::len).sum::<usize>().max(1);
         let passes = p.tier1.pass_count();
         let mut batches: Vec<_> = files.iter().map(|f| rerail_cpu_block::native_cpu_block::Batch::new(&p.tier1, &[f.as_slice()])).collect();

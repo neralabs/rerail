@@ -42,13 +42,14 @@ pub fn wanted(options: &serde_json::Value, typing: &Typing, t_facts: Option<&Pat
 const NOT_OUTPUTS: &[&str] = &["RERAIL_TAPE_CACHE", "RERAIL_PROFILE", "RERAIL_W_JOINS", "RERAIL_REUSE_TRACE", "RERAIL_DEADLINE", "RERAIL_SQL_STRICT", "RERAIL_WARM", "RERAIL_WRITE_QUEUE_MB", "RERAIL_WRITES", "RERAIL_STATS_KEEP_TRACE", "RERAIL_JOURNAL_TRACE", "RERAIL_UPKEEP", "RERAIL_UPKEEP_CPU", "RERAIL_UPKEEP_MB", "RERAIL_UPKEEP_IDLE", "RERAIL_UPKEEP_BATTERY", "RERAIL_UPKEEP_JOBS", "RERAIL_UPKEEP_LOG", "RERAIL_JOINS", "RERAIL_JOINS_LOG", "RERAIL_JOIN_SLOW", "RERAIL_JOIN_SLOW_ROWS", "RERAIL_JOIN_CRITICAL", "RERAIL_JOIN_EXPLORE", "RERAIL_JOIN_MARGIN", "RERAIL_JOIN_SEED", "RERAIL_OBSERVE_TRACE",
     // A profile's and the heap sampler's (`profile::memory`, `rerail_prof`): a measurement's cold runs sample the heap
     // and its warm runs do not, so with these in the key no warm run found the cold run's record (decision 0376).
-    "RERAIL_PROF", "RERAIL_PROFILE_EACH", "RERAIL_HEAP_SAMPLE", "RERAIL_HEAP_AT", "RERAIL_HEAP_FRAMES", "RERAIL_PROF_MEMORY_MS", "RERAIL_TIMELINE",
+    "RERAIL_PROF", "RERAIL_PROFILE_EACH", "RERAIL_PROFILE_PROBES", "RERAIL_HEAP_SAMPLE", "RERAIL_HEAP_AT", "RERAIL_HEAP_FRAMES", "RERAIL_PROF_MEMORY_MS", "RERAIL_TIMELINE",
     // The width census of the run's relations (`profile::memory::width_census`): what a layout would hold, measured.
     "RERAIL_WIDTH_CENSUS",
     // The stores a measurement keeps apart (the cost model's, the rule images'): a plan's costs and a program's stored
     // form, never the run's outputs.
     "RERAIL_COSTS", "RERAIL_IMAGE_STORE", "RERAIL_EXPORT_IMAGES",
     "RERAIL_FRAMES_TRACE",
+    "RERAIL_KEPT_CLOCK",
     // The memory ceiling (decision 0462): a run past it is stopped and keeps nothing; one under it outputs the same.
     "RERAIL_MEMORY_MAX_MB",
     // The observer's racy window (`content_store::racy_ns`): which answers a run trusts by their stat, never what it
@@ -299,13 +300,15 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     let owner = super::ThreadStore::owner(root).filter(|owner| owner.is_staged());
     let programs: &[&str] = given.map_or(&[], |g| g.programs);
     let checking = super::thread_usage();
-    let kept = super::phases::reading_store().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, read".into()); super::frame::get(&store, key) });
+    let store = super::phases::reading_store();
+    let kept = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, read".into()); super::frame::get_meta(store, key) });
     let Some(kept) = kept else {
         miss(&format!("no frame under the run's key {} (programs {}; {})", &crate::content_store::observe::hex(key)[..12], programs.len(), key_parts(programs, root, options, typing)));
         return Ok(None);
     };
     let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, its leaves checked".into());
     let plans = kept.plans;
+    let image_size = kept.size;
     let (graphs, consulted): (Vec<_>, Vec<_>) = kept.reads.into_iter().partition(|c| c.0 == GRAPHS);
     let Some(summary) = super::Summary::decode(&kept.summary) else {
         miss("the frame's summary does not decode");
@@ -314,12 +317,23 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     // The library files first (a `stat` each), then the documents and the resolution rules' reads.
     let (rules, rest): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == "rule");
     // What the frame names by its digest, first: an edit's document or rule file differs here, before the rule
-    // files are listed again (each phase program parsed). Each is the observer's answer, which the journal trusts
-    // unread where nothing changed.
-    let mut leaves = super::leaves::Leaves::new(root, &summary);
-    if let Some(c) = rules.iter().chain(rest.iter().filter(|c| c.0 == "doc")).find(|c| !leaves.still(c)) {
-        miss(&format!("{} {} changed", c.0, c.1));
-        return Ok(None);
+    // files are listed again (each phase program parsed). Batch-check digests in parallel once and skip re-checking
+    // `"doc"` / `"phase_doc"` inside `changes_of_checked` below.
+    let check_docs: Vec<&(String, String, String)> = rules.iter().chain(rest.iter().filter(|c| c.0 == "doc" || c.0 == "phase_doc")).collect();
+    let to_digest: Vec<usize> = check_docs
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !((c.0 == "doc" || c.0 == "phase_doc") && c.2.is_empty()))
+        .map(|(i, _)| i)
+        .collect();
+    if !to_digest.is_empty() {
+        let paths: Vec<std::path::PathBuf> = to_digest.iter().map(|&i| root.join(&check_docs[i].1)).collect();
+        let now = super::world::bytes_digests(&paths);
+        if let Some((i, _)) = to_digest.iter().copied().zip(&now).find(|(i, d)| d.as_str() != check_docs[*i].2.as_str()) {
+            let c = check_docs[i];
+            miss(&format!("{} {} changed", c.0, c.1));
+            return Ok(None);
+        }
     }
     // Decision 0275, rederived until a key settles it: with every rule file as recorded (a `stat` each, then its
     // sha), the same include graphs list the same rule files; the frame's are compared, and the rule files are
@@ -337,7 +351,7 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         }
         (Some(_), None) => {}
     }
-    if !super::changes_of(programs, given.map_or(&[], |g| &g.graphs[..]), given.and_then(|g| g.read), root, typing, options, &rest, Some(summary))?.is_some_and(|c| c.is_empty()) {
+    if !super::base::changes_of_checked(programs, given.map_or(&[], |g| &g.graphs[..]), given.and_then(|g| g.read), root, typing, options, &rest, Some(summary), true, false)?.is_some_and(|c| c.is_empty()) {
         miss("a leaf changed");
         return Ok(None);
     }
@@ -352,11 +366,15 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
             return Ok(None);
         }
     }
+    let Some(bytes) = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, image read".into()); super::frame::get_image(store, key, image_size) }) else {
+        miss("the frame's image does not read");
+        return Ok(None);
+    };
     crate::code_rule_dsl::logic::profile::decision("the run's frame (t33 K4)", || "every read as it was: the kept outputs written, nothing evaluated".into());
     if captured.is_none() { crate::content_store::prepare_cache_directory(out).map_err(|e| Error::Plan(format!("{}: {e}", out.display())))?; }
     let mut report = Report { plans, ..Report::default() };
     let name = crate::code_rule_dsl::logic::plan::output::FILE;
-    let bytes = &kept.image;
+    let bytes = bytes.as_slice();
     if let Some(target) = captured {
         target.extend_from_slice(bytes);
     } else {
@@ -403,12 +421,33 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
         return Ok(());
     }
     let mut reads = rule_files(given, options)?;
-    let mut read: Vec<(String, String, String)> = report.consulted.iter().cloned().chain(report.phase_runs.iter().flat_map(|r| r.report.consulted.iter().cloned())).collect();
+    // Distinguish relative workspace documents read only by an earlier phase (e.g. `.pyi` stubs read by unscoped
+    // `py_names` when the outer policy scopes to `**/*.py`) as `"phase_doc"` so `changes_of` compares the outer
+    // program's scoped file list against its own `"doc"` leaves while still validating every phase document.
+    let own_docs: std::collections::BTreeSet<&str> = report.consulted.iter().filter(|c| c.0 == "doc").map(|c| c.1.as_str()).collect();
+    let mut read: Vec<(String, String, String)> = report
+        .consulted
+        .iter()
+        .cloned()
+        .chain(report.phase_runs.iter().flat_map(|r| {
+            r.report.consulted.iter().map(|(k, p, d)| {
+                if k == "doc" && !Path::new(p).is_absolute() && !own_docs.contains(p.as_str()) {
+                    ("phase_doc".to_owned(), p.clone(), d.clone())
+                } else {
+                    (k.clone(), p.clone(), d.clone())
+                }
+            })
+        }))
+        .collect();
     read.sort();
     read.dedup();
     // One entry a document: a phase that read its bytes names its digest, where another listed it unread.
-    let read_docs: std::collections::BTreeSet<String> = read.iter().filter(|c| c.0 == "doc" && !c.2.is_empty()).map(|c| c.1.clone()).collect();
-    read.retain(|c| !(c.0 == "doc" && c.2.is_empty() && read_docs.contains(&c.1)));
+    let read_docs: std::collections::BTreeSet<(String, String)> = read
+        .iter()
+        .filter(|c| (c.0 == "doc" || c.0 == "phase_doc") && !c.2.is_empty())
+        .map(|c| (c.0.clone(), c.1.clone()))
+        .collect();
+    read.retain(|c| !((c.0 == "doc" || c.0 == "phase_doc") && c.2.is_empty() && read_docs.contains(&(c.0.clone(), c.1.clone()))));
     reads.extend(read);
     reads.push((GRAPHS.to_owned(), String::new(), graphs_line(&given.graphs)));
     let Some(summary) = super::Summary::of(programs, &given.files, &given.graphs, given.read, root, options)?.encode() else {
@@ -425,7 +464,11 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {
         eprintln!("rerail: the run's frame: kept under {} ({} leaves)", &crate::content_store::observe::hex(key)[..12], reads.len());
     }
-    super::frame::put(&store, key, &super::frame::Frame { reads, plans: report.plans.clone(), summary, image, then: None });
+    if super::phases::in_phase() {
+        super::frame::put_async(store, *key, super::frame::Frame { reads, plans: report.plans.clone(), summary, image: image.into_owned().into(), then: None });
+    } else {
+        super::frame::put(&store, key, &super::frame::Frame { reads, plans: report.plans.clone(), summary, image, then: None });
+    }
     Ok(())
 }
 

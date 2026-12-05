@@ -4,6 +4,7 @@
 //! 16-bit codes instead of a hash join, a direct histogram, bit rows over the condensed graph for closure, AND and
 //! popcount for overlaps. Work is split over partitions or rows on the rayon pool.
 
+use rerail_context::CarriedExt;
 use crate::kernel::{Bits, Kernel, Output};
 use rayon::prelude::*;
 
@@ -42,7 +43,7 @@ pub fn bit_product(a: &Bits, b: &Bits, min: Option<&[u32]>) -> Output {
         None => {
             let mut data = rerail_blocks::vector![0u32; a.rows * b.rows];
             rerail_context::on_cores(|| {
-                data.par_chunks_mut(b.rows.max(1)).enumerate().for_each(|(i, out)| {
+                data.par_chunks_mut(b.rows.max(1)).carried().enumerate().for_each(|(i, out)| {
                     for (j, o) in out.iter_mut().enumerate() {
                         *o = count(i, j);
                     }
@@ -54,11 +55,11 @@ pub fn bit_product(a: &Bits, b: &Bits, min: Option<&[u32]>) -> Output {
             assert_eq!(min.len(), b.rows, "bit product: one threshold per row of b");
             let per: Vec<rerail_blocks::vector::Vector<[u32; 2]>> = rerail_context::on_cores(|| {
                 (0..a.rows)
-                    .into_par_iter()
+                    .into_par_iter().carried()
                     .map(|i| (0..b.rows).filter(|&j| count(i, j) >= min[j]).map(|j| [i as u32, j as u32]).collect())
                     .collect()
             });
-            // copy: growth: each core's pairs, into the one output
+            // Each core's pairs, into the one output
             Output::Pairs(per.iter().flat_map(|p| p.iter().copied()).collect())
         }
     }
@@ -83,7 +84,7 @@ pub fn count_table(loff: &[u32], left: &[u16], roff: &[u32], right: &[u16], emit
             rest = b;
         }
         rerail_context::on_cores(|| {
-            slices.into_par_iter().enumerate().for_each_init(
+            slices.into_par_iter().carried().enumerate().for_each_init(
                 || vec![0u32; 1 << 16],
                 |table, (p, out)| {
                     let r = &right[roff[p] as usize..roff[p + 1] as usize];
@@ -103,7 +104,7 @@ pub fn count_table(loff: &[u32], left: &[u16], roff: &[u32], right: &[u16], emit
     }
     let per: Vec<rerail_blocks::vector::Vector<[u32; 2]>> = rerail_context::on_cores(|| {
         (0..n)
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(|p| {
                 // The partition's right rows sorted by code, stably: equal codes keep the rows' order.
                 let mut order: Vec<u32> = (roff[p]..roff[p + 1]).collect();
@@ -119,7 +120,7 @@ pub fn count_table(loff: &[u32], left: &[u16], roff: &[u32], right: &[u16], emit
             })
             .collect()
     });
-    // copy: growth: each partition's pairs, into the one output
+    // Each partition's pairs, into the one output
     Output::Pairs(per.iter().flat_map(|p| p.iter().copied()).collect())
 }
 
@@ -128,7 +129,7 @@ pub fn histogram(off: &[u32], codes: &[u16], width: u32) -> Output {
     let (n, w) = (parts(off), width as usize);
     let mut data = rerail_blocks::vector![0u32; n * w];
     rerail_context::on_cores(|| {
-        data.par_chunks_mut(w.max(1)).enumerate().for_each(|(p, out)| {
+        data.par_chunks_mut(w.max(1)).carried().enumerate().for_each(|(p, out)| {
             for &c in &codes[off[p] as usize..off[p + 1] as usize] {
                 assert!((c as u32) < width, "histogram: code {c} is not below {width}");
                 out[c as usize] += 1;
@@ -238,7 +239,7 @@ pub fn closure(n: u32, off: &[u32], dst: &[u32]) -> Bits {
     }
     let mut data = rerail_blocks::vector![0u64; n * words];
     rerail_context::on_cores(|| {
-        data.par_chunks_mut(words).enumerate().for_each(|(v, out)| {
+        data.par_chunks_mut(words).carried().enumerate().for_each(|(v, out)| {
             let c = comp[v] as usize;
             out.copy_from_slice(&reach[c * words..(c + 1) * words]);
         })

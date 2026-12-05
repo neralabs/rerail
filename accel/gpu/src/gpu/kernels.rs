@@ -323,17 +323,6 @@ pub fn function(source: &str, name: &str, constant: Option<u32>) -> Arc<Function
     elsewhere(source, &[name], constant).map(|mut f| f.remove(0)).unwrap_or_else(|e| panic!("the kernel {name}: {e}"))
 }
 
-/// The kernel `name` of `source` (UKL) on the host as a device (`shared::host_layer`): its Rust where it has it, else
-/// the vector path's interpreter's (`rerail_gpu::kernels::host_program_with`). Made once a process, by the program's
-/// cache. A kernel that does not compile is fatal (decision 0382), as on a device: the vector path's refusal was an
-/// error its callers answered another way, and a device stratum ran its seeds on the scalar joins with no word.
-pub fn host_function(source: &str, name: &str) -> Arc<Function> {
-    let library: [u8; 32] = Sha256::digest(source.as_bytes()).into();
-    let made = rerail_gpu::kernels::host_program_with(&format!("{}.ukl", &hex(&library)[..16]), source, &[])
-        .and_then(|program| program.library().get_function(&rerail_gpu::shared::host().device, name));
-    Arc::new(made.unwrap_or_else(|e| panic!("the kernel {name} on the host: {e}")))
-}
-
 /// [`function`] through Metal's tier: this process's pipeline, else an archive's, else the compile.
 #[cfg(target_os = "macos")]
 fn on_metal(source: &str, name: &str, constant: Option<u32>) -> Arc<Function> {
@@ -449,8 +438,10 @@ fn record_fixed(source: &str, name: &str, constant: Option<u32>) {
 /// The kernel ([`function`]) when there is a form of it this process can have without the back end's compile (made
 /// here before, or an archive); otherwise `None`, and what the mode says (`Mode`): the caller runs another form of the
 /// work meanwhile. In `Wait` it is compiled here and returned. Elsewhere than Metal, compiled on the caller's
-/// thread: the device layer's store is its tier.
+/// thread: the device layer's store is its tier. In a process with no device (`RERAIL_GPU=none`, or none found) no
+/// form is at hand, nor ever will be: `None`, and the caller keeps to its other form.
 pub fn ready_function(source: &str, name: &str, constant: Option<u32>) -> Option<Arc<Function>> {
+    rerail_device::shared::get()?;
     #[cfg(target_os = "macos")]
     if super::shared::get().is_some() {
         return ready_in(mode(), source, name, constant);
@@ -460,7 +451,9 @@ pub fn ready_function(source: &str, name: &str, constant: Option<u32>) -> Option
 
 /// [`ready_function`] that never waits: in `Wait`, the compile runs behind the caller as in `Background` (decision
 /// 0012's callers, which swap to the kernel at a later batch). Elsewhere than Metal too (`elsewhere_behind`).
+/// With no device, `None` and no compile ([`ready_function`]).
 pub fn ready_behind_function(source: &str, name: &str, constant: Option<u32>) -> Option<Arc<Function>> {
+    rerail_device::shared::get()?;
     #[cfg(target_os = "macos")]
     if super::shared::get().is_some() {
         let mode = match mode() {

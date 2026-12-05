@@ -69,42 +69,68 @@ pub const BROKEN_BY: f64 = 8.0;
 /// The fewest probes a check is made over: a few rows do not show a fact broken.
 pub const LEAST_PROBES: u64 = 64;
 
-/// The facts a run's rows broke (step 6), by relation: the first broken, as shown; and the probes checked against a
-/// fact (`RERAIL_PLAN_CACHE_COUNTS`). A run's own (`run::local`). With them, the shapes `Shapes::for_run` last made:
-/// the shapes it was given, how many relations were broken then, and what it made.
-#[derive(Default)]
-pub struct Broken(parking_lot::Mutex<BTreeMap<String, String>>, pub std::sync::atomic::AtomicU64, parking_lot::Mutex<Option<ForRun>>);
+/// The facts a run's rows broke (step 6), by relation: the first broken, as shown. A record filed in the chunks'
+/// order (decision 0742): a chunk plans by the facts broken in the chunks filed when it began, and in its own rows,
+/// never by what a chunk beside it broke a moment before (`rerail_context::filed`).
+#[derive(Clone, Default)]
+pub struct Broken(BTreeMap<String, String>);
 
-/// `Shapes::for_run`'s last answer: its shapes (held, so no other can take their address), the broken relations'
-/// count it saw (they only grow, so the count names the set), and the shapes without them.
-type ForRun = (std::sync::Arc<Shapes>, usize, std::sync::Arc<Shapes>);
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Broken {
+    /// A later chunk's broken facts: a relation's first stays.
+    fn absorb(&mut self, later: &Self) {
+        for (rel, fact) in &later.0 {
+            self.0.entry(rel.clone()).or_insert_with(|| fact.clone());
+        }
+    }
+}
 
-impl Broken {
-    /// Notes `rel`'s fact `fact` broken; whether it is the first of `rel` this run.
-    pub fn note(&self, rel: &str, fact: String) -> bool {
-        let mut m = self.0.lock();
-        if m.contains_key(rel) {
+/// Notes `rel`'s fact `fact` broken; whether it is the first of `rel` this chunk reads (or the run, outside one).
+pub fn note_broken(rel: &str, fact: String) -> bool {
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    if filed::read(|layers: &[&Broken]| layers.iter().any(|b| b.0.contains_key(rel))) {
+        return false;
+    }
+    filed::write(|b: &mut Broken| {
+        if b.0.contains_key(rel) {
             return false;
         }
-        m.insert(rel.to_owned(), fact);
+        b.0.insert(rel.to_owned(), fact);
         true
-    }
-
-    /// The relations whose facts the run's rows broke.
-    pub fn relations(&self) -> BTreeSet<String> {
-        self.0.lock().keys().cloned().collect()
-    }
-
-    /// Each broken relation and its fact.
-    pub fn facts(&self) -> BTreeMap<String, String> {
-        self.0.lock().clone()
-    }
+    })
 }
 
-/// The run's `Broken`.
-pub fn run_broken() -> std::sync::Arc<Broken> {
-    crate::code_rule_dsl::logic::run::local::<Broken>()
+/// The relations whose facts the rows broke, as this chunk reads them (or the run, outside one).
+pub fn broken_relations() -> BTreeSet<String> {
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Broken]| layers.iter().flat_map(|b| b.0.keys().cloned()).collect())
 }
+
+/// Each broken relation and its fact, as `broken_relations` reads them.
+pub fn broken_facts() -> BTreeMap<String, String> {
+    // A relation's first fact stays: the earliest layer's.
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Broken]| {
+        let mut m = BTreeMap::new();
+        for (r, f) in layers.iter().flat_map(|b| b.0.iter()) {
+            m.entry(r.clone()).or_insert_with(|| f.clone());
+        }
+        m
+    })
+}
+
+/// The probes checked against a fact this run (`RERAIL_PLAN_CACHE_COUNTS`).
+#[derive(Default)]
+pub struct BrokenChecks(pub std::sync::atomic::AtomicU64);
+
+pub fn broken_checks() -> std::sync::Arc<BrokenChecks> {
+    crate::code_rule_dsl::logic::run::local::<BrokenChecks>()
+}
+
+/// `Shapes::for_run`'s answers: the shapes it was given (held, so no other can take their address), the broken
+/// relations, and the shapes without them; a few, as chunks read different sets.
+#[derive(Default)]
+struct ForRun(parking_lot::Mutex<Vec<(std::sync::Arc<Shapes>, BTreeSet<String>, std::sync::Arc<Shapes>)>>);
+
+/// At most this many `ForRun` answers are held.
+const FOR_RUN_HELD: usize = 16;
 
 /// The rows a probe of a fan-out's columns returns, as priced; `None` for `many` (statistics price it).
 fn probe_rows(fan: Fan) -> Option<f64> {
@@ -282,20 +308,20 @@ impl Shapes {
         if s.is_empty() || crate::code_rule_dsl::logic::run::current().is_none() {
             return s;
         }
-        let run = run_broken();
-        let broken = run.relations();
+        let broken = broken_relations();
         if broken.is_empty() {
             return s;
         }
-        let mut last = run.2.lock();
-        if let Some((given, n, made)) = last.as_ref()
-            && std::sync::Arc::ptr_eq(given, &s)
-            && *n == broken.len()
-        {
+        let held = crate::code_rule_dsl::logic::run::local::<ForRun>();
+        let mut held = held.0.lock();
+        if let Some((_, _, made)) = held.iter().find(|(given, b, _)| std::sync::Arc::ptr_eq(given, &s) && *b == broken) {
             return std::sync::Arc::clone(made);
         }
         let made = s.without(&broken).map_or_else(|| std::sync::Arc::clone(&s), std::sync::Arc::new);
-        *last = Some((s, broken.len(), std::sync::Arc::clone(&made)));
+        if held.len() >= FOR_RUN_HELD {
+            held.remove(0);
+        }
+        held.push((s, broken, std::sync::Arc::clone(&made)));
         made
     }
 
@@ -350,7 +376,7 @@ impl Shapes {
             return None;
         }
         let (most, fact) = self.probe_limit(rel, bound)?;
-        run_broken().1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        broken_checks().0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if (made as f64) <= BROKEN_BY * most * into as f64 {
             return None;
         }

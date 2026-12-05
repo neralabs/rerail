@@ -8,7 +8,7 @@ use crate::{Pod, kernels::{alloc, launch, program, read}, lex::Lex};
 /// JSON's generated programs and constants (`rerail_json_aot`), for the device's passes (`crate::lex`).
 fn json() -> crate::lex::Grammar {
     use rerail_json_aot as j;
-    crate::lex::Grammar { name: "json", tier1: j::TIER1_UKL, tier2: j::TIER2_UKL, types: j::TYPES, slots: j::SLOTS, bears: &j::BEARS, long: j::LONG, long_sum_words: j::LONG_SUM_WORDS, lane_escaped: j::LANE_ESCAPED, lane_inside: j::LANE_INSIDE }
+    crate::lex::Grammar { name: "json", tier1: j::TIER1_UKL, tier2: j::TIER2_UKL, types: j::TYPES, slots: j::SLOTS, bears: &j::BEARS, long: j::LONG, long_sum_words: j::LONG_SUM_WORDS, lane_escaped: j::LANE_ESCAPED, lane_inside: j::LANE_INSIDE, places: j::middle::STEP_PLACES, reach: j::middle::STEP_REACH_MAX }
 }
 
 /// JSON's passes on the device with options `o`.
@@ -239,7 +239,7 @@ fn json_tier2_timings() {
         let mut w = Writer::empty();
         let mut sizes = (0usize, 0usize);
         let mut lean = |z: bool| {
-            w.begin(&theirs, &f, rerail_tape_format::newlines::Terminators::Newlines, 0, z, true, nodes);
+            w.begin(&rerail_tape_format::f16::Document::new(&theirs, &f, 0, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             lp.events(&f, &kinds, &mut |words| {
                 for e in words.as_chunks::<3>().0 {
                     let number = numbers[(e[0] >> 8) as usize];
@@ -260,7 +260,7 @@ fn json_tier2_timings() {
         let l16z = best(&mut || lean(true));
         let mut w = Writer::empty();
         let mut bitlex = |z: bool| {
-            w.begin(&lang, &f, rerail_tape_format::newlines::Terminators::Newlines, 0, z, true, nodes);
+            w.begin(&rerail_tape_format::f16::Document::new(&lang, &f, 0, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             rerail_json_aot::parse(&buf, n, &mut w).expect("parses");
             let t = w.finish().expect("finishes");
             w.recycle(std::hint::black_box(t).tape);
@@ -281,7 +281,7 @@ fn json_tier2_timings() {
         // The writer kept too, its tape given back each round (`recycle`).
         let mut m = rerail_tape_format::f16::Writer::empty();
         for round in 0..5 {
-            m.begin(&lang, &f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16);
+            m.begin(&rerail_tape_format::f16::Document::new(&lang, &f, 0, false, true, f.len() / 2 + 16), rerail_tape_format::newlines::Terminators::Newlines);
             let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
             let lex = Lex::go(&mut q, &mut kept, p1, p, &buf, n, t1_span());
             let (gl, tl) = (crate::device::gpu_seconds_awaited(), t.elapsed());
@@ -291,7 +291,7 @@ fn json_tier2_timings() {
             for phase in 0..Ph::PHASES {
                 let g = crate::device::gpu_seconds_awaited();
                 phs.launch(&mut q, p, phase);
-                q.barrier();
+                q.memory_barrier();
                 if timed {
                     q.flush().await_().unwrap();
                     each[phase as usize] = crate::device::gpu_seconds_awaited() - g;
@@ -325,6 +325,7 @@ fn json_tier2_timings() {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
@@ -446,8 +447,8 @@ fn json_tier1_batch_timings() {
     let mut kept = Kept::default();
     let Rounds { wall, up, gpu, phases, all, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
 
-    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG"] };
-    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", lx.opts.shape, (0..5).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
+    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG", "B COUNT", "B CHECK", "P1 WALK", "P1 SUM"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG", "B COUNT", "B CHECK", "P1 WALK", "P1 SUM"] };
+    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", lx.opts.shape, (0..LEX_PHASES as usize).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
     // What WRITE writes: the records, their types' numbers, their tokens' none (4, 4 and 20 bytes each).
     let (rec, typed) = all.files.iter().fold((0usize, 0usize), |(r, t), l| {
         let (_, n, ty) = l.said();
@@ -478,7 +479,7 @@ struct Rounds {
     up: f64,
     gpu: f64,
     /// Each launch's GPU seconds: tier 1's three, the token pass and the long pass.
-    phases: [f64; 5],
+    phases: [f64; LEX_PHASES as usize],
     /// The token pass and the long pass launched at once (no barrier between them): their GPU seconds together.
     both: f64,
     all: Lexes,
@@ -489,7 +490,7 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, lx: &Lexer, kept: &mut Kep
     q.set_concurrent(true);
     let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
     let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
-    let mut phases = [f64::MAX; 5];
+    let mut phases = [f64::MAX; LEX_PHASES as usize];
     let mut both = f64::MAX;
     let mut round = 0;
     let all = loop {
@@ -498,7 +499,7 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, lx: &Lexer, kept: &mut Kep
         let all: Lexes = lx.lay(kept, LEX_BATCH, &specs);
         let laid = t.elapsed().as_secs_f64();
         // Odd rounds time each launch apart; even ones the token pass and the long pass at once.
-        let mut each = [0.0; 5];
+        let mut each = [0.0; LEX_PHASES as usize];
         let apart = round % 2 == 1;
         let mut together = f64::MAX;
         for phase in 0..LEX_PHASES as usize {
@@ -609,11 +610,15 @@ fn json_tier1_pathological() {
             assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{name}: record {r}'s token");
         }
         let longs = lex.long_tokens();
+        // Tier 2's refusal and Part 1's file total (its nodes), read before the timed rounds lay their own runs.
+        let places = rerail_json_aot::middle::STEP_PLACES;
+        let t2_refused = lex.b_refusal().is_some() || lex.p1_err(crate::device::simd_width() as usize, places).is_some();
+        let nodes = lex.p1_sum(count.div_ceil(lx.opts.run).div_ceil(crate::device::simd_width() as usize).max(1), places)[1] as usize;
         let (fs, inputs) = (vec![f], vec![input]);
         let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
         let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
         eprintln!(
-            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
+            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; B {:6.2} {:6.2} ms; P1 {:6.2} {:6.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
             fs[0].len() as f64 / 1e6,
             1e3 * phases[0],
             1e3 * phases[1],
@@ -621,9 +626,114 @@ fn json_tier1_pathological() {
             1e3 * phases[3],
             1e3 * phases[4],
             1e3 * both,
+            1e3 * phases[5],
+            1e3 * phases[6],
+            1e3 * phases[7],
+            1e3 * phases[8],
             1e3 * gpu,
             mbs(gpu),
             mbs(phases[3])
+        );
+        // The rest of tier 2 to the finished tape, then 16z, on the device: the blocks made, Part 2b and 2c, F1,
+        // F2 + Z1, Z2, ZKEY, ZSTORE, ZPLACE; each phase's GPU time (a command buffer a phase), the best of three
+        // rounds. The tape is the serial walk's.
+        if t2_refused {
+            eprintln!("  {name:16} tier 2 refused it");
+            continue;
+        }
+        let lang = json_lang();
+        let structural = std::env::var_os("RERAIL_P2_STRUCT").is_some();
+        let mut best = [f64::MAX; 10];
+        let (mut sizes, mut checked) = ((0usize, 0usize), false);
+        // The scratch's room for side entries: a guess, then a run's count where it ran past it; the faults' room a
+        // guess, then one a node where the finish found it short (F2's failures 4 and 5).
+        let (mut room, mut faults, mut rounds, mut memory) = (nodes / 128 + 1024, nodes / 1024 + 64, 0, (0usize, 0usize, 0usize));
+        while rounds < 3 {
+            let mut mw = json_device_writer(&lang, &fs[0]);
+            mw.reserve_middle(nodes.max(1), (1024 + 1) * 3 + 1, room, faults);
+            mw.final_as_written();
+            mw.reserve_device_finish(nodes.max(1), room, faults);
+            let len = mw.device_region_len();
+            let wt = kept.get("Part 2's region", len);
+            // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
+            mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(wt.contents().cast::<u8>(), len) });
+            let blocks = nodes.div_ceil(1024).max(1) as u32;
+            let kb = rerail_tape_format::writer16::kept_bytes(blocks, room as u32);
+            let aux = kept.get("Part 2's scratch", kb);
+            // SAFETY: the buffer holds `kb` bytes; no launch runs while the host writes it.
+            unsafe { rerail_tape_format::writer16::kept_init(aux.contents().cast::<u8>(), blocks, room as u32) };
+            let rows = kept.get("Part 2's row", 12);
+            // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
+            unsafe { crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]) };
+            let fin = lx.fin_lay(&mut kept, nodes.div_ceil(1024), len);
+            let mut times = [0f64; 10];
+            for (k, b) in times.iter_mut().enumerate() {
+                let g = crate::device::gpu_seconds_awaited();
+                match k {
+                    0 => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0),
+                    // Part 2b in structural form in place of its walk (decision 0726 §48): `RERAIL_P2_STRUCT=1`.
+                    1 if std::env::var_os("RERAIL_P2_CHUNK").is_some() => {
+                        lx.part2_chunk(&mut q, &mut kept, &lex, &wt, &aux, &rows, count, fs[0].len(), room);
+                    }
+                    1 if structural => {
+                        lx.part2_struct(&mut q, &mut kept, &lex, &wt, &aux, &rows, count, fs[0].len(), nodes, room);
+                    }
+                    1..=3 => lx.part2_phase(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, room, k as u32 - 1),
+                    _ => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, k as u32 - 3),
+                }
+                q.flush().await_().unwrap_or_else(|e| panic!("{name}: phase {k} of the rest of tier 2 and 16z ({nodes} nodes): {e}"));
+                *b = crate::device::gpu_seconds_awaited() - g;
+            }
+            // SAFETY: the launches are done.
+            let count = unsafe { rerail_tape_format::writer16::kept_count(aux.contents().cast::<u8>()) } as usize;
+            if count > room {
+                room = count;
+                continue;
+            }
+            rounds += 1;
+            memory = (len, kb, count);
+            for (b, t) in best.iter_mut().zip(times) {
+                *b = b.min(t);
+            }
+            let (failed, done, end) = fin.verdict();
+            if (failed == 4 || failed == 5) && faults < nodes.max(1) {
+                faults = nodes.max(1);
+                continue;
+            }
+            assert_eq!((failed, done), (0, 1), "{name}: the finish's failure, and whether the tape finished");
+            if !checked {
+                // SAFETY: as above; the launches are done.
+                mw.from_device_region(unsafe { std::slice::from_raw_parts(wt.contents().cast::<u8>(), len) });
+                let got = mw.finished_on_device().unwrap_or_else(|e| panic!("{name}: the tape's finish: {e:?}")).tape.as_bytes().to_vec();
+                let mut sw_ = json_writer(&lang, &fs[0]);
+                rerail_json_aot::parse_lexed(&inputs[0], &typed.lexed, &mut sw_).expect("the serial walk");
+                let want = sw_.finish().expect("the serial tape").tape.as_bytes().to_vec();
+                assert!(got == want, "{name}: the device's tape ({} bytes) is not the serial one ({} bytes)", got.len(), want.len());
+                (sizes, checked) = ((got.len(), end as usize), true);
+            }
+        }
+        let tier2: f64 = best[..7].iter().sum();
+        let z: f64 = best[7..].iter().sum();
+        eprintln!(
+            "  {name:16} {nodes:9} nodes: MAKE {:6.2} Part 2b {:7.2} Part 2c {:6.2} + {:6.2} F1 {:6.2} F2 {:6.2} Z2 {:6.2} ms; 16z: ZKEY {:7.2} ZSTORE {:6.2} ZPLACE {:7.2} ms; the tape (the serial one, {} bytes) {:8.2} ms GPU from the bytes ({:6.0} MB/s), 16z ({} bytes) {:8.2} ms more; the writer's region {} MB, Part 2's scratch {} MB ({} side entries)",
+            1e3 * best[0],
+            1e3 * best[1],
+            1e3 * best[2],
+            1e3 * best[3],
+            1e3 * best[4],
+            1e3 * best[5],
+            1e3 * best[6],
+            1e3 * best[7],
+            1e3 * best[8],
+            1e3 * best[9],
+            sizes.0,
+            1e3 * (gpu + tier2),
+            mbs(gpu + tier2),
+            sizes.1,
+            1e3 * z,
+            memory.0 >> 20,
+            memory.1 >> 20,
+            memory.2
         );
     }
 }
@@ -703,6 +813,705 @@ fn json_tier1_long_records() {
     eprintln!("{}: {checked} files' long records the host's ({longs} of them), in both forms", crate::device::backend());
 }
 
+/// B's walk on the device (`<ukl/brackets.h>`'s `ukl_b_find`), a thread a query: query `j`'s span and level in, the
+/// kind of the open of that level at the span's start out (all ones: none).
+const B_LEVELS_UKL: &str = r#"
+UKL_DEFINE_KERNEL(tier2, json_t2_test_levels,
+               RWBUFFER, uint32_t, blk,   "[n]",
+               ROBUFFER, uint32_t, files, "[6]",
+               RWBUFFER, uint32_t, q,     "[3 * n + 1]",
+               GID0,     uint32_t, j,     )
+{
+    if (j >= q[0])
+        return;
+    UklB r;
+    ukl_b_file(&r, blk, blk, files);
+    UKL_GLOBAL uint32_t* x = q + 1u + 3u * j;
+    uint32_t at = ukl_b_open(&r, x[0], (int32_t)ukl_b_span(&r, x[0])[0], (int32_t)x[1]);
+    x[2] = at == UKL_B_NONE ? UKL_B_NONE : (uint32_t)ukl_b_kinds(&r)[at];
+}
+"#;
+
+/// The serial bracket walk over a file's records (`starts`, `n` bytes), by the grammar's table (`BRACKET`): the stack
+/// of open levels' kinds at each of `spans` spans' starts (`run` records a span), each span's first record and its own
+/// word's kinds (its anti-opens', then its opens': the closers it cannot match in
+/// itself, the opens it leaves open), and the first byte a bracket refuses the file at: a closer of another kind than the open it meets,
+/// one with none open, an open past `depth` levels, or the end with a level open.
+fn brackets_serial(src: &[u8], starts: &[u32], n: usize, run: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>) {
+    let code = |r: usize| rerail_json_aot::BRACKET[src[starts[r] as usize] as usize];
+    let (mut stack, mut at, mut words, mut bad) = (Vec::new(), Vec::new(), vec![(0, Vec::new(), Vec::new()); spans], None);
+    let mut r = 0;
+    for s in 0..spans {
+        let hi = ((s + 1) * run).min(starts.len());
+        at.push(stack.clone());
+        words[s].0 = r;
+        let mut own: Vec<u8> = Vec::new();
+        while r < hi {
+            let (c, pos) = (code(r), starts[r]);
+            r += 1;
+            if c == 0 {
+                continue;
+            }
+            let kind = (c - 1) >> 1;
+            if (c - 1) & 1 == 1 {
+                if stack.len() + 1 > depth {
+                    bad = bad.or(Some(pos));
+                }
+                stack.push(kind);
+                own.push(kind);
+                continue;
+            }
+            match stack.pop() {
+                Some(k) if k != kind => bad = bad.or(Some(pos)),
+                None => bad = bad.or(Some(pos)),
+                _ => {}
+            }
+            if own.pop().is_none() {
+                words[s].1.push(kind);
+            }
+        }
+        words[s].2 = own;
+    }
+    if !stack.is_empty() {
+        bad = bad.or(Some(n as u32));
+    }
+    (at, words, bad)
+}
+
+/// B on the device (`<ukl/brackets.h>`): each span's start depth, every level open at its start (by the walk on B's
+/// tree, `ukl_b_open`) and the kinds every span pushed are the serial walk's, up to the file's first refusal; and the
+/// refusal is the serial one's byte. Spans of 32, 3 and 7 records (tier 1's of 2, 1 and 16 blocks), the test files,
+/// nested files, mismatched, unclosed and over-closed brackets, nests past the levels' bound and across many spans.
+#[test]
+fn json_tier2_brackets() {
+    let Some(shared) = crate::shared::get() else { return };
+    if Options::from_env().shape != 2 {
+        return;
+    }
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    let sw = crate::device::simd_width() as usize;
+    let depth = rerail_json_aot::middle::STEP_DEPTH;
+    let mut all = files();
+    all.extend(nested());
+    all.push(b"[1, {\"a\": 2]}".to_vec());
+    all.push(b"[1]]".to_vec());
+    all.push(b"[[1]".to_vec());
+    all.push(b"]".to_vec());
+    all.push(format!("{}1{}", "[".repeat(depth), "]".repeat(depth)).into_bytes());
+    all.push(format!("{}1{}", "[".repeat(depth + 1), "]".repeat(depth + 1)).into_bytes());
+    all.push(format!("{}{}", "[{\"k\": ".repeat(300), "}]".repeat(300)).into_bytes());
+    all.push(format!("{}1{}", "[".repeat(900), "]".repeat(899)).into_bytes());
+    all.push(format!("{}1{}}}{}", "[".repeat(700), "]".repeat(400), "]".repeat(299)).into_bytes());
+    all.push(json_of(300_000, 3));
+    let (mut runs, mut levels, mut refused) = (0, 0usize, 0);
+    for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
+        let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
+        // The queries' kernel laid out as the lexer's: its spans' records.
+        let o = Options::from_env();
+        let defs = [("UKL_T1_SHAPE", o.shape.to_string()), ("UKL_LANE_BITS", o.lane_bytes.to_string()), ("UKL_B_RUN", format!("{run}u"))];
+        let defs: Vec<(&str, &str)> = defs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let p = crate::kernels::program_with(&format!("json_tier2_b_levels_{run}.uglykl"), &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL), &defs).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+        let mut kept = Kept::default();
+        for (k, f) in all.iter().enumerate() {
+            let at = |what: &str| format!("{}: file {k} ({} bytes: {:?}), spans of {run} records: {what}", crate::device::backend(), f.len(), String::from_utf8_lossy(&f[..f.len().min(60)]));
+            let (buf, n) = (rerail_json_aot::padded(f), f.len());
+            let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
+            let lex = lx.lex(&mut q, &mut kept, &buf, n);
+            if typed.lexed.refused {
+                continue;
+            }
+            let count = typed.lexed.count;
+            let spans = count.div_ceil(run).div_ceil(sw).max(1) * sw;
+            let (stacks, words, bad) = brackets_serial(&buf, &typed.lexed.starts[..count], n, run, spans, depth);
+            assert_eq!(lex.b_refusal(), bad, "{}", at("the refusal"));
+            refused += usize::from(bad.is_some());
+            // The kinds pushed: from each span's first record's place, its anti-opens', then its opens'.
+            let kinds = lex.b_kinds(sw, typed.lexed.count);
+            for (s, (r0, anti, opens)) in words.iter().enumerate() {
+                if anti.len() + opens.len() > 0 {
+                    assert!(kinds[*r0..*r0 + anti.len()] == anti[..], "{}", at(&format!("span {s}'s anti-opens' kinds")));
+                    assert!(kinds[*r0 + anti.len()..*r0 + anti.len() + opens.len()] == opens[..], "{}", at(&format!("span {s}'s opens' kinds")));
+                }
+            }
+            // Each span's start depth and its levels, up to the refusal.
+            let mut qs = vec![0u32];
+            let mut want = Vec::new();
+            for (s, st) in stacks.iter().enumerate() {
+                if bad.is_some_and(|b| s * run >= count || b < typed.lexed.starts[s * run]) {
+                    break;
+                }
+                assert_eq!(lex.b_span(s)[0] as usize, st.len(), "{}", at(&format!("span {s}'s start depth")));
+                for (l, &kind) in st.iter().enumerate() {
+                    if want.len() < 1 << 20 {
+                        qs.extend_from_slice(&[s as u32, l as u32 + 1, 0]);
+                        want.push(u32::from(kind));
+                    }
+                }
+            }
+            runs += 1;
+            if want.is_empty() {
+                continue;
+            }
+            qs[0] = want.len() as u32;
+            let qb = kept.get("B's queries", 4 * qs.len());
+            // SAFETY: no launch runs on these buffers while the host reads or writes them here.
+            unsafe { crate::lex::words_of(&qb, qs.len()) }.copy_from_slice(&qs);
+            let rows = kept.get("B's row", 24);
+            // SAFETY: no launch runs on these buffers while the host reads or writes them here.
+            unsafe { crate::lex::words_of(&rows, 6) }.copy_from_slice(&unsafe { crate::lex::words_of(&lex.table, 6 * (lex.row + 1)) }[6 * lex.row..]);
+            crate::kernels::launch(&mut q, p.function("json_t2_test_levels").unwrap()).buffer("blk", &lex.src).buffer("files", &rows).buffer("q", &qb).run(&[want.len().div_ceil(64) as u64], &[64]).unwrap();
+            q.flush().await_().unwrap();
+            // SAFETY: no launch runs on these buffers while the host reads or writes them here.
+            let got = unsafe { crate::lex::words_of(&qb, qs.len()) };
+            for (j, &w) in want.iter().enumerate() {
+                assert_eq!(got[3 + 3 * j], w, "{}", at(&format!("span {}'s level {}", got[1 + 3 * j], got[2 + 3 * j])));
+            }
+            levels += want.len();
+        }
+    }
+    eprintln!("{}: B on {runs} runs: every span's start depth and kinds pushed, {levels} levels by the walk on its tree, the serial walk's; {refused} refusals at its bytes", crate::device::backend());
+}
+
+/// What Part 1's lanes count (`<ukl/part1.h>`'s `UklP1`), the serial walk's: its nodes, the last one's start, the frame
+/// summary (the writer's frame depth, its low point, the children started at it and the last of them).
+#[derive(Clone, Copy, Debug)]
+struct P1Count {
+    nodes: u32,
+    last_start: u32,
+    fd: i32,
+    fm: i32,
+    fn_: u32,
+    flast: u32,
+}
+
+impl P1Count {
+    fn child(&mut self, start: u64) {
+        if self.fd == self.fm {
+            self.fn_ += 1;
+            self.flast = self.nodes;
+        }
+        self.nodes += 1;
+        self.last_start = start as u32;
+    }
+}
+
+impl rerail_json_aot::middle::Out for P1Count {
+    /// Part 1's count writes no tape: the walk's own numbers (as `tier2::Count`).
+    fn number(&self, number: u32) -> u32 {
+        number
+    }
+    unsafe fn open(&mut self, _number: u32, start: u64) {
+        self.child(start);
+        self.fd += 1;
+    }
+    unsafe fn leaf(&mut self, _number: u32, start: u64, _end: u64) {
+        self.child(start);
+    }
+    unsafe fn leaf_in(&mut self, _number: u32, _child: u32, start: u64, cs: u64, _ce: u64, _end: u64) {
+        self.child(start);
+        self.nodes += 1;
+        self.last_start = cs as u32;
+    }
+    unsafe fn close(&mut self, _end: u64) {
+        self.fd -= 1;
+        if self.fd < self.fm {
+            (self.fm, self.fn_, self.flast) = (self.fd, 0, u32::MAX);
+        }
+    }
+}
+
+/// The serial walk of the file (`run_step` from its start), stopped before each span's first record (`run` records a
+/// span) and at the file's end: at each, its place (`places` refused, `places + 1` ended) and what it counted, and the
+/// byte refused at; `spans + 1` of them.
+fn part1_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: usize, places: u32) -> Vec<([u32; 7], u32)> {
+    use rerail_json_aot::middle::{Entry, STEP_DEPTH, Stop, run_step};
+    let starts = &lexed.starts[..lexed.count];
+    let mut d = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+    let mut ret = [0u8; STEP_DEPTH];
+    let (mut en, mut place, mut err) = (Entry::default(), 0u32, u32::MAX);
+    let mut out = Vec::new();
+    for s in 0..=spans {
+        let stop = if s == spans { lexed.count } else { (s * run).min(starts.len()) };
+        if place < places {
+            // SAFETY: the file is padded (`padded`); the walk's levels' places are `ret`'s.
+            match unsafe { run_step(src, lexed, &mut d, en, &mut ret, 0, stop) } {
+                Stop::At(e) => (en, place) = (e, u32::from(e.st)),
+                Stop::Read(_) => panic!("the serial walk closed a level it does not know"),
+                Stop::Done(Ok(())) => place = places + 1,
+                Stop::Done(Err(x)) => (place, err) = (places, x),
+            }
+        }
+        out.push(([place, d.nodes, d.fd as u32, d.fm as u32, d.fn_, d.flast, d.last_start], err));
+    }
+    out
+}
+
+/// The writer's frames as the serial walk keeps them (`P1Count`'s counts beside them): each open node's frame (its node,
+/// its children so far, its last child, its start) and the run it was opened in.
+struct P2aFrames {
+    c: P1Count,
+    open: Vec<([u32; 4], usize)>,
+    run: usize,
+}
+
+impl P2aFrames {
+    fn child(&mut self, start: u64) {
+        if let Some((f, _)) = self.open.last_mut() {
+            f[1] += 1;
+            f[2] = self.c.nodes;
+        }
+        self.c.child(start);
+    }
+}
+
+impl rerail_json_aot::middle::Out for P2aFrames {
+    /// Part 2a's frames write no tape: the walk's own numbers (as `tier2::Count`).
+    fn number(&self, number: u32) -> u32 {
+        number
+    }
+    unsafe fn open(&mut self, _number: u32, start: u64) {
+        let node = self.c.nodes;
+        self.child(start);
+        self.c.fd += 1;
+        self.open.push(([node, 0, u32::MAX, start as u32], self.run));
+    }
+    unsafe fn leaf(&mut self, _number: u32, start: u64, _end: u64) {
+        self.child(start);
+    }
+    unsafe fn leaf_in(&mut self, _number: u32, _child: u32, start: u64, cs: u64, _ce: u64, _end: u64) {
+        self.child(start);
+        self.c.nodes += 1;
+        self.c.last_start = cs as u32;
+    }
+    unsafe fn close(&mut self, end: u64) {
+        self.open.pop();
+        // SAFETY: P1Count's close reads nothing.
+        unsafe { rerail_json_aot::middle::Out::close(&mut self.c, end) };
+    }
+}
+
+/// Part 2a's frames, the serial walk's: at each span's end (`run` records a span, `spans` of them), the frames it opened
+/// and leaves open, outermost first, as they are there; the file's in span order. And the frames open at each span's
+/// start, outermost first, as they are there (to the file's end). `None` where the walk refuses.
+#[allow(clippy::type_complexity)]
+fn part2a_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: usize) -> Option<(Vec<[u32; 4]>, Vec<Vec<[u32; 4]>>)> {
+    use rerail_json_aot::middle::{Entry, STEP_DEPTH, Stop, run_step};
+    let mut d = P2aFrames { c: P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX }, open: Vec::new(), run: 0 };
+    let mut ret = [0u8; STEP_DEPTH];
+    let mut en = Entry::default();
+    let (mut out, mut at) = (Vec::new(), Vec::new());
+    for s in 0..spans {
+        let stop = ((s + 1) * run).min(lexed.count);
+        d.run = s;
+        at.push(d.open.iter().map(|(f, _)| *f).collect());
+        // SAFETY: the file is padded (`padded`); the walk's levels' places are `ret`'s.
+        match unsafe { run_step(src, lexed, &mut d, en, &mut ret, 0, stop) } {
+            Stop::At(e) => en = e,
+            Stop::Read(_) => panic!("the serial walk closed a level it does not know"),
+            Stop::Done(Ok(())) => {
+                out.extend(d.open.iter().filter(|(_, r)| *r == s).map(|(f, _)| *f));
+                return Some((out, at));
+            }
+            Stop::Done(Err(_)) => return None,
+        }
+        out.extend(d.open.iter().filter(|(_, r)| *r == s).map(|(f, _)| *f));
+    }
+    Some((out, at))
+}
+
+/// The frame walk (`ukl_p1_frame_at`) a thread a query: query `j`'s span and level in, the frame out (its node, its
+/// children so far, its last child, its start).
+const F_WALK_UKL: &str = r#"
+UKL_DEFINE_KERNEL(tier2, json_t2_test_frame_walk,
+               RWBUFFER, uint32_t, blk,   "[n]",
+               ROBUFFER, uint32_t, files, "[6]",
+               RWBUFFER, uint32_t, q,     "[6 * n + 1]",
+               GID0,     uint32_t, j,     )
+{
+#if UKL_T1_SHAPE == 2
+    if (j >= q[0])
+        return;
+    UklB r;
+    ukl_b_file(&r, blk, blk, files);
+    UKL_GLOBAL uint32_t* x = q + 1u + 6u * j;
+    uint32_t f[4];
+    ukl_p1_frame_at(&r, x[0], x[1], f);
+    for (uint32_t k = 0u; k < 4u; k++)
+        x[2u + k] = f[k];
+#endif
+}
+"#;
+
+/// One step of the table (`STEP_TABLE`, read off `run_step` by the generator) from `place` at record `i`, the walk at
+/// `depth` with the levels' kinds `kinds` (the text's): the next place (`places` refused, `places + 1` ended), the
+/// counts as `P1Count`'s, and the kind it opens or the level it closes (in `kinds`).
+fn table_step(src: &[u8], lexed: &rerail_json_aot::Lexed, place: u32, i: usize, kinds: &mut Vec<u8>, d: &mut P1Count, places: u32) -> u32 {
+    use rerail_json_aot::middle::*;
+    let (starts, count) = (&lexed.starts, lexed.count);
+    let class = |r: usize| STEP_CLASS[src[starts[r] as usize] as usize] as usize;
+    let next_class = if i + 1 < count { class(i + 1) } else { STEP_CLASS[src[lexed.len] as usize] as usize };
+    let w = STEP_TABLE[(place as usize * STEP_CLASSES + class(i)) * STEP_CLASSES + next_class];
+    let c = (w >> 6) & 15;
+    let next = w & 63;
+    if next == places {
+        return places;
+    }
+    let depth = kinds.len() - 1;
+    if (c & STEP_CHECK_DEPTH_MAX != 0 && depth == STEP_DEPTH)
+        || (c & STEP_CHECK_DEPTH_POS != 0 && depth == 0)
+        || (c & STEP_CHECK_END != 0 && i + 1 != count)
+        || (c & STEP_CHECK_LAST != 0 && class(count - 1) as u32 != (w >> 10) & 63)
+    {
+        return places;
+    }
+    for o in (0..4).map(|k| (w >> (16 + 4 * k)) & 15).take_while(|&o| o != 0) {
+        // SAFETY: P1Count's calls read nothing.
+        unsafe {
+            match o {
+                STEP_OP_CHILD => d.child(starts[i] as u64),
+                STEP_OP_CHILD_PREV => d.child(starts[i - 1] as u64),
+                STEP_OP_OPEN => rerail_json_aot::middle::Out::open(d, 0, starts[i] as u64),
+                STEP_OP_CLOSE => rerail_json_aot::middle::Out::close(d, 0),
+                STEP_OP_TOKEN => {
+                    let t = token_at(src, lexed, i);
+                    if t.kind == NONE || t.err != NONE {
+                        return places;
+                    }
+                    if t.nodes > 0 {
+                        d.child(starts[i] as u64);
+                        d.nodes += t.nodes - 1;
+                        d.last_start = t.last;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    // A level opened (the text's: an opener not of an empty pair), its kind its opener's bracket's (B's kinds).
+    let (code, ncode) = (rerail_json_aot::BRACKET[src[starts[i] as usize] as usize], if i + 1 < count { rerail_json_aot::BRACKET[src[starts[i + 1] as usize] as usize] } else { 0 });
+    if code != 0 && (code - 1) & 1 == 1 && ncode + 1 != code {
+        kinds.push((code - 1) >> 1);
+    }
+    if next == STEP_POP {
+        kinds.pop();
+        return STEP_CONT[*kinds.last().unwrap() as usize] as u32;
+    }
+    next
+}
+
+/// JSON's tier 2, as the lexer compiles it (its defines, `Lexer::tier_defines`), is OpenCL C 1.2 at each SIMD group's
+/// width: the library's OpenCL gate (decision 0440 §3.5, `rerail-ukl`'s `every_library_header_is_opencl_c_1_2`) for the
+/// headers whose includer is a grammar's printed tier 2 (`rerail-ukl`'s `TIER2_TEMPLATES`).
+#[test]
+fn json_tier2_is_opencl_c_1_2() {
+    use rerail_ukl::{Backend, Preprocess};
+    let [_, defines] = Lexer::tier_defines(&Options::default());
+    for width in ["32u", "8u", "1u"] {
+        let main = "/mem/json_tier2.cl";
+        let mut p = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width));
+        for (k, v) in &defines {
+            p = p.define(k, Some(v));
+        }
+        let src = p.file(main, json().tier2).run(main).unwrap_or_else(|e| panic!("{e}"));
+        let Some(checked) = rerail_ukl::opencl_c_1_2(&format!("JSON's tier 2 at width {width}"), &src) else {
+            eprintln!("no clang here: JSON's tier 2 preprocessed for OpenCL, not compiled");
+            return;
+        };
+        checked.unwrap_or_else(|e| panic!("not OpenCL C 1.2: {e}"));
+    }
+}
+
+/// The table (`STEP_TABLE`) is `run_step`: from every place at every record of every file, the levels below being the
+/// text's, one step of each gives the same place, nodes, frame summary and last start; and the table's walk from the
+/// file's start is the serial walk.
+#[test]
+fn json_step_table_is_run_step() {
+    use rerail_json_aot::middle::{Entry, STEP_CONT, STEP_DEPTH, STEP_PLACES, Stop, run_step};
+    let places = STEP_PLACES as u32;
+    let mut all = files();
+    all.extend(nested());
+    for f in ["[1, 2, 3]", "{\"a\": [], \"b\": {}, \"c\": [[]], \"d\": [{}]}", "[1, 2,]", "[1 2]", "{}", "[]", "1", "\"s\"", "{\"a\" 1}", "[}", "{]", "[[]", "[]]"] {
+        all.push(f.as_bytes().to_vec());
+    }
+    all.push(json_of(30_000, 3));
+    let (mut steps, mut files_n, mut reached) = (0usize, 0, 0usize);
+    for f in &all {
+        let (buf, n) = (rerail_json_aot::padded(f), f.len());
+        let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
+        if typed.lexed.refused {
+            continue;
+        }
+        let lexed = &typed.lexed;
+        files_n += 1;
+        // The serial walk a record at a time, its levels' kinds kept (the text's), the table's beside it.
+        let mut real = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+        let mut tab = P1Count { ..real };
+        let (mut en, mut ret, mut place, mut tplace) = (Entry::default(), [0u8; STEP_DEPTH], 0u32, 0u32);
+        let root = STEP_CONT.len() as u8 - 1;
+        let mut kinds = vec![root];
+        for i in 0..lexed.count {
+            if place >= places {
+                break;
+            }
+            // From every place, one step, at the walk's depth with its levels.
+            for p in 0..places {
+                let mut d = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+                let mut r2 = ret;
+                let e2 = Entry { st: p as u8, ..en };
+                // SAFETY: the file is padded.
+                let want = match unsafe { run_step(&buf, lexed, &mut d, e2, &mut r2, en.depth, i + 1) } {
+                    Stop::At(e) => u32::from(e.st),
+                    Stop::Read(e) => STEP_CONT[kinds[e.depth] as usize] as u32,
+                    Stop::Done(Ok(())) => places + 1,
+                    Stop::Done(Err(_)) => places,
+                };
+                let mut k2 = kinds.clone();
+                let mut t = P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX };
+                let got = table_step(&buf, lexed, p, i, &mut k2, &mut t, places);
+                let what = format!("{:?} record {i} ({:?}), from place {p}", String::from_utf8_lossy(&f[..f.len().min(40)]), buf[lexed.starts[i] as usize] as char);
+                assert_eq!(got, want, "{what}: the next place");
+                if want < places {
+                    assert_eq!([t.nodes, t.last_start, t.fd as u32, t.fm as u32, t.fn_, t.flast], [d.nodes, d.last_start, d.fd as u32, d.fm as u32, d.fn_, d.flast], "{what}: nodes, last start, frame summary");
+                }
+                steps += 1;
+            }
+            // SAFETY: as above.
+            match unsafe { run_step(&buf, lexed, &mut real, en, &mut ret, 0, i + 1) } {
+                Stop::At(e) => (en, place) = (e, u32::from(e.st)),
+                Stop::Read(_) => panic!("the serial walk closed a level it does not know"),
+                Stop::Done(Ok(())) => place = places + 1,
+                Stop::Done(Err(_)) => place = places,
+            }
+            tplace = table_step(&buf, lexed, tplace, i, &mut kinds, &mut tab, places);
+            assert_eq!(tplace, place, "record {i}: the table's walk from the start");
+            // The place before the next record is one of this column's (`STEP_REACH`): a run walks from those alone.
+            if place < places && i + 1 < lexed.count {
+                use rerail_json_aot::middle::{STEP_CLASS, STEP_CLASSES, STEP_CONT, STEP_REACH};
+                let class = |r: usize| STEP_CLASS[buf[lexed.starts[r] as usize] as usize] as usize;
+                let r = STEP_REACH[class(i) * STEP_CLASSES + class(i + 1)];
+                let cont = u32::from(STEP_CONT[*kinds.last().unwrap() as usize]);
+                assert!(r & (1 << place) != 0 || (r >> 31 != 0 && place == cont), "record {i}: place {place} not among its column's ({r:#x})");
+                reached += 1;
+            }
+            if place < places {
+                assert_eq!(kinds.len() - 1, en.depth, "record {i}: the levels");
+                assert_eq!([tab.nodes, tab.last_start, tab.fd as u32, tab.fm as u32, tab.fn_], [real.nodes, real.last_start, real.fd as u32, real.fm as u32, real.fn_], "record {i}: the walk's counts");
+            }
+        }
+    }
+    eprintln!("the step table is run_step: {steps} steps from every place, {files_n} files; {reached} places among their columns'");
+}
+
+/// Part 1 (`<ukl/part1_run.h>`): every span walked from every place, a lane each, composed in its chunk and through the
+/// chunks' tree: each span's place and each chunk's sum (its place, the nodes before it, the frame summary, the last
+/// node's start) are the serial walk's there, and the file's after its last chunk; where the file is refused, the byte
+/// is the serial walk's. Spans of 32, 3 and 7 records.
+#[test]
+fn json_tier2_part1() {
+    let Some(shared) = crate::shared::get() else { return };
+    if Options::from_env().shape != 2 {
+        return;
+    }
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    let sw = crate::device::simd_width() as usize;
+    let places = rerail_json_aot::middle::STEP_PLACES as u32;
+    let depth = rerail_json_aot::middle::STEP_DEPTH;
+    // The small cases first: a failure's first file is then the smallest.
+    let mut all = vec![
+        b"[1, 2, 3]".to_vec(),
+        b"{\"a\": [], \"b\": {}, \"c\": [[]], \"d\": [{}]}".to_vec(),
+        b"[1, 2,]".to_vec(),
+        b"[1 2]".to_vec(),
+    ];
+    all.extend(files());
+    all.extend(nested());
+    all.push(format!("{}{}", "[{\"k\": ".repeat(300), "}]".repeat(300)).into_bytes());
+    all.push(format!("{}1{}", "[".repeat(depth), "]".repeat(depth)).into_bytes());
+    all.push(format!("[{}]", vec!["[]"; 2000].join(", ")).into_bytes());
+    all.push(format!("[{}]", vec!["{}"; 2000].join(",")).into_bytes());
+    all.push(json_of(300_000, 3));
+    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns, mut walked, mut tapes, mut ztapes) = (0, 0usize, 0, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let lang = json_lang();
+    for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
+        let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
+        // The frame walk's queries' kernel, laid out as the lexer's.
+        let o = Options::from_env();
+        let defs = [("UKL_T1_SHAPE", o.shape.to_string()), ("UKL_LANE_BITS", o.lane_bytes.to_string()), ("UKL_B_RUN", format!("{run}u"))];
+        let defs: Vec<(&str, &str)> = defs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let fw = crate::kernels::program_with(&format!("json_tier2_frame_walk_{run}.uglykl"), &format!("{}{}", rerail_json_aot::TIER2_UKL, F_WALK_UKL), &defs).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+        let mut kept = Kept::default();
+        for (k, f) in all.iter().enumerate() {
+            let at = |what: &str| format!("{}: file {k} ({} bytes: {:?}), spans of {run} records: {what}", crate::device::backend(), f.len(), String::from_utf8_lossy(&f[..f.len().min(60)]));
+            let (buf, n) = (rerail_json_aot::padded(f), f.len());
+            let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
+            let lex = lx.lex(&mut q, &mut kept, &buf, n);
+            if typed.lexed.refused || lex.b_refusal().is_some() {
+                continue;
+            }
+            let chunks = typed.lexed.count.div_ceil(run).div_ceil(sw).max(1);
+            let spans = chunks * sw;
+            let serial = part1_serial(&buf, &typed.lexed, run, spans, places);
+            let total = serial[spans];
+            let got = lex.p1_places(spans, places as usize);
+            for s in 0..spans {
+                assert_eq!(got[s], serial[s].0[0], "{}", at(&format!("span {s}'s place")));
+            }
+            let check = |c: usize, want: &([u32; 7], u32)| {
+                let x = lex.p1_sum(c, places as usize);
+                assert_eq!(x[..7], want.0[..], "{}", at(&format!("the sum before chunk {c} (place, nodes, frame depth, low point, children, last child, last start)")));
+            };
+            for c in 0..chunks {
+                check(c, &serial[c * sw]);
+            }
+            check(chunks, &total);
+            if total.0[0] == places {
+                assert_eq!(lex.p1_err(sw, places as usize), Some(total.1), "{}", at("the byte refused at"));
+            }
+            if total.0[0] != places {
+                // The blocks made, Part 2b and 2c (each span's rows written once from its place, its side entries placed),
+                // then F and Z: the tape finished on the device, the serial tape byte for byte; then 16z, the CPU's
+                // phases' 16z with the device's encoder.
+                let mut sw_ = json_writer(&lang, f);
+                let want = rerail_json_aot::parse_lexed(&buf, &rerail_json_aot::lex(&buf, n), &mut sw_).ok().map(|()| sw_.finish().expect("the serial tape").tape.as_bytes().to_vec());
+                let want = want.expect("the serial walk refused where Part 1 did not");
+                let (nodes, last) = (total.0[1] as usize, total.0[6]);
+                // The scratch's room: every entry a node can make (four lists), so no run goes again (the 200 MB files'
+                // test runs past its room and again).
+                let room = 4 * nodes + 64;
+                let mut mw = json_device_writer(&lang, f);
+                mw.reserve_middle(nodes.max(1), (1024 + 1) * 3 + 1, room, nodes.max(1));
+                mw.final_as_written();
+                mw.reserve_device_finish(nodes.max(1), room, nodes.max(1));
+                let len = mw.device_region_len();
+                let wt = kept.get("Part 2's region", len);
+                // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
+                mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(wt.contents().cast::<u8>(), len) });
+                let blocks = nodes.div_ceil(1024).max(1) as u32;
+                let kb = rerail_tape_format::writer16::kept_bytes(blocks, room as u32);
+                let aux = kept.get("Part 2's scratch", kb);
+                // SAFETY: the buffer holds `kb` bytes; no launch runs while the host writes it.
+                unsafe { rerail_tape_format::writer16::kept_init(aux.contents().cast::<u8>(), blocks, room as u32) };
+                let rows = kept.get("Part 2's row", 12);
+                // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
+                unsafe { crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]) };
+                let fin = lx.fin_lay(&mut kept, nodes.div_ceil(1024), len);
+                lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0);
+                lx.part2(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, room);
+                for phase in 1..crate::lex::FIN_ZKEY {
+                    lx.fin(&mut q, &mut kept, &lex, &wt, &fin, phase);
+                }
+                q.flush().await_().unwrap();
+                // Part 2a: the frames each span opens and leaves open, in span order, the serial walk's (pushed by Part
+                // 2b's walk).
+                let (fwant, opens) = part2a_serial(&buf, &typed.lexed, run, spans).expect("the serial walk refused where Part 1 did not");
+                let [froom, need] = lex.p1_frames_head();
+                assert!(need <= froom, "{}", at("Part 2a's frames past their room after the run"));
+                let got = lex.p1_frames();
+                for (k, (g, w)) in got.iter().zip(&fwant).enumerate() {
+                    assert_eq!(g, w, "{}", at(&format!("frame {k} of {} (node, children, last child, start); got {:?}, want {:?}", fwant.len(), &got[k.saturating_sub(2)..(k + 3).min(got.len())], &fwant[k.saturating_sub(2)..(k + 3).min(fwant.len())])));
+                }
+                assert_eq!(need as usize, fwant.len(), "{}", at("the frames Part 2a pushed (their count)"));
+                frames += fwant.len();
+                // The frame walk: every frame open at every span's start, the serial walk's.
+                let mut qs = vec![0u32];
+                let mut wanted = Vec::new();
+                for (s, st) in opens.iter().enumerate() {
+                    assert_eq!(lex.p1_run(s, places as usize)[0] as usize, st.len(), "{}", at(&format!("span {s}'s start depth (Part 2a's)")));
+                    for (l, f) in st.iter().enumerate() {
+                        if wanted.len() < 1 << 20 {
+                            qs.extend_from_slice(&[s as u32, l as u32, 0, 0, 0, 0]);
+                            wanted.push(*f);
+                        }
+                    }
+                }
+                if !wanted.is_empty() {
+                    qs[0] = wanted.len() as u32;
+                    let qb = kept.get("the frame walk's queries", 4 * qs.len());
+                    // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
+                    unsafe { crate::lex::words_of(&qb, qs.len()).copy_from_slice(&qs) };
+                    let frow = kept.get("the frame walk's row", 24);
+                    // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
+                    unsafe { crate::lex::words_of(&frow, 6).copy_from_slice(&crate::lex::words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]) };
+                    crate::kernels::launch(&mut q, fw.function("json_t2_test_frame_walk").unwrap()).buffer("blk", &lex.src).buffer("files", &frow).buffer("q", &qb).run(&[wanted.len().div_ceil(64) as u64], &[64]).unwrap();
+                    q.flush().await_().unwrap();
+                    // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
+                    let got = unsafe { crate::lex::words_of(&qb, qs.len()) };
+                    for (j, w) in wanted.iter().enumerate() {
+                        assert_eq!(got[3 + 6 * j..7 + 6 * j], w[..], "{}", at(&format!("span {}'s frame {} by the frame walk (node, children, last child, start)", got[1 + 6 * j], got[2 + 6 * j])));
+                    }
+                    walked += wanted.len();
+                }
+                let (failed, done, _) = fin.verdict();
+                assert_eq!((failed, done), (0, 1), "{}", at("the finish's failure, and whether the tape finished"));
+                // SAFETY: as above; the launches are done.
+                mw.from_device_region(unsafe { std::slice::from_raw_parts(wt.contents().cast::<u8>(), len) });
+                let got = mw.finished_on_device().unwrap_or_else(|e| panic!("{}", at(&format!("the tape's finish: {e:?}")))).tape.as_bytes().to_vec();
+                if got != want {
+                    let d = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+                    let diffs: Vec<(usize, u8, u8)> = got.iter().zip(&want).enumerate().filter(|(_, (a, b))| a != b).map(|(k, (a, b))| (k, *a, *b)).take(40).collect();
+                    eprintln!("Part 2's differences (byte, got, want): {diffs:?}");
+                    // The first node whose code, start, end, parent or subtree differs, as the tapes read.
+                    {
+                        use rerail_tape_format::tape::Tape;
+                        let (tg, tw) = (rerail_tape_format::f16::Tape16::from_bytes(rerail_tape_format::Vector::from(&got[..])), rerail_tape_format::f16::Tape16::from_bytes(rerail_tape_format::Vector::from(&want[..])));
+                        if let (Ok(tg), Ok(tw)) = (tg, tw) {
+                            if let (Ok(g), Ok(w)) = (tg.reader(&lang), tw.reader(&lang)) {
+                                fn node<T: Tape>(t: &T, i: usize) -> (u32, u64, u64, Option<usize>, usize) {  (t.code(i), t.start(i), t.end(i), t.parent(i), t.subtree_end(i)) }
+                                let first = (0..g.len().min(w.len())).find(|&i| node(&g, i) != node(&w, i));
+                                if w.len() < 64 {
+                                    for i in 0..g.len().max(w.len()) {
+                                        eprintln!("  {i}: got {:?} want {:?}", (i < g.len()).then(|| node(&g, i)), (i < w.len()).then(|| node(&w, i)));
+                                    }
+                                }
+                                if let Some(i) = first {
+                                    eprintln!("node {i} of {} (code, start, end, parent, subtree end): got {:?}, want {:?}; before: {:?}", w.len(), node(&g, i), node(&w, i), (i.saturating_sub(3)..i).map(|k| node(&w, k)).collect::<Vec<_>>());
+                                }
+                            }
+                        }
+                    }
+                    let words = |t: &[u8]| t[..120.min(t.len())].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect::<Vec<_>>();
+                    panic!("{}", at(&format!("Part 2's tape ({} bytes) differs from the serial one ({} bytes) first at byte {d}: {:?} against {:?}; heads {:?} against {:?}", got.len(), want.len(), &got[d.saturating_sub(8)..(d + 40).min(got.len())], &want[d.saturating_sub(8)..(d + 40).min(want.len())], words(&got), words(&want))));
+                }
+                tapes += 1;
+                for phase in crate::lex::FIN_ZKEY..crate::lex::FIN_ZKEY + 3 {
+                    lx.fin(&mut q, &mut kept, &lex, &wt, &fin, phase);
+                }
+                q.flush().await_().unwrap();
+                let (failed, _, end) = fin.verdict();
+                assert_eq!(failed, 0, "{}", at("16z's failure"));
+                let zgot = fin.z_bytes(end as usize);
+                // The CPU's: the same blocks written from the middle (the host's made, Part 2's rows) in a 16z writer,
+                // finished by phases with the device's encoder.
+                let mut zw = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, true, true, 0);
+                zw.reserve_middle(nodes.max(1), (1024 + 1) * 3 + 1, room, nodes.max(1));
+                zw.make_blocks(nodes).unwrap_or_else(|e| panic!("{}", at(&e)));
+                let zlen = zw.device_region_len();
+                let zt = kept.get("16z's writer's region", zlen);
+                // SAFETY: the buffer holds `zlen` bytes; no launch runs while the host writes it.
+                zw.device_region_into(unsafe { std::slice::from_raw_parts_mut(zt.contents().cast::<u8>(), zlen) });
+                // SAFETY: as above.
+                unsafe { rerail_tape_format::writer16::kept_init(aux.contents().cast::<u8>(), blocks, room as u32) };
+                lx.part2(&mut q, &mut kept, &lex, &zt, &aux, &rows, nodes, room);
+                q.flush().await_().unwrap();
+                // SAFETY: as above; the launches are done.
+                zw.from_device_region(unsafe { std::slice::from_raw_parts(zt.contents().cast::<u8>(), zlen) });
+                zw.end_middle(nodes, u64::from(last));
+                let zwant = zw.finish_by_phases_with(&rerail_tape_format::phases::in_order, Some(&rerail_tape_format::f16::lz4_greedy)).unwrap_or_else(|e| panic!("{}", at(&format!("the CPU's 16z by phases: {e}")))).tape.as_bytes().to_vec();
+                if zgot != zwant {
+                    let d = zgot.iter().zip(&zwant).position(|(a, b)| a != b).unwrap_or(zgot.len().min(zwant.len()));
+                    panic!("{}", at(&format!("16z's tape ({} bytes) differs from the CPU phases' ({} bytes) first at byte {d}", zgot.len(), zwant.len())));
+                }
+                ztapes += 1;
+            }
+            refused += usize::from(total.0[0] == places);
+            runs += 1;
+            spans_seen += spans;
+        }
+        reruns += kept.bails.iter().filter(|(what, _)| *what == "Part 2a's frames").count();
+    }
+    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room); {walked} frames at spans' starts by the frame walk, the serial walk's; {tapes} tapes by Part 2 and the finish, the serial tape byte for byte; {ztapes} 16z tapes, the CPU phases' with the device's encoder", crate::device::backend());
+}
+
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
 /// from `seed`.
 pub(crate) fn json_of(bytes: usize, seed: usize) -> Vec<u8> {
@@ -756,7 +1565,7 @@ fn json_batch_timings() {
             let (mut wall, mut gpu) = (std::time::Duration::MAX, f64::MAX);
             for _ in 0..3 {
                 for (m, f) in ms.iter_mut().zip(&fs[..count]) {
-                    m.begin(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16);
+                    m.begin(&rerail_tape_format::f16::Document::new(&lang, f, 0, false, true, f.len() / 2 + 16), rerail_tape_format::newlines::Terminators::Newlines);
                 }
                 let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
                 let (out, launches) = batch(&mut q, &mut kept[..count], p1, p, &inputs[..count], 16, &mut ms[..count]);
@@ -782,7 +1591,7 @@ fn json_batch_timings() {
                                     break;
                                 }
                                 let f = &fs[i];
-                                w.begin(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, true, true, f.len() / 2 + 16);
+                                w.begin(&rerail_tape_format::f16::Document::new(lang, f, 0, true, true, f.len() / 2 + 16), rerail_tape_format::newlines::Terminators::Newlines);
                                 rerail_json_aot::parse(&inputs[i].0, f.len(), w).unwrap();
                                 let done = w.finish().unwrap();
                                 w.recycle(std::hint::black_box(done).tape);
@@ -880,6 +1689,12 @@ pub(crate) fn json_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rer
     rerail_tape_format::f16::Writer::new(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16)
 }
 
+/// A format 16 writer for the device's run from the middle: no size hint, its room the run's (`reserve_middle`,
+/// `reserve_device_finish`), laid once.
+fn json_device_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rerail_tape_format::f16::Writer {
+    rerail_tape_format::f16::Writer::new(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, 0)
+}
+
 #[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Files' chains from the bytes on the device at once (`files`, each padded, and its length), each phase one launch
 /// of every file (its grid by the files), a barrier between phases; each file its own writer (begun), its rooms from
@@ -899,7 +1714,7 @@ fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::ker
             all.launch(q, p1, p, phase);
             launches += 1;
             if phase != LEX_TOKENS {
-                q.barrier();
+                q.memory_barrier();
             }
         }
         q.flush().await_().unwrap();
@@ -919,7 +1734,7 @@ fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::ker
     for phase in 0..Ph::PHASES {
         phs.launch(q, p, phase);
         launches += 1;
-        q.barrier();
+        q.memory_barrier();
     }
     q.flush().await_().unwrap();
     q.set_concurrent(false);
@@ -1022,6 +1837,7 @@ fn json_launches_are_fixed() {
     eprintln!("{}: the smallest file (2 bytes) and the largest ({} bytes), alone and at once: {} launches each", crate::device::backend(), large.len(), LEX_PHASES + Ph::PHASES);
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The programs' threadgroups: `RERAIL_T2_GROUPS` (the timings' knob), else 512 (on the M3 Max, 2 MB of JSON: tier 2's
 /// phases 11.6 ms of GPU at 64, 7.4 at 512, 7.9 at 2,048).
 fn groups() -> u64 {
@@ -1066,7 +1882,9 @@ struct T2PArgs {
 unsafe impl Pod for T2PArgs {}
 
 /// The runner's header and the program's (`<ukl/phases_run.h>`, `<ukl/t2_phases.h>`).
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 const PH_H: usize = 200;
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 const T2_H: usize = PH_H + 80;
 
 
@@ -1134,7 +1952,7 @@ impl Ph {
         let phs = Phs::lay(kept, &[lex], size, std::slice::from_mut(mw));
         for phase in 0..Ph::PHASES {
             phs.launch(q, p, phase);
-            q.barrier();
+            q.memory_barrier();
         }
         q.flush().await_().unwrap();
         phs.files.into_iter().next().expect("the file")
@@ -1235,7 +2053,8 @@ impl Phs {
         let meet = kept.meet(names[1], ends[1] / 4);
         let (ab, rb, tb, fb, zb) = (kept.get(names[2], ends[2]), kept.get(names[3], ends[3]), kept.get(names[4], ends[4]), kept.get(names[5], ends[5]), kept.get(names[6], ends[6]));
         let table = kept.get("phases files", 28 * lexes.len());
-        let rows = words_of(&table, 7 * lexes.len());
+        // SAFETY: no launch runs on these buffers while the host reads or writes them here.
+        let rows = unsafe { words_of(&table, 7 * lexes.len()) };
         let mut files = Vec::new();
         for (f, ((sh, off), mw)) in shapes.iter().zip(&offs).zip(ms.iter_mut()).enumerate() {
             // SAFETY: the buffer holds the region from its place; no launch runs while the host writes it.
@@ -1308,23 +2127,7 @@ impl Phs {
     }
 }
 
-/// B's walk on its tree (`b_find`, printed), a thread a query: query `j`'s chunk, start depth, opens before it, level,
-/// leaves, tree's offset in the pool and opens' offset in the arrays in, the level's kind out (`NONE`: not found).
-const B_LEVELS_UKL: &str = r#"
-UKL_DEFINE_KERNEL(tier2, json_t2_test_levels,
-               ROBUFFER, uint32_t, pool,   "[pool]",
-               ROBUFFER, uint32_t, arrays, "[arrays]",
-               RWBUFFER, uint32_t, q,      "[7 * n + 1]",
-               GID0,     uint32_t, j,      )
-{
-    if (j >= q[0])
-        return;
-    UKL_GLOBAL uint32_t* x = q + 1u + 7u * j;
-    uint32_t at = json_t2_b_find(pool + x[5], x[4], x[0], x[1], x[2], x[3]);
-    x[0] = at == 4294967295u ? 4294967295u : arrays[x[6] + at];
-}
-"#;
-
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The frame walk on Part 1's tree (`f_find`, printed), a thread a query: query `j`'s chunk, level, leaves, the
 /// tree's offset in the pool, the sums' and the frames' in the arrays in; the frame's words (`FRAME_W`) and the walk's
 /// answer (0: found) out.
@@ -1369,7 +2172,8 @@ fn f_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     qs[0] = want.len() as u32;
     let p = program("json_tier2_frames.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, F_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let qb = kept.get("the frame walk's queries", 4 * qs.len());
-    words_of(&qb, qs.len()).copy_from_slice(&qs);
+    // SAFETY: no launch runs on these buffers while the host reads or writes them here.
+    unsafe { words_of(&qb, qs.len()) }.copy_from_slice(&qs);
     launch(q, p.function("json_t2_test_frames").unwrap())
         .buffer_at("pool", &dev.pb, dev.off[0])
         .buffer_at("arrays", &dev.ab, dev.off[2])
@@ -1425,7 +2229,8 @@ fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     qs[0] = want.len() as u32;
     let p = program("json_tier2_levels.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let qb = kept.get("B's queries", 4 * qs.len());
-    words_of(&qb, qs.len()).copy_from_slice(&qs);
+    // SAFETY: no launch runs on these buffers while the host reads or writes them here.
+    unsafe { words_of(&qb, qs.len()) }.copy_from_slice(&qs);
     launch(q, p.function("json_t2_test_levels").unwrap())
         .buffer_at("pool", &dev.pb, dev.off[0])
         .buffer_at("arrays", &dev.ab, dev.off[2])

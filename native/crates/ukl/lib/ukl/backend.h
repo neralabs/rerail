@@ -580,6 +580,15 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __uk
 #define UKL_RARE UKL_INLINE
 #define UKL_GLOBAL __global
 #define UKL_COHERENT volatile __global
+// A group's plain writes seen by another group of the same dispatch, after both fence (`ukl_share_fence`): OpenCL
+// 1.2 promises it nowhere. NVIDIA's gives it (volatile loads miss its L1), measured on the GB10; AMD's, a device with
+// sub-groups, is taken to (the Radeon's run was lost with its host). A device whose sub-groups the shim emulates
+// (Apple's) does not: on the M1 Max a
+// join program's group read zeros where the other groups of its dispatch had written an index's keys (decision 0749
+// step 6). There `UKL_DISPATCH_INCOHERENT`: a kernel's groups read what other groups wrote only in a later dispatch.
+#if defined(UKL_OPENCL_EMULATED_SG)
+#define UKL_DISPATCH_INCOHERENT 1
+#endif
 #define UKL_LOCAL __local
 #define UKL_PRIVATE
 #define UKL_TABLE __constant
@@ -1033,4 +1042,10 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 // the counts.
 #ifndef ukl_tail_launch
 #define ukl_tail_launch(Counts) ((void)(Counts), 0)
+#endif
+
+// A loop of a constant count unrolled whole (its arrays indexed by constants: registers, not a stack): clang's and
+// nvcc's take the pragma; a compiler that does not know it ignores it (C99 6.10.6), the loop as written.
+#ifndef UKL_UNROLL
+#define UKL_UNROLL _Pragma("unroll")
 #endif

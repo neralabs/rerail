@@ -20,7 +20,7 @@ pub use tier2::{ENTRIES, WIDTHS};
 pub use tier2::{FIELD_NAMES, KIND_NAMES};
 /// The number's check and its automaton (`bitlex_check_rust`), and the string's piece: the long pass walks a long
 /// token's pieces by them.
-pub use tier2::{LONG_SUM_WORDS, NUMBER_FINAL, check_number, number_step, string_piece};
+pub use tier2::{BRACKET, BRACKET_BITS, LONG_SUM_WORDS, NUMBER_FINAL, check_number, number_step, string_piece};
 /// Tier 1's passes as UKL, printed from its Rust (decision 0726; `bitlex_lex_rust::ukl`, held by `json_rust_is_current`):
 /// kernels `json_t1_sum` and `json_t1_write`, its two phases (`<ukl/lex_run.h>`).
 pub const TIER1_UKL: &str = include_str!("tier1.uglykl");
@@ -29,7 +29,7 @@ pub const TIER2_UKL: &str = include_str!("tier2.uglykl");
 
 /// Tier 2 from the middle (decision 0726): the walk from any place.
 pub mod middle {
-    pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, NONE, Out, RETS, ROOT, Stop, TOKEN_FIRSTS, Token, each, in_order, Order, token_at, tokens, run_step, write_step, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH};
+    pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, NONE, Out, RETS, ROOT, Stop, TOKEN_FIRSTS, Token, each, in_order, Order, token_at, tokens, run_step, write_step, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH, STEP_CLASS, STEP_CLASSES, STEP_TABLE, STEP_REACH, STEP_REACH_MAX, STEP_OPENS_MAX, STEP_CLOSES_MAX, STEP_POP, STEP_OP_CHILD, STEP_OP_CHILD_PREV, STEP_OP_OPEN, STEP_OP_CLOSE, STEP_OP_TOKEN, STEP_CHECK_DEPTH_MAX, STEP_CHECK_DEPTH_POS, STEP_CHECK_END, STEP_CHECK_LAST, STEP_ARGS, STEP_E, STEP_END, STEP_END_ARGS, STEP_TOKEN_CODES, STEP_TOKEN_CHILD, STEP_END_E, STEP_END_TOKEN, STEP_END_RECORD, STEP_END_FILE, STEP_E_KEEP, STEP_E_TOKEN, STEP_E_RECORD};
 }
 
 /// The tape of `buf[..n]` into `w` (a format 16 writer of a language whose table is `ENTRIES`), or the byte the parser

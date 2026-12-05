@@ -18,11 +18,12 @@ impl SqlUsage for Usage {
         let mut facts: Vec<HashMap<Box<str>, Vec<Facts>>> = table
             .scopes
             .iter()
-            .map(|scope| {
-                scope
+            .enumerate()
+            .map(|(scope, _)| {
+                table
                     .bindings
-                    .iter()
-                    .map(|(name, chain)| (name.clone(), vec![Facts::default(); chain.len()]))
+                    .in_scope(scope as u32)
+                    .map(|(name, chain)| (name.into(), vec![Facts::default(); chain.len()]))
                     .collect()
             })
             .collect();

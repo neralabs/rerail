@@ -1853,7 +1853,8 @@ fn carried(out: &mut String, ms: &Masks<'_>) {
 /// whose start holds it, its end the first bit of its `last` at or after it, or the run of its `through`.
 fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dyn Fn(&str) -> bool) -> Result<(), String> {
     let stmts = x.stmts;
-    let words = has("\nfn word_at(src: &[u8], s: usize, len: usize) -> u32 {");
+    // Tier 1's word of a token's bytes, its own or tier 2's too (`pub(crate)`, decision 0721 step 94).
+    let words = has("fn word_at(src: &[u8], s: usize, len: usize) -> u32 {");
     let unrecorded = has("\npub const UNRECORDED: u32 = ");
     let toks: Vec<_> = stmts
         .iter()
@@ -2017,7 +2018,8 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
             Stmt::Skip(e) => skip = Some(match skip.take() { Some(s) => Expr::Or(Box::new(s), Box::new(e.clone())), None => e.clone() }),
             Stmt::Check { kind, .. } => {
                 let f = format!("check_{}", ident(kind));
-                if !has(&format!("\nfn {f}(b: &[u8]) -> Option<usize> {{")) {
+                // Its own or tier 2's too (`pub`: the long pass walks a long token's pieces by it).
+                if !has(&format!("fn {f}(b: &[u8]) -> Option<usize> {{")) {
                     return Err(format!("`check {kind}`: no `{f}` in tier 1"));
                 }
                 let _ = writeln!(tests, "            if t.kind == {kind:?} && super::{f}(&src[t.start..]) != Some(t.end - t.start) {{\n                refused = true;\n            }}");

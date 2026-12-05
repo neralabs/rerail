@@ -194,6 +194,56 @@ pub const NAME: u8 = 64;
 pub const VARIABLE: u8 = 128;
 const _: () = assert!(NAME == rerail_clif::view_reads::KIND_NAME && VARIABLE == rerail_clif::view_reads::KIND_VARIABLE);
 
+/// What a granule's name reads of a kind (`name`, `bound`), by kind code once per grammar (`Dialect::name_kind`):
+/// naming a granule compares no kind's name.
+pub fn name_flags(kind: &str) -> u32 {
+    let flags = [
+        (is_def(kind), N_DEF),
+        (is_wrapper(kind), N_WRAPPER),
+        (binds(kind), N_BINDS),
+        (is_import(kind), N_IMPORT),
+        (kind == "impl_item", N_IMPL),
+        (kind.starts_with("create_"), N_CREATE),
+        (kind == "object_reference", N_OBJECT_REF),
+        (kind.ends_with("_element"), N_ELEMENT),
+        (matches!(kind, "variable_declarator" | "const_element" | "property_element"), N_DECLARATOR),
+        (matches!(kind, "assignment" | "augmented_assignment"), N_ASSIGNMENT),
+        (kind.contains("field"), N_FIELDISH),
+        (matches!(kind, "property_identifier" | "private_property_identifier" | "identifier"), N_FIELD_NAME),
+        (kind == "variable_name", N_VARIABLE_NAME),
+        (kind == "property_declaration", N_PROPERTY_DECLARATION),
+        (matches!(kind, "pattern" | "identifier"), N_LET_NAME),
+        (kind == "let_declaration", N_LET),
+    ];
+    flags.iter().filter(|(on, _)| *on).fold(0, |a, (_, f)| a | f)
+}
+const N_DEF: u32 = 1;
+const N_WRAPPER: u32 = 1 << 1;
+const N_BINDS: u32 = 1 << 2;
+const N_IMPORT: u32 = 1 << 3;
+const N_IMPL: u32 = 1 << 4;
+const N_CREATE: u32 = 1 << 5;
+const N_OBJECT_REF: u32 = 1 << 6;
+const N_ELEMENT: u32 = 1 << 7;
+const N_DECLARATOR: u32 = 1 << 8;
+const N_ASSIGNMENT: u32 = 1 << 9;
+const N_FIELDISH: u32 = 1 << 10;
+const N_FIELD_NAME: u32 = 1 << 11;
+const N_VARIABLE_NAME: u32 = 1 << 12;
+const N_PROPERTY_DECLARATION: u32 = 1 << 13;
+const N_LET_NAME: u32 = 1 << 14;
+const N_LET: u32 = 1 << 15;
+
+/// The fields a granule's name reads, their ids found once a grammar (`Dialect::name_field_child`).
+#[derive(Clone, Copy)]
+pub enum NameField {
+    Name,
+    Trait,
+    Type,
+    Left,
+}
+pub const NAME_FIELDS: [&str; 4] = ["name", "trait", "type", "left"];
+
 /// Declarations named by what they bind.
 fn binds(kind: &str) -> bool {
     matches!(kind, "lexical_declaration" | "variable_declaration" | "expression_statement" | "const_declaration" | "property_declaration" | "field_definition" | "public_field_definition" | "let_declaration")
@@ -245,6 +295,54 @@ impl<'f> Keys<'f> {
     }
 }
 
+/// Texts in one buffer, each its offset's (a document's granules' keys, `path_keyed`'s, or their base texts,
+/// `DocPaths::granule_texts`'): one allocation for all of them, not one a text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Texts {
+    text: String,
+    at: Vec<u32>,
+}
+
+impl Texts {
+    /// `n` texts of `bytes` bytes in all, to come.
+    pub fn with_capacity(n: usize, bytes: usize) -> Self {
+        let mut at = Vec::with_capacity(n + 1);
+        at.push(0);
+        Texts { text: String::with_capacity(bytes), at }
+    }
+
+    pub fn len(&self) -> usize {
+        self.at.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Text `i`.
+    pub fn get(&self, i: usize) -> &str {
+        &self.text[self.at[i] as usize..self.at[i + 1] as usize]
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    /// Appends one text, its parts `parts` one after another.
+    pub fn push(&mut self, parts: &[&str]) {
+        parts.iter().for_each(|t| self.text.push_str(t));
+        self.at.push(self.text.len() as u32);
+    }
+}
+
+impl<'a> FromIterator<&'a str> for Texts {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(it: I) -> Self {
+        let mut t = Texts::with_capacity(0, 0);
+        it.into_iter().for_each(|s| t.push(&[s]));
+        t
+    }
+}
+
 /// Appends `s`.
 fn put(out: &mut FrameVec<'_, u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
@@ -269,6 +367,12 @@ fn put_dec(out: &mut FrameVec<'_, u8>, n: u32) {
 /// `out[from..]` (UTF-8) with its whitespace runs made one space and none at either end, as
 /// `split_whitespace().join(" ")`; kept when that is 1 to 160 bytes, else removed. Whether it was kept.
 fn short_from(out: &mut FrameVec<'_, u8>, from: usize) -> bool {
+    // Nearly every name: no whitespace and nothing multibyte, 8 bytes a step (`swar::all_graphic`); kept as it is.
+    if rerail_simd8::swar::all_graphic(&out[from..]) {
+        let keep = (1..=160).contains(&(out.len() - from));
+        out.truncate(if keep { out.len() } else { from });
+        return keep;
+    }
     let s = &mut out[from..];
     let (mut r, mut w, mut space) = (0, 0, false);
     while r < s.len() {
@@ -317,7 +421,18 @@ pub struct Reference {
 ///
 /// One operation (decision 0687): its working arrays are its frame's, and the table's columns are written into the
 /// projection's block.
-pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: Option<&mut Reference>) -> Table {
+pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], reference: Option<&mut Reference>) -> Table {
+    number_in(p, dialect, tokens, reference, None)
+}
+
+/// `number`'s table and its granules' keys (`Table::keys`), of the one cut: a document's node paths' (`Projected::path_table`).
+pub fn number_keyed(p: &Projected, dialect: &Dialect) -> (Table, Vec<String>) {
+    let mut keys = Vec::new();
+    let table = number_in(p, dialect, &[], None, Some(&mut keys));
+    (table, keys)
+}
+
+fn number_in(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: Option<&mut Reference>, mut keys: Option<&mut Vec<String>>) -> Table {
     for fold in [Fold::None, Fold::Statements, Fold::All] {
         let table = frame::op(|fr| {
             let mut cut = cut(fr, p, dialect, fold);
@@ -340,6 +455,9 @@ pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: O
                 r.low = reference_low(fr, &cut, tokens);
                 r.order = order(fr, &cut.of);
             }
+            if let Some(k) = keys.as_deref_mut() {
+                *k = (0..cut.keys.len()).map(|i| std::str::from_utf8(cut.keys.get(i)).expect("a granule's key is text").to_owned()).collect();
+            }
             let mut table = Table::new(fr, p, &cut, nodes, &all);
             table.whole = fold == Fold::All;
             table.fold = fold;
@@ -350,6 +468,152 @@ pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: O
         }
     }
     unreachable!("a document folded whole fits")
+}
+
+/// A document's granules as node paths read them (decision 0722; `Projected::path_keyed`): each one's start, its
+/// subtree's end and its parent granule, tape ids, in preorder of the starts. Nothing of a node: a node's granule is
+/// searched among the starts, as `Table::granule_of`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PathCut {
+    starts: Vec<u32>,
+    ends: Vec<u32>,
+    parents: Vec<u32>,
+}
+
+impl PathCut {
+    /// The innermost granule whose subtree holds tape node `x`, its start included (`None` outside the document's).
+    pub fn granule_of(&self, x: u32) -> Option<usize> {
+        let mut g = self.starts.partition_point(|&s| s <= x).checked_sub(1)?;
+        while self.ends[g] <= x {
+            let up = self.parents[g];
+            if up == u32::MAX {
+                return None;
+            }
+            g = up as usize;
+        }
+        Some(g)
+    }
+    /// Granule `g`'s start (a tape node) and its parent granule (`None` for the root's).
+    pub fn start_up(&self, g: usize) -> (u32, Option<usize>) {
+        (self.starts[g], (self.parents[g] != u32::MAX).then_some(self.parents[g] as usize))
+    }
+    /// The granules: their count.
+    pub fn granules(&self) -> usize {
+        self.starts.len()
+    }
+    fn of_table(t: &Table) -> PathCut {
+        PathCut { starts: t.starts().to_vec(), ends: t.ends().to_vec(), parents: t.parents().to_vec() }
+    }
+}
+
+/// Language `tag`'s `GPlan`: each kind code's granule flags, for format 17's writer's granule list (TS-002,
+/// `g17::set_g_planner`).
+pub fn g_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::GPlan> {
+    let d = Dialect::new(tag).ok()?;
+    Some(rerail_tape_format::f16::g17::GPlan { flags: (0..d.names.len()).map(|k| d.granule_kind(k as u16) & (DEF | WRAPPER | BODY | OWNER)).collect() })
+}
+
+/// The granules node paths are read by and their keys (`Table::keys`, TS-002): the tape's granule list and keys made
+/// a granule at a time (`granule_cut`) where it holds one, else `number_keyed`'s.
+pub fn path_keyed(p: &Projected, dialect: &Dialect) -> (PathCut, Texts) {
+    granule_cut(p, dialect).unwrap_or_else(|| table_cut(p, dialect))
+}
+
+/// `number_keyed`'s cut, as node paths read it.
+pub fn table_cut(p: &Projected, dialect: &Dialect) -> (PathCut, Texts) {
+    let (t, k) = number_keyed(p, dialect);
+    (PathCut::of_table(&t), k.iter().map(String::as_str).collect())
+}
+
+/// `path_keyed`'s cut from the tape's granule list (format 17's writer's, `g17::e_list`): the starts and parents read,
+/// each end its start's subtree's, the keys made a granule at a time, each granule's nested ones from the parent links.
+/// No node of the document is walked. `None` for a tape without the list, a document with no node, or one whose
+/// granules would fold (more than the slots).
+pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Texts)> {
+    if p.len() == 0 {
+        return None;
+    }
+    let f = p.f();
+    let n = f.held_g_len()?;
+    let (starts, parents): (Vec<u32>, Vec<u32>) = {
+        let mut st = Vec::with_capacity(n + 1);
+        let mut up = Vec::with_capacity(n + 1);
+        st.push(p.node(0));
+        up.push(u32::MAX);
+        for k in 0..n {
+            let (x, q) = f.held_g(k);
+            st.push(x);
+            up.push(q);
+        }
+        (st, up)
+    };
+    let g = starts.len();
+    let ends: Vec<u32> = starts.iter().map(|&x| f.subtree_end(x)).collect();
+    // Each granule's nested ones, in order (`first[g]..first[g + 1]` of `kids`).
+    let mut first = vec![0u32; g + 1];
+    for &q in &parents[1..] {
+        first[q as usize + 1] += 1;
+    }
+    for i in 0..g {
+        first[i + 1] += first[i];
+    }
+    let mut kids = vec![0u32; g.saturating_sub(1)];
+    let mut fill = first.clone();
+    for (i, &q) in parents.iter().enumerate().skip(1) {
+        kids[fill[q as usize] as usize] = i as u32;
+        fill[q as usize] += 1;
+    }
+    // Would they fold: each granule's nodes (its subtree's, less its nested granules'), its continuations.
+    let r = p.ranks();
+    let sub = |i: usize| r.rank(Item::Node, ends[i]) - r.rank(Item::Node, starts[i]);
+    let continued: u32 = (0..g).map(|i| {
+        let n = sub(i) - kids[first[i] as usize..first[i + 1] as usize].iter().map(|&k| sub(k as usize)).sum::<u32>();
+        n.saturating_sub(1) / INDEX
+    }).sum();
+    if g as u32 - 1 + continued > GRANULE_SLOTS {
+        return None;
+    }
+    let keys = frame::op(|fr| {
+        let seen = fr.zeroed::<[u32; 3]>((2 * g).next_power_of_two());
+        let mask = seen.len() - 1;
+        let mut keys = Keys::new(fr, g, 64 * g);
+        keys.end();
+        for i in 1..g {
+            let parent = parents[i] as usize;
+            let from = keys.text.len();
+            let (a, b) = (keys.at[parent] as usize, keys.at[parent + 1] as usize);
+            keys.text.resize(from + (b - a), 0);
+            keys.text.copy_within(a..b, from);
+            put(&mut keys.text, "/");
+            put(&mut keys.text, dialect.name(f, starts[i]));
+            put(&mut keys.text, ":");
+            let nested = &kids[first[i] as usize..first[i + 1] as usize];
+            name(p, dialect, starts[i], &mut |each| nested.iter().for_each(|&k| each(starts[k as usize])), &mut keys.text);
+            let base = &keys.text[from..];
+            let mut h = rustc_hash::FxHasher::default();
+            std::hash::Hasher::write(&mut h, base);
+            let mut s = std::hash::Hasher::finish(&h) as usize & mask;
+            let ord = loop {
+                let e = &mut seen[s];
+                if e[0] == 0 {
+                    *e = [from as u32 + 1, base.len() as u32, 1];
+                    break 0;
+                }
+                let (at, len) = (e[0] as usize - 1, e[1] as usize);
+                if keys.text[at..at + len] == *base {
+                    e[2] += 1;
+                    break e[2] - 1;
+                }
+                s = (s + 1) & mask;
+            };
+            put(&mut keys.text, "#");
+            put_dec(&mut keys.text, ord);
+            keys.end();
+        }
+        // Out of the frame in one copy: the text and its offsets.
+        Texts { text: String::from_utf8(keys.text.to_vec()).expect("a granule's key is text"), at: keys.at.to_vec() }
+    });
+    Some((PathCut { starts, ends, parents }, keys))
 }
 
 /// Bits of an order key's index inside its granule; the rest are its run's rank (`order`).
@@ -460,7 +724,16 @@ fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold) -> Cut<'
         put(&mut keys.text, "/");
         put(&mut keys.text, kind(l));
         put(&mut keys.text, ":");
-        name(p, dialect, &of, &up, &starts, i, &mut keys.text);
+        name(p, dialect, p.node(l as u32), &mut |each| {
+            // A nested granule's start whose parent is in this one: local ids are in preorder, the subtree's those
+            // ranked below its end.
+            let until = p.ranks().rank(Item::Node, p.f().subtree_end(p.node(l as u32))) as usize;
+            for x in l + 1..until {
+                if of[x] as usize != i && of[up[x] as usize] as usize == i {
+                    each(p.node(x as u32));
+                }
+            }
+        }, &mut keys.text);
         let base = &keys.text[from..];
         let mut h = rustc_hash::FxHasher::default();
         std::hash::Hasher::write(&mut h, base);
@@ -485,50 +758,50 @@ fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold) -> Cut<'
     Cut { of, starts, keys, up, at: fr.vec(), slots: fr.vec() }
 }
 
-/// Writes granule `g`'s name into `out`: what it defines or binds, an import's text, or its own text's digest.
-fn name(p: &Projected, dialect: &Dialect, of: &[u32], up: &[u32], starts: &[u32], g: usize, out: &mut FrameVec<'_, u8>) {
+/// Writes the name of the granule starting at tape node `id` into `out`: what it defines or binds, an import's text,
+/// or its own text's digest (`nested` gives each nested granule's start, in order, to cut out).
+fn name(p: &Projected, dialect: &Dialect, id: u32, nested: &mut dyn FnMut(&mut dyn FnMut(u32)), out: &mut FrameVec<'_, u8>) {
     let f = p.f();
-    let l = starts[g];
-    let id = p.node(l);
-    let kind = dialect.name(f, id);
     // A wrapper is named by its definition, or by the declaration it exports.
-    let inner = |want: fn(&str) -> bool| f.children(id).iter().copied().find(|&c| f.named(c) && want(dialect.name(f, c)));
-    let def = if is_wrapper(kind) { inner(is_def).or_else(|| inner(binds)).unwrap_or(id) } else { id };
-    let text_of = |field: &str| dialect.field_child(f, def, field).map(|c| f.text(c));
+    let inner = |want: u32| f.children(id).iter().copied().find(|&c| f.named(c) && dialect.name_kind(f, c) & want != 0);
+    let def = if dialect.name_kind(f, id) & N_WRAPPER != 0 { inner(N_DEF).or_else(|| inner(N_BINDS)).unwrap_or(id) } else { id };
+    let text_of = |field: NameField| dialect.name_field_child(f, def, field).map(|c| f.text(c));
     let from = out.len();
-    let named = match dialect.name(f, def) {
-        "impl_item" => {
-            put(out, text_of("trait").unwrap_or(""));
-            put(out, " for ");
-            put(out, text_of("type").unwrap_or(""));
-            short_from(out, from)
-        }
-        k if k.starts_with("create_") => match f.children(def).iter().copied().find(|&c| dialect.name(f, c) == "object_reference") {
+    let k = dialect.name_kind(f, def);
+    let named = if k & N_IMPL != 0 {
+        put(out, text_of(NameField::Trait).unwrap_or(""));
+        put(out, " for ");
+        put(out, text_of(NameField::Type).unwrap_or(""));
+        short_from(out, from)
+    } else if k & N_CREATE != 0 {
+        match f.children(def).iter().copied().find(|&c| dialect.name_kind(f, c) & N_OBJECT_REF != 0) {
             Some(c) => {
                 put(out, f.text(c));
                 short_from(out, from)
             }
             None => false,
-        },
-        k if is_def(k) => match text_of("name") {
+        }
+    } else if k & N_DEF != 0 {
+        match text_of(NameField::Name) {
             Some(t) => {
                 put(out, t);
                 short_from(out, from)
             }
             None => false,
-        },
-        k if is_import(k) => {
-            put(out, f.text(def));
-            short_from(out, from)
         }
-        k if binds(k) => bound(f, dialect, def, out) && short_from(out, from),
-        _ => false,
+    } else if k & N_IMPORT != 0 {
+        put(out, f.text(def));
+        short_from(out, from)
+    } else if k & N_BINDS != 0 {
+        bound(f, dialect, def, out) && short_from(out, from)
+    } else {
+        false
     };
-    if named || dialect.name(f, def).ends_with("_element") {
+    if named || k & N_ELEMENT != 0 {
         // A Vue file's template, script and style: by kind and ordinal (no name).
         return;
     }
-    own_digest(p, of, up, starts, g, out);
+    own_digest(p, id, nested, out);
 }
 
 /// Writes the names a declaration binds into `out`: its declarators' names, or an assignment's targets, joined by
@@ -551,29 +824,27 @@ fn bound(f: FactsIn<'_>, dialect: &Dialect, id: u32, out: &mut FrameVec<'_, u8>)
             if !f.named(c) {
                 continue;
             }
-            match dialect.name(f, c) {
-                "variable_declarator" | "const_element" | "property_element" => {
-                    if let Some(n) = dialect.field_child(f, c, "name").or_else(|| f.children(c).iter().copied().find(|&k| f.named(k))) {
-                        name(out, f.text(n));
-                    }
+            let (k, up) = (dialect.name_kind(f, c), dialect.name_kind(f, x));
+            if k & N_DECLARATOR != 0 {
+                if let Some(n) = dialect.name_field_child(f, c, NameField::Name).or_else(|| f.children(c).iter().copied().find(|&k| f.named(k))) {
+                    name(out, f.text(n));
                 }
-                "assignment" | "augmented_assignment" => match dialect.field_child(f, c, "left") {
+            } else if k & N_ASSIGNMENT != 0 {
+                match dialect.name_field_child(f, c, NameField::Left) {
                     Some(left) => name(out, f.text(left)),
                     None => {
                         out.truncate(from);
                         return false;
                     }
-                },
-                "property_identifier" | "private_property_identifier" | "identifier" if dialect.name(f, x).contains("field") => {
-                    name(out, f.text(c));
-                    break;
                 }
-                "variable_name" if dialect.name(f, x) == "property_declaration" => name(out, f.text(c)),
-                "pattern" | "identifier" if dialect.name(f, x) == "let_declaration" => {
-                    name(out, f.text(c));
-                    break;
-                }
-                _ => {}
+            } else if k & N_FIELD_NAME != 0 && up & N_FIELDISH != 0 {
+                name(out, f.text(c));
+                break;
+            } else if k & N_VARIABLE_NAME != 0 && up & N_PROPERTY_DECLARATION != 0 {
+                name(out, f.text(c));
+            } else if k & N_LET_NAME != 0 && up & N_LET != 0 {
+                name(out, f.text(c));
+                break;
             }
         }
     }
@@ -582,25 +853,18 @@ fn bound(f: FactsIn<'_>, dialect: &Dialect, id: u32, out: &mut FrameVec<'_, u8>)
 
 /// Writes a digest of granule `g`'s own text into `out`: its source with each nested granule cut out (standing for
 /// its kind), 16 hex digits.
-fn own_digest(p: &Projected, of: &[u32], up: &[u32], starts: &[u32], g: usize, out: &mut FrameVec<'_, u8>) {
+fn own_digest(p: &Projected, id: u32, nested: &mut dyn FnMut(&mut dyn FnMut(u32)), out: &mut FrameVec<'_, u8>) {
     use sha2::{Digest, Sha256};
     let f = p.f();
-    let l = starts[g] as usize;
-    let id = p.node(l as u32) as usize;
-    let (start, end) = (f.start(id as u32) as usize, f.end(id as u32) as usize);
+    let (start, end) = (f.start(id) as usize, f.end(id) as usize);
     let mut h = Sha256::new();
     let mut at = start;
-    // Local ids are in preorder: the subtree's are those ranked below its end.
-    let until = p.ranks().rank(Item::Node, f.subtree_end(id as u32)) as usize;
-    for x in l + 1..until {
-        // A nested granule's start whose parent is in this one: cut it out.
-        if of[x] as usize != g && of[up[x] as usize] as usize == g {
-            let c = p.node(x as u32) as usize;
-            h.update(&f.source.as_bytes()[at..f.start(c as u32) as usize]);
-            h.update([0]);
-            at = f.end(c as u32) as usize;
-        }
-    }
+    // Each nested granule cut out.
+    nested(&mut |c| {
+        h.update(&f.source.as_bytes()[at..f.start(c) as usize]);
+        h.update([0]);
+        at = f.end(c) as usize;
+    });
     h.update(&f.source.as_bytes()[at.min(end)..end]);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     for b in &h.finalize()[..8] {
@@ -972,7 +1236,6 @@ impl Table {
         }
         let cells = Cells::build(r.block(), cols[COLS] as usize, |out| {
             for (c, col) in columns.iter().enumerate() {
-                // copy: derived (the table's columns, computed in the numbering's frame and written once here)
                 out[cols[c] as usize..cols[c + 1] as usize].copy_from_slice(col);
             }
             cols[COLS] as usize
@@ -1028,15 +1291,6 @@ impl Table {
     /// Granule `g`'s start (a tape node) and its parent granule (`None` for the root's).
     pub fn start_up(&self, g: usize) -> (u32, Option<usize>) {
         (self.starts()[g], (self.parents()[g] != u32::MAX).then_some(self.parents()[g] as usize))
-    }
-    /// Each granule's key (`a.py/class_definition:C/function_definition:m#0` less its document's path; the root's is
-    /// empty), in the order of its starts: the document cut again as `p`'s numbering cut it (node paths' bases,
-    /// decision 0722).
-    pub fn keys(&self, p: &Projected, dialect: &Dialect) -> Vec<String> {
-        frame::op(|fr| {
-            let keys = cut(fr, p, dialect, self.fold).keys;
-            (0..keys.len()).map(|i| std::str::from_utf8(keys.get(i)).expect("a granule's key is text").to_owned()).collect()
-        })
     }
     /// The granules: their count (`start_up`'s `g`).
     pub fn granules(&self) -> usize {

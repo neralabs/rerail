@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 67
+VERSION = 74
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -494,7 +494,7 @@ def fresh_inode(path):
         log(f"fresh_inode: {path} kept as written: {e}")
 
 
-def same_in_every_checkout(args, out_dir, crate):
+def same_in_every_checkout(args, out_dir, crate, checkout=None):
     """Arguments that keep what rustc links (a proc macro's dylib, a build script, the engine's cdylib)
     free of its checkout's and target directory's paths: its install name and the debug map's paths
     to the objects it links. The farm's sccache caches these (`SCCACHE_CACHE_LINKED`), and every crate
@@ -507,7 +507,7 @@ def same_in_every_checkout(args, out_dir, crate):
     target = os.path.dirname(os.path.dirname(os.path.abspath(out_dir)))
     # Paths in its metadata and its crate hash, such as a build script's OUT_DIR that it includes.
     # rustc applies the last prefix that matches: the target directory may be inside the checkout.
-    checkout = checkout_of(os.getcwd())
+    checkout = checkout or checkout_of(os.getcwd())
     out = ["--remap-path-prefix", f"{checkout}=/rerail-farm/checkout"] if checkout else []
     out += ["--remap-path-prefix", f"{target}=/rerail-farm/target"]
     # ld64's own flags: a macOS link only (cargo-linux's links are lld's, for Linux).
@@ -1318,6 +1318,42 @@ ARRIVAL = ("s=$(echo $SSH_CONNECTION | cut -d' ' -f3); ifconfig | awk -v s=\"$s\
            "'/^[a-z]/ {i=$1; sub(\":$\", \"\", i)} $2==s || index($2, s \"%\")==1 {print i; exit}'")
 
 
+# A link of less than this through ssh (MB/s, the best of the last hour) is slow: this Mac's compiles stay
+# off it (each sends its crate's sources and the `.rmeta`s it reads, and waits on the round trip), a
+# test command goes there after the hosts on fast links, and a checkout new to the host comes from
+# GitHub there (mirror.py, `from_git`), not over the link.
+FAST_MBPS = 20
+
+
+def link_path(name):
+    """How ssh reached `name` last (`connect`'s record): {"path": "bridge" | "lan" | "tailnet" | "via HOST"
+    | "direct", "address", "interface", "at"}; {} for a host whose ssh entry does not use `connect`."""
+    return read_json(state("paths", name), {})
+
+
+def link_mbps(h):
+    """The health record `h`'s throughput (the best of the last hour's, MB/s through ssh): 0 when the
+    probe could not measure it in its 10 s, None when not measured."""
+    return h.get("mbps_best") if h.get("mbps_best") is not None else h.get("mbps")
+
+
+def slow_link(h):
+    """Whether the health record `h` says its link is slow (under FAST_MBPS); unknown is not slow."""
+    mbps = link_mbps(h)
+    return mbps is not None and mbps < FAST_MBPS
+
+
+def link_text(h):
+    """The way to a host and its speed, for `status` and test-remote: "over the tailnet, 10.9 MB/s: a slow link"."""
+    path = (h.get("path") or {}).get("path")
+    way = {"bridge": "over the Thunderbolt bridge", "lan": "over the LAN" + (f" ({h['path'].get('interface')})" if (h.get("path") or {}).get("interface") else ""),
+           "tailnet": "over the tailnet", "direct": "direct"}.get(path, f"through {path[4:]}" if path and path.startswith("via ") else None)
+    mbps = link_mbps(h)
+    speed = None if mbps is None else f"{mbps} MB/s" if mbps else "under 1 MB/s (not measurable in 10 s)"
+    out = ", ".join(x for x in (way, speed) if x)
+    return out + (": a slow link" if slow_link(h) else "")
+
+
 def link_of(host):
     """The interface of `host` its farm traffic must arrive on (`link`; `link_match`, with a leading
     `%`, in older configurations), or None: any."""
@@ -1409,6 +1445,11 @@ def probe(host, cfg, fell_back=False, recovered=False):
         h["why"] = "its answer could not be read"
         return h
     arrival = h["arrival"] = lines[3].strip()
+    # The way ssh took (`connect`: the bridge, the LAN, the tailnet, through another host): another way
+    # than the last probe's is another link, whose throughput is measured now, not taken from the last hour.
+    h["path"] = link_path(name)
+    if h["path"].get("path") != (previous.get("path") or {}).get("path"):
+        h["mbps"], h["mbps_at"], h["mbps_seen"] = None, 0, []
     try:
         h["load"] = float(lines[4].strip("{} ").split()[0])
     except (ValueError, IndexError):
@@ -1455,14 +1496,26 @@ def probe(host, cfg, fell_back=False, recovered=False):
     # ever lowers a measurement (a PC's 10 MB/s link read 4.6 to 10.5 in one afternoon), so one low
     # sample put a host behind every other until the next probe.
     h["mbps_best"] = max([s[1] for s in h["mbps_seen"]] + [h["mbps"] or 0])
-    if link and arrival != link and not recovered and recover(host, arrival):
-        return probe(host, cfg, fell_back=fell_back, recovered=True)
+    # Over a tunnel (Tailscale's utun, tailscale0): this Mac is away from the hosts' network, where
+    # their own link cannot be had; the host is used as any remote one, its throughput ordering it.
+    if tunnel(arrival):
+        link = None
+    # Off its link (its fast one is down, or not reached first): back onto it when it answers there, tried
+    # each OFF_LINK_SECONDS, not at every probe (each try costs seconds when the link is down).
+    h["recover_tried"] = previous.get("recover_tried", 0)
+    if link and arrival != link and not recovered and time.time() - h["recover_tried"] > OFF_LINK_SECONDS:
+        h["recover_tried"] = time.time()
+        if recover(host, arrival):
+            return probe(host, cfg, fell_back=fell_back, recovered=True)
     h["route"] = route(name)
+    # Still off it: usable over the way it answers (farm 73; until then it was refused, and a host
+    # whose cable was out sat unused while it answered at 40 MB/s). Its throughput orders it, and a
+    # slow link keeps this Mac's compiles off it (`slow_link`).
+    if link and arrival != link:
+        h["off_link"] = f"off its link: reached over its {arrival or '?'}, not {link}"
     if fleet_jobs:
         h["why"] = (f"running {fleet_jobs} fleet job{'s' * (fleet_jobs > 1)}: the farm and the fleet are equals there, "
                     "and the farm starts nothing more until they end")
-    elif link and arrival != link:
-        h["why"] = f"not on its link: reached over its {arrival or '?'}, not {link}"
     elif h["free_gb"] < cfg["floor_free_gb"]:
         h["why"] = f"{h['free_gb']} GB free, under {cfg['floor_free_gb']}: {short_of_disk(host, h, cfg)}"
     # The round trip and throughput are never a refusal, only an order (test-remote puts the
@@ -1530,9 +1583,9 @@ def free_host(name):
     if text:
         job["cleaner"] = text
     try:
-        out = subprocess.run(ssh(name, on_host("farm-agent") + " free " + shlex.quote(json.dumps(job)), "free"),
-                             capture_output=True, text=True, timeout=3600)
-        result = json.loads(out.stdout.strip().splitlines()[-1])
+        out = subprocess.run(ssh(name, on_host("farm-agent") + " free", "free"), input=on_host_input("farm-agent", job),
+                             capture_output=True, timeout=3600)
+        result = json.loads(out.stdout.decode(errors="replace").strip().splitlines()[-1])
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
         return
     result["at"] = time.time()
@@ -1594,9 +1647,7 @@ def health(host, fresh=False):
         return h or {"ok": False, "why": "not probed yet"}
     try:
         h = probe(host, config())
-        if not h["ok"] and h["why"].startswith("not on its link"):
-            h["down_until"] = now + OFF_LINK_SECONDS
-        elif not h["ok"] and ("Local Network privacy" in h["why"] or h.get("fleet_jobs")):
+        if not h["ok"] and ("Local Network privacy" in h["why"] or h.get("fleet_jobs")):
             # (or the fleet's jobs: asked again each minute, the moment they may have ended)
             # Not the host: it is back the moment the permission is given, so no growing back-off.
             h["down_until"] = now + DOWN_SECONDS[0]
@@ -1629,12 +1680,92 @@ def usable(kind=None):
     for host in hosts():
         if not host.get("enabled", True) or (kind and not host.get(kind, True)):
             continue
-        # `by_name`: a host only a command naming it takes (`--host`; a billed cloud GPU, say).
-        if host.get("by_name"):
+        # `by_name`: a host only a command naming it takes (`--host`; a billed cloud GPU, say); a
+        # lease host is one too.
+        if host.get("by_name") or is_lease_host(host):
             continue
         if health(host).get("ok"):
             out.append(host)
     return sorted(out, key=lambda h: -spare(h))
+
+
+# ---- leases (farm 71): a benchmark host held by one checkout for hours
+#
+# A host whose entry has `"lease": true` runs only commands that name it (as `by_name`), and only one
+# checkout's while its lease lasts: that checkout's benchmarks then meet no other checkout's work there,
+# run after run. A command naming a free lease host takes its lease (LEASE_HOURS); `lease` takes,
+# extends, lists and gives them back. A lease outlives its host's stops: a cloud guest still stops when
+# idle, and the holder's next command starts it again. Nothing waits for a lease: a command of another
+# checkout is refused at once, and told who holds it until when.
+
+LEASE_HOURS = 4
+LEASE_MAX_HOURS = 12
+
+
+def is_lease_host(host):
+    return bool(host.get("lease"))
+
+
+def lease_path(name):
+    return state("leases", f"{name}.json")
+
+
+def lease(host):
+    """`host`'s lease now, {"checkout", "since", "until"}, or None (none taken, or run out)."""
+    held = read_json(lease_path(host["name"]), None)
+    return held if held and held.get("until", 0) > time.time() else None
+
+
+def take_lease(host, checkout, hours=None):
+    """Takes `host`'s lease for `checkout`, or extends this checkout's to `hours` from now (at most
+    LEASE_MAX_HOURS): (lease, None), or (None, why) when another checkout holds it."""
+    hours = min(float(hours or LEASE_HOURS), LEASE_MAX_HOURS)
+    lock = Lock(lease_path(host["name"]) + ".lock")
+    try:
+        held = lease(host)
+        if held and held["checkout"] != checkout:
+            return None, lease_why(host, held)
+        now = time.time()
+        new = {"checkout": checkout, "since": held["since"] if held else now, "until": now + hours * 3600}
+        write_json(lease_path(host["name"]), new)
+        return new, None
+    finally:
+        lock.release()
+
+
+def give_back_lease(host, checkout=None):
+    """Ends `host`'s lease: `checkout`'s only, or whoever's with None. Why not, or None."""
+    lock = Lock(lease_path(host["name"]) + ".lock")
+    try:
+        held = lease(host)
+        if held is None:
+            return None
+        if checkout is not None and held["checkout"] != checkout:
+            return lease_why(host, held)
+        os.unlink(lease_path(host["name"]))
+        return None
+    finally:
+        lock.release()
+
+
+def lease_why(host, held):
+    return (f"{host['name']} is leased to {held['checkout']} until {time.strftime('%H:%M', time.localtime(held['until']))} "
+            f"(scripts/build/farm/lease)")
+
+
+def lease_for(host, checkout):
+    """For a command of `checkout` naming `host`: (None, what to say) when it may run there, the
+    lease taken first if `host` is a free lease host; (why not, None) when another checkout holds it."""
+    if not is_lease_host(host):
+        return None, None
+    held = lease(host)
+    if held and held["checkout"] == checkout:
+        return None, f"{host['name']}: leased to this checkout until {time.strftime('%H:%M', time.localtime(held['until']))}"
+    held, why = take_lease(host, checkout)
+    if why:
+        return why, None
+    return None, (f"{host['name']}: leased to this checkout until {time.strftime('%H:%M', time.localtime(held['until']))} "
+                  f"(a lease host runs one checkout's commands; `scripts/build/farm/lease --release {host['name']}` gives it back)")
 
 
 def test_slots(host):
@@ -1870,6 +2001,10 @@ def ssh_alias(host):
     return g.get("hostkeyalias") or g.get("hostname") or host
 
 
+# The longest command sent over a shared connection (`ssh`).
+SHARED_COMMAND_MOST = 16 << 10
+
+
 def ssh(host, command, channel=None, address=None, alias=None):
     """The ssh command running `command` on `host`, over the channel's shared connection: to its
     route when it has one (or to `address`, unshared, to try one; its key checked as `alias`'s)."""
@@ -1877,7 +2012,10 @@ def ssh(host, command, channel=None, address=None, alias=None):
     via = []
     if r.get("address"):
         via = ["-o", "HostName=" + r["address"].replace("%", "%%"), "-o", f"HostKeyAlias={r.get('alias') or ssh_alias(host)}"]
-    if address is not None:
+    if address is not None or len(command) > SHARED_COMMAND_MOST:
+        # A long command (a job's, farm-agent `exec`) goes over a connection of its own: on macOS a shared one's
+        # client sends it, then its stdin, stdout and stderr, down the master's socket, and while the command still
+        # fills that socket passing them fails ("mm_send_fd: sendmsg(2): Message too long"), the run never started.
         shared = ["-o", "ControlPath=none"]
     else:
         # Each route has its own masters: one made over another link is never reused.
@@ -1890,6 +2028,13 @@ def ssh(host, command, channel=None, address=None, alias=None):
         command = f"export RERAIL_FARM_WINDIR={shlex.quote(windows_dir)}; {command}"
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=3"] + via + shared + [host, command]
+
+
+def tunnel(interface):
+    """Whether `interface` (a host's, the one an ssh connection arrived on) is a tunnel's: the tailnet's
+    (Tailscale: `utun*` on macOS, `tailscale0` on Linux). ssh takes one only when the host's own
+    network is out of reach (~/.ssh's ProxyCommand falls back to it away from home)."""
+    return bool(interface) and (interface.startswith("utun") or interface.startswith("tailscale"))
 
 
 def recover(host, arrival):
@@ -1930,16 +2075,144 @@ def recover(host, arrival):
 
 
 def on_host(script):
-    """The command that runs this farm's `script` (remote-rustc, farm-agent) on a host: its text goes
-    with the command, so a host needs nothing installed and a cleaned one still works."""
+    """The command that runs this farm's `script` (farm-agent) on a host. Its text goes with the
+    command, so a host needs nothing installed and a cleaned one still works: on the command's input,
+    as its first line (`on_host_input`), which the caller writes before anything else.
+
+    Never on the command line (farm 74): ssh hands a multiplexed command's request to the shared
+    master over a Unix socket and then passes it its stdin, stdout and stderr. macOS shrinks that
+    socket's send limit by what the master has not read yet (8 KB at most, `net.local.stream`), and
+    refuses the descriptors outright when they no longer fit: `mm_send_fd: sendmsg(N): Message too
+    long`, `send fds failed`, ssh exits 255. With the agent's 35 KB of text in the request (72 KB
+    with test-remote's job), that happened whenever the master was slow to read: on a busy Mac,
+    on every host."""
+    boot = (f"import base64,sys,zlib;_i=sys.stdin.buffer;"
+            f"exec(compile(zlib.decompress(base64.b64decode(_i.readline())),{script!r},'exec'))")
+    return "exec /usr/bin/python3 -u -c " + shlex.quote(boot)
+
+
+def on_host_input(script, job=None):
+    """What a command of `on_host(script)` reads first: the script's text, compressed, on one line,
+    then `job` (`exec`, `free`) as a line of JSON."""
+    import base64, zlib
     here = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
-    return "exec /usr/bin/python3 -u -c " + shlex.quote(open(here).read())
+    data = base64.b64encode(zlib.compress(open(here, "rb").read(), 9)) + b"\n"
+    if job is not None:
+        data += json.dumps(job).encode() + b"\n"
+    return data
+
+
+# ---- A host's own shared cache (farm 68; README, "A host's compile cache")
+#
+# A host's test-remote builds go through its own sccache, the farm's patched one, with the host's
+# copies of every worktree as its basedirs: a checkout's first command there, or one after its target
+# was pruned, takes the crates any checkout compiled there before (cold, the engine's tests took about
+# 400 s on the M3). The wrapper is this machine's (`wrapper`), its functions sent as they are
+# (`host_tool_text`): a crate edited in the last 2 hours compiles incrementally outside the cache, and a
+# miss compiles incrementally too.
+HOST_CACHE_PORT = "4229"
+HOST_CACHE_GB = 30
+
+
+def host_wrapper(rustc, args):
+    """cargo's RUSTC_WRAPPER for a test-remote command on a host (farm-agent's `exec` sets it with
+    RERAIL_FARM_HOST_DIR, the farm's directory there, and SCCACHE_BASEDIRS, the copies of the
+    worktrees). cargo's probes run as they are."""
+    here = os.environ["RERAIL_FARM_HOST_DIR"]
+    sccache = os.path.join(here, "bin", "sccache")
+    crate = value(args, "--crate-name")
+    dirs = [d for d in os.environ.get("SCCACHE_BASEDIRS", "").split(":") if d]
+    cwd = os.getcwd()
+    inside = [d for d in dirs if cwd == d or cwd.startswith(d + os.sep)]
+    if crate in (None, "___") or not os.path.exists(sccache) or \
+            any(a == "--print" or a.startswith("--print=") for a in args):
+        os.execv(rustc, [rustc] + args)
+    env = dict(os.environ)
+    out_dir = value(args, "--out-dir")
+    args = args + same_in_every_checkout(args, out_dir, crate, max(inside, key=len) if inside else None)
+    stripped, inc = without_incremental(args)
+    if inc is not None:
+        marker = os.path.join(here, "hot", key(out_dir or ""), crate + (codegen(args, "extra-filename") or ""))
+        try:
+            hot = time.time() - os.stat(marker).st_mtime < HOT_SECONDS
+        except OSError:
+            hot = False
+        if hot:
+            try:
+                os.utime(marker)
+            except OSError:
+                pass
+            lead = args[:1] if args and os.path.basename(args[0]).startswith("rustc") else []
+            os.execv(rustc, [rustc] + lead + sccache_remaps(cwd, out_dir, set(dirs)) + args[len(lead):])
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        env["RERAIL_FARM_INCREMENTAL"] = inc
+        env["RERAIL_FARM_HOT"] = marker
+        args = stripped
+    for k in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"):
+        env.pop(k, None)
+    shim_rustc = host_shim(here, rustc)
+    if sys.platform != "darwin" and "bin" in linked_types(args) and out_dir:
+        code = subprocess.run([sccache, shim_rustc] + args, env=env, close_fds=False).returncode
+        if code == 0:
+            fresh_inode(os.path.join(out_dir, crate + (codegen(args, "extra-filename") or "")))
+        sys.exit(code)
+    os.execve(sccache, [sccache, shim_rustc] + args, env)
+
+
+def host_shim(here, rustc):
+    """The compiler a host's sccache is given for `rustc` (`shim`'s, in the host's farm directory)."""
+    real = os.path.realpath(rustc)
+    d = os.path.join(here, "bin", "shims", key(f"{real}:{os.stat(real).st_mtime_ns}"))
+    path = os.path.join(d, "rustc")
+    if not os.path.exists(path):
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "real.tmp"), "w").write(rustc)
+        os.replace(os.path.join(d, "real.tmp"), os.path.join(d, "real"))
+        try:
+            os.symlink(os.path.join(here, "bin", "rustc-wrapper"), path)
+        except FileExistsError:
+            pass
+    return path
+
+
+def host_miss(argv0, args):
+    """The compiler a host's sccache runs (its shim): rustc, and on a miss of a crate cargo compiles
+    incrementally, incrementally (its state then starts the next edit), the crate marked hot."""
+    rustc = open(os.path.join(os.path.dirname(argv0), "real")).read().strip()
+    for k in ("MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS"):
+        os.environ.pop(k, None)
+    inc = os.environ.pop("RERAIL_FARM_INCREMENTAL", None)
+    marker = os.environ.pop("RERAIL_FARM_HOT", None)
+    compile_ = value(args, "--crate-name") is not None and "link" in emits(args) and \
+        not any(a == "--print" or a.startswith("--print=") for a in args)
+    if compile_ and inc:
+        if marker:
+            open(marker, "w").close()
+        args = args + ["-C", f"incremental={inc}"]
+    os.execv(rustc, [rustc] + args)
+
+
+def host_tool_text():
+    """The host's `rustc-wrapper`: one script, cargo's wrapper and (run as a shim's `rustc`) the
+    compiler sccache runs, from this file's own functions."""
+    import inspect
+    parts = [value, values, codegen, without_incremental, emits, linked_types, key, same_in_every_checkout,
+             sccache_remaps, fresh_inode, host_wrapper, host_shim, host_miss]
+    head = ("#!/usr/bin/python3\n\"\"\"The farm's compile cache on a host (farm.py, host_wrapper; written by farm-agent).\"\"\"\n"
+            "import hashlib, os, shutil, subprocess, sys, time\n"
+            f"HOT_SECONDS = {HOT_SECONDS}\nLINKED = {sorted(LINKED)!r}\nLINKED = set(LINKED)\n"
+            "def checkout_of(path):\n    return None\n"
+            "def log(message):\n    sys.stderr.write(f'rerail-farm: {message}\\n')\n")
+    main = ("\nif os.path.basename(sys.argv[0]) == 'rustc':\n    host_miss(sys.argv[0], sys.argv[1:])\n"
+            "else:\n    host_wrapper(sys.argv[1], sys.argv[2:])\n")
+    return head + "\n\n".join(inspect.getsource(f) for f in parts) + main
 
 
 def agent_exec(job):
     """The command that runs `job` with farm-agent on a host (test-remote, live-test-remote,
-    quiet-run). The cleaner's text goes with it: once the command ends, the agent cleans the job's
-    target directory with it (farm-agent, `clean`)."""
+    quiet-run), and what the caller writes first to its input (`on_host`): the agent, then the job.
+    The cleaner's text goes with it: once the command ends, the agent cleans the job's target
+    directory with it (farm-agent, `clean`)."""
     text = cleaner()
     if text:
         job = dict(job, cleaner=text)
@@ -1948,7 +2221,10 @@ def agent_exec(job):
         # A Mac host's GPU watchdog: the agent starts it (farm-agent, `ensure_gpu_guard`).
         job = dict(job, gpu_guard=open(guard).read())
     job.setdefault("max_target_gb", config()["max_target_gb"])
-    return on_host("farm-agent") + " exec " + shlex.quote(json.dumps(job))
+    import base64, zlib
+    job = {k: "z:" + base64.b64encode(zlib.compress(v.encode(), 9)).decode()
+           if k in ("cleaner", "gpu_guard", "host_tool") and isinstance(v, str) else v for k, v in job.items()}
+    return on_host("farm-agent") + " exec", on_host_input("farm-agent", job)
 
 
 def cleaner():
@@ -1973,6 +2249,10 @@ def remote_slot(args=(), rustc=""):
     tiers = [[], []]
     for h in hosts():
         if not h.get("enabled", True) or (only and h["name"] != only):
+            continue
+        # Not over a slow link (farm 73): from elsewhere (the tailnet, through another host) a compile
+        # there costs more than it saves. The health record as it is: no probe here.
+        if not only and slow_link(read_json(state("health", h["name"]), {})):
             continue
         if host_os(h) == "macos":
             tiers[0].append((h, capacity(h)))

@@ -4343,6 +4343,8 @@ dependencies = [
 [[package]]
 name = "rayon-core"
 version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
@@ -4526,17 +4528,20 @@ name = "rerail-blocks"
 version = "0.1.0"
 dependencies = [
  "block",
+ "foldhash",
  "libc",
  "metal",
  "rayon",
  "rerail-blocks",
  "rerail-context",
+ "rerail-delta-core",
  "rerail-device",
  "rerail-gpu",
  "rerail-registry",
  "rerail-vector",
  "rustc-hash 2.1.3",
  "serde",
+ "sha2 0.11.1",
  "windows-sys 0.61.2",
 ]
 
@@ -4681,6 +4686,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-class-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rerail-blocks",
+ "rerail-exec",
+ "rerail-join-chunk",
+ "rerail-join-classes",
+ "rerail-join-forms",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+]
+
+[[package]]
+name = "rerail-class-lab"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rerail-blocks",
+ "rerail-class-lab",
+ "rerail-join-classes",
+]
+
+[[package]]
 name = "rerail-clif"
 version = "0.1.0"
 dependencies = [
@@ -4712,6 +4743,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-error",
+ "rerail-simd",
  "rerail-tape-format",
  "rustc-hash 2.1.3",
 ]
@@ -5053,6 +5085,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-delta-core"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-delta-device"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-delta-device",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-gpu",
+ "rerail-ukl",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
+]
+
+[[package]]
+name = "rerail-delta-exec"
+version = "0.1.0"
+dependencies = [
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-device",
+ "rerail-observe",
+ "rerail-rr-syntax",
+ "rerail-store",
+ "rerail-store-base",
+ "rerail-uglycl",
+ "rerail-ukl-rows",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-delta-twins"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-delta-twins",
+ "rerail-rr-syntax",
+ "rerail-uglycl",
+]
+
+[[package]]
 name = "rerail-demand-catalog"
 version = "0.1.0"
 dependencies = [
@@ -5375,6 +5454,22 @@ name = "rerail-error"
 version = "0.1.0"
 
 [[package]]
+name = "rerail-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rerail-blocks",
+ "rerail-join-forms",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+ "rerail-prof",
+ "rerail-section",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde_json",
+]
+
+[[package]]
 name = "rerail-facts"
 version = "0.1.0"
 dependencies = [
@@ -5426,6 +5521,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rr-syntax",
  "rerail-section",
+ "rerail-simd8",
  "rerail-store",
  "rerail-tape-format",
  "ruff_python_ast",
@@ -5609,19 +5705,282 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jc"
+version = "0.1.0"
+dependencies = [
+ "rerail-jc-scan-1",
+ "rerail-jc-scan-agg-1",
+ "rerail-jc-scan-keyed-1",
+ "rerail-jc-scan-keyed-2",
+ "rerail-jc-scan-keyed-3",
+ "rerail-jc-scan-keyed-4",
+ "rerail-jc-scan-keyed-5",
+ "rerail-jc-scan-keyed-6",
+ "rerail-jc-scan-keyed-7",
+ "rerail-jc-scan-keyed-8",
+ "rerail-jc-scan-keyed-agg-1",
+ "rerail-jc-scan-keyed-nodes-1",
+ "rerail-jc-scan-keyed-text-1",
+ "rerail-jc-scan-keyed-text-2",
+ "rerail-jc-scan-keyed-text-3",
+ "rerail-jc-scan-keyed-text-4",
+ "rerail-jc-scan-text-1",
+]
+
+[[package]]
+name = "rerail-jc-scan-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-agg-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-3"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-4"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-6"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-7"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-8"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-agg-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-3"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-4"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-join-chunk"
+version = "0.1.0"
+
+[[package]]
 name = "rerail-join-classes"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
+ "rerail-accel",
+ "rerail-accel-gpu",
  "rerail-blocks",
+ "rerail-device",
+ "rerail-jc",
+ "rerail-join-chunk",
  "rerail-join-classes",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-rowprog",
+ "rerail-jp-scan",
+ "rerail-jp-text",
  "rerail-ukl-rust",
 ]
+
+[[package]]
+name = "rerail-join-forms"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-join-gen"
+version = "0.1.0"
 
 [[package]]
 name = "rerail-join-lab"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "libc",
+ "regex",
  "rerail-accel-gpu",
  "rerail-blocks",
  "rerail-context",
@@ -5629,19 +5988,141 @@ dependencies = [
  "rerail-device-metal",
  "rerail-engine",
  "rerail-join-classes",
+ "rerail-join-gen",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-reads",
  "rerail-setfix",
  "rerail-tape-format",
  "rerail-ukl-rust",
+ "rusqlite",
  "rustc-hash 2.1.3",
+ "serde_json",
  "zstd",
 ]
 
 [[package]]
 name = "rerail-join-shapes"
 version = "0.1.0"
+
+[[package]]
+name = "rerail-join-site"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-agg"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-keyed",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-chain"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-chunk",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-emit"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-keyed"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-nodes"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-jp-text",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-part"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jp-rowprog"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-chunk",
+]
+
+[[package]]
+name = "rerail-jp-scan"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-text"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
 
 [[package]]
 name = "rerail-json-aot"
@@ -6771,6 +7252,7 @@ name = "rerail-planner"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "anyhow",
  "arc-swap",
  "ast-grep-core",
  "ast-grep-language",
@@ -6809,7 +7291,9 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-class-exec",
  "rerail-context",
+ "rerail-exec",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",
@@ -7009,12 +7493,16 @@ dependencies = [
 name = "rerail-python-lean"
 version = "0.1.0"
 dependencies = [
+ "libsais-sys",
+ "lz4-sys",
+ "rerail-json-aot",
  "rerail-python-aot",
  "rerail-python-lean",
  "rerail-python-parser",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
+ "zstd",
 ]
 
 [[package]]
@@ -7038,6 +7526,7 @@ name = "rerail-reads"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "rerail-simd",
  "rerail-ukl-lanes",
 ]
 
@@ -7688,18 +8177,22 @@ dependencies = [
  "rerail-blocks",
  "rerail-compiler",
  "rerail-context",
+ "rerail-exec",
  "rerail-facts",
  "rerail-join-classes",
+ "rerail-join-forms",
  "rerail-lang",
  "rerail-logic-core",
  "rerail-observe",
  "rerail-prof",
  "rerail-program-image",
+ "rerail-reads",
  "rerail-registry",
  "rerail-rr-syntax",
  "rerail-run",
  "rerail-section",
  "rerail-setfix",
+ "rerail-simd",
  "rerail-sql-profile",
  "rerail-store",
  "rerail-ukl-rust",
@@ -7767,6 +8260,7 @@ dependencies = [
  "rerail-error",
  "rerail-prof",
  "rerail-slabs",
+ "rerail-tape-format",
  "sha2 0.10.9",
 ]
 
@@ -7882,12 +8376,25 @@ dependencies = [
  "rerail-clif",
  "rerail-gpu",
  "rerail-reads",
+ "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
  "rerail-ukl-lanes",
  "rerail-vector",
  "rustc-hash 2.1.3",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-tape-lab"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rerail-clif",
+ "rerail-reads",
+ "rerail-tape-format",
+ "rerail-tape-lab",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -8777,6 +9284,7 @@ dependencies = [
  "rerail-php-lean",
  "rerail-prof",
  "rerail-python-lean",
+ "rerail-reads",
  "rerail-rr",
  "rerail-rr-syntax",
  "rerail-rust-lean",
@@ -8791,7 +9299,6 @@ dependencies = [
  "rerail-tests-lang",
  "rerail-transducer",
  "rerail-tree-watch",
- "rerail-ukl-rust",
  "rerail-vue-lean",
  "rerail-workspace",
  "roaring",
@@ -10133,13 +10640,12 @@ dependencies = [
 name = "rerail-ukl-rust"
 version = "0.1.0"
 dependencies = [
- "foldhash",
  "rerail-blocks",
  "rerail-clif",
+ "rerail-delta-core",
  "rerail-reads",
  "rerail-simd",
  "rerail-ukl-lanes",
- "rerail-ukl-rust",
 ]
 
 [[package]]
@@ -10155,6 +10661,7 @@ dependencies = [
  "rerail-c-lean",
  "rerail-clif",
  "rerail-reads",
+ "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
  "rerail-ukl-rust",
@@ -10166,6 +10673,7 @@ name = "rerail-vector"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "rerail-delta-core",
  "rerail-registry",
  "serde",
 ]

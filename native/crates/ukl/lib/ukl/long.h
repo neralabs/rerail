@@ -397,7 +397,7 @@ UKL_INLINE uint32_t ukl_long_finish(UKL_GLOBAL const uint8_t* src, UklLexPool lx
             }
         }
     }
-    uint32_t t[5] = {0u, UKL_LONG_NONE, 0u, 0u, UKL_LONG_NONE};
+    uint32_t t[6] = {0u, UKL_LONG_NONE, 0u, 0u, UKL_LONG_NONE, 0u};
     ukl_long_token(src, arm, s, e, base, w, t);
     return ukl_long_put_token(lx, mk, tokens, r, t);
 }
@@ -470,7 +470,7 @@ UKL_INLINE uint32_t ukl_long_run(UKL_GLOBAL const uint8_t* src, UklLexPool lx, U
         if (arm == 0u) {
             // A token the token pass walks (its bytes short, white space after it): its first piece alone.
             if (i == 0u && (!group || ln == 0u)) {
-                uint32_t t[5] = {0u, UKL_LONG_NONE, 0u, 0u, UKL_LONG_NONE};
+                uint32_t t[6] = {0u, UKL_LONG_NONE, 0u, 0u, UKL_LONG_NONE, 0u};
                 UKL_LONG_SHORT(src, r.s, b, t);
                 nodes += ukl_long_put_token(lx, mk, tokens, &r, t);
             }

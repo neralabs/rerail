@@ -20,7 +20,7 @@ use crate::compute_kernel_opencl as cl;
 #[cfg(target_os = "macos")]
 mod native {
     pub use crate::compute_kernel_metal::{
-        alloc_uninitialized_array_sync, gpu_seconds_awaited, transfer_to_device_immutable, transfer_to_host_sync, wrap_host_memory, MetalComputeEvent as Event,
+        alloc_private, alloc_uninitialized_array_sync, copy_to_host_sync, gpu_seconds_awaited, transfer_to_device_immutable, transfer_to_host_sync, wrap_host_memory, MetalComputeEvent as Event,
         MetalComputeFunction as Function, MetalComputeFunctionLibrary as Library, MetalComputeQueue as Queue,
     };
     /// Whether two Metal buffers are one: the same object, not two wraps of the same pages.
@@ -43,7 +43,7 @@ mod native {
 #[cfg(not(target_os = "macos"))]
 mod native {
     pub use crate::compute_kernel_cuda::{
-        alloc_uninitialized_array_sync, gpu_seconds_awaited, transfer_to_device_immutable, transfer_to_host_sync, wrap_host_memory, CudaBuffer as Buffer,
+        alloc_private, alloc_uninitialized_array_sync, copy_to_host_sync, gpu_seconds_awaited, transfer_to_device_immutable, transfer_to_host_sync, wrap_host_memory, CudaBuffer as Buffer,
         CudaComputeEvent as Event, CudaComputeFunction as Function, CudaComputeFunctionLibrary as Library, CudaComputeQueue as Queue, CudaDevice as Device,
         CudaQueueRoot as QueueRoot, CudaSharedEvent as SharedEvent,
     };
@@ -159,12 +159,13 @@ fn on_cpu(b: &Buffer) -> cpu::CpuBuffer {
     }
 }
 
-/// `b` as `device` binds it: a CPU device's wrap of another backend's host memory by its address (`on_cpu`), else
-/// `b` itself: a pooled lease of the process's GPU bound by the host's work is its host memory there.
+/// `b` as `device` binds it: on a CPU device, another backend's host memory by its address (`on_cpu`), its block's
+/// whole buffer wrapped and `b` the same range of it (decision 0749: a lease is a range of its region's buffer, never
+/// a buffer of its own, so a launch binds the region once and reaches every lease in it); else `b` itself.
 pub fn on_device(device: &Device, b: &Buffer) -> Buffer {
     match (device, &b.whole) {
         (Device::Cpu(_), Whole::Cpu(_)) | (Device::Native(_), _) | (Device::OpenCl(_), _) => b.clone(),
-        (Device::Cpu(_), _) => Buffer::from(Whole::Cpu(on_cpu(b))),
+        (Device::Cpu(_), _) => Buffer::from(Whole::Cpu(on_cpu(&b.whole()))).range(b.at, b.len),
     }
 }
 
@@ -269,12 +270,36 @@ impl Device {
     /// pages, as a GB10 does); 1 for a discrete card's own memory, whose copy of a region a mirror holds
     /// (`rerail_blocks::region::Region::mirror_in`).
     pub fn domain(&self) -> u32 {
+        u32::from(self.memory().has_own_domain())
+    }
+
+    /// The bytes its own memory can hold for a domain's copies (0440 §7.3): CUDA's and HIP's free memory, Metal's
+    /// recommended working set. `None` for a device in the host's memory, which bounds none.
+    pub fn memory_budget(&self) -> Option<u64> {
         match self {
             #[cfg(not(target_os = "macos"))]
-            Device::Native(d) => u32::from(!d.pageable),
+            Device::Native(d) => d.free_memory(),
             #[cfg(target_os = "macos")]
-            Device::Native(_) => 0,
-            Device::Cpu(_) | Device::OpenCl(_) => 0,
+            Device::Native(d) => Some(d.recommended_max_working_set_size()),
+            Device::Cpu(_) | Device::OpenCl(_) => None,
+        }
+    }
+
+    /// What its memory is to the host (`MemoryKind`), from the device's own attributes, never its name (0440 §7.1).
+    pub fn memory(&self) -> MemoryKind {
+        match self {
+            #[cfg(not(target_os = "macos"))]
+            Device::Native(d) => d.memory(),
+            #[cfg(target_os = "macos")]
+            Device::Native(d) => {
+                if d.has_unified_memory() {
+                    MemoryKind::Unified
+                } else {
+                    MemoryKind::Mapped
+                }
+            }
+            Device::Cpu(_) => MemoryKind::Unified,
+            Device::OpenCl(d) => d.memory(),
         }
     }
 
@@ -295,15 +320,6 @@ impl Device {
             Device::Native(d) => d.max_buffer_length(),
             Device::OpenCl(d) => d.max_alloc(),
             _ => 1 << 40,
-        }
-    }
-
-    /// The alignment, in bytes, of an offset a buffer is bound at: OpenCL's sub-buffer origin
-    /// (`CL_DEVICE_MEM_BASE_ADDR_ALIGN`: 512 on NVIDIA's); 1 elsewhere, where any offset its type aligns binds.
-    pub fn bind_align(&self) -> u64 {
-        match self {
-            Device::OpenCl(d) => d.base_align(),
-            _ => 1,
         }
     }
 
@@ -471,7 +487,7 @@ impl Buffer {
             (Whole::Native(a), Whole::Native(b)) => a.device_address() == b.device_address(),
             #[cfg(target_os = "macos")]
             (Whole::Native(a), Whole::Native(b)) => native::same(a, b),
-            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b),
+            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b) || (a.bound_in_place() && b.bound_in_place() && a.contents() == b.contents()),
             _ => false,
         }
     }
@@ -541,6 +557,16 @@ impl QueueRoot {
 pub trait Watch: Send + Sync {
     /// Work enqueued now reads (`write` false) or writes `buffer`'s memory, `what` the kernel or operation.
     fn reaches(&self, buffer: &Buffer, write: bool, what: &'static str);
+    /// What the work writes of the memory `[lo, hi)` (host addresses), each range as (address, length): what a device
+    /// keeping its own copy of a buffer writes back at the work's end (decision 0751). None: all of it.
+    fn written(&self, lo: usize, hi: usize) -> Option<Vec<(usize, usize)>> {
+        let _ = (lo, hi);
+        None
+    }
+    /// What memory holds the address `addr`: a report's words (`RERAIL_OPENCL_CHECK_WRITES`).
+    fn describe(&self, addr: usize) -> String {
+        format!("{addr:#x}")
+    }
 }
 
 /// Launches, copies and fills, in order, each buffer they reach seen by the queue's watch (`ComputeQueue::watched`).
@@ -572,7 +598,11 @@ impl ComputeQueue {
 
     /// A queue whose every reach of a buffer `watch` sees first.
     pub fn watched(root: &QueueRoot, watch: std::sync::Arc<dyn Watch>) -> Self {
-        ComputeQueue { watch: Some(watch), ..ComputeQueue::new(root) }
+        let q = ComputeQueue::new(root);
+        if let QueueKind::OpenCl(c) = &q.kind {
+            c.set_watch(watch.clone());
+        }
+        ComputeQueue { watch: Some(watch), ..q }
     }
 
     fn sees(&self, buffer: &Buffer, write: bool, what: &'static str) {
@@ -652,17 +682,7 @@ impl ComputeQueue {
         }
     }
 
-    /// A barrier between the launches before and after it (decision 0674's chain): their writes, buffers reached by
-    /// address too, seen by those after. In-order queues need none.
-    pub fn memory_barrier(&self) {
-        match &self.kind {
-            QueueKind::Native(q) => q.memory_barrier(),
-            QueueKind::Cpu(q) => q.memory_barrier(),
-            QueueKind::OpenCl(q) => q.memory_barrier(),
-        }
-    }
-
-    /// Launches from now on unordered between `barrier`s (`true`), so independent launches fill the device together,
+    /// Launches from now on unordered between `memory_barrier`s (`true`), so independent launches fill the device together,
     /// or each after the last (`false`, the default). Metal's concurrent compute encoders, CUDA's and HIP's two streams
     /// a queue; the CPU and OpenCL run their launches in order either way.
     pub fn set_concurrent(&self, on: bool) {
@@ -671,10 +691,13 @@ impl ComputeQueue {
         }
     }
 
-    /// The launches after this see the writes of every launch before it (a no-op where launches run in order).
-    pub fn barrier(&self) {
-        if let QueueKind::Native(q) = &self.kind {
-            q.barrier();
+    /// A barrier between the launches before and after it (decision 0674's chain): their writes, buffers reached by
+    /// address too, seen by those after. In-order queues need none.
+    pub fn memory_barrier(&self) {
+        match &self.kind {
+            QueueKind::Native(q) => q.memory_barrier(),
+            QueueKind::Cpu(q) => q.memory_barrier(),
+            QueueKind::OpenCl(q) => q.memory_barrier(),
         }
     }
 
@@ -777,7 +800,14 @@ impl ComputeFunctionLibrary {
     pub fn with_rust(self, text: &str, defines: &[(&str, &str)]) -> Result<Self, String> {
         Ok(match self {
             ComputeFunctionLibrary::Cpu(l) => {
-                let host = rerail_ukl_rust::kernels(text, defines)?;
+                let mut host = rerail_ukl_rust::kernels(text, defines)?;
+                // `RERAIL_CPU_RUST_SKIP=a,b`, a development aid: kernels `a` and `b` run as their UKL build, the others
+                // as their Rust, to find which kernel's Rust differs from its source (the join program's never).
+                if let Ok(skip) = std::env::var("RERAIL_CPU_RUST_SKIP")
+                    && !rerail_ukl_rust::is_join_program(text, defines)
+                {
+                    host.retain(|(name, _)| !skip.split(',').any(|s| s == *name));
+                }
                 ComputeFunctionLibrary::Cpu(l.with_host(host))
             }
             other => other,
@@ -1064,7 +1094,6 @@ enum ReservedKind {
     /// the pages, unmapped after the wraps are dropped (field order).
     Wrapped(std::sync::Mutex<Vec<(Buffer, usize)>>, Device, std::sync::Arc<HostPages>),
     /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Fixed(usize),
 }
 
@@ -1199,9 +1228,10 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             let buffer = Buffer::from(Whole::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? }));
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
-        // OpenCL: the host's pages wrapped, as macOS 15's Metal's are, each `map` a larger wrap bound again by its
-        // block's reference (decision 0749). Before, where its kernels read no wrap's address, a fixed allocation of
-        // its first bytes: a program's arena past them could only run again.
+        // OpenCL: the host's pages wrapped, each `map` a larger wrap (decision 0731). Where kernels follow the host's
+        // addresses (`ClDevice::host_addresses`) a wrap is the pages at their own address, so a larger one is the same
+        // mapping. Elsewhere a wrap is an OpenCL buffer of its own, as macOS 15's Metal's is: a launch binds the last
+        // (`Reserved::buffer`; a program's kit is bound again, `Binds::rewrap`), never two of them.
         Device::OpenCl(_) => wrapped(),
         // A discrete CUDA device's memory, which the host cannot map: a fixed allocation of its first bytes.
         #[cfg(not(target_os = "macos"))]
@@ -1218,8 +1248,8 @@ impl Reserved {
         }
     }
 
-    /// Whether `map` can grow it: not an allocation of its first bytes (`Fixed`: a backend with no reservation, as
-    /// OpenCL's). A caller whose room must grow then sizes its first bytes for what it will reach.
+    /// Whether `map` can grow it: not an allocation of its first bytes (`Fixed`: a discrete CUDA device's memory). A
+    /// caller whose room must grow then sizes its first bytes for what it will reach.
     pub fn grows(&self) -> bool {
         !matches!(self.kind, ReservedKind::Fixed(_))
     }
@@ -1312,6 +1342,87 @@ pub fn transfer_to_device_immutable<T: crate::Pod>(device: &Device, data: &[T]) 
     }
 }
 
+/// What a device's memory is to the host (decision AD-003's residency, 0440 §7.1-7.2), which decides where a block
+/// it writes lives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MemoryKind {
+    /// The host's memory, read in place and coherently: Apple's, a GB10's (through the host's page tables), an
+    /// integrated GPU's, the CPU device's. One domain with the host: nothing is copied.
+    Unified,
+    /// Memory the driver migrates page by page to where it is used, which the host may touch while kernels run:
+    /// NVIDIA's discrete cards on Linux (`CONCURRENT_MANAGED_ACCESS`). One domain with the host, read in place.
+    Managed,
+    /// Memory of its own, beside pinned host memory it reads over a bus: a discrete card. A block it writes lives in
+    /// its memory (a replica); reading the host's over the bus is a choice for data read once in order.
+    Mapped,
+    /// Memory of its own and no coherent access to the host's: a driver's image of host pages made current only at a
+    /// submission's ends. Every block it uses is a replica in its memory.
+    Private,
+}
+
+impl MemoryKind {
+    /// Whether a device of this kind has a memory domain of its own, where blocks are replicas (`Mapped`, `Private`).
+    pub fn has_own_domain(self) -> bool {
+        matches!(self, MemoryKind::Mapped | MemoryKind::Private)
+    }
+
+    /// The kind of a CUDA or HIP device by its attributes (`CudaDevice::memory`): it reads the host's pageable memory
+    /// through the host's page tables (a GB10's); else its blocks are managed memory (NVIDIA's discrete cards on
+    /// Linux, `CONCURRENT_MANAGED_ACCESS`); else registered host memory is its at the host's address (pinned memory
+    /// read over the bus, beside its own); else it maps that memory elsewhere (HIP on Windows, 0440's HIP notes): no
+    /// coherent host access to read in place.
+    pub fn of_attributes(pageable: bool, managed: bool, host_pointer: bool) -> MemoryKind {
+        if pageable {
+            MemoryKind::Unified
+        } else if managed {
+            MemoryKind::Managed
+        } else if host_pointer {
+            MemoryKind::Mapped
+        } else {
+            MemoryKind::Private
+        }
+    }
+}
+
+/// `len` bytes of the device's own memory, which the host reads none of: a block's replica in the device's domain
+/// (0440 §7.2). CUDA's and HIP's device memory, Metal's private storage; the CPU's and OpenCL's own allocations (an
+/// OpenCL driver images them).
+pub fn alloc_private(device: &Device, len: usize) -> Buffer {
+    match device {
+        Device::Native(d) => Buffer::from(Whole::Native(native::alloc_private(d, len as _))),
+        Device::Cpu(d) => Buffer::from(Whole::Cpu(cpu::alloc_uninitialized_array_sync::<u8>(d, len))),
+        Device::OpenCl(d) => Buffer::from(Whole::OpenCl(cl::alloc_uninitialized_array_sync::<u8>(d, len))),
+    }
+}
+
+/// `dst.len()` bytes of `buffer` from `offset` into `dst`, now: the work that wrote them has completed. Only that range
+/// moves, so a result code is 8 bytes over the bus, not its block (the user, 2026-11-30: "It needs to be possible to
+/// read back only a part of a block to the host"). `root` is the queue a private buffer's read runs on.
+pub fn copy_to_host_sync(device: &Device, root: &QueueRoot, buffer: &Buffer, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    // A range's bytes are its block's buffer's, from the range's offset (decision 0749).
+    if offset + dst.len() as u64 > buffer.len {
+        return Err(format!("a read of {} bytes at {offset} past a buffer of {}", dst.len(), buffer.len));
+    }
+    let offset = buffer.at + offset;
+    match (device, root, &buffer.whole) {
+        #[cfg(target_os = "macos")]
+        (Device::Native(_), QueueRoot::Native(q), Whole::Native(b)) => native::copy_to_host_sync(q, b, offset, dst),
+        #[cfg(not(target_os = "macos"))]
+        (Device::Native(d), QueueRoot::Native(_), Whole::Native(b)) => native::copy_to_host_sync(d, b, offset, dst),
+        (_, _, Whole::Cpu(b)) => cpu::copy_to_host_sync(b, offset, dst),
+        (_, _, Whole::OpenCl(b)) => {
+            // The driver's image is made the host's at each submission's end (`ClDevice::memory`): read where it lies.
+            if offset + dst.len() as u64 > b.length() {
+                return Err(format!("a read of {} bytes at {offset} past a buffer of {}", dst.len(), b.length()));
+            }
+            // SAFETY: the range lies in the buffer, and its writers completed.
+            unsafe { std::ptr::copy_nonoverlapping(b.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+            Ok(())
+        }
+        _ => Err("a read of a buffer of another backend than the device's".into()),
+    }
+}
+
 /// `transferToHostSync`: the first `length` elements (the work writing them must have completed).
 pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &Buffer, length: usize) -> Vec<T> {
     if buffer.at != 0 {
@@ -1332,4 +1443,59 @@ pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &Buffer, length: usi
 /// The device seconds of every event awaited so far in this process.
 pub fn gpu_seconds_awaited() -> f64 {
     native::gpu_seconds_awaited() + cpu::gpu_seconds_awaited() + cl::gpu_seconds_awaited()
+}
+
+#[cfg(test)]
+mod memory_kind_tests {
+    use super::{Device, MemoryKind};
+
+    /// AD-003's residency (R2): a CUDA or HIP device's kind follows its attributes, each machine of the farm's as it
+    /// is (the GB10 reads pageable memory; the V100 on Linux has concurrent managed access; NVIDIA's cards on Windows
+    /// have neither, and read pinned memory at the host's address; HIP on Windows maps it elsewhere).
+    #[test]
+    fn a_cuda_or_hip_devices_kind_follows_its_attributes() {
+        use MemoryKind::*;
+        let gb10 = MemoryKind::of_attributes(true, false, true);
+        let v100_linux = MemoryKind::of_attributes(false, true, true);
+        let nvidia_windows = MemoryKind::of_attributes(false, false, true);
+        let hip_windows = MemoryKind::of_attributes(false, false, false);
+        assert_eq!([gb10, v100_linux, nvidia_windows, hip_windows], [Unified, Managed, Mapped, Private]);
+        assert_eq!([gb10, v100_linux, nvidia_windows, hip_windows].map(MemoryKind::has_own_domain), [false, false, true, true]);
+    }
+
+    /// AD-003's residency (R2): each backend this machine has reports its kind from the device's own attributes, and
+    /// takes the domain the kind calls for: the CPU device the host's memory; Apple's GPU its unified memory, with
+    /// its recommended working set its budget; an OpenCL device the host's when it reads host pages in place, else
+    /// replicas; a CUDA or HIP device by `of_attributes`, its free memory its budget.
+    #[test]
+    fn each_backend_reports_its_memory_kind() {
+        let cpu = &Device::Cpu(crate::compute_kernel_cpu::CpuDevice::host());
+        assert_eq!((cpu.memory(), cpu.domain(), cpu.memory_budget()), (MemoryKind::Unified, 0, None));
+        #[cfg(target_os = "macos")]
+        if let Some(d) = metal::Device::system_default() {
+            let (unified, set) = (d.has_unified_memory(), d.recommended_max_working_set_size());
+            let dev = Device::Native(d);
+            assert_eq!(dev.memory(), if unified { MemoryKind::Unified } else { MemoryKind::Mapped });
+            if cfg!(target_arch = "aarch64") {
+                assert_eq!((dev.memory(), dev.domain()), (MemoryKind::Unified, 0), "Apple silicon's GPU shares the host's memory");
+            }
+            assert!(set > 0 && dev.memory_budget() == Some(set), "Metal's budget is its recommended working set");
+            eprintln!("Metal: {:?}, budget {set} bytes", dev.memory());
+        }
+        if let Ok(d) = crate::compute_kernel_opencl::ClDevice::open() {
+            let dev = Device::OpenCl(d);
+            let kind = dev.memory();
+            assert!(matches!(kind, MemoryKind::Unified | MemoryKind::Private), "OpenCL: {kind:?}");
+            assert_eq!(dev.domain(), u32::from(kind == MemoryKind::Private));
+            eprintln!("{}: {kind:?}", dev.name());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(d) = crate::compute_kernel_cuda::CudaDevice::system_default() {
+            let kind = d.memory();
+            let dev = Device::Native(d);
+            assert_eq!(dev.memory(), kind);
+            assert!(dev.memory_budget().is_some_and(|b| b > 0), "CUDA's or HIP's free memory");
+            eprintln!("{}: {kind:?}, budget {:?}", dev.name(), dev.memory_budget());
+        }
+    }
 }

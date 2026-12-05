@@ -337,11 +337,12 @@ fn persisted_image_round_trips_without_parsing() {
     // `_jsx_closing_tag_lt`, Patch 24's `_no_line_terminator_here`, Patch 28's
     // `_member_name_here`, Patch 29's `_template_escape_without_digits`, Patch 30's `using`
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
-    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), and a
-    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656).
+    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
+    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
+    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
     assert_eq!(
         digest,
-        "7a5af35f41d747bf64e59f1f34fe3b9d04cd6d435a9180cd6a9a592d5f2f6ef5"
+        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
     );
 }
 
@@ -365,10 +366,10 @@ fn file_documents_persist_apart_and_are_checked() {
     assert_eq!(document.parent, 0);
     // The test embedder writes its program as well as copying it.
     assert_eq!(document.role, DocumentRole::Generated);
-    // The file's tape is its own tree alone: a format 16 tape of the host's nodes, nothing after it (a byte past a
-    // tape is refused).
+    // The file's tape is its own tree alone: a tape of the run's format of the host's nodes, nothing after it (a byte
+    // past a tape is refused).
     let primary = image.primary.to_bytes().unwrap();
-    assert!(super::resident::stored(&primary).is_ok(), "a format 16 tape");
+    assert!(super::resident::stored(&primary).is_ok(), "a stored tape");
     assert_eq!(TapeImage::from_bytes(&primary, &grammar).unwrap().node_count(), image.primary.node_count());
     let read = image.round_trip(&grammar).unwrap();
     assert_eq!(read.primary.to_bytes().unwrap(), primary);
@@ -7345,7 +7346,7 @@ fn the_cursor_walk_writes_each_format_directly() {
         let encode = || TapeImage::encode_tree_image(tree.root_node(), &grammar, &source, None, &|| false);
         let native = AstGrep::doc(StrDoc::new(&source, lang));
         let expected = stored(&native);
-        for format in [Format::F16, Format::F16Z] {
+        for format in [Format::F16, Format::F16Z, Format::F17P] {
             let image = as_run(format, encode).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
             let at = format!("{lang:?} in {}", format.name());
             assert_eq!(image.format(), format, "{at}: written in the run's format");
@@ -7387,7 +7388,7 @@ fn no_intermediate_tape() {
         (GrammarDialect::Json, "{\"a\": [1, \"x\\n\", true, null], \"b\": {}}\n"),
         (GrammarDialect::Json, "{\"a\": 1, // c\n}\n"),
     ];
-    for format in [Format::F16, Format::F16Z] {
+    for format in [Format::F16, Format::F16Z, Format::F17P] {
         for &(lang, source) in &cases {
             let grammar = Grammar::new(lang).unwrap();
             let at = format!("{lang:?} in {}", format.name());
@@ -7646,11 +7647,12 @@ fn a_node_reached_without_its_parent_reads_the_kept_parents() {
     );
     const NONE: u32 = u32::MAX;
     let (_, tape, _, _) = fixture(&source, GrammarDialect::Python);
-    // The tree's parents, from the subtrees open around each node: a pass that keeps none.
-    let parents: Vec<u32> = tape
-        .transducer_parents()
-        .map(|parent| parent.unwrap_or(NONE))
-        .collect();
+    // The tree's parents, by the tape's own pass in preorder (`transducer_each_parent`).
+    let mut parents: Vec<u32> = Vec::new();
+    tape.transducer_each_parent(|node, parent| {
+        assert_eq!(node as usize, parents.len(), "in preorder");
+        parents.push(parent.unwrap_or(NONE));
+    });
     let id = |node: TapeNode<'_>| node.node_id() as u32;
     let walked: Vec<TapeNode<'_>> = tape.root_node().dfs().collect();
     assert_eq!(
@@ -7832,4 +7834,219 @@ fn call_argument_only_a_plain_string_is_a_program() {
         assert_eq!(call_argument_programs(&src), [], "{arg}");
     }
     assert_eq!(call_argument_programs("from markupsafe import Markup\nMarkup(r\"<b>\\d</b>\")\n").len(), 1, "a raw string's bytes are its value");
+}
+
+/// A sweep's read (design "Reference Graph in One Sweep", V1, V2, V5): the tape's reader, a group at a time in vectors
+/// (`f17::Kept`), gives what `preorder` gives (`Syntax::preorder_up`'s default), with and without the unnamed leaves,
+/// node for node: number, parent (as given, and as the node answers), kind, span. From the root and from inner nodes
+/// (a subtree that starts inside a group); over long strings and wide calls, whose gaps, sizes and lengths escape to
+/// the side lists; and the document's ASCII test, in vectors, against the bytes.
+#[test]
+fn unnamed_leaves_are_passed_over_a_group_at_a_time() {
+    use rerail_lang::code_rule_dsl::tape::direct::{OnDirect, Syntax, TNode};
+    use rerail_tape_format::tape::Tape;
+    struct Both;
+    type Row = (usize, Option<usize>, Option<usize>, u16, std::ops::Range<usize>);
+    impl OnDirect for Both {
+        type Out = (Vec<(Vec<Row>, Vec<Row>)>, bool);
+        fn on<T: Tape>(self, root: TNode<'_, T>) -> Self::Out {
+            let row = |(node, up): (TNode<'_, T>, Option<usize>)| (node.node_id(), up, node.parent().map(|p| p.node_id()), node.kind_id(), node.range());
+            let starts: Vec<_> = root.preorder().map(|(node, _)| node).filter(|node| node.children().next().is_some()).step_by(7).collect();
+            // The default, from `preorder` (its parents by depth).
+            fn by_depth<'r, S: Syntax<'r>>(from: &S, unnamed_leaves: bool) -> Vec<(S, Option<usize>)> {
+                let mut ids: Vec<usize> = Vec::new();
+                from.preorder()
+                    .filter_map(|(node, depth)| {
+                        ids.truncate(depth as usize);
+                        let up = ids.last().copied();
+                        ids.push(node.node_id());
+                        (depth == 0 || unnamed_leaves || node.is_named() || node.children().next().is_some()).then_some((node, up))
+                    })
+                    .collect()
+            }
+            let pairs = std::iter::once(root)
+                .chain(starts)
+                .flat_map(|from| {
+                    [false, true].map(|unnamed| {
+                        let read: Vec<Row> = from.preorder_up(unnamed).map(row).collect();
+                        let want: Vec<Row> = by_depth(&from, unnamed).into_iter().map(row).collect();
+                        (read, want)
+                    })
+                })
+                .collect();
+            (pairs, root.ascii())
+        }
+    }
+    let long = "x".repeat(700);
+    let wide = (0..300).map(|j| format!("a{j}")).collect::<Vec<_>>().join(", ");
+    let sources = [
+        "def f(a, b=1, *c, **d):\n    return (a + b) * len(c) if d else [x for x in c]\n".to_owned(),
+        format!("s = \"{long}\"\nt = f({wide})\nclass C(B):\n    y: int = s.upper()  # done\n"),
+        "import os\nnamé = os.path.join('a', \"é\")\nwhile True:\n    break\n".to_owned(),
+    ];
+    for source in &sources {
+        let (_, tape, _, _) = fixture(source, GrammarDialect::Python);
+        let (pairs, ascii) = tape.direct(Both);
+        assert_eq!(ascii, source.is_ascii());
+        for (kept, all) in pairs {
+            assert!(!kept.is_empty());
+            assert_eq!(kept, all);
+        }
+    }
+}
+
+/// Lab (V1, V2): over the Python files under `RERAIL_LAB_PY` (up to 400), the nodes a full preorder reads and the
+/// nodes without the unnamed leaves, and each read's time a node read (best of five passes). `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn lab_unnamed_leaves_share_and_read_cost() {
+    use rerail_lang::code_rule_dsl::tape::direct::{OnDirect, Syntax, TNode};
+    use rerail_tape_format::tape::Tape;
+    let Ok(dir) = std::env::var("RERAIL_LAB_PY") else { return };
+    let mut files = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(dir)];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "py") && files.len() < 400 {
+                files.push(path);
+            }
+        }
+    }
+    struct Reads;
+    impl OnDirect for Reads {
+        type Out = [(u64, u128); 2];
+        fn on<T: Tape>(self, root: TNode<'_, T>) -> Self::Out {
+            let pass = |named: bool| {
+                let mut best = u128::MAX;
+                let mut nodes = 0u64;
+                for _ in 0..5 {
+                    let t = std::time::Instant::now();
+                    let (mut n, mut sum) = (0u64, 0usize);
+                    if named {
+                        for (node, up) in root.preorder_up(false) {
+                            n += 1;
+                            sum = sum.wrapping_add(node.range().start + up.unwrap_or(0));
+                        }
+                    } else {
+                        for (node, depth) in root.preorder() {
+                            n += 1;
+                            sum = sum.wrapping_add(node.range().start + depth as usize);
+                        }
+                    }
+                    std::hint::black_box(sum);
+                    best = best.min(t.elapsed().as_nanos());
+                    nodes = n;
+                }
+                (nodes, best)
+            };
+            [pass(false), pass(true)]
+        }
+    }
+    let mut total = [(0u64, 0u128); 2];
+    for path in &files {
+        let source = std::fs::read_to_string(path).unwrap_or_default();
+        if source.is_empty() {
+            continue;
+        }
+        let (_, tape, _, _) = fixture(&source, GrammarDialect::Python);
+        let r = tape.direct(Reads);
+        for k in 0..2 {
+            total[k].0 += r[k].0;
+            total[k].1 += r[k].1;
+        }
+    }
+    let [(all, t_all), (kept, t_kept)] = total;
+    println!(
+        "files {} nodes {all} kept {kept} ({:.1}%) preorder {:.2} ns/node, preorder_up {:.2} ns/kept node, {:.2} ns/node read",
+        files.len(),
+        100.0 * kept as f64 / all as f64,
+        t_all as f64 / all as f64,
+        t_kept as f64 / kept as f64,
+        t_kept as f64 / all as f64
+    );
+}
+
+/// Lab (V2): where a preorder's time a node goes, over the Python files under `RERAIL_LAB_PY` (up to 400), best of
+/// five passes each: the tape's sequential reader alone (`preorder_reads`), its group reader passing nothing
+/// (`preorder_kept`), the node handles with their depths (`Syntax::preorder`), and those with each node's range.
+#[test]
+#[ignore]
+fn lab_preorder_layers() {
+    use rerail_lang::code_rule_dsl::tape::direct::{OnDirect, Syntax, TNode};
+    use rerail_tape_format::tape::{CodeBits, Tape};
+    let Ok(dir) = std::env::var("RERAIL_LAB_PY") else { return };
+    let mut files = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(dir)];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "py") && files.len() < 400 {
+                files.push(path);
+            }
+        }
+    }
+    fn best(mut f: impl FnMut() -> usize) -> u128 {
+        (0..5)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(f());
+                t.elapsed().as_nanos()
+            })
+            .min()
+            .unwrap()
+    }
+    struct Handles;
+    impl OnDirect for Handles {
+        type Out = [u128; 3];
+        fn on<T: Tape>(self, root: TNode<'_, T>) -> Self::Out {
+            [
+                best(|| root.preorder().fold(0usize, |s, (n, d)| s.wrapping_add(n.node_id() + d as usize))),
+                best(|| root.preorder().fold(0usize, |s, (n, d)| s.wrapping_add(n.range().end + d as usize))),
+                best(|| root.preorder_up(true).fold(0usize, |s, (n, up)| s.wrapping_add(n.range().end + up.unwrap_or(0)))),
+            ]
+        }
+    }
+    let (mut nodes, mut t) = (0u64, [0u128; 5]);
+    for path in &files {
+        let source = std::fs::read_to_string(path).unwrap_or_default();
+        if source.is_empty() {
+            continue;
+        }
+        let (_, tape, image, _) = fixture(&source, GrammarDialect::Python);
+        let [walk, kept] = rerail_tape_format::with_tape!(image.tape(), |tp| {
+            let none = CodeBits::new(tp.table().len(), |_| false);
+            nodes += tp.len() as u64;
+            [
+                best(|| tp.preorder_reads(0).fold(0usize, |s, (c, e, st)| s.wrapping_add(c as usize + e + st as usize))),
+                best(|| tp.preorder_kept(0, &none).fold(0usize, |s, r| s.wrapping_add((r.id + r.code + r.end + r.stop + r.parent) as usize))),
+            ]
+        });
+        let [handles, ranges, up] = tape.direct(Handles);
+        for (k, x) in [walk, kept, handles, ranges, up].into_iter().enumerate() {
+            t[k] += x;
+        }
+    }
+    let per = |x: u128| x as f64 / nodes as f64;
+    println!(
+        "nodes {nodes}: sequential reader {:.2} ns/node, group reader (whole reads) {:.2}, handles+depth {:.2}, +range {:.2}; preorder_up with range {:.2}",
+        per(t[0]),
+        per(t[1]),
+        per(t[2]),
+        per(t[3]),
+        per(t[4])
+    );
+}
+
+/// Lab (V6): the bytes the Python sweep moves a node read from a format 17 tape (`frame_sizes`).
+#[test]
+#[ignore]
+fn lab_sweep_frame_sizes() {
+    type S = rerail_lang::code_rule_dsl::tape::direct::TNode<'static, rerail_tape_format::f16::g17::F17<'static>>;
+    let [node, frame, kids, close, state, recorder, entry, result] = rerail_lang_python::code_rule_dsl::scope::python::frame_sizes::<S>();
+    println!("sizes: node {node} scope frame {frame} (kids {kids} close {close} state {state}) recorder frame {recorder} stack entry {entry} open's result {result}");
 }

@@ -743,6 +743,16 @@ impl L<'_> {
             "true" => Ok((I32, 1)),
             "false" => Ok((I32, 0)),
             "identifier" if self.lookup(self.c.text(e)).is_none() && self.enums.contains_key(self.c.text(e)) => Ok((I32, self.enums[self.c.text(e)])),
+            // A variable of static storage, an integer: const (`global`), its value its bytes in constant memory (a
+            // specialization constant on this path, `UKL_CONSTANT_U32`'s, as the label passes' `tape_format`).
+            "identifier" if self.lookup(self.c.text(e)).is_some_and(|v| v.ty.is_int() && matches!(v.place, Place::Global(_))) => {
+                let v = self.lookup(self.c.text(e)).expect("a variable").clone();
+                let Place::Global(at) = v.place else { unreachable!("a global") };
+                let n = self.size(&v.ty) as usize;
+                let mut b = [0u8; 8];
+                b[..n].copy_from_slice(&self.data[at as usize..at as usize + n]);
+                Ok((v.ty, u64::from_le_bytes(b)))
+            }
             "parenthesized_expression" => {
                 let x = self.inner(e)?;
                 self.constant_typed(x)
@@ -978,6 +988,20 @@ impl L<'_> {
                 // condition the hint's argument.
                 let c = self.c.child(s, "condition").expect("a condition");
                 let (hint, c) = self.hinted(c)?;
+                // A constant condition (a specialization constant's test, as a format's): only the branch it takes. Its
+                // other, lowered as the lanes' branch, ran its loops masked and kept its variables across the phases'
+                // barriers (the label passes' parents: 182 instructions a node for a format 17 read no batch of 16 makes).
+                if let Ok((t, v)) = self.constant_typed(c) {
+                    if crate::ops::truth(self.m(&t), v) != 0 {
+                        self.stmt(self.c.child(s, "consequence").expect("a consequence"))?;
+                    } else if let Some(e) = self.c.child(s, "alternative") {
+                        let x = self.inner(e)?;
+                        self.stmt(x)?;
+                    } else {
+                        self.b.leaf(Kind::Empty, &[]);
+                    }
+                    return Ok(());
+                }
                 let n = self.b.open(Kind::If, &[site, hint]);
                 self.cond(c)?;
                 self.stmt(self.c.child(s, "consequence").expect("a consequence"))?;

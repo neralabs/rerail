@@ -442,6 +442,33 @@ fn a_commit_past_a_blocks_room_starts_the_next() {
     assert_eq!(store.atom_value(cap + 1).unwrap().as_deref(), Some(first[cap as usize].as_str()));
 }
 
+/// A stored atom's hash read under `with_hashes` keeps the view it found for the id before (`Stored::hash_near`):
+/// across two blocks, ids read in an order that leaves a block and comes back, below and past every atom, each hash
+/// is its text's (`hash_str`), as a search of the views a value gives.
+#[test]
+fn hashes_read_across_blocks_are_their_texts() {
+    let path = path("hashes-across");
+    let store = ContentStore::open(&path).unwrap();
+    let cap = super::super::atoms::stored::first_cap();
+    let words: Vec<String> = (0..=cap + 3).map(|i| format!("h{i}")).collect();
+    let ids = store.intern_atoms(&words.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+    store.immediate_transaction(|_| Ok(())).unwrap();
+    drop(store);
+    assert!(blocks(&path).len() >= 2, "two blocks: {:?}", blocks(&path));
+    let copy = elsewhere(&path, "hashes-across-again");
+    let store = ContentStore::open(&copy).unwrap();
+    let handle = store.atoms_handle();
+    assert!(handle.ready_for_run().unwrap());
+    let last = *ids.last().unwrap();
+    let order = [ids[0], ids[1], ids[cap as usize], ids[2], ids[cap as usize + 2], ids[cap as usize - 1], ids[0], last, last + 1, 0, ids[3]];
+    let got: Vec<Option<u64>> = handle.with_hashes(|hash| order.iter().map(|&id| hash(id)).collect());
+    let want: Vec<Option<u64>> = order
+        .iter()
+        .map(|&id| if id == 0 { Some(super::super::atoms::hash_str("")) } else { ids.iter().position(|&x| x == id).map(|k| super::super::atoms::hash_str(&words[k])) })
+        .collect();
+    assert_eq!(got, want);
+}
+
 /// A-R7: deltas rolled into a base read the same ids, here and in a new process; a view of the old files mapped before
 /// still reads them after they are removed; the next write removes them.
 #[test]
@@ -797,4 +824,34 @@ fn a_forked_processs_unnamed_atoms_queue_no_write() {
     drop(store);
     drop(handle);
     assert_eq!(stored(&path), ["", "a", "b", "c"], "nothing stored at the close");
+}
+
+/// A run that gave its lease back to another process waiting for it (`committed`, decision 0104) still makes new
+/// atoms in its waves: provisional ids (decision 0160), with no lease taken again and so no read of the store's end there.
+#[test]
+fn a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql() {
+    let path = path("lease-wanted");
+    let store = ContentStore::open(&path).unwrap();
+    let atoms = store.atoms_handle();
+    assert!(atoms.ready_for_run().unwrap());
+    assert!(atoms.leased_now(), "a run holds the lease from before its first wave");
+    store.intern_atoms(&["before"]).unwrap();
+    // Another process waits for the lease: its `acquire` holds the want file shared.
+    let want = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(super::super::atoms::suffixed(&path, "-atoms.want")).unwrap();
+    want.lock_shared().unwrap();
+    // Past the arena's last look at the want file (`WANT_CHECK`).
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    store.immediate_transaction(|_| Ok(())).unwrap();
+    assert!(!atoms.leased_now(), "the run gave its lease to the process waiting for it");
+    drop(want);
+    let waves = rerail_prof::code_rule_dsl::logic::profile::waves();
+    let made = store.intern_atoms(&["in the waves"]).unwrap();
+    assert!(!atoms.leased_now(), "the run took the lease again inside its waves, reading the store's end there");
+    drop(waves);
+    assert_eq!(store.atom_value(made[0]).unwrap().as_deref(), Some("in the waves"));
+    // Written behind the waves with the next commit, at the id the run gave out.
+    store.immediate_transaction(|_| Ok(())).unwrap();
+    atoms.run_over();
+    assert_eq!(stored(&path).get(made[0] as usize).map(String::as_str), Some("in the waves"));
 }

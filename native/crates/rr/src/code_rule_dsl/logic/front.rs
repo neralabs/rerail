@@ -316,7 +316,7 @@ impl Comp {
     }
     /// The members as a set of names, for an error that names the component.
     pub fn names(&self) -> BTreeSet<String> {
-        // copy: not block data: an error's or a tree form's set of names.
+        // An error's or a tree form's set of names.
         self.iter().map(str::to_owned).collect()
     }
 }
@@ -384,7 +384,7 @@ impl Components {
     }
     /// The components as the tree form's sets of names.
     pub fn to_sets(&self) -> Vec<BTreeSet<String>> {
-        // copy: not block data: the tree form's sets, for a reader that compares against it.
+        // The tree form's sets, for a reader that compares against it.
         self.iter().map(Comp::names).collect()
     }
 }
@@ -414,6 +414,16 @@ pub struct CompAt(std::sync::Arc<Components>, usize);
 impl CompAt {
     pub fn of(comps: &std::sync::Arc<Components>, at: usize) -> CompAt {
         CompAt(std::sync::Arc::clone(comps), at)
+    }
+
+    /// Its place among its components.
+    pub fn at(&self) -> usize {
+        self.1
+    }
+
+    /// The components it is one of.
+    pub fn comps(&self) -> &std::sync::Arc<Components> {
+        &self.0
     }
 }
 

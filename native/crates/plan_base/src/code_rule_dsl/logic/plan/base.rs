@@ -3,6 +3,7 @@
 //! of stored rows, the SQL expressions for constants, and the planner's counts. `plan.rs` re-exports it (through
 //! rerail-plan-base's `plan`) under its old names.
 
+use super::super::profile::CarriedExt;
 use super::*;
 use rerail_blocks::vector::Vector;
 
@@ -28,6 +29,9 @@ impl fmt::Display for Error {
         }
     }
 }
+
+/// A run's errors pass through the executors' interface (`rerail_exec`'s `anyhow` results) and come back as they were.
+impl std::error::Error for Error {}
 
 impl From<crate::content_store::StoreError> for Error {
     fn from(error: crate::content_store::StoreError) -> Self {
@@ -154,7 +158,7 @@ pub fn sig_key_of<'k>(rel: &str, cols: impl Iterator<Item = (usize, Option<&'k C
 #[derive(Clone, Default, Debug)]
 pub struct Obs {
     at: rerail_blocks::maps::BlockHash<u64, u32>,
-    // copy: not block data: the handles of the rules' tables, each in its blocks.
+    // The handles of the rules' tables, each in its blocks.
     of: Vec<rerail_blocks::maps::BlockHash<u64, [i64; 2]>>,
 }
 
@@ -354,7 +358,7 @@ impl<'a> Cells<'a> {
         const PART: usize = 1 << 15;
         if rows.len() / w >= 2 * PART {
             use rayon::prelude::*;
-            return super::super::profile::on_cores(|| rows.par_chunks(PART * w).map(|part| self.sum_one(part)).reduce(|| 0, u64::wrapping_add));
+            return super::super::profile::on_cores(|| rows.par_chunks(PART * w).carried().map(|part| self.sum_one(part)).reduce(|| 0, u64::wrapping_add));
         }
         self.sum_one(rows)
     }
@@ -372,7 +376,7 @@ impl<'a> Cells<'a> {
             0
         } else if ids >= 2 * PART {
             use rayon::prelude::*;
-            super::super::profile::on_cores(|| (0..ids).into_par_iter().step_by(PART).map(part).reduce(|| 0, u64::wrapping_add))
+            super::super::profile::on_cores(|| (0..ids).into_par_iter().carried().step_by(PART).map(part).reduce(|| 0, u64::wrapping_add))
         } else {
             part(0)
         };

@@ -467,6 +467,11 @@ impl Rows {
     /// The rows of their parts as `texts` and `row` give them (a memo entry's): columns typed `types`, `count` rows
     /// of values flat, a text column's each an index of `texts`.
     pub fn of_parts(types: Vec<u8>, vals: Vector<i64>, texts: Vec<String>, count: usize) -> Result<Rows, String> {
+        let texts: Vec<Box<str>> = texts.into_iter().map(String::into_boxed_str).collect();
+        Self::of_boxed_parts(types, vals, texts, count)
+    }
+    /// Like [`Self::of_parts`], taking pre-boxed strings directly to avoid an intermediate `Vec<String>` copy.
+    pub fn of_boxed_parts(types: Vec<u8>, vals: Vector<i64>, texts: Vec<Box<str>>, count: usize) -> Result<Rows, String> {
         let k = types.len();
         if (k == 0 && !vals.is_empty()) || (k > 0 && vals.len() != k * count) {
             return Err(format!("{} values, not {count} rows of {k}", vals.len()));
@@ -474,7 +479,6 @@ impl Rows {
         if let Some(c) = (0..k).find(|&c| types[c] == col::TEXT && (0..count).any(|i| !(0..texts.len() as i64).contains(&vals[i * k + c]))) {
             return Err(format!("a text of column {c} out of its texts"));
         }
-        let texts: Vec<Box<str>> = texts.into_iter().map(String::into_boxed_str).collect();
         // The texts are found by content only once a row is pushed (`text_id`).
         Ok(Rows { types, vals, texts, ids: hashbrown::HashTable::new(), bare: if k == 0 { count } else { 0 } })
     }
@@ -792,15 +796,30 @@ impl Image {
         Image::at(&std::sync::Arc::new(Backing::Owned(words, len)), 0, len)
     }
     /// The image of `len` bytes at `at` in a frozen block (a memo entry in its segment), checked and read in place.
+    /// One image in `block` at `at..at+len`, checked in full.
     pub fn in_block(block: &rerail_blocks::block::Frozen, at: usize, len: usize) -> Result<Image, String> {
         let end = at.checked_add(len).filter(|&e| e <= block.used()).ok_or_else(|| bad("an image past its block"))?;
         Image::at(&std::sync::Arc::new(Backing::Block(block.clone())), at, end)
+    }
+    /// One image in `block` at `at..at+len`, checking structure and only the relations `want_rel` selects (and their
+    /// string cells' UTF-8 when read via [`Self::checked_string`]). Avoids scanning skipped relations' rows and the
+    /// entire string table on projected memo decodes.
+    pub fn in_block_projected(block: &rerail_blocks::block::Frozen, at: usize, len: usize, want_rel: &dyn Fn(&str) -> bool) -> Result<Image, String> {
+        let end = at.checked_add(len).filter(|&e| e <= block.used()).ok_or_else(|| bad("an image past its block"))?;
+        let image = Image::header(&std::sync::Arc::new(Backing::Block(block.clone())), at, end)?;
+        image.check_projected(want_rel)?;
+        Ok(image)
     }
     /// One image, base or overlay, read alone (the image a run just made).
     pub fn one(bytes: &[u8]) -> Result<Image, String> {
         Image::at(&std::sync::Arc::new(Backing::copied(bytes)), 0, bytes.len())
     }
     fn at(buf: &std::sync::Arc<Backing>, at: usize, total: usize) -> Result<Image, String> {
+        let image = Image::header(buf, at, total)?;
+        image.check()?;
+        Ok(image)
+    }
+    fn header(buf: &std::sync::Arc<Backing>, at: usize, total: usize) -> Result<Image, String> {
         let all = &buf.bytes()[..total];
         if !(all.as_ptr() as usize).is_multiple_of(16) {
             return Err(bad("an image not 16-byte aligned"));
@@ -832,9 +851,49 @@ impl Image {
             end = end.max(e.expect("checked"));
             *region = (at + offset, count);
         }
-        let image = Image { buf: std::sync::Arc::clone(buf), at, len: end.next_multiple_of(16).min(b.len()), regions };
-        image.check()?;
-        Ok(image)
+        Ok(Image { buf: std::sync::Arc::clone(buf), at, len: end.next_multiple_of(16).min(b.len()), regions })
+    }
+    fn check_projected(&self, want_rel: &dyn Fn(&str) -> bool) -> Result<(), String> {
+        if self.i64s(R::Meta).len() != meta::WORDS {
+            return Err(bad("no meta"));
+        }
+        let ends = self.u32s(R::Ends);
+        if ends.windows(2).any(|w| w[0] > w[1]) || ends.last().is_some_and(|&e| e as usize != self.u8s(R::Bytes).len()) {
+            return Err(bad("strings"));
+        }
+        let strings = ends.len() as u64;
+        let (cols, types) = (self.i64s(R::Cols).len() as u64, self.u8s(R::Types).len() as u64);
+        for (i, r) in self.u64s(R::Rels).as_chunks::<REL_WORDS>().0.iter().enumerate() {
+            let [name, width, rows, col_at, type_at, k] = [r[0], r[1], r[2], r[3], r[4], r[5]];
+            if name >= strings || type_at + width > types || col_at + width * rows > cols {
+                return Err(bad("a relation out of bounds"));
+            }
+            if k > kind::GONE || (k == kind::GONE && width != 2) || (k != kind::WHOLE && !self.is_overlay()) {
+                return Err(bad(format!("a relation entry of kind {k}")));
+            }
+            let rname = self.checked_string(name as u32)?;
+            if !want_rel(rname) {
+                continue;
+            }
+            let rel = self.rel_at(i);
+            for c in 0..rel.width {
+                match rel.types()[c] {
+                    col::TEXT if rel.col(c).iter().any(|&v| v < 0 || v as u64 >= strings) => return Err(bad(format!("relation {} column {c}: no such string", r[0]))),
+                    col::PATH if rel.col(c).iter().any(|&v| u64::from(rerail_blocks::located::path_atom(v)) >= strings) => return Err(bad(format!("relation {} column {c}: a node path's base names no string", r[0]))),
+                    col::TEXT | col::NODE | col::INT | col::PATH => {}
+                    t => return Err(bad(format!("column type {t}"))),
+                }
+            }
+        }
+        for d in self.u64s(R::Docs).as_chunks::<3>().0 {
+            if d[1] != NONE && d[1] >= strings {
+                return Err(bad("a document's path"));
+            }
+        }
+        if self.u64s(R::Places).as_chunks::<3>().0.iter().any(|p| p[1] >= strings) {
+            return Err(bad("a place"));
+        }
+        Ok(())
     }
     fn check(&self) -> Result<(), String> {
         if self.i64s(R::Meta).len() != meta::WORDS {
@@ -919,6 +978,22 @@ impl Image {
         let b = &self.u8s(R::Bytes)[start..ends[i as usize] as usize];
         // SAFETY: `check` found the bytes UTF-8, and every end is a string's end as `Builder::text` wrote it.
         unsafe { std::str::from_utf8_unchecked(b) }
+    }
+    /// String `i`, checking UTF-8 on this slice (used with [`Self::in_block_projected`], which skips validating
+    /// untouched strings).
+    pub fn checked_string(&self, i: u32) -> Result<&str, String> {
+        let ends = self.u32s(R::Ends);
+        let idx = i as usize;
+        if idx >= ends.len() {
+            return Err(bad("string index out of bounds"));
+        }
+        let start = if idx == 0 { 0 } else { ends[idx - 1] as usize };
+        let end = ends[idx] as usize;
+        let bytes = self.u8s(R::Bytes);
+        if start > end || end > bytes.len() {
+            return Err(bad("strings"));
+        }
+        std::str::from_utf8(&bytes[start..end]).map_err(|_| bad("strings"))
     }
     fn rel_at(&self, i: usize) -> Rel<'_> {
         let r = &self.u64s(R::Rels)[i * REL_WORDS..(i + 1) * REL_WORDS];

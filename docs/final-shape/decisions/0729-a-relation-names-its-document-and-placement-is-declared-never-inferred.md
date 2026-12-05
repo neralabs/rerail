@@ -108,7 +108,7 @@ repository's were, and the check has no exemption.
   a rule file, the engine refuses in a program, each break by its code, its relation and the rewrite
   (`the_engine_refuses_at_load_what_decision_0729s_lints_find`). It reads a module's includes held once by their
   columns and qualifiers, as the lowering seeds them; a `.callable` relation is a route, as a staged one is. A
-  printed program keeps its `doc` columns (`doc_column`, beside `tape_column`), so a handed or combined program loads
+  printed program keeps its `doc` columns (`column_type`, beside `tape_column`), so a handed or combined program loads
   again. The check found what the lints could not see: programs put together from pieces (`format!`), a library's
   relation derived in another file (`c_tu`, `py_module_path`, `handed_obj`, now `staged`), and programs in T's shape
   that declare the engine's facts as their own inputs. The lints read the last two now too (`dc_rows` by the
@@ -300,3 +300,78 @@ repository's were, and the check has no exemption.
     `pattern_doc`: 50 parses). A projection now keeps its spans only where it reads `rx_span`, its patterns only where
     it reads `ast_match` (a match's id and a pattern's node are found only in those). The data layer: 541.76 G
     instructions, output identical.
+
+## Each column's declared type (2026-12-02)
+
+`doc_column` became `column_type` (`Field::ColumnTypes`): each column's declared type where the engine's names
+collapse it (`rr::lower::ty`), so the program keeps a place's (`node`, `line`, `match`, `token`, `place`), a document
+key's (`doc`), a `float`'s, an `unsigned`'s, a `tape`'s, a `digest`'s and a `blob`'s type, not `doc` alone. `docs` reads
+its `doc` columns. A program prints each column as it was declared; only a column no declaration typed (a relation
+a pass made) is printed as `place`. A corpus run records each memo relation's columns by these types, and the SQL
+executor's corpus reads a value of a place or `doc` column as naming one document: a lookup on either decodes that
+document's frame alone (`a_corpus_runs_memoised_rows_bind_by_name_from_their_frames`,
+`a_columns_declared_type_is_the_programs_and_prints_as_declared`).
+
+## The stage cut in one pass (2026-12-03)
+
+The user chose, 2026-12-03, to cut a program's stage layers (rule 4) in one pass, fitted to "Cones and executors" (one
+read graph, one split, a stage being the cone of its exports). Before, each layer analysed the program the last one
+left from nothing: its existence reads' fixpoints, a whole split, `stageable`, a second split without its staged
+relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the main thread's alone, before phase 1.
+
+- **Existence reads once**, on the first layer's program: a later layer reads the earlier stages' exports, placeless
+  inputs, and adds none (`RERAIL_CUT_CHECK` runs them and fails on one).
+- **One program for every layer** (`FileLocal::staging_after`): a later layer stages over the first layer's program,
+  the earlier layers' staged and handed-on relations derived by no rule, read as placeless inputs
+  (`Program::without`), and each stage's own relations (`stage_alone`) with no rule, read by none
+  (`Program::without_dropping`), as the program they left holds them. The program's rules' forms (a function of the
+  version and the rule) and its column domains are made once for all layers (`Layered`).
+- **A later layer's split is carried** from the last layer's (`FileLocal::in_waves_ids`, the edit's carry, seeded with
+  what the last layer took and the readers' cone of it), by relation id. A cone of what the last layer took is not
+  enough alone: a relation declared `staged` and made by no stage is every file's rows, so taking one moves relations
+  that do not read it, and a pass reads its own relations (`rr_pass_…`) by name, outside any rule
+  (`RERAIL_SPLIT_CHECK` found both); the waves find those. A relation declared `staged` whose stage was refused is
+  derived again by the next layer's program and was by none of the last's: every relation the last split holds no
+  place of is split again (`ById::derived`). Carried by name, each wave split every relation's columns, causes and
+  places by name, about 7 ms, where a later layer's whole split is 18 ms (sampled: 148 against 124). By id
+  (`ById`: every fixpoint, `run_only`, `of_run` and `one_row` among them, seeded outside the scope from the last
+  split, the split by name made once, of the last wave), with the program's settings, its `staged` flags and the
+  version's readers made once (`Program::made`, `Layered`): 72 samples where the whole split took 124, 9 to 53
+  relations split again a layer. The whole run of the 50-file data layer is the same within noise (330.51 → 330.51
+  G and 330.59 → 329.27 G instructions, two pairs).
+- **The read graph is the cones' one** (`program_image::cones::Graph`, decision 0765, held by the version): its
+  components, their reads (rules' and natives') and readers, what leaves the program, and each relation's rules and
+  their reads, which the cut's walks read. A layer's walk of the program it leaves builds the next layer's.
+- **A stage's relations alone are the internals of the cone of its exports** (`Graph::cone_leaving`), where what
+  leaves is what the stage leaves the program: its exports, every relation the program keeps (a rule's or a native's,
+  live or not), and the guest requests the run reads by name. It replaced the walk from the program's outputs and
+  kept rules (`still_read`); under `RERAIL_CUT_CHECK` the two were compared on every stage of the data layer's 43
+  programs and the stage tests, the same. An exit is a relation, not its component: a stage hands on some of
+  points-to's one component (decision 0747) and holds the rest alone; by component, `cone_of` took all 48 others for
+  exits.
+- **The versions are built per layer** (each stage's program and the program it leaves), from the program the last
+  left, so every stage's program, name, exports, probes and shares are the loop's byte for byte, and the cut's kept
+  rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. The user asked, 2026-12-04, to build them once. Timed
+  section by section (the data layer's later layers, about 85 ms each): building them is about 11 ms a layer (the left
+  program 7, its read graph 4) and the stage's program 4.5; what was a layer's cost besides its split was passes over
+  the whole program, each layer: a map of every relation's rules (8 ms), the outputs' read cone walked twice, `Shape::of`
+  twice (once inside `constants::foldable_of`), scans of every rule for the left program's removals, rewrites and probes,
+  for the name's digest, for the program's reads and for `rules_read`. Those now ask the version's read graph
+  (`cones::Graph`), which indexes each relation's rules and reads (`rules_of`, `rule_reads_of`), for the relations they
+  touch: `demanded` once, `world::wanted_by`, `constants::foldable_in` (the graph's reads for `Shape`'s), the left
+  program's removals by id (`Builder::remove`), `simplify::rules_read_of` over the shared relations' readers. Rules are
+  taken in the version's order (ids ascend in `rules`' order), so the stages are the same byte for byte: every staging
+  decision of the data layer's run the same as before (403 lines), its output the same, `RERAIL_CUT_CHECK` and
+  `RERAIL_SPLIT_CHECK` passing on its 43 programs and on the stage and session tests. Later layers 80–90 ms → about
+  61 ms; the cut's layers in all 613 → 496 ms of the main thread. Built once, through a view of the first program, the
+  versions would save the ~11 ms a layer of their building alone, for a rewrite of `stage` and of every reader it
+  calls (the fields, the callables, the guests, the folds) over the view: not done.
+- **Checked:** `RERAIL_CUT_CHECK=1` (a test's switch too, `switches::set`) cuts by the loop of whole stages too, a
+  kept cut read from the store compared as a made one, and fails on any difference in a layer (its
+  name, exports, probes, exports read whole, shares, its program's image) or the program left. The data layer: 43
+  programs, the 5-layer one included, the same, under `RERAIL_SPLIT_CHECK=1` too; the stage tests the same,
+  `three_stage_layers_are_cut_in_one_pass_as_the_loop_cuts_them` and the two-layer test checking it.
+  In a session too: a session's run takes its session after its phases (decision 0738, 2026-12-03); before, the
+  check's slower cut let the run hold it while it waited for its phases, which waited for it.
+- **Measured**, the 50-file data layer, same-time pairs against the loop: later layers 0.25 s → 0.15 s each, the cut
+  1.30 s → 0.92 s of the main thread; the run 338–339 G → 331–332 G instructions; the same findings.

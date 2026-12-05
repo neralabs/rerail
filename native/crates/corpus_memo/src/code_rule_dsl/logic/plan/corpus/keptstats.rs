@@ -12,6 +12,7 @@
 //! its files, an old entry the memo dropped) gives the keeper up: that run measures as before, and the next one
 //! counts every file in again (the backfill).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -297,7 +298,7 @@ impl Keeper {
             let doc_at = &self.doc_at;
             let mut rels: Vec<(&String, &mut RelStats)> = self.rels.iter_mut().filter(|(key, _)| pick(key) && entry.rows.contains_key(*key)).collect();
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                rels.par_iter_mut().with_min_len(16).for_each(|(key, stats)| {
+                rels.par_iter_mut().carried().with_min_len(16).for_each(|(key, stats)| {
                     let (width, values) = &entry.rows[*key];
                     match doc_at.get(*key) {
                         Some(at) => rows_in(stats, key, values, *width, *at),
@@ -802,7 +803,7 @@ struct InPlace {
 }
 
 impl InPlace {
-    fn with<T>(&self, rel: &str, f: impl FnOnce(&rerail_blocks::packed::Packed) -> T) -> Option<T> {
+    fn with<T>(&self, rel: &str, f: impl FnOnce(rerail_blocks::packed::PackedRows<'_>) -> T) -> Option<T> {
         use rerail_blocks::kept::KeptRead as _;
         self.space.view().get(&rerail_blocks::kept::FactKey { rel, ident: &ident(rel), part: self.part }).map(|e| f(e.rows))
     }
@@ -971,14 +972,14 @@ pub mod tests {
         let mut k = crate::code_rule_dsl::logic::plan::statkeep::RelStats::new(names.clone());
         k.documents(&rows.concat(), 3, 1);
         let columns: Vec<Option<rerail_blocks::vector::Vector<i64>>> = (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, columns);
+        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, columns, rerail_blocks::order::Order::on(0, &[]));
         let measured = crate::code_rule_dsl::facts::vtab::syntax::measured(source.as_ref());
         assert_eq!(k.statistics(&|_| true), measured);
         // A document's rows counted out are gone from them: an edit patches them so.
         k.documents(&rows[..7].concat(), 3, -1);
         let rest: Vec<Option<rerail_blocks::vector::Vector<i64>>> = (0..3).map(|c| Some(rows[7..].iter().map(|r| r[c]).collect())).collect();
         let names: Vec<String> = ["d", "n", "kind"].iter().map(|s| (*s).to_owned()).collect();
-        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, rest);
+        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, rest, rerail_blocks::order::Order::on(0, &[]));
         assert_eq!(k.statistics(&|_| true), crate::code_rule_dsl::facts::vtab::syntax::measured(source.as_ref()));
     }
 

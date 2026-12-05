@@ -688,7 +688,7 @@ export interface NativeBinding {
    * says no pipe of that name exists, and on every other system. A binary built before it lacks it.
    */
   namedPipeServer?(path: string, timeoutMs: number): Promise<NativeNamedPipeServer | null>;
-  /** The content-store file name this binary's store schema owns (`content-v10.sqlite` at store floor 10). */
+  /** The content-store file name this binary's store schema owns (`content-v11.sqlite` at store floor 11). */
   contentStoreFileName(): string;
   deleteAnalysisScope(storePath: string, value: string, directory: boolean, release?: string, expectedStore?: string, recorded?: boolean): void;
   releaseNamedAnalysisScope(store: string, name: string, expectedIdentities: string[]): { identity: string; hadMembers: boolean } | null;

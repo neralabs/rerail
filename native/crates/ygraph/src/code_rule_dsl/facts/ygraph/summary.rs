@@ -3,6 +3,7 @@
 //! every string interned. Export ids are the compiled plan's (`facts-b gnorm --dump all`):
 //! 3 `in_scope`, 7 `cgn_def`, 8 `cgn_edge`, 9 `cgn_alias`, 10 `cgn_opaque`, 11 `cgn_module`,
 //! 12 `cgn_open`, 13 `cgn_reference_alias`.
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::intern::{Interner, Sym};
 use rayon::prelude::*;
@@ -137,7 +138,7 @@ pub fn load(file: &Path, it: &mut Interner, out: &mut Summaries, want: Option<&(
     for chunk in lines.chunks(4096) {
         let parsed: Vec<Parsed> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             chunk
-                .par_iter()
+                .par_iter().carried()
                 .filter(|l| !l.is_empty())
                 .filter(|l| match want {
                     None => true,

@@ -16,6 +16,7 @@
 //! do not inline. Bindings are not carried: a clause where two leaves bind one metavariable is
 //! refused by `matcher::lower`.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
 use crate::code_rule_dsl::matcher::{Axis, MatchTree, Stop};
@@ -344,12 +345,18 @@ pub fn fact_rows<'a>(facts: impl Iterator<Item = &'a Arc<crate::code_rule_dsl::m
     rows.found = crate::code_rule_dsl::prof::time("labels.facts", || {
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             tapes
-                .par_iter()
+                .par_iter().carried()
                 .flat_map_iter(|tape| {
                   let _in = carry.enter("fact_rows.tape");
                   crate::code_rule_dsl::prof::time("fact_rows.tape", || {
                     let file = ast_grep_core::AstGrep::doc(tape.clone());
-                    let _scopes = crate::code_rule_dsl::matcher::FileScopeSlot::install(Vec::new(), None, tape.has_syntax_error());
+                    // The table W's reference graph built for the file, where it did, with the module it was built
+                    // for: one build a file (`BuiltTables`). Elsewhere the facts build it, with no module.
+                    let (module, tables) = match crate::code_rule_dsl::matcher::resolve::BuiltTables::take(tape.document_source()) {
+                        Some((module, table)) => (module, vec![table]),
+                        None => (None, Vec::new()),
+                    };
+                    let _scopes = crate::code_rule_dsl::matcher::FileScopeSlot::install(tables, module, tape.has_syntax_error());
                     // The tape's parents' gaps for its facts' gap tests, each parent's made once (Q135).
                     let _gaps = crate::code_rule_dsl::matcher::gap::GapScope::install(tape.transducer_len());
                     let source = Arc::as_ptr(tape.document_source()) as usize;
@@ -731,8 +738,8 @@ impl LoweredMatcher {
         let entry = Entry::of(program);
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             views
-                .par_iter()
-                .zip(sets.par_iter())
+                .par_iter().carried()
+                .zip(sets.par_iter().carried())
                 .enumerate()
                 .map(crate::code_rule_dsl::logic::profile::carried("root programs (pool)", |(at, (view, sets)): (usize, (&TapeDoc, &Arc<Vec<Vector<u64>>>))| {
                     let texts = walk.as_ref().and_then(|walk| walk.texts(program, view));
@@ -800,8 +807,8 @@ impl LoweredMatcher {
                 use rayon::prelude::*;
                 crate::code_rule_dsl::logic::profile::on_cores(|| {
                     views
-                        .par_iter()
-                        .zip(sets.par_iter())
+                        .par_iter().carried()
+                        .zip(sets.par_iter().carried())
                         .map(crate::code_rule_dsl::logic::profile::carried("label pass (pool)", |(view, sets): (&TapeDoc, &Arc<Vec<Vector<u64>>>)| {
                             let mut bits = empty(view);
                             let mut bindings = AstBindings::default();
@@ -1374,7 +1381,7 @@ impl LoweredWave {
         };
         let got: Vec<Result<(BTreeSet<u32>, bool, u64), Error>> = {
             use rayon::prelude::*;
-            crate::code_rule_dsl::logic::profile::on_cores(|| pairs.par_iter().map(|&(c, t)| one(c, t)).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| pairs.par_iter().carried().map(|&(c, t)| one(c, t)).collect())
         };
         let mut limited = Vec::new();
         let mut found: Vec<Vec<BTreeSet<u32>>> = (0..self.clauses.len()).map(|_| Vec::with_capacity(views.len())).collect();
@@ -1528,8 +1535,8 @@ impl LoweredWave {
                 use rayon::prelude::*;
                 let handed = crate::code_rule_dsl::logic::profile::on_cores(|| {
                     tapes
-                        .par_iter()
-                        .zip(sets.par_iter_mut())
+                        .par_iter().carried()
+                        .zip(sets.par_iter_mut().carried())
                         .enumerate()
                         .map(crate::code_rule_dsl::logic::profile::carried("label sweep (pool)", |(at, (tape, sets)): (usize, (&TapeDoc, &mut Arc<Vec<Vector<u64>>>))| {
                             let levels = levels
@@ -1895,7 +1902,7 @@ pub fn to_sets(bits: &[u32], labels: usize, words: usize, tapes: &[TapeDoc]) -> 
         .collect::<Vec<_>>();
     crate::code_rule_dsl::logic::profile::on_cores(|| {
         tapes
-            .par_iter()
+            .par_iter().carried()
             .zip(bases)
             .map(crate::code_rule_dsl::logic::profile::carried("label rows (pool)", |(tape, base): (&TapeDoc, usize)| {
                 let len = tape.transducer_len();
@@ -1933,7 +1940,7 @@ pub fn to_words(sets: &[Arc<Vec<Vector<u64>>>], labels: usize, words: usize, tap
         .collect::<Vec<_>>();
     // Label-major: each label's row is its own (06 S7: one thread, ~10 ms a level).
     crate::code_rule_dsl::logic::profile::on_cores(|| {
-        bits.par_chunks_mut(words).enumerate().for_each(|(label, row)| {
+        bits.par_chunks_mut(words).carried().enumerate().for_each(|(label, row)| {
             for (&base, sets) in bases.iter().zip(sets) {
                 let Some(set) = sets.get(label) else { continue };
                 for (k, &value) in set.iter().enumerate() {
@@ -2120,7 +2127,7 @@ impl Packs {
             let on = (0..views.len()).filter(|&tape| members.iter().any(|&at| active(level[at].0, tape))).collect::<Vec<_>>();
             let found = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 on
-                    .par_iter()
+                    .par_iter().carried()
                     .map(crate::code_rule_dsl::logic::profile::carried("text walk (pool)", |&tape: &usize| {
                         let (view, sets) = (&views[tape], &sets[tape]);
                         let texts = walk.texts(program, view)?;
@@ -2257,7 +2264,7 @@ fn formulas(
     // as one task; a formula's answer on one small file is too little work for a task of its own.
     let answers = crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..views.len())
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(crate::code_rule_dsl::logic::profile::carried("set formulas (pool)", |tape: usize| {
                 let view = &views[tape];
                 let index = indexes[tape].get_or_init(Index::default);
@@ -3148,12 +3155,22 @@ impl<'a> Builder<'a> {
     }
 
     /// A program emitting each root `tree` matches.
-    fn roots(mut self, tree: &MatchTree) -> Result<Program, Error> {
-        match tree {
+    fn roots(self, tree: &MatchTree) -> Result<Program, Error> {
+        self.roots_within(tree).map(|(program, _)| program)
+    }
+
+    /// `roots`, and the set its starts can match within: a top `all`'s neighbor set (`neighbor`), where it tests
+    /// one. The program tests that conjunct at each start, so a pass started only within the set finds the same
+    /// roots (decision 0365: a walk starts within its anchor).
+    fn roots_within(mut self, tree: &MatchTree) -> Result<(Program, Option<super::compile_sets::Set>), Error> {
+        let within = match tree {
             MatchTree::All(all) => self.all(tree, all)?,
-            _ => self.test(tree)?,
-        }
-        self.finish(&[word(CAPTURE, 0, 0), word(EMIT, 0, 1)])
+            _ => {
+                self.test(tree)?;
+                None
+            }
+        };
+        Ok((self.finish(&[word(CAPTURE, 0, 0), word(EMIT, 0, 1)])?, within))
     }
 
     /// An `all`'s first conjunct that tests a neighbor, `inside X` or `has X` by `neighbor`, and the
@@ -3200,7 +3217,8 @@ impl<'a> Builder<'a> {
 
     /// `all`'s conjuncts at the node, the one that tests a neighbor (`neighbor`) first: it is the selective one,
     /// and so in the program's anchor (decision 0365). The labels made for the others start within its set.
-    fn all(&mut self, tree: &MatchTree, all: &[MatchTree]) -> Result<(), Error> {
+    /// Returns its neighbor's set (`neighbor`), where it tests one: the nodes it can hold at.
+    fn all(&mut self, tree: &MatchTree, all: &[MatchTree]) -> Result<Option<super::compile_sets::Set>, Error> {
         let mut demand = self.within(tree);
         let neighbor = self.neighbor(all)?;
         if let Some((at, set)) = &neighbor {
@@ -3212,7 +3230,8 @@ impl<'a> Builder<'a> {
         }
         self.demanding(demand, |b| {
             all.iter().enumerate().filter(|(at, _)| neighbor.as_ref().is_none_or(|(first, _)| first != at)).try_for_each(|(_, tree)| b.test(tree))
-        })
+        })?;
+        Ok(neighbor.map(|(_, set)| set))
     }
 
     fn finish(mut self, tail: &[u32]) -> Result<Program, Error> {
@@ -3285,9 +3304,16 @@ impl<'a> Builder<'a> {
             }
             _ => {}
         }
-        // A roots label is the starts that emit: set mode.
-        let starts = self.narrowed(Domain::of(tree));
-        let program = Builder::new(self.labels).roots(tree)?;
+        // A roots label is the starts that emit: set mode. It starts within its own neighbor's set too, where its
+        // `all` tests one (`roots_within`): `all[$X, not …, inside k by neighbor]` started at every node of every file.
+        let (program, within) = Builder::new(self.labels).roots_within(tree)?;
+        let starts = match (self.narrowed(Domain::of(tree)), within) {
+            (starts, None) => starts,
+            (Domain::All, Some(set)) => Domain::Within(None, set),
+            (Domain::Kinds(kinds), Some(set)) => Domain::Within(Some(kinds), set),
+            (Domain::Within(kinds, outer), Some(set)) => Domain::Within(kinds, super::compile_sets::Set::all_of(vec![outer, set])),
+            (starts @ Domain::Label(_), Some(_)) => starts,
+        };
         Ok(self.label(Label::Roots(program.in_set_mode(), starts)))
     }
 
@@ -3370,7 +3396,9 @@ impl<'a> Builder<'a> {
                 };
                 self.push(SUPERTYPE, 0, label);
             }
-            MatchTree::All(all) => self.all(tree, all)?,
+            MatchTree::All(all) => {
+                self.all(tree, all)?;
+            }
             MatchTree::Any(trees) => {
                 let Some((last, alternatives)) = trees.split_last() else {
                     let label = self.label(Label::Empty);

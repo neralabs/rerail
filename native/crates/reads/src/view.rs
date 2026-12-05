@@ -145,6 +145,12 @@ pub const F16_SUB: u32 = F16_PART / F16_BLOCK;
 /// (a u64, its blocks' keys); `lines` and `line_count` its newline index, raw, as format 16's; its widths, cut and
 /// per are format 16's.
 pub const F16Z_FORMAT: u32 = 1016;
+/// A format 16 tape's format in its view.
+pub const F16_FORMAT: u32 = 16;
+/// A format 17 tape's (`crate::tape::f17`, AD-002 to AD-009): read in place, no cache. Its view's `columns` are its
+/// groups, its side lists' table, its code column, its places (0: none held) and its line groups (0: none held);
+/// `stride` its nodes a group; `side[0]` the group's divisor's magic (`f17::magic`).
+pub const F17_FORMAT: u32 = 17;
 pub const F16Z_BLOCK: u32 = 1024;
 /// The pieces a 16z block is stored in (decision 0434 §3): codes, slots, gaps, lengths, each its array's column in
 /// the block then its side list's part.

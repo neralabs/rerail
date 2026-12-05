@@ -62,20 +62,33 @@ Never run a full `cargo clean`. Under 200 GB of free disk on this Mac, the farm 
 worktrees' build outputs on its own (`scripts/build/farm/free-local`; the farm's README, "This Mac's disk floor"): a
 build of an idle worktree may then start from incremental state lost, or from nothing.
 
-### Test tiers (cargo-nextest)
+### Test runs: one test at a time
 
-`.config/nextest.toml` splits the library's tests in two tiers (docs/final-shape/notes/t37, §2).
-From `native/`:
+**Full test runs are almost never required.** 99% of the runs in the edit/test loop are single-test
+cargo runs: the one test, or two or three, named for the code the edit touched, each a run of
+seconds:
 
 ```
-nice -n 19 cargo nextest run --lib -E 'test(/some::filter/)'   # targeted: the usual run
+nice -n 19 cargo test -p CRATE --lib --features test-hooks -- --exact path::to::the_test
+scripts/dev/test-remote --os macos -- cargo test -p CRATE --lib --features test-hooks -- --exact path::to::the_test   # a Metal test
+```
+
+Relax (below) runs the same single tests live, patching each saved body in (2-9 s a verdict):
+here, or a Metal one on a farm Mac with `scripts/dev/live-test-remote PACKAGE --lib -- FILTER`.
+
+**nextest only, and extremely sparingly, when a full test run is required** (a phase gate, a
+merge's validation), never for one test or a few: its setup script (`[scripts.setup.kernels]`)
+builds the engine and compiles every kernel first, about 3 minutes before a test of device_metal,
+logic, the engine or accel that runs in seconds. `.config/nextest.toml` splits the library's tests
+in two tiers (docs/final-shape/notes/t37, §2). From `native/`:
+
+```
 nice -n 19 cargo nextest run --lib                             # the quick tier: all but the slow tests
 nice -n 19 cargo nextest run --lib --profile gate              # everything: a phase gate only
-nice -n 19 cargo nextest run --lib --ignore-default-filter NAME  # one slow test by name
 ```
 
-On a machine with the build farm (below), run these through `scripts/dev/test-remote -- cargo nextest
-run …` by default: the hosts take several test commands each at once, in a warm target directory per
+On a machine with the build farm (below), run test commands through `scripts/dev/test-remote --`
+by default: the hosts take several test commands each at once, in a warm target directory per
 checkout, and this machine stays free for the edit loop. A build here prints when a host has a free
 test slot. Run tests here only when no host is usable (test-remote then runs them here itself).
 A command that does not need macOS may go to a Linux host, as a Linux build and run (as CI's):
@@ -108,7 +121,6 @@ scripts/build/farm/bench --table                   # every host's saved figures,
 scripts/build/farm/dashboard --open                # a live page: each host's CPU, GPU, memory, disk, jobs, links
 scripts/build/farm/diagnose [DIR | --all]          # why a checkout's builds miss the shared cache
 scripts/dev/test-remote -- cargo nextest run --lib --profile gate
-scripts/dev/test-remote -- cargo nextest run --lib -E 'test(/some::filter/)'
 scripts/dev/live-test-remote PACKAGE --lib -- FILTER   # Relax's live loop on a host
 ```
 
@@ -120,7 +132,10 @@ macOS to Linux (`--os linux`), and judge a slow run by its host's figure there b
 
 Benchmarks are ordinary commands: run them with `test-remote` (`--tree DIR` sends their inputs or a
 program built here) or here, without waiting for an idle machine, and note the machine's load with
-the result. There are no benchmark leases.
+the result. For numbers that must repeat run to run, use a lease host: `scripts/build/farm/lease`
+lists them, and `test-remote --host HOST` takes a free one's lease for this checkout for 4 hours (no
+other checkout's work runs there meanwhile; another checkout is refused, never made to wait). Give
+it back with `lease --release HOST` when done (the farm's README, "Benchmark hosts: leases").
 
 `test-remote` sends this checkout's changes to a usable host and runs the command there, from
 `native/` (or `--dir`), in a warm target directory of its own on that host. A host can be asleep, gone,
@@ -146,6 +161,14 @@ command buffer already running, so one launch of minutes can still restart the M
 README, "The GPU watchdog"). A Linux host also compiles this Mac's library
 crates, in a container, to the very bytes this Mac would (the farm's README, "Mac compiles on a Linux host"). Both scripts run the installed farm (`~/.local/share/rerail-farm`), whatever version
 this checkout has.
+
+This Mac travels, so the way to each host changes: the Thunderbolt bridge or the LAN where it can, else
+the tailnet or another host on that network. `status` shows each host's `link:` and names the slow ones
+(under 20 MB/s). The farm keeps what is costly off a slow link itself: this Mac's compiles stay off it,
+and a checkout new to the host comes from GitHub there, with only its changes sent. Don't send large
+trees over a slow link yourself (`--tree`, rsync, scp): what is on GitHub, have the command on the host
+fetch; otherwise name a host on a fast link. `test-remote` says when its host is on a slow link (the
+farm's README, "Changing places: how a host is reached").
 
 On a machine with the farm, every build already goes through it: `~/.cargo/config.toml` (written
 by `scripts/build/farm/setup`) sets the farm's wrapper and the environment every build shares, and

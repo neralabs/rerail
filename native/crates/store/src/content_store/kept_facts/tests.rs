@@ -1,3 +1,5 @@
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::RelationW;
 use super::*;
 use rerail_blocks::block::{Block, kind};
 use rerail_blocks::relation::{RelW, Relation, Spec, freeze};
@@ -25,6 +27,12 @@ impl KeptRows for Lent {
     fn levels(&self) -> &[u32] {
         &[]
     }
+    /// Its rows as they lie: runs in order on every column.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let rel = self.relation();
+        let view = if rel.continues() { rerail_blocks::relation::View::new(rel.base(), rel) } else { rerail_blocks::relation::View::full(rel) };
+        rerail_blocks::order::Laid::stated(rel.len_all(), rerail_blocks::order::Order::every(rel.arity as usize), &|r, c| view.get(r, c))
+    }
 }
 
 fn lent(rows: &[(i64, i64)]) -> Box<dyn KeptRows> {
@@ -34,7 +42,7 @@ fn lent(rows: &[(i64, i64)]) -> Box<dyn KeptRows> {
 /// `lent`, its rows `dead` killed by the run (the entry's dead bits).
 fn lent_dead(rows: &[(i64, i64)], dead: &[u32]) -> Box<dyn KeptRows> {
     let block = Block::anon(kind::FACTS, 16 << 20);
-    let spec = Spec { widths: vec![8, 8], order: vec![0], indexes: vec![vec![0]], min_log: 4 };
+    let spec = Spec { widths: vec![8, 8], sort: Some(0), indexes: vec![vec![0]], min_log: 4 };
     let rel = Relation::create(&block, &spec, None);
     let lock = std::sync::Mutex::new(());
     let w = RelW { block: &block, rel, lock: &lock };
@@ -93,9 +101,11 @@ fn files(path: &Path) -> Vec<String> {
 }
 
 /// K-R5 (decision 0456): a write appends one file of its puts only (a relation's live rows packed, a granule's
-/// rows, a reads-only entry, a gone entry), read with the chain as one; small writes merge into the newest small
-/// file; a write as big as the chain merges every file into one, read the same, and a reader of the old chain reads
-/// it still; the files a commit replaced go at the next write.
+/// rows, a reads-only entry, a gone entry), read with the chain as one; rows stay in the file they were written in:
+/// small writes append a file each until the chain holds `MAX_FILES`, then merge the newest small files only, the
+/// big first file never moved; a write replacing a relation appends, its old rows superseded where they lie, until
+/// what was replaced passes `ROLL_FLOOR` and outweighs what the chain reads: then a write merges every file into one,
+/// read the same, and a reader of the old chain reads it still; the files a commit replaced go at the next write.
 #[test]
 fn a_space_appends_and_rolls_up() {
     let (path, c) = store("space");
@@ -126,23 +136,42 @@ fn a_space_appends_and_rolls_up() {
     assert_eq!((q.reads().collect::<Vec<_>>(), q.rows.len(), q.digest), (vec![("r", 99)], 100_000, 2));
     assert!(view.get(&FactKey { rel: "g", ident: &ID, part: 4 }).is_none(), "gone");
     assert_eq!(files(&path).len(), 3, "{:?}", files(&path));
-    // Small writes merge into the newest small file: the chain does not grow a file a write.
+    // Small writes append a file each, nothing moved, until the chain holds `MAX_FILES`; past that they merge the
+    // newest small files only: the first file, holding `q`'s 100,000 rows, stays where it was written.
     let before = read(&path, &c);
+    let first_file = chain_rows(&c, &SPACE).unwrap()[0].1.clone();
     for k in 1..=64 {
+        let was = chain_rows(&c, &SPACE).unwrap();
         write(&path, &c, vec![put("s", k, 100 + k as u64, flat(&[k, k]))]);
-        let n = chain_rows(&c, &SPACE).unwrap().len();
-        assert!(n <= 2, "{n} files after {k} small writes");
+        let now = chain_rows(&c, &SPACE).unwrap();
+        assert!(now.len() <= MAX_FILES, "{} files after {k} small writes", now.len());
+        if was.len() < MAX_FILES {
+            assert_eq!((now.len(), &now[..was.len()]), (was.len() + 1, &was[..]), "appended, nothing merged, at small write {k}");
+        }
+        assert_eq!(now[0].1, first_file, "the big first file never moved, at small write {k}");
     }
     let after = read(&path, &c);
     assert_eq!(after.iter().filter(|e| e.0 != "s").cloned().collect::<Vec<_>>(), before);
     assert_eq!(after.iter().filter(|e| e.0 == "s").count(), 64);
-    // A write weighing as much as the chain merges every file: one file, every live entry read the same.
+    // A write replacing `q` appends: the old rows stay where they were written, superseded.
+    let was = chain_rows(&c, &SPACE).unwrap().len();
     let big2: Vec<i64> = big.iter().map(|v| v + 1).collect();
     write(&path, &c, vec![put("q", 0, 7, flat(&big2))]);
-    assert_eq!(chain_rows(&c, &SPACE).unwrap().len(), 1, "merged into one");
+    if was < MAX_FILES {
+        assert_eq!(chain_rows(&c, &SPACE).unwrap().len(), was + 1, "a replacement appended");
+    }
+    // Once what newer entries replaced passes `ROLL_FLOOR` and outweighs what the chain still reads, a write merges
+    // every file: one file, every live entry read the same.
+    let mut digest = 7u64;
+    while chain_rows(&c, &SPACE).unwrap().len() > 1 {
+        digest += 1;
+        assert!(digest < 12, "rolled up within four replacements of `q`");
+        let next: Vec<i64> = big.iter().map(|v| v + digest as i64).collect();
+        write(&path, &c, vec![put("q", 0, digest, flat(&next))]);
+    }
     let merged = read(&path, &c);
     assert_eq!(merged.iter().filter(|e| e.0 != "q").cloned().collect::<Vec<_>>(), after.iter().filter(|e| e.0 != "q").cloned().collect::<Vec<_>>());
-    assert_eq!(merged.iter().find(|e| e.0 == "q").unwrap().2, 7);
+    assert_eq!(merged.iter().find(|e| e.0 == "q").unwrap().2, digest);
     assert_eq!(first.view().all().count(), 3, "a reader of the old chain reads it still");
     write(&path, &c, vec![put("t", 0, 6, flat(&[1, 1]))]);
     assert_eq!(chain_rows(&c, &SPACE).unwrap().len(), 2, "a small write after a big file is appended");
@@ -428,7 +457,7 @@ fn kept_facts_are_a_virtual_table() {
 #[test]
 fn a_continuation_is_kept_with_every_row_it_reads() {
     let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
-    let spec = Spec { widths: vec![8, 8], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+    let spec = Spec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: 4 };
     let fill = |r: &Relation, from: u32, n: u32, tag: i64| {
         assert!(r.rows.try_reserve(&block, u64::from(r.rows.len() + n)));
         let at = r.rows.len();
@@ -619,6 +648,34 @@ fn a_held_partition_is_put_whole() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A reader whose rows a merge of this process's own writer replaced since it read them (between its rows and their
+/// files, in a run's waves) opens the space by the rows this process holds, which its writer updated: not from the
+/// store (SQL inside the waves, refused by `RERAIL_SQL_STRICT`). Here the store's chain rows are deleted behind the
+/// process, so only its own rows can open it.
+#[test]
+fn rows_this_processs_merge_replaced_open_by_the_rows_it_holds() {
+    let (path, c) = store("own-merge");
+    let store = crate::content_store::ContentStore::open(&path).unwrap();
+    store.queue_kept(SPACE, vec![put("a", 0, 1, flat(&[1, 1]))]);
+    store.written().unwrap();
+    store.preload_kept_state().unwrap();
+    let held = store.kept_row(&SPACE).unwrap().expect("held");
+    let names: Vec<String> = (0..=MAX_FILES).map(|i| format!("b{i}")).collect();
+    for (i, n) in names.iter().enumerate() {
+        store.queue_kept(SPACE, vec![put(n, 0, 2 + i as u64, flat(&[2, 2]))]);
+        store.written().unwrap();
+    }
+    assert!(held.iter().any(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "a merge removed a file the held rows name: {held:?}");
+    let now = store.kept_row(&SPACE).unwrap().expect("the rows this process holds");
+    assert_ne!(now, held);
+    c.execute("DELETE FROM main.facts_chain", []).unwrap();
+    let (opened, kept) = store.open_kept(&SPACE, held).unwrap().expect("opened by the rows this process holds");
+    assert_eq!(opened, now);
+    let rels: Vec<String> = kept.view().all().map(|k| k.key.rel.to_owned()).collect();
+    assert_eq!(rels, std::iter::once("a".to_owned()).chain(names).collect::<Vec<_>>(), "every entry");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// Rows this process holds of a space are kept current by its own writer alone: another writer (another shared
 /// object's in this process, or another process; here a connection of its own) commits, and its next write sweeps the
 /// files the held rows name. Opened by those rows, the space is the store's last commit's, and the rows held are its.
@@ -629,15 +686,19 @@ fn rows_another_writer_replaced_open_as_the_last_commit() {
     write(&path, &c, vec![put("a", 0, 1, flat(&[1, 1]))]);
     store.preload_kept_state().unwrap();
     let held = store.kept_row(&SPACE).unwrap().expect("held");
-    write(&path, &c, vec![put("b", 0, 2, flat(&[2, 2]))]);
-    write(&path, &c, vec![put("c", 0, 3, flat(&[3, 3]))]);
+    // Past `MAX_FILES` its writes merge the chain's small files, the held rows' first file among them, and the write
+    // after a merge sweeps the files it merged.
+    let names: Vec<String> = (0..=MAX_FILES).map(|i| format!("b{i}")).collect();
+    for (i, n) in names.iter().enumerate() {
+        write(&path, &c, vec![put(n, 0, 2 + i as u64, flat(&[2, 2]))]);
+    }
     let now = chain_rows(&c, &SPACE).unwrap();
     assert!(held.iter().any(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the held rows name a file the foreign write swept: {held:?}");
     assert_eq!(store.kept_row(&SPACE).unwrap().as_ref(), Some(&held), "the process still holds the rows it read");
     let (opened, kept) = store.open_kept(&SPACE, held).unwrap().expect("kept");
     assert_eq!(opened, now, "opened by the last commit's rows");
     let rels: Vec<String> = kept.view().all().map(|k| k.key.rel.to_owned()).collect();
-    assert_eq!(rels, ["a", "b", "c"], "every entry the last commit keeps");
+    assert_eq!(rels, std::iter::once("a".to_owned()).chain(names).collect::<Vec<_>>(), "every entry the last commit keeps");
     assert_eq!(store.kept_row(&SPACE).unwrap(), Some(now), "the rows held are the last commit's");
 }
 
@@ -648,12 +709,11 @@ fn rows_another_writer_replaced_open_as_the_last_commit() {
 #[test]
 fn a_reader_inside_a_transaction_whose_files_a_commit_swept_reads_the_last_commits() {
     let (path, c) = store("swept-in-transaction");
-    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10]))]);
+    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10])), put("q", 0, 9, flat(&big_rows()))]);
     let reader = Connection::open(&path).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let stale = chain_rows(&reader, &SPACE).unwrap();
-    let big: Vec<i64> = (0..100_000i64).flat_map(|i| [(i * 7919) % 100_003, (i * 104_729) % 150_001]).collect();
-    write(&path, &c, vec![put("q", 0, 2, flat(&big))]);
+    write(&path, &c, vec![put("q", 0, 2, flat(&[3, 30]))]);
     write(&path, &c, vec![put("r", 0, 3, flat(&[2, 20]))]);
     assert!(stale.iter().all(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the stale rows' file swept");
     assert_eq!(chain_rows(&reader, &SPACE).unwrap(), stale, "the reader's snapshot names the swept file still");
@@ -695,6 +755,11 @@ fn a_file_staged_under_one_object_is_kept_by_a_sweep_under_another() {
     assert!(!file.exists(), "a linked file no row names, swept");
 }
 
+/// Rows that pack to more than `ROLL_FLOOR`: replaced, they roll the chain up into one file.
+fn big_rows() -> Vec<i64> {
+    (0..400_000i64).flat_map(|i| [(i * 7919) % 400_009, (i * 104_729) % 600_011]).collect()
+}
+
 /// A reader's rows can name a file a later commit swept: read before a write merged the chain into one file, and the
 /// write after removed the file they name. The space is read by the rows read again (`KeptSpace::settle`), as the
 /// store's last commit names its files; a file gone from the rows the store names still is corruption. Before, a
@@ -703,11 +768,12 @@ fn a_file_staged_under_one_object_is_kept_by_a_sweep_under_another() {
 #[test]
 fn a_reader_whose_files_a_commit_swept_reads_the_last_commits() {
     let (path, c) = store("swept");
-    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10]))]);
+    // `q`'s rows past `ROLL_FLOOR`, then replaced: the replaced rows outweigh the rest, so the chain rolls up into one
+    // file (a write merges nothing while the chain keeps within `MAX_FILES`), and the next write sweeps the one
+    // `stale` names.
+    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10])), put("q", 0, 9, flat(&big_rows()))]);
     let stale = chain_rows(&c, &SPACE).unwrap();
-    // As big as the chain: every file merged into one, and the next write sweeps the one `stale` names.
-    let big: Vec<i64> = (0..100_000i64).flat_map(|i| [(i * 7919) % 100_003, (i * 104_729) % 150_001]).collect();
-    write(&path, &c, vec![put("q", 0, 2, flat(&big))]);
+    write(&path, &c, vec![put("q", 0, 2, flat(&[3, 30]))]);
     write(&path, &c, vec![put("r", 0, 3, flat(&[2, 20]))]);
     assert!(stale.iter().all(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the stale rows' file swept");
     assert!(KeptSpace::open(&path, &SPACE, &stale).is_err(), "the stale rows name a file that is gone");

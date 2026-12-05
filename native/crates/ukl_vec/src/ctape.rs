@@ -1,23 +1,22 @@
-//! The C tape (tree-sitter-c's, `rerail-c-lean`'s format 16 tape) read in place: a node's kind, field, span, text
+//! The C tape (tree-sitter-c's, `rerail-c-lean`'s tape, in the format it was written in) read in place: a node's kind, field, span, text
 //! and children, by its index in preorder, named by its language's table (decision 0631).
 
 use rerail_c_lean::Tape;
-use rerail_tape_format::f16::{F16, Lang, Written, lang};
-use rerail_tape_format::tape::{EntryRef, Tape as _};
+use rerail_tape_format::f16::{Lang, lang};
+use rerail_tape_format::tape::{AnyTape, EntryRef, Tape as _};
 
 /// The C tape and the text it was parsed from.
 pub struct C<'t> {
-    tape: F16<'t>,
+    tape: AnyTape<'t>,
     lang: &'static Lang,
     src: &'t [u8],
 }
 
 impl<'t> C<'t> {
-    /// `tape`, a C or C++ tape `rerail-c-lean` wrote (format 16, its language's table).
+    /// `tape`, a C or C++ tape `rerail-c-lean` wrote (in its language's table).
     pub fn new(tape: &'t Tape, src: &'t [u8]) -> Self {
-        let Written::F16(t) = &tape.tape else { panic!("rerail-c-lean writes format 16") };
-        let lang = lang(t.tag()).expect("C's table");
-        C { tape: t.reader(lang).expect("a tape rerail-c-lean wrote"), lang, src }
+        let lang = lang(tape.tape.tag()).expect("C's table");
+        C { tape: tape.tape.reader(lang).expect("a tape rerail-c-lean wrote"), lang, src }
     }
 
     pub fn len(&self) -> usize {

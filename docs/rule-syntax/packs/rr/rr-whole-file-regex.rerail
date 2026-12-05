@@ -1,0 +1,85 @@
+.policy "rr-whole-file-regex" revision 1
+.description "A rule makes a file's whole text a string to run a regex over it, or reads structure out of a whole file with a capturing regex. The first interns every file's text; the second finds text, not syntax: a match inside a string or a comment counts. Test the module's text in a matcher, or find the construct with a matcher or the syntax relations and match only the short texts it names."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+// A rule's performance, checked with rules (decision 0061). Two shapes read a whole file's text badly:
+//   r(d) :- node(d, n, "module", _, _), text(n, t), @rx_matches(t, "import_module") = 1.     RR105
+//   r(d, e) :- ast(d, x, {"rule": {"all": [{"kind": "module"}, {"regex": "(?P<E>…)"}]}}, E: e).  RR106
+// A root found through a relation (`root(d, n) :- node(d, n, "module", _, _)`), or a whole text handed on through
+// one (`module_text(d, t) :- root(d, n), text(n, t)`), counts too. RR105's text is made a string (interned) per file;
+// the matcher's form tests the module's text in place:
+//   r(d) :- ast(d, x, {"rule": {"all": [{"kind": "module"}, {"regex": "import_module"}]}}), docof(x, d).   fine
+// A module regex that only asks whether the file mentions a word is the cheapest form the engine has: a word list is
+// answered by one literal scan of the text (`ByteNfa`'s exact `Required`). On `all`, quality_contracts_1's and
+// legacy's 14 tests cost 218 G as strings, 190 G as module matchers; state_tripwires' triggers 173 G as a module
+// regex, 208 G as identifier, string and comment matchers, even with a walk's text tests decided in one pass.
+// `match_all` over `source` reads spans in place, and is fine too.
+// Dead code's dynamic imports were RR106's shape: their module, attribute and call read from the text by named groups,
+// 22.5 G of the wave, and two of its 44 finds inside a test's string (949f5759ca).
+
+.violation whole_file_regex(at: node) code "RR105" "a regex over a file's whole text made a string: test the module's text in a matcher (its kind module, its regex beside it), or find the construct with the syntax relations"
+.violation whole_file_matcher_regex(at: node) code "RR106" "a capturing regex over the file's root node reads structure from text: match the construct's node (by kind, and a regex on its own short text) instead"
+
+// The kinds of a file's root node, in the grammars that have rules.
+.decl wf_root_kind(k: symbol)
+wf_root_kind("module"). wf_root_kind("program"). wf_root_kind("source_file"). wf_root_kind("translation_unit").
+wf_root_kind("compilation_unit"). wf_root_kind("document"). wf_root_kind("stylesheet").
+
+// wf_negated(a): atom a is under a negation, so binds nothing.
+.decl wf_negated(a: node)
+wf_negated(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+// wf_arg(c, a, r, i, s): atom a of clause c's body reads relation r, its argument i the variable s.
+.decl wf_arg(c: node, a: node, r: symbol, i: number, s: symbol)
+wf_arg(c, a, r, i, s) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b), !wf_negated(a),
+    field(a, "relation", an), text(an, r), field(a, "arguments", l), child(l, v, i), kind(v, "variable"), text(v, s).
+// wf_const(a, i, k): argument i of atom a is a string whose text, unquoted, is k.
+.decl wf_const(a: node, i: number, k: symbol)
+wf_const(a, i, k) :- kind(a, "atom"), field(a, "arguments", l), child(l, v, i), kind(v, "string"), text(v, t),
+    match("\"?(?<k>[^\"]*)\"?", t).
+// wf_head_var(r, i, c, s): clause c's head is r, its argument i the variable s.
+.decl wf_head_var(r: symbol, i: number, c: node, s: symbol)
+wf_head_var(r, i, c, s) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r),
+    field(hd, "arguments", l), child(l, v, i), kind(v, "variable"), text(v, s).
+
+// wf_below(c, s): clause c places the node in s below a root: a kind no root has, a field's or a child's node, or one
+// with an ancestor. A relation of a matcher's `any` (one rule a branch) may hold roots in one branch only.
+.decl wf_below(c: node, s: symbol)
+wf_below(c, s) :- wf_arg(c, a, "node", 1, s), wf_const(a, 2, k), !wf_root_kind(k).
+wf_below(c, s) :- wf_arg(c, a, "kind", 0, s), wf_const(a, 1, k), !wf_root_kind(k).
+wf_below(c, s) :- wf_arg(c, _, "field", 2, s).
+wf_below(c, s) :- wf_arg(c, _, "child", 1, s).
+wf_below(c, s) :- wf_arg(c, _, "inside", 0, s).
+
+// wf_root(c, s): in clause c, the variable s holds a file's root node; wf_root_rel(d, r, i): in file d, r's column i
+// does (relation names repeat across files: each file's own).
+.decl wf_root(c: node, s: symbol)
+wf_root(c, s) :- wf_arg(c, a, "node", 1, s), wf_const(a, 2, k), wf_root_kind(k).
+wf_root(c, s) :- wf_arg(c, a, "kind", 0, s), wf_const(a, 1, k), wf_root_kind(k).
+wf_root(c, s) :- docof(c, d), wf_root_rel(d, r, i), wf_arg(c, _, r, i, s), !wf_below(c, s).
+.decl wf_root_rel(d: doc, r: symbol, i: number)
+wf_root_rel(d, r, i) :- wf_head_var(r, i, c, s), wf_root(c, s), docof(c, d).
+
+// wf_text(c, s): in clause c, the variable s holds a file's whole text as a string; wf_text_rel(d, r, i): in file d,
+// r's column i does.
+.decl wf_text(c: node, s: symbol)
+wf_text(c, s) :- wf_arg(c, a, "text", 0, n), wf_root(c, n), !wf_below(c, n), wf_arg(c, a, "text", 1, s).
+wf_text(c, s) :- docof(c, d), wf_text_rel(d, r, i), wf_arg(c, _, r, i, s).
+.decl wf_text_rel(d: doc, r: symbol, i: number)
+wf_text_rel(d, r, i) :- wf_head_var(r, i, c, s), wf_text(c, s), docof(c, d).
+
+// wf_regexed(c, k, s): k, in clause c, runs a regex over the variable s: `@rx_…(s, …)`, or `match`/`match_all`'s
+// subject.
+.decl wf_regexed(c: node, k: node, s: symbol)
+wf_regexed(c, k, s) :- kind(c, "clause"), kind(k, "functor_call"), within(k, c), field(k, "function", f), text(f, fname),
+    match("rx_[a-z_]+", fname), field(k, "arguments", l), child(l, v, 0), kind(v, "variable"), text(v, s).
+wf_regexed(c, k, s) :- wf_arg(c, k, r, 1, s), (r = "match" ; r = "match_all" ; r = "match_group").
+
+whole_file_regex(k) :- wf_regexed(c, k, s), wf_text(c, s).
+
+// A matcher whose node is the root (`wf_root_kind`'s kinds) with a capturing `regex` (a named group) beside its kind:
+// in one object, or the next of an `all`.
+whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
+    match("(?s).*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\".*", t).
+whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
+    match("(?s).*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\".*", t).

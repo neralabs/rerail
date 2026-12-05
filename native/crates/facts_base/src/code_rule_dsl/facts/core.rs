@@ -381,7 +381,6 @@ fn queued_image(stored: &crate::content_store::ObjectBytes, grammar: &Arc<crate:
         return Ok(image.0.clone());
     }
     crate::code_rule_dsl::prof::count("tape.queued_read_apart", 1);
-    // copy (0353 step 4a): a queued tape in no room (a gathered segment's entry, mapped or decompressed) written into
     // the room a device reads it in. It goes when a segment's load writes its frames there.
     const APART: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a queued tape in no room written into one (queued_image)");
     let home = APART.time(|| {
@@ -663,10 +662,14 @@ pub fn build_cached_with_tape(
     let (gv, fv) = (grammar_version(), i64::from(tape::formats::stored_version()));
     let e = |e: crate::content_store::StoreError| e.to_string();
     let bytes = file.source().as_bytes();
+    // The source's one hash: the key of its queued tape and its stored source, and the parse's (which takes none of
+    // its own).
+    let digest: [u8; 32] = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes).into()
+    };
     // A tape this process queued is read from memory (`build_in_wave`): reads see writes.
     {
-        use sha2::Digest as _;
-        let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
         if let Some(held) = cache.queued_tape(&queued_tape(&digest, tag, gv, fv)) {
             let held = held.map_err(|e| e.to_string())?;
             let grammar = tape::Grammar::embedded(language)?;
@@ -682,7 +685,7 @@ pub fn build_cached_with_tape(
         Some(id) => Some(id),
         None => {
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, bytes.len() as u64);
-            cache.source_by_hash(HashKey::sha256(bytes)).map_err(e)?
+            cache.source_by_hash(HashKey::from_sha256_digest(digest)).map_err(e)?
         }
     };
     // The stored tape's frame, decompressed (or read from its segment) straight into its home, a slab's room
@@ -709,7 +712,7 @@ pub fn build_cached_with_tape(
             let parse = crate::code_rule_dsl::logic::profile::span(|| "tape parse".into());
             // Its own work: the source prepared for the parser (tree-sitter and the encoding charge their own).
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, file.source().len() as u64);
-            let Some(image) = TapeImage::parse(&grammar, file.source(), &|| false) else {
+            let Some(image) = TapeImage::parse(&grammar, tape::Source { text: file.source(), sha256: Some(digest) }, &|| false) else {
                 return Ok((Built::Unparsed, source_id, None));
             };
             let image = image?;
@@ -719,8 +722,6 @@ pub fn build_cached_with_tape(
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, (*tape).as_ref().len() as u64);
             // Handed to the store's writer, behind the run (decision 0104), and read from memory until written
             // (`pending`, above): the source's id is the writer's, so none is returned for a source not stored yet.
-            use sha2::Digest as _;
-            let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
             // Queued as `build_in_wave` queues it: gathered in a run's waves, else compressed here and queued alone.
             queue = Some((queued_tape(&digest, tag, gv, fv), HashKey::from_sha256_digest(digest), tape));
             primary
@@ -802,10 +803,19 @@ macro_rules! watched {
 }
 
 /// `$body` over the facts' tape `$t`, monomorphised per format.
+/// `$body` with `$t` the node's tape, lent (`DocTape::tape_ref`, a 16z tape in its batch's cache `z_in`): a reader
+/// is not copied a read.
 macro_rules! on_tape {
-    ($f:expr, |$t:ident| $body:expr) => {
-        rerail_tape_format::with_tape!($f.facts.doc_tape().tape_with($f.cache), |$t| $body)
-    };
+    ($f:expr, |$t:ident| $body:expr) => {{
+        let d = $f.facts.doc_tape();
+        match d.z_in($f.cache) {
+            Some(z) => {
+                let $t = &z;
+                $body
+            }
+            None => rerail_tape_format::with_tape!(d.tape_ref(), |$t| $body),
+        }
+    }};
 }
 
 use rerail_tape_format::tape::Tape as _;
@@ -889,7 +899,7 @@ impl std::ops::Deref for FactsIn<'_> {
 impl<'a> FactsIn<'a> {
     #[cfg_attr(feature = "tape-reads", track_caller)]
     pub fn start_line(&self, id: u32) -> u32 {
-        self.lines.line(self.start(id) as usize) as u32 + 1
+        on_tape!(self, |t| t.held_line(id as usize)).map_or_else(|| self.lines.line(self.start(id) as usize) as u32, |k| k) + 1
     }
     /// The tape's codes (its table's numbers, what `kind` and `field` read a node's of): none without a tape.
     pub fn code_count(&self) -> usize {
@@ -916,16 +926,20 @@ impl<'a> FactsIn<'a> {
     }
     /// named | extra<<1 | missing<<2 | error<<3
     pub fn flags(&self, id: u32) -> u8 {
+        on_tape!(self, |t| self.entry_flags(t.table().entry(t.code(id as usize))))
+    }
+    /// `flags` of a node of tape code `code` (`tape_code`): a node's flags are its code's.
+    pub fn code_flags(&self, code: u32) -> u8 {
+        on_tape!(self, |t| self.entry_flags(t.table().entry(code)))
+    }
+    fn entry_flags(&self, e: rerail_tape_format::tape::EntryRef<'_>) -> u8 {
         use rerail_tape_format::{CODE_ERROR, CODE_EXTRA, CODE_MISSING};
-        on_tape!(self, |t| {
-            let e = t.table().entry(t.code(id as usize));
-            let error = e.flags & CODE_ERROR != 0;
-            let named = match &e.alias {
-                Some(alias) => alias.1,
-                None => self.grammar.as_ref().is_some_and(|g| g.kind_is_named(if error { ERROR_SYMBOL } else { e.kind })),
-            };
-            u8::from(named) | (u8::from(e.flags & CODE_EXTRA != 0) << 1) | (u8::from(e.flags & CODE_MISSING != 0) << 2) | (u8::from(error) << 3)
-        })
+        let error = e.flags & CODE_ERROR != 0;
+        let named = match &e.alias {
+            Some(alias) => alias.1,
+            None => self.grammar.as_ref().is_some_and(|g| g.kind_is_named(if error { ERROR_SYMBOL } else { e.kind })),
+        };
+        u8::from(named) | (u8::from(e.flags & CODE_EXTRA != 0) << 1) | (u8::from(e.flags & CODE_MISSING != 0) << 2) | (u8::from(error) << 3)
     }
     /// The field (grammar field code, 0 = none) under which the node hangs from its parent.
     pub fn field(&self, id: u32) -> u16 {
@@ -976,19 +990,39 @@ impl<'a> FactsIn<'a> {
     /// The node's children, in order: on the stack (a node's children are few; past 16, on the heap). A caller that
     /// reads each once takes `each_child`.
     pub fn children(&self, id: u32) -> rerail_blocks::frame::InlineVec<u32, 16> {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).map(|c| c as u32).collect())
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).map(|c| c as u32).collect())
     }
     /// `id`'s children in order, each handed to `f`, read off the tape with no list made (a probe's).
     pub fn each_child(&self, id: u32, mut f: impl FnMut(u32)) {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32)))
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32)))
     }
     /// `id`'s children in order, each handed to `f` with its field code (`field`), read in one pass of the tape: a
     /// probe of a field by its parent tests each child's field with no dispatch on the tape's format a child.
     pub fn each_child_field(&self, id: u32, mut f: impl FnMut(u32, u16)) {
         on_tape!(self, |t| {
             let table = t.table();
-            rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
+            rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
         })
+    }
+    /// `id`'s children in order, each handed to `f` with its tape code (`tape_code`): what its kind, field and flags
+    /// are read from (`code_entry`, `code_flags`), once a code where a walk reads many nodes.
+    pub fn each_child_code(&self, id: u32, mut f: impl FnMut(u32, u32)) {
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, t.code(c))))
+    }
+    /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
+    /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
+    pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(0, pass) {
+                visit(r.id, r.code, r.end, r.start, r.stop);
+            }
+        });
     }
     /// Whether `id` has no children.
     pub fn is_leaf(&self, id: u32) -> bool {
@@ -1021,7 +1055,7 @@ impl<'a> FactsIn<'a> {
     /// the document's index (`DocIndex::place_past_comments`).
     pub fn place_past_comments(&self, id: u32) -> u32 {
         let index = self.index();
-        on_tape!(self, |t| index.place_past_comments(&t, id))
+        on_tape!(self, |t| index.place_past_comments(t, id))
     }
     /// Node `id`'s code in its tape's table (what its index keys codes by).
     pub fn code(&self, id: u32) -> u32 {
@@ -1031,7 +1065,27 @@ impl<'a> FactsIn<'a> {
     /// document's index (`DocIndex::place`).
     pub fn place(&self, id: u32) -> u32 {
         let index = self.index();
-        on_tape!(self, |t| index.place(&t, id))
+        on_tape!(self, |t| index.place(t, id))
+    }
+    /// `Tape::held_e` (TS-001).
+    #[inline]
+    pub fn held_e(&self, id: u32) -> Option<Option<u32>> {
+        on_tape!(self, |t| t.held_e(id as usize))
+    }
+    /// `Tape::held_e_escaped` (TS-001).
+    #[inline]
+    pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
+        on_tape!(self, |t| t.held_e_escaped(id as usize))
+    }
+    /// `Tape::held_g_len` (TS-002).
+    #[inline]
+    pub fn held_g_len(&self) -> Option<usize> {
+        on_tape!(self, |t| t.held_g_len())
+    }
+    /// `Tape::held_g` (TS-002).
+    #[inline]
+    pub fn held_g(&self, k: usize) -> (u32, u32) {
+        on_tape!(self, |t| t.held_g(k))
     }
     /// The nodes whose code is in the set `codes` makes of the tape's table, by id. The set is a kind's or a class's
     /// numbers from the table's index (`CodeTable::of_kind`), not a test of every entry: on format 16 the table is the
@@ -1058,7 +1112,7 @@ impl<'a> FactsIn<'a> {
             let set: CodeSet<'_> = match codes {
                 Codes::Kind(code) if code == ERROR_SYMBOL => {
                     for s in [table.of_kind(code), table.errors(), table.of_kind(0)] {
-                        // copy: derived: the union of three of the table's sets, written once as ERROR's.
+                        // The union of three of the table's sets, written once as ERROR's.
                         made.extend_from_slice(s.numbers().unwrap_or_default());
                     }
                     made.sort_unstable();

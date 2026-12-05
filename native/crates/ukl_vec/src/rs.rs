@@ -1183,9 +1183,16 @@ fn register_first(t: &str) -> bool {
         let groups: Vec<&str> = e.strip_prefix('[').and_then(|x| x.strip_suffix(']')).map_or(Vec::new(), |x| x.split("][").collect());
         groups.len() >= 2 && groups.iter().all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) && groups.last().is_some_and(|g| g.bytes().all(|c| c.is_ascii_digit()))
     };
+    // A register of a place through a raw pointer (`(*(x as *mut R<n>))[0]`, `raw_registers`' form).
+    let raw = |e: &str| {
+        e.starts_with("(*(")
+            && closing(e, 0).is_some_and(|c| {
+                e[..c].contains(" as *mut R<") && e[c + 1..].strip_prefix('[').and_then(|x| x.strip_suffix(']')).is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+            })
+    };
     if t.starts_with("(*") {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
-        return top_args(list).iter().all(|e| nested(e));
+        return top_args(list).iter().all(|e| nested(e) || raw(e));
     }
     if !name.is_empty() && !name.starts_with('v') && (rest.starts_with('[') || rest.starts_with('.')) {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
@@ -1847,6 +1854,7 @@ pub fn share(modules: &[(String, String)], shared: &str, doc: &str) -> R<(String
 /// and each kernel's module.
 pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_bytes: usize) -> R<(Modules, Modules)> {
     let mut prelude: Option<(String, String)> = None;
+    let mut structs: BTreeMap<String, String> = BTreeMap::new();
     let mut kept: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
     for (module, whole) in modules {
@@ -1869,6 +1877,19 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
             }
         }
         let (head, pre) = first.split_at(split);
+        // The structures its arguments are (`sig::apply`'s, after its uses): each kernel's own, one of each name kept
+        // in the shared module, which its module and the shared instances that take them read.
+        let (defs, pre) = struct_defs(pre);
+        for (n, d) in defs {
+            match structs.get(&n) {
+                Some(was) if *was != d => return err(format!("{module}: structure {n} laid out unlike another kernel's")),
+                Some(_) => {}
+                None => {
+                    structs.insert(n, d);
+                }
+            }
+        }
+        let pre = pre.as_str();
         if let Some((_, t)) = items[1..].iter().find(|(n, t)| n.is_none() && !t.trim().is_empty()) {
             return err(format!("{module}: text between its instances: {t:?}"));
         }
@@ -1879,7 +1900,12 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
         let uses: String = head.split_inclusive('\n').filter(|l| !l.starts_with("//!")).collect();
         match &prelude {
             None => prelude = Some((uses.trim_start().to_string(), pre.to_string())),
-            Some((u, p)) if *u != uses.trim_start() || p != pre => return err(format!("{module}: a prelude not the other kernels'")),
+            Some((u, p)) if *u != uses.trim_start() || p != pre => {
+                // The first line that differs, the other kernels' and this one's.
+                let first = |a: &str, b: &str| a.lines().zip(b.lines()).find(|(x, y)| x != y).map(|(x, y)| format!("{x:?} against {y:?}")).unwrap_or_else(|| format!("{} lines against {}", a.lines().count(), b.lines().count()));
+                let what = if *u != uses.trim_start() { format!("its uses: {}", first(u, uses.trim_start())) } else { format!("its prelude: {}", first(p, pre)) };
+                return err(format!("{module}: a prelude not the other kernels' ({what})"));
+            }
             Some(_) => {}
         }
         // Each instance's name: a digest of its text with its own name `SELF` and its callees' theirs.
@@ -1940,7 +1966,8 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
             })
             .collect()
     };
-    let mut s = format!("{}\n{uses}{}", doc.trim_end(), visible(&pre));
+    let defs: String = structs.values().map(|d| format!("{d}\n")).collect();
+    let mut s = format!("{}\n{uses}{defs}{}", doc.trim_end(), visible(&pre));
     // Each instance once, a call where it is longer than a few lines (`Em::body`'s `INLINE_LINES`): inlined, a kernel's
     // module that called one compiled a copy of it (the delta operations' kernels: 779,000 lines inlined, of 81,000).
     let mut parts: Vec<String> = Vec::new();
@@ -1968,6 +1995,26 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
 
 /// Modules of Rust, each its name and text.
 pub type Modules = Vec<(String, String)>;
+
+/// The structure definitions at the start of a kernel module's prelude (`sig::apply`'s, each from its doc line through
+/// its layout's assertion), each by its Rust name, and the prelude without them.
+fn struct_defs(pre: &str) -> (Vec<(String, String)>, String) {
+    let mut defs = Vec::new();
+    let mut rest = pre;
+    loop {
+        let t = rest.trim_start_matches('\n');
+        let Some(first) = t.lines().next() else { break };
+        if !(first.starts_with("/// `") && first.ends_with("`, as C lays it out.")) {
+            break;
+        }
+        let Some(end) = t.find("\nconst _: () = assert!(").and_then(|a| t[a + 1..].find('\n').map(|e| a + 1 + e + 1)) else { break };
+        let def = &t[..end];
+        let name = def.lines().find_map(|l| l.strip_prefix("pub struct ").or_else(|| l.strip_prefix("pub union "))).and_then(|l| l.split_whitespace().next()).unwrap_or("").to_string();
+        defs.push((name, def.to_string()));
+        rest = &t[end..];
+    }
+    (defs, rest.to_string())
+}
 
 /// A 64-bit digest of `text` (FNV-1a): a name, which `share` checks names one text.
 fn fnv(text: &str) -> u64 {
@@ -2552,9 +2599,12 @@ impl Em<'_> {
         if [true, false].iter().any(|&alias| self.fields(f, off, alias).is_some()) || self.array(f, off).is_some() {
             return None;
         }
-        let i = (f + 1..f + self.v.size(f)).find(|&i| self.v.kind(i) == Kind::Local && self.vid(i) == off)?;
+        let end = f + self.v.size(f);
+        let i = (f + 1..end).find(|&i| self.v.kind(i) == Kind::Local && self.vid(i) == off)?;
         let size = self.v.w(i, 1);
-        (size > 8).then_some(size)
+        // As `locals` keeps it: more than 8 bytes, or accessed past its first byte.
+        let inner = (i..end).any(|j| self.v.kind(j) == Kind::Local && self.vid(j) == off && self.v.w(j, 2) != 0);
+        (size > 8 || inner).then_some(size)
     }
 
     /// The state's slots a thread's structure in memory of `size` bytes takes: its row of each lane.
@@ -9087,4 +9137,18 @@ fn scalar_bin(op: Op, m: M, x: &str, y: &str) -> R<String> {
         Op::Ge => format!("(({x}) >= ({y}))"),
         op => return err(format!("a binary {op:?} of {t}")),
     })
+}
+
+#[cfg(test)]
+mod typed_tests {
+    /// A list of registers read through a pointer cast to registers (a thread's array of 8-byte elements read 4
+    /// bytes at a time) is an `R`, as a list of an array's registers is: a bare array where `R<n>` is wanted does
+    /// not compile (the AVX2 and AVX-512 delta Rust did not).
+    #[test]
+    fn a_list_of_registers_read_through_a_cast_pointer_is_an_r() {
+        let line = "\tlet t2: [uint32x4_t; 1] = [(*(x1[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut [uint32x4_t; 1]))[0]];\n";
+        assert_eq!(super::typed(line, 1, false), "\tlet t2: R<1> = R([(*(x1[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut R<1>)).0[0]]);\n");
+        let array = "\tlet t1: [uint32x4_t; 1] = [x3[0]];\n";
+        assert_eq!(super::typed(array, 1, false), "\tlet t1: R<1> = R([x3[0]]);\n");
+    }
 }

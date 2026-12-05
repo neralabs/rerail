@@ -223,6 +223,12 @@ pub fn all() -> &'static [(&'static str, &'static [Kind], Kind)] {
     FUNCTIONS
 }
 
+/// The values a number function `name` gives, where they lie within a range by what it counts: a text's characters,
+/// a position in it, or a pattern's matches in it (a text is shorter than 2^32 bytes). `None` for another.
+pub fn result_range(name: &str) -> Option<[i64; 2]> {
+    matches!(name, "rr_strlen" | "sql_length" | "sql_instr" | "count_matches").then_some([0, u32::MAX as i64])
+}
+
 /// A function's name (as SQL names it), arguments and result, if `name` is one of these.
 pub fn signature(name: &str) -> Option<(&'static str, &'static [Kind], Kind)> {
     FUNCTIONS.iter().find(|(n, _, _)| *n == name).copied()

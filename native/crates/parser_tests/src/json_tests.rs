@@ -306,7 +306,7 @@ fn simdjson_form_against_simdjson() {
     for (name, f) in &files {
         let nodes = f.len() / 2 + 16;
         // Ours writes the JIT's tape.
-        let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, false).map(|w| w.extent().to_vec()).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e:?}"));
+        let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::F16).map(|w| w.extent().to_vec()).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e:?}"));
         // The file padded once, as simdjson's caller pads it (`padded_string`).
         let fp = rerail_json_aot::padded(f);
         let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, tag, false, true, nodes);
@@ -397,7 +397,8 @@ fn simdjson_form_jit_and_aot_phase_by_phase() {
         let fp = rerail_json_aot::padded(f);
         let (mut wj, mut wa) = (Writer::empty(), Writer::empty());
         for z in [false, true] {
-            let want = jit.parser.image16_in(&mut wj, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e}"));
+            let format = if z { rerail_tape_format::Format::F16Z } else { rerail_tape_format::Format::F16 };
+            let want = jit.parser.image16_in(&mut wj, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, format).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e}"));
             wa.begin(&rerail_tape_format::f16::Document::new(&lang, f, tag, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             rerail_json_aot::parse(&fp, f.len(), &mut wa).unwrap_or_else(|e| panic!("{name}: the Rust refuses it at byte {e}"));
             let got = wa.finish().expect("finishes").tape;
@@ -406,7 +407,7 @@ fn simdjson_form_jit_and_aot_phase_by_phase() {
             wj.recycle(want);
         }
         let jit_whole = |w: &mut Writer, z: bool| {
-            let t = jit.parser.image16_in(w, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).expect("parses");
+            let t = jit.parser.image16_in(w, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, if z { rerail_tape_format::Format::F16Z } else { rerail_tape_format::Format::F16 }).expect("parses");
             w.recycle(std::hint::black_box(t));
         };
         let j16 = least(&mut || jit_whole(&mut wj, false));
@@ -1198,7 +1199,7 @@ fn jsonc_refusals_by_reason() {
     let numbers = t2.numbers(lang);
     for path in list.lines().filter(|l| !l.is_empty()) {
         let Ok(bytes) = std::fs::read(path) else { continue };
-        if let Err(e) = c.parser.image16(&bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, false) {
+        if let Err(e) = c.parser.image16(&bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, rerail_tape_format::Format::F16) {
             let r = reasons.entry(format!("{e:?}")).or_insert((0, path.to_owned()));
             r.0 += 1;
         }
@@ -1209,6 +1210,12 @@ fn jsonc_refusals_by_reason() {
     if let Ok(out) = std::env::var("RERAIL_DISASM") {
         std::fs::write(out, rerail_rir::rir_asm::disassemble(&c.program)).expect("writes");
     }
+}
+
+/// Tier 2's serial walk: its text before its chunked form (decision 0726), which walks the same loop from any place.
+fn serial_walk(tier2: &str) -> String {
+    assert!(tier2.contains("pub unsafe fn run_step<D: Out>(") && !tier2.contains("pub unsafe fn run_range<"), "tier 2 has its form a record at a time, and no other walk from a place");
+    tier2.split("\n// Parsing from the middle").next().expect("the tier").to_owned()
 }
 
 /// JSON's parser as Rust in simdjson's structure (`rerail_json_aot`): tier 1 and tier 2 as the Bitlex compiler writes
@@ -1252,10 +1259,7 @@ fn json_rust_is_current() {
         }
         assert!(std::fs::read_to_string(&path).is_ok_and(|have| have == rust), "json_aot's {file} is not the compiler's: RERAIL_BLESS=1");
     }
-    let whole = json_rust().1;
-    assert!(whole.contains("pub unsafe fn run_step<D: Out>(") && !whole.contains("pub unsafe fn run_range<"), "tier 2 has its form a record at a time, and no other walk from a place");
-    // The serial walk's text: before its chunked form (decision 0726), which walks the same loop from any place.
-    let tier2 = whole.split("\n// Parsing from the middle").next().expect("the tier").to_owned();
+    let tier2 = serial_walk(&json_rust().1);
     // An empty object or array one leaf, at its call (decision 0553): at every call of each, a value's arm.
     for (opener, kind) in [("0x7b", "object"), ("0x5b", "array")] {
         // A call's arm: the depth's test, or first the root's closer's.
@@ -1324,17 +1328,20 @@ fn json_rusts_tapes_are_the_jits() {
     let (mut same, mut refused) = (0, 0);
     for (k, f) in inputs.iter().enumerate() {
         let show = || String::from_utf8_lossy(&f[..f.len().min(60)]).into_owned();
-        for z in [false, true] {
-            let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).map(|w| w.extent().to_vec());
-            let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, tag, z, true, f.len() / 2 + 16);
+        // Every format: the JIT's 17 by its CLIF ops' calls of the host's, the Rust's by its cursor.
+        for format in rerail_tape_format::Format::ALL {
+            let z = format.name();
+            let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, format).map(|w| w.extent().to_vec());
+            let mut w = rerail_tape_format::f16::Writer::empty();
+            w.begin(&rerail_tape_format::f16::Document { g17: format.g17(), ..rerail_tape_format::f16::Document::new(&lang, f, tag, format.z(), true, f.len() / 2 + 16) }, rerail_tape_format::newlines::Terminators::Newlines);
             let got = rerail_json_aot::parse(&rerail_json_aot::padded(f), f.len(), &mut w).map_err(|b| format!("refused at byte {b}")).and_then(|()| w.finish().map(|d| d.tape.extent().to_vec()));
             match (&want, &got) {
                 (Ok(a), Ok(b)) => {
-                    assert!(a == b, "file {k} ({:?}, 16z {z}): the Rust's tape is not the JIT's; the JIT's nodes {:?}", show(), ours(&jit, f));
+                    assert!(a == b, "file {k} ({:?}, {z}): the Rust's tape is not the JIT's; the JIT's nodes {:?}", show(), ours(&jit, f));
                     same += 1;
                 }
                 (Err(_), Err(_)) => refused += 1,
-                _ => panic!("file {k} ({:?}, 16z {z}): the JIT {want:?}, the Rust {got:?}", show()),
+                _ => panic!("file {k} ({:?}, {z}): the JIT {want:?}, the Rust {got:?}", show()),
             }
         }
     }
@@ -1369,9 +1376,7 @@ fn json_utf8_is_simdjsons_lookup() {
 /// place, a string with no escape written as its node and its content at once.
 #[test]
 fn json_tier2_is_walks_shape() {
-    let (_, whole) = json_rust();
-    // The serial walk's text: before the walk from a place (its form a record at a time, the phases').
-    let tier2 = whole.split("\n// Parsing from the middle").next().expect("the tier").to_owned();
+    let tier2 = serial_walk(&json_rust().1);
     // Each container's list one labeled loop, its separator back to the element inside it.
     // The serial walk's shape: the form from the middle (decision 0726, after it) has its own copy of the walk.
     let tier2 = tier2.split("\n// Parsing from the middle (decision 0726)").next().expect("the serial walk");
@@ -1444,6 +1449,7 @@ fn json_tier2_is_walks_shape() {
 #[test]
 fn json_escape_checks_are_tier2s() {
     let (tier1, tier2) = json_rust();
+    let tier2 = serial_walk(&tier2);
     // Its code's names, not its comments (whose prose may say "alone") nor other words (`Clone`): a name has `m` where
     // a run of its `_`-separated parts is `m`'s.
     let names: Vec<&str> = tier1.lines().map(|l| l.split("//").next().unwrap_or("")).flat_map(|l| l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| !w.is_empty()).collect();

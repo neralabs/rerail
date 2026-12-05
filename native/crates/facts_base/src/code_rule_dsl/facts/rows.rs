@@ -23,6 +23,9 @@
 //! step 6): a chain of forks reads down its descriptors' jumps (O(log n) steps), and parts in several blocks read as
 //! one relation through links where two blocks hold them; past that they are not bound as one, and are read by part.
 
+use rerail_blocks::bloom::BloomW;
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::vector::Vector;
 use std::sync::{Arc, Mutex};
 
@@ -71,6 +74,25 @@ fn count_move(rows: u32, k: usize) {
 pub fn moved() -> (u64, u64) {
     let m = crate::code_rule_dsl::logic::profile::shared::<Moved>();
     (m.0[0].load(std::sync::atomic::Ordering::Relaxed), m.0[1].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Indexes the host built into a block (`Rows::own_index` and its kin), by form: a keyed index, a view's hashed one,
+/// a node index with rows, a node index of bits; and the rows each indexed. Per run, for the profile and the tests of
+/// which index a plan's probes built.
+#[derive(Default)]
+struct IndexesBuilt([std::sync::atomic::AtomicU64; 5]);
+
+fn count_index(form: usize, rows: u32) {
+    let m = crate::code_rule_dsl::logic::profile::local::<IndexesBuilt>();
+    m.0[form].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    m.0[4].fetch_add(u64::from(rows), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The indexes this run built into blocks so far (`count_index`): keyed, hashed, node rows, node bits; then the rows
+/// they indexed.
+pub fn indexes_built() -> [u64; 5] {
+    let m = crate::code_rule_dsl::logic::profile::local::<IndexesBuilt>();
+    std::array::from_fn(|i| m.0[i].load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Room a block keeps past a new relation's: what its other relations' tails may take meanwhile.
@@ -748,7 +770,7 @@ fn lease_room(bytes: usize) -> Result<Block, String> {
 /// below the blocks, places a table it makes in (`place_tables_with`).
 pub fn place_table(words: &[u32]) -> rerail_tape_format::tape::Words {
     let mut v = rerail_blocks::vector::Vector::with_capacity_in(rerail_blocks::maps::default_room(), words.len());
-    // copy: derived: a code table's words, encoded once, placed in a block
+    // A code table's words, encoded once, placed in a block
     v.extend_from_slice(words);
     Arc::new(v)
 }
@@ -772,6 +794,20 @@ pub fn install_sources_held(held: fn() -> Vec<(usize, String, usize, usize, u32,
 
 /// A new block for relations of `life` with room for `need` bytes and its others' margin: the chunk's, if a chunk's
 /// evaluation runs, counted while it lives.
+/// Whether every relation frozen is sealed (`RERAIL_SEAL=all`), as before decision 0622's amendment (2026-12-01):
+/// else only those a run keeps long and holds many bytes of (setfix's close), and none read in (`Rows::frozen`, a
+/// kept relation's rows).
+pub fn seal_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RERAIL_SEAL").is_ok_and(|v| v == "all"))
+}
+
+/// `rows` frozen at `n` as rows read in are (a source relation grown from, `Rows::frozen`): sealed only under
+/// `RERAIL_SEAL=all` (decision 0622, amended).
+pub fn frozen_in(rows: Rows, n: usize) -> Rows {
+    if seal_all() { rows.freeze(n) } else { rows.freeze_raw(n) }
+}
+
 /// Whether a relation's chunks are sealed (decision 0622); `RERAIL_SEAL_CHUNKS=off` leaves them raw.
 fn seal_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1202,7 +1238,19 @@ fn spec(k: usize) -> Spec {
 
 /// `spec`, the columns `narrow` names (a bit a column) 4 bytes wide: values that fit 32 bits unsigned (atoms).
 fn spec_narrow(k: usize, narrow: u64) -> Spec {
-    Spec { widths: (0..k).map(|c| if c < 64 && narrow >> c & 1 == 1 { 4 } else { 8 }).collect(), order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG }
+    Spec { widths: (0..k).map(|c| if c < 64 && narrow >> c & 1 == 1 { 4 } else { 8 }).collect(), sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG }
+}
+
+/// A key's measure filed with a part (`Part::note_key_one`): the key's columns, the measured relation's rows, dead rows
+/// and parts, the part's own rows then, and whether each value names at most one live row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyOne {
+    pub cols: Vec<u16>,
+    pub n: u32,
+    pub ndead: u32,
+    pub parts: u32,
+    pub len: u32,
+    pub one: bool,
 }
 
 /// One relation of a block: a segment or a tail, shared by its holders; its chunks given back to the block's free
@@ -1269,6 +1317,10 @@ pub struct Held {
     /// rows and dead rows measured over, and the answer. Every holder's, so a relation probed again at each chunk's
     /// open is measured once a key (dlp's 8,159 scans of 87 M rows for 1,717 keys, 2026-11-30).
     keys_one: Mutex<Vec<(usize, u32, u32, bool)>>,
+    /// Whether a key names at most one live row, as a reader measured it over a relation's rows this part is one of
+    /// (`Part::note_key_one`): by its columns, the relation's rows, dead rows and parts, this part's rows then, and the
+    /// answer. The run's record a planner reads (`Part::key_one`), whichever rule's read measured it.
+    keys_one_by: Mutex<Vec<KeyOne>>,
     /// The keys its making stratum checked over every row it wrote (decision 0361 step 6, `InBlock::key_held`): each
     /// key's columns and the rows it was checked over. Every holder's, so a reader of the rows asks it, not an index.
     keys_held: Mutex<Vec<(Vec<u16>, u32)>>,
@@ -1862,7 +1914,7 @@ impl Part {
                 }
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
                 let rel = std::ptr::from_ref(rel);
-                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
+                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
@@ -1977,6 +2029,42 @@ impl Part {
         Part { held: self.held.clone(), cap: self.cap, skip: self.skip + lo, end: self.skip + hi }
     }
 
+    /// Its first row's row in its relation: its row `i` is the relation's `skip() + i` (a range's first, else 0).
+    pub fn skip(&self) -> u32 {
+        self.skip
+    }
+
+    /// Whether some key its maker checked over its `n` rows (`InBlock::note_key_held`) is among columns `cols`
+    /// (`InBlock::key_held`, read off the part).
+    pub fn key_held(&self, cols: &[u16], n: u32) -> bool {
+        self.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
+    }
+
+    /// Notes that key `cols` names at most one live row (`one`) of a relation's `n` rows, `ndead` of them dead, in
+    /// `parts` parts this one of them, as a reader measured it (`Held::keys_one_by`): kept with each part where it lies,
+    /// its own rows then beside it.
+    pub fn note_key_one(&self, cols: &[u16], n: u32, ndead: u32, parts: u32, one: bool) {
+        let e = KeyOne { cols: cols.to_vec(), n, ndead, parts, len: self.len(), one };
+        let mut k = self.held.keys_one_by.lock().unwrap_or_else(|e| e.into_inner());
+        if !k.iter().any(|x| (&x.cols, x.n, x.ndead, x.parts, x.len) == (&e.cols, e.n, e.ndead, e.parts, e.len)) {
+            k.push(e);
+        }
+    }
+
+    /// The part's record of key `cols` over a relation of `n` rows, `ndead` of them dead, in `parts` parts, its own rows
+    /// as many as now (`note_key_one`): `Some(true)` where a key among its columns was measured one, `Some(false)` where
+    /// it was measured many, `None` where none measured it. A relation's measure holds where every part of it says so
+    /// (`key_one_of`): its parts, and each part's rows, are then the ones measured.
+    pub fn key_one(&self, cols: &[u16], n: u32, ndead: u32, parts: u32) -> Option<bool> {
+        let k = self.held.keys_one_by.lock().unwrap_or_else(|e| e.into_inner());
+        let len = self.len();
+        let over = |e: &KeyOne| (e.n, e.ndead, e.parts, e.len) == (n, ndead, parts, len);
+        if k.iter().any(|e| e.one && over(e) && e.cols.iter().all(|x| cols.contains(x))) {
+            return Some(true);
+        }
+        k.iter().any(|e| over(e) && e.cols.len() == cols.len() && e.cols.iter().all(|x| cols.contains(x))).then_some(false)
+    }
+
     /// Whether it is a range of its relation (`range`).
     pub fn is_range(&self) -> bool {
         self.end != u32::MAX
@@ -2007,6 +2095,24 @@ impl Part {
     pub unsafe fn run(&self, i: u32, c: usize) -> Option<(*mut i64, u32)> {
         // SAFETY: the caller's.
         unsafe { self.cols[c].run(self.skip + i) }
+    }
+
+    /// Column `c`'s rows `i..i + vals.len()` written from `vals`, low 32 bits a value, a chunk at a time where they lie
+    /// (`ColRead::run4`): a 4-byte column's stretch, not a `put` a value (an axis's solve, each column's ids at once).
+    ///
+    /// # Safety
+    /// The rows are reserved, no reader or other writer touches them meanwhile, the column is 4 bytes wide and
+    /// unsealed, and each value's high bits are its row's run's (a column with runs) or none.
+    pub unsafe fn put_column4(&self, c: usize, i: u32, vals: &[u32]) {
+        let mut done = 0usize;
+        while done < vals.len() {
+            // SAFETY: the caller's: rows reserved, a 4-byte column, its chunks unsealed.
+            let (p, left) = unsafe { self.cols[c].run4(self.skip + i + done as u32) }.expect("a 4-byte column's unsealed chunk");
+            let n = (left as usize).min(vals.len() - done);
+            // SAFETY: `n` values from `p` lie in one chunk of the column, reserved, no one else touching them.
+            unsafe { core::ptr::copy_nonoverlapping(vals[done..].as_ptr(), p, n) };
+            done += n;
+        }
     }
 
     /// An empty relation of `k` columns in a run's block, with room for `rows` rows that a writer other than the
@@ -2053,7 +2159,7 @@ impl Part {
     /// `over_key_runs` whose first `keyed` columns are ids under the key runs and the rest plain 4-byte values (a
     /// `nearest` with the child's field atom, `tag << 16 | code`).
     pub fn over_key_runs_of(life: Life, k: usize, keyed: usize, rows: usize, runs: usize) -> (Part, KeyRuns) {
-        let spec = Spec { widths: vec![4; k], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+        let spec = Spec { widths: vec![4; k], sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
         let table = 8 * (runs + 2) + 64;
         let indexes = rerail_blocks::relation::ADDED_INDEXES;
         let mut part = Part::try_new_spec(life, spec, rows, index_room(indexes, rows as u64) + table, false).unwrap_or_else(|e| panic!("an axis of {rows} rows: {e}"));
@@ -2095,7 +2201,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let life = beside.held.life;
-        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX })
+        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
     /// `for_writes_with_room`, the columns `narrow` names 4 bytes wide (`spec_narrow`).
@@ -2272,7 +2378,7 @@ impl Part {
         };
         count_move(rows + pre, k);
         if let Some(base) = &self.base {
-            // copy: growth: a continuation moved out of a full block takes the rows of its chain with it, once.
+            // A continuation moved out of a full block takes the rows of its chain with it, once.
             moved.copy_reads(base, pre);
         }
         if crate::code_rule_dsl::prof::on() {
@@ -2281,7 +2387,7 @@ impl Part {
             crate::code_rule_dsl::prof::count_named_args(format_args!("facts.moved for growth: from {from} block, {:?}, {k} columns, bytes", self.life), bytes);
             crate::code_rule_dsl::prof::count_named_args(format_args!("facts.moved for growth: from {from} block, {:?}, {k} columns, moves", self.life), 1);
         }
-        // copy: growth: a relation moved out of a full block, once, as a vector's growth moves it.
+        // A relation moved out of a full block, once, as a vector's growth moves it.
         moved.copy_from(self, 0, rows);
         Arc::get_mut(&mut moved.held).expect("a new relation's one holder").absorbed = pre;
         moved
@@ -2322,7 +2428,7 @@ impl Part {
         let rel = Relation::try_continue(&base.facts.block, &spec(k), base.rel(), base.reads())?;
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let held = Held { facts: base.facts.clone(), life: base.life, rel: std::ptr::from_ref(rel), cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2337,7 +2443,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let held = Held { facts: home, life: rows_of.life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2363,6 +2469,20 @@ impl Part {
                 return Some(base.facts.clone());
             }
             p = base;
+        }
+    }
+
+    /// The offset in its block of its chain's far link (`link`: the relation whose base lies in another block,
+    /// `FAR_BASE`), which a kernel reads the far base through (`<ukl/rel_far.h>`): none when its chain lies in its
+    /// block alone. A chain has one far link at most (`Rows::links`, `far_link`), in its own block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        let mut p = self;
+        loop {
+            if p.rel().far_base() {
+                debug_assert!(Arc::ptr_eq(&p.facts, &self.facts), "a far link in another block than its chain's top");
+                return Some(p.rel_at());
+            }
+            p = p.base.as_ref()?;
         }
     }
 
@@ -2420,17 +2540,33 @@ impl Part {
 
     /// The bytes of its chunks in memory now (`Rows::resident`).
     fn resident_bytes(&self) -> usize {
-        self.rel().rows.resident()
+        rerail_blocks::rows::resident(&self.rel().rows)
     }
 
-    /// The bytes of its indexes in memory now (`Relation::index_resident`).
+    /// The bytes of its indexes in memory now (`relation::index_resident`).
     fn index_resident_bytes(&self) -> usize {
-        self.rel().index_resident()
+        rerail_blocks::relation::index_resident(self.rel())
     }
 
     /// The bytes its chunks hold.
     fn capacity_bytes(&self) -> usize {
         self.rel().rows.reserved() as usize * self.rel().rows.ncols as usize * 8
+    }
+}
+
+impl Rows {
+    /// Each block relation its rows lie in (its frozen segments, then its tail): a measurement's names for their
+    /// columns (`rerail_blocks::col::reads::name_col`).
+    pub fn each_part_rows(&self, mut f: impl FnMut(&rerail_blocks::rows::Rows)) {
+        for (_, p) in &self.segs {
+            f(&p.rel().rows);
+        }
+        if let Some(t) = &self.tail {
+            f(&t.rel().rows);
+        }
+        if let Some(Some(l)) = self.linked.get() {
+            f(&l.rel().rows);
+        }
     }
 }
 
@@ -2557,13 +2693,18 @@ impl InBlock {
         part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
     }
 
-    /// The relation it binds, where it lies.
     /// The block its relation's chain reaches past its own (a far base, `Part::link`), which a reader binds beside
     /// `facts`' (the kernels' `far`): none when it reads only its block.
     pub fn far(&self) -> Option<Arc<Facts>> {
         self.part.as_ref().and_then(Part::far_facts)
     }
 
+    /// Its chain's far link's offset in its block (`Part::far_link_at`): none when it reads only its block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        self.part.as_ref().and_then(Part::far_link_at)
+    }
+
+    /// The relation it binds, where it lies.
     pub fn relation(&self) -> &Relation {
         // SAFETY: `at` is a relation's descriptor in `facts`' block, whose pages `own` keeps.
         unsafe { &*self.facts.block.ptr::<Relation>(self.at) }
@@ -2604,6 +2745,7 @@ impl InBlock {
             let room = r.try_reserve_index_buckets(&self.facts.block, key, self.rows, self.rows as usize)?;
             r.build_index_hashed(&room, hash);
             r.index_built(&room);
+            count_index(1, self.rows);
             Some(room.index)
         }
     }
@@ -2620,7 +2762,9 @@ impl InBlock {
             return Some(i);
         }
         // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, true) }
+        let i = unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, true) }?;
+        count_index(2, self.rows);
+        Some(i)
     }
 
     /// The relation's node-keyed index on column `col` over its rows (decision 0694 step 1): found, or built now into
@@ -2637,7 +2781,9 @@ impl InBlock {
             return Some(i);
         }
         // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, false) }
+        let i = unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, false) }?;
+        count_index(3, self.rows);
+        Some(i)
     }
 
     /// The relation's membership filter on `cols` over its rows (decision 0706 E2): found, or built now into its
@@ -2667,22 +2813,38 @@ impl InBlock {
         if self.dead != 0 || (r.base_rows != 0 && !r.continues()) || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY || self.far().is_some() {
             return None;
         }
-        let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = r.find_index(cols, self.rows) {
-            return Some(i);
-        }
         if !build {
-            return None;
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            return r.find_index(cols, self.rows);
         }
-        // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        let room = unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?;
-        // SAFETY: the room was just reserved under the lock, and nothing reads it until it is marked built.
+        // The block's lock is held to find the index and reserve its room, not while it is built: built under it, every
+        // other relation of the block waited for the build (the 50-file data layer's strata, 96 samples). Its
+        // relation's build lock keeps a second reader of the same relation from building it again meanwhile.
+        let _b = building(r).lock();
+        let room = {
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = r.find_index(cols, self.rows) {
+                return Some(i);
+            }
+            // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
+            unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?
+        };
+        // SAFETY: the room was reserved under the lock and is this caller's: no reader finds it until it is marked
+        // built (`find_index` skips it), and no other builder of the relation runs (its build lock).
         unsafe {
             r.build_index(&room);
             r.index_built(&room);
         }
+        count_index(0, self.rows);
         Some(room.index)
     }
+}
+
+/// The build lock of relation `r`'s indexes (`InBlock::own_index_if`), one of a few shared by address: held while
+/// its index is built outside its block's lock, so that one relation's index is built once.
+fn building(r: &Relation) -> &'static parking_lot::Mutex<()> {
+    static LOCKS: [parking_lot::Mutex<()>; 64] = [const { parking_lot::Mutex::new(()) }; 64];
+    &LOCKS[(std::ptr::from_ref(r) as usize >> 6) % LOCKS.len()]
 }
 
 impl Clone for Rows {
@@ -2732,7 +2894,9 @@ impl Rows {
             r.hint = n;
             r.extend_from_slice(&rows);
         }
-        r.freeze(n)
+        // Read in, these rows are sealed only under `RERAIL_SEAL=all` (decision 0622, amended): their reads decode
+        // what they would have read raw, for memory the run seldom holds at its peak.
+        frozen_in(r, n)
     }
 
     /// No rows yet, of `k` values each, living `life` long, with room for `rows` rows alone in a block, and past them
@@ -3029,6 +3193,14 @@ impl Rows {
         Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
     }
 
+    /// `in_one_block` by how the rows lie alone: the one part, or segments that read as one relation (`one_unmerged`),
+    /// never the links a reader made (`links`). A read's form is chosen by this, so it is the same whichever reader
+    /// linked the parts first (the Class Executor plan, S3: the same facts give the same plan).
+    pub fn in_one_block_unlinked(&self) -> Option<InBlock> {
+        let (one, rows) = self.one_unmerged()?;
+        Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
+    }
+
     /// The relation that holds its last rows, in its block, whatever its parts: where its sorted orders' directory
     /// is (decision 0478 step 5b). Its rows are that part's own, not the relation's.
     pub fn last_in_block(&self) -> Option<InBlock> {
@@ -3236,14 +3408,77 @@ impl Rows {
         self.segs.iter().map(|(_, p)| p).chain(self.tail.iter().filter(|t| t.len() > 0))
     }
 
-    /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
-    /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
-    /// `append_part`, lie in many parts).
+    /// Files a reader's measure of key `cols` over these rows, `ndead` of them dead (`Part::note_key_one`), with each
+    /// part.
+    pub fn note_key_one(&self, cols: &[u16], ndead: u32, one: bool) {
+        let (n, parts) = (self.parts().map(Part::len).sum::<u32>(), self.parts().count() as u32);
+        for p in self.parts() {
+            p.note_key_one(cols, n, ndead, parts, one);
+        }
+    }
+
+    /// The record of key `cols` over these rows, `ndead` of them dead (`note_key_one`): every part's, where each says
+    /// the same; `None` where a part holds none, or they differ.
+    pub fn key_one_of(&self, cols: &[u16], ndead: u32) -> Option<bool> {
+        let (n, parts) = (self.parts().map(Part::len).sum::<u32>(), self.parts().count() as u32);
+        let mut said = self.parts().map(|p| p.key_one(cols, n, ndead, parts));
+        let first = said.next()??;
+        said.all(|s| s == Some(first)).then_some(first)
+    }
+
+    /// Its parts as a reader in place takes them (`join_site::Segs`), in id order: each part's first id, the row of
+    /// its relation that id is, and its columns' readers (its own, resolved once).
+    pub fn segs(&self) -> impl Iterator<Item = (u32, u32, &[rerail_blocks::rows::ColRead])> {
+        self.segs.iter().map(|(first, p)| (*first, p.skip, &p.cols[..])).chain(self.tail.iter().filter(|t| t.len() > 0).map(|t| (self.from, t.skip, &t.cols[..])))
+    }
+
     /// Column `c`'s values at ids `lo..lo + out.len()`, each part's run read as a range of it (`Part::read_range`).
     pub fn read_range(&self, c: usize, lo: u32, out: &mut [i64]) {
         self.each_run(lo, lo + out.len() as u32, |p, i, j, id| p.read_range(c, i, &mut out[(id - lo) as usize..(id - lo + j - i) as usize]));
     }
 
+    /// Rows `range`'s values of `columns`, row after row, until `each` returns false (`Source::for_rows_in`), read a
+    /// column chunk at a time where they lie (`read_range`: each part found once a run), not a value a call.
+    pub fn for_rows_in(&self, range: core::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        const W: usize = 16;
+        if columns.len() > W {
+            let mut row = vec![0i64; columns.len()];
+            for r in range {
+                for (v, &c) in row.iter_mut().zip(columns) {
+                    *v = self.get(r as u32, c);
+                }
+                if !each(r, &row) {
+                    return;
+                }
+            }
+            return;
+        }
+        let w = columns.len();
+        // A chunk of each column read (`w` of them, not `W`: the buffer is written before it is read).
+        let (mut buf, mut row) = (std::vec![0i64; w * K.min(range.len())], [0i64; W]);
+        let k_max = K.min(range.len());
+        let mut r = range.start;
+        while r < range.end {
+            let k = (range.end - r).min(K);
+            for (b, &c) in buf.chunks_mut(k_max).zip(columns) {
+                self.read_range(c, r as u32, &mut b[..k]);
+            }
+            for i in 0..k {
+                for (v, b) in row[..w].iter_mut().zip(buf.chunks(k_max)) {
+                    *v = b[i];
+                }
+                if !each(r + i, &row[..w]) {
+                    return;
+                }
+            }
+            r += k;
+        }
+    }
+
+    /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
+    /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
+    /// `append_part`, lie in many parts).
     pub fn each_run(&self, lo: u32, hi: u32, mut f: impl FnMut(&Part, u32, u32, u32)) {
         let mut id = lo;
         while id < hi {
@@ -3310,13 +3545,42 @@ impl Rows {
         while i < ids.len() {
             let (p, at) = self.part_of(ids[i]);
             let first = ids[i] - at;
-            let end = if ids[i] >= self.from { u32::MAX } else { first.saturating_add(p.len()) };
-            let mut n = 0;
-            while i + n < ids.len() && n < places.len() && (first..end).contains(&ids[i + n]) {
-                places[n] = p.skip + (ids[i + n] - first);
-                n += 1;
-            }
+            let len = if ids[i] >= self.from { u32::MAX - first } else { p.len().min(u32::MAX - first) };
+            // The part's rows found by a compare each, eight at a time (`places_in`), their places by a subtract.
+            let n = rerail_blocks::rows::places_in(&ids[i..], first, len, p.skip, &mut places);
             p.cols[c].gather(&places[..n], &mut out[i..i + n]);
+            i += n;
+        }
+    }
+
+    /// Rows `ids`' columns `columns` into `out` (column `k`'s values at `k * stride + at`), as `gather` reads each: a
+    /// run of the ids in one part and one chunk found once, its places found once, for every column; the columns'
+    /// loads then. A gather a column found every id's part and chunk again for each.
+    pub fn gather_cols(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        let mut places = [0u32; 256];
+        let mut in_chunk = [0u32; 256];
+        let mut i = 0;
+        while i < ids.len() {
+            let (p, pat) = self.part_of(ids[i]);
+            let first = ids[i] - pat;
+            let len = if ids[i] >= self.from { u32::MAX - first } else { p.len().min(u32::MAX - first) };
+            // The part's rows found by a compare each (`places_in`), their places in its relation by a subtract.
+            let n = rerail_blocks::rows::places_in(&ids[i..], first, len, p.skip, &mut places);
+            let Some(c0) = columns.first() else { return };
+            let min_log = p.cols[*c0].min_log();
+            let mut j = 0;
+            while j < n {
+                let (chunk, place) = rerail_blocks::rows::chunk_of(places[j], min_log);
+                let cfirst = places[j] - place as u32;
+                let clen = rerail_blocks::rows::chunk_rows(chunk, min_log).min(u64::from(u32::MAX)) as u32;
+                let m = rerail_blocks::rows::places_in(&places[j..n], cfirst, clen, 0, &mut in_chunk);
+                for (k, &c) in columns.iter().enumerate() {
+                    let o = &mut out[k * stride + at + i + j..][..m];
+                    // SAFETY: the rows are the part's, so reserved: their chunk is made, and holds the places found.
+                    unsafe { p.cols[c].gather_in_chunk(chunk, cfirst, &in_chunk[..m], o) };
+                }
+                j += m;
+            }
             i += n;
         }
     }
@@ -3746,6 +4010,83 @@ mod tests {
             rows.gather(c, &ids, &mut got);
             assert_eq!(got.to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered");
         }
+        // Every column at once (`gather_cols`), the places found once for both, into a stride with an offset.
+        let mut all = [-1i64; 2 * 12];
+        rows.gather_cols(&ids, &[1, 0], &mut all, 12, 1);
+        for (k, c) in [1usize, 0].into_iter().enumerate() {
+            assert_eq!(all[k * 12 + 1..k * 12 + 11].to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered with the other");
+            assert_eq!((all[k * 12], all[k * 12 + 11]), (-1, -1), "nothing written past column {c}'s values");
+        }
+    }
+
+    /// Many rows gathered every column at once (`gather_cols`) across a frozen part and a tail, its chunks of more than
+    /// one size, ids scattered and in runs: as `get` reads each.
+    #[test]
+    fn rows_gathered_every_column_at_once_are_the_rows_got() {
+        let k = 3;
+        let kept = Rows::frozen(k, (0..(5_000 * k) as i64).map(|v| v * 7 - 900).collect(), 5_000);
+        let mut rows = kept.shared(5_000);
+        let tail: Vec<i64> = (0..(3_000 * k) as i64).map(|v| v ^ 0x5555).collect();
+        rows.extend_from_slice(&tail);
+        let n = 8_000u32;
+        let scattered: Vec<u32> = (0..2_000u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+        let runs: Vec<u32> = (0..n).filter(|i| i % 13 < 9).collect();
+        for ids in [scattered, runs] {
+            let mut out = vec![0i64; k * ids.len()];
+            rows.gather_cols(&ids, &[0, 1, 2], &mut out, ids.len(), 0);
+            for c in 0..k {
+                assert_eq!(out[c * ids.len()..(c + 1) * ids.len()].to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}");
+            }
+        }
+    }
+
+    /// Rows read a chunk of columns at a time across their parts (`for_rows_in`) are the rows `get` reads, in
+    /// order, ranges crossing parts and chunks, stopped where `each` says, and wider rows than its chunk holds.
+    #[test]
+    fn rows_read_in_chunks_are_the_rows_got() {
+        for k in [3usize, 18] {
+            let kept = Rows::frozen(k, (0..(600 * k) as i64).collect(), 600);
+            let (mut rows, mut n) = (kept, 600);
+            for e in 0..5 {
+                let mut s = rows.shared(n);
+                s.extend_from_slice(&(0..(100 * k) as i64).map(|v| 10_000 * (e + 1) + v).collect::<Vec<_>>());
+                n += 100;
+                rows = s.freeze(n);
+            }
+            let cols: Vec<usize> = (0..k).rev().step_by(2).collect();
+            for range in [0..n, 0..0, 5..6, 250..900, 599..601, 1000..n] {
+                let mut got = Vec::new();
+                rows.for_rows_in(range.clone(), &cols, &mut |r, row| {
+                    got.push((r, row.to_vec()));
+                    true
+                });
+                let want: Vec<_> = range.clone().map(|r| (r, cols.iter().map(|&c| rows.get(r as u32, c)).collect::<Vec<_>>())).collect();
+                assert_eq!(got, want, "width {k}, rows {range:?}");
+                // The same rows laid out as columns (`Source::columns_in` of rows), past a gap of 3 at a stride.
+                let (len, stride) = (range.len(), range.len() + 5);
+                let mut out = vec![-1i64; cols.len() * stride];
+                crate::code_rule_dsl::facts::vtab::columns_by_ranges(&rows, range.clone(), &cols, &mut out, stride, 3);
+                for j in 0..cols.len() {
+                    let col: Vec<i64> = want.iter().map(|(_, row)| row[j]).collect();
+                    assert_eq!(out[j * stride + 3..j * stride + 3 + len], col[..], "width {k}, rows {range:?}, column {j}");
+                }
+            }
+            // Rows by id, scattered across the parts and repeated (`Source::gather_in` of rows), as columns.
+            let ids: Vec<u32> = (0..n as u32).rev().step_by(7).chain([3, 3, 650, 0]).collect();
+            let stride = ids.len() + 2;
+            let mut out = vec![-1i64; cols.len() * stride];
+            crate::code_rule_dsl::facts::vtab::gather_by_columns(&rows, &ids, &cols, &mut out, stride, 2);
+            for (j, &c) in cols.iter().enumerate() {
+                let want: Vec<i64> = ids.iter().map(|&id| rows.get(id, c)).collect();
+                assert_eq!(out[j * stride + 2..j * stride + 2 + ids.len()], want[..], "width {k}, column {c}, gathered");
+            }
+            let mut seen = 0;
+            rows.for_rows_in(0..n, &cols, &mut |_, _| {
+                seen += 1;
+                seen < 300
+            });
+            assert_eq!(seen, 300, "width {k}: stopped where told");
+        }
     }
 
     /// A copy of rows still being written shares their tail, not a copy of it: it reads the rows the tail held when
@@ -3789,7 +4130,7 @@ mod tests {
     #[test]
     fn the_dead_rows_bound_are_those_given_now() {
         let mut rows = Rows::new(1);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let bits = |b: &InBlock| unsafe { (*b.facts.block.ptr::<Relation>(b.dead)).dead.as_slice().to_vec() };
         let first = rows.in_block_dead(&[0b0101]).expect("a delta");
@@ -3807,7 +4148,7 @@ mod tests {
     #[test]
     fn a_dead_rows_delta_replaced_goes_back_to_its_block() {
         let mut rows = Rows::new(1);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&(0..256).collect::<Vector<i64>>());
         let words = |i: u64| [i, !i, i << 1, i >> 1];
         let mut at = std::collections::BTreeSet::new();
@@ -3827,7 +4168,7 @@ mod tests {
         // In a chunk of its own: the run's open block is shared with the tests beside it, which take a chunk given back.
         in_chunk(|| {
             let mut rows = Rows::new(1);
-            // copy: not block data: a test's rows
+            // A test's rows
             rows.extend_from_slice(&[1, 2, 3]);
             let home = rows.home().expect("a relation with rows has a home");
             let mut v = collect_in(Some(&home), 0..100u32);
@@ -3884,7 +4225,7 @@ mod tests {
             SEAL_TAILS_HERE.set(Some(on));
             let mut rows = Rows::new(k);
             for lo in (0..40_000i64).step_by(1000) {
-                // copy: not block data: a test's rows
+                // A test's rows
                 let batch: Vec<i64> = (lo..lo + 1000).flat_map(row).collect();
                 rows.extend_from_slice(&batch);
             }
@@ -3905,18 +4246,45 @@ mod tests {
     fn a_tail_moved_past_its_rows_holds_every_row_once() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
         let rows = rows.sealed();
         let end = rows.chain().expect("one relation").clone();
         let mut next = Rows { segs: rows.segs.clone(), from: rows.from, tail: Some(end.moved_all(4)), k, life: rows.life, ..Rows::default() };
         next.absorbed();
         assert_eq!((next.parts().count(), next.from), (1, 0), "the segment absorbed");
-        // copy: not block data: a test's rows
+        // A test's rows
         next.extend_from_slice(&[7, 8]);
         for (i, want) in [[1i64, 2], [3, 4], [5, 6], [7, 8]].iter().enumerate() {
             assert_eq!(&*next.row(i as u32, k), &want[..], "row {i}, read where it lies");
         }
+    }
+
+    /// A reader's measure of a key is filed with each part of the rows (`Rows::note_key_one`) and read back where
+    /// every part says the same of the same rows (`key_one_of`), a key among its columns too: not with other dead rows,
+    /// nor of other rows that share a part.
+    #[test]
+    fn a_keys_measure_is_read_back_over_the_same_parts() {
+        let k = 2;
+        let row = |i: i64| [i, i % 3];
+        let mut kept = Rows::living(k, Life::Kept);
+        // A test's rows
+        kept.extend_from_slice(&(0..10).flat_map(row).collect::<Vec<i64>>());
+        let mut rows = kept.freeze(10);
+        let first = rows.clone();
+        let mut run = Rows::living(k, Life::Run);
+        // A test's rows
+        run.extend_from_slice(&(10..16).flat_map(row).collect::<Vec<i64>>());
+        rows.append_part(run.last_in_block().unwrap().part.unwrap());
+        assert_eq!(rows.parts().count(), 2);
+        assert_eq!(rows.key_one_of(&[0], 0), None, "none measured");
+        rows.note_key_one(&[0], 0, true);
+        rows.note_key_one(&[1], 0, false);
+        assert_eq!(rows.key_one_of(&[0], 0), Some(true));
+        assert_eq!(rows.key_one_of(&[1, 0], 0), Some(true), "a key among its columns");
+        assert_eq!(rows.key_one_of(&[1], 0), Some(false));
+        assert_eq!(rows.key_one_of(&[0], 1), None, "other dead rows");
+        assert_eq!(first.key_one_of(&[0], 0), None, "its first part alone: other rows");
     }
 
     /// Decision 0353 step 6: a relation of parts in two blocks (a kept relation, then rows of a run's block after
@@ -3928,12 +4296,12 @@ mod tests {
         let n = 3_000u32;
         let row = |i: u32| [i64::from(i) * 7, i64::from(i) % 13];
         let mut kept = Rows::living(k, Life::Kept);
-        // copy: not block data: a test's rows
+        // A test's rows
         kept.extend_from_slice(&(0..1_000).flat_map(row).collect::<Vec<i64>>());
         let mut rows = kept.freeze(1_000);
         for (lo, hi) in [(1_000, 1_800), (1_800, n)] {
             let mut run = Rows::living(k, Life::Run);
-            // copy: not block data: a test's rows
+            // A test's rows
             run.extend_from_slice(&(lo..hi).flat_map(row).collect::<Vec<i64>>());
             rows.append_part(run.last_in_block().unwrap().part.unwrap());
         }
@@ -3959,14 +4327,14 @@ mod tests {
     fn a_fork_goes_on_in_a_continuation_of_its_rows() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let kept = rows.freeze(2);
         let mut first = kept.shared(2);
         let mut fork = kept.shared(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         first.extend_from_slice(&[5, 6]);
-        // copy: not block data: a test's rows
+        // A test's rows
         fork.extend_from_slice(&[7, 8, 9, 10]);
         assert!(fork.tail.as_ref().is_some_and(|t| t.rel().continues()), "the second goes on in a continuation");
         let b = fork.in_block().expect("bound");
@@ -3979,7 +4347,7 @@ mod tests {
         let kept2 = fork.freeze(4);
         assert_eq!(kept2.in_block().expect("bound").rows, 4);
         let mut next = kept2.shared(4);
-        // copy: not block data: a test's rows
+        // A test's rows
         next.extend_from_slice(&[11, 12]);
         let b = next.in_block().expect("bound");
         assert_eq!((b.rows, b.relation().get(4, 1), b.relation().get(1, 0)), (5, 12, 3));
@@ -3994,7 +4362,7 @@ mod tests {
         }
         drop(lent);
         assert_eq!((next.parts().count(), next.from), (1, 0), "the base's segment absorbed");
-        // copy: not block data: a test's rows
+        // A test's rows
         let all: Vec<Vec<i64>> = (0..6).map(|i| next.row(i, k).to_vec()).collect();
         assert_eq!(all, [[1, 2], [3, 4], [7, 8], [9, 10], [11, 12], [13, 14]].map(|r| r.to_vec()));
         assert!(!next.in_block().expect("bound").relation().continues());
@@ -4014,7 +4382,7 @@ mod tests {
             (0..b.rows).map(|id| b.relation().get(id, 0)).collect()
         };
         let mut start = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         start.extend_from_slice(&[0, 1]);
         let mut kept = start.freeze(2);
         let mut want = vec![0, 1];
@@ -4022,10 +4390,10 @@ mod tests {
         for level in 0..10 {
             let n = kept.rows();
             let mut taker = kept.shared(n);
-            // copy: not block data: a test's rows
+            // A test's rows
             taker.extend_from_slice(&[-1]);
             let mut fork = kept.shared(n);
-            // copy: not block data: a test's rows
+            // A test's rows
             fork.extend_from_slice(&[10 * level + 2, 10 * level + 3]);
             want.extend([10 * level + 2, 10 * level + 3]);
             assert!(fork.tail.as_ref().is_some_and(|t| t.rel().continues()), "level {level}: a continuation");
@@ -4037,7 +4405,7 @@ mod tests {
         // A copy's first row past the rows it shares: a continuation too.
         let mut copy = kept.clone();
         let taker = kept.shared(kept.rows());
-        // copy: not block data: a test's rows
+        // A test's rows
         copy.extend_from_slice(&[99]);
         assert!(copy.tail.as_ref().is_some_and(|t| t.rel().continues()));
         assert_eq!(read(&copy).last(), Some(&99));
@@ -4110,7 +4478,7 @@ mod tests {
     fn a_tail_moved_for_another_writers_rows_stays_one_relation() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let write = |lent: &Lent, vals: &[[i64; 2]]| {
             for (i, v) in vals.iter().enumerate() {
@@ -4140,11 +4508,11 @@ mod tests {
         drop((lent, next, old));
         assert_eq!(rows.parts().count(), 1, "one relation");
         assert_eq!(rows.in_block().expect("bound whole").rows, 5);
-        // copy: not block data: a test's rows
+        // A test's rows
         let all: Vec<Vec<i64>> = (0..5).map(|i| rows.row(i, k).to_vec()).collect();
         assert_eq!(all, [[1, 2], [3, 4], [10, 20], [11, 21], [12, 22]].map(|r| r.to_vec()));
         // Pushes go on in it.
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[5, 6]);
         assert_eq!(rows.parts().count(), 1);
         assert_eq!(*rows.row(5, k), [5, 6]);
@@ -4156,7 +4524,7 @@ mod tests {
     fn a_part_written_elsewhere_becomes_the_tail() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let part = Part::for_writes(k, 3);
         // SAFETY: rows 0..3 are reserved, and nothing else writes this part.
@@ -4169,7 +4537,7 @@ mod tests {
         }
         let place = part.rel() as *const _;
         rows.append_part(part);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[5, 6]);
         assert_eq!(rows.rows(), 6);
         let all: Vec<Vec<i64>> = (0..6).map(|i| rows.row(i, k).to_vec()).collect();
@@ -4188,7 +4556,7 @@ mod tests {
     fn rows_written_into_the_tails_room_keep_one_relation() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let write = |lent: &Lent, vals: &[[i64; 2]]| {
             for (i, v) in vals.iter().enumerate() {
@@ -4216,7 +4584,7 @@ mod tests {
         assert_eq!(rows.parts().count(), 1, "one relation");
         let b = rows.in_block().expect("bound whole");
         assert_eq!(b.rows, 5);
-        // copy: not block data: a test's rows
+        // A test's rows
         let all: Vec<Vec<i64>> = (0..5).map(|i| rows.row(i, k).to_vec()).collect();
         assert_eq!(all, [[1, 2], [3, 4], [10, 20], [11, 21], [12, 22]].map(|r| r.to_vec()));
         // Lent again once given back; read, not claimed, and the room the next push's.
@@ -4225,7 +4593,7 @@ mod tests {
         // SAFETY: the row is written.
         assert_eq!(*unsafe { Rows::unclaimed(&lent, 0, k) }, [7, 8]);
         drop(lent);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[5, 6]);
         assert_eq!((rows.rows(), &*rows.row(5, k)), (6, &[5, 6][..]));
     }
@@ -4238,12 +4606,12 @@ mod tests {
     fn a_relation_started_from_frozen_rows_goes_on_in_their_relation() {
         let k = 1;
         let mut first = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         first.extend_from_slice(&[1, 2, 3]);
         let kept = first.freeze(3);
         let mut next = kept.shared(3);
         assert!(next.segs.is_empty() && next.from == 0, "the writer taken as the tail, from row 0");
-        // copy: not block data: a test's rows
+        // A test's rows
         next.extend_from_slice(&[4]);
         assert_eq!((kept.rows(), next.rows()), (3, 4), "the frozen rows read their own");
         assert!(next.shares(&kept));
@@ -4252,7 +4620,7 @@ mod tests {
         // The writer is the first's: a second's first row opens a continuation of the kept rows' relation (step 7).
         let mut other = kept.shared(3);
         assert!(other.segs.len() == 1 && other.tail.is_none());
-        // copy: not block data: a test's rows
+        // A test's rows
         other.extend_from_slice(&[9]);
         assert!(other.tail.as_ref().is_some_and(|t| t.rel().continues()));
         drop(other);
@@ -4289,7 +4657,6 @@ mod tests {
 
     fn some_rows() -> Rows {
         let mut r = Rows::new(2);
-        // copy: not block data (a test's literal rows)
         r.extend_from_slice(&[1, 2, 3, 4]);
         r
     }
@@ -4321,7 +4688,6 @@ mod tests {
     fn a_large_relations_growth_keeps_room_for_its_indexes() {
         let mut r = Rows::with_index_room(2, Life::Run, 8192);
         for b in 0..40i64 {
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&(0..2 * 3000).map(|v| b * 6000 + v).collect::<Vec<i64>>());
         }
         assert_eq!(r.rows(), 120_000);
@@ -4341,7 +4707,6 @@ mod tests {
     fn a_chunk_measures_what_its_blocks_wrote_the_same_every_time() {
         let fill = |n: i64| {
             let mut r = Rows::new(2);
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&(0..2 * n).collect::<Vector<i64>>());
             r
         };
@@ -4373,7 +4738,6 @@ mod tests {
         in_chunk(|| {
             let before = moved().0;
             let mut r = Rows::new(1);
-            // copy: not block data (a test's literal rows)
             let lot: Vector<i64> = (0..1 << 20).collect();
             r.extend_from_slice(&lot);
             let facts = block_of(&r);
@@ -4405,7 +4769,6 @@ mod tests {
         in_chunk(|| {
             let fill = |base: i64| {
                 let mut r = Rows::new(2);
-                // copy: not block data (a test's literal rows)
                 r.extend_from_slice(&(0..2 * 100_000).map(|v| base + v).collect::<Vec<i64>>());
                 r
             };
@@ -4433,7 +4796,6 @@ mod tests {
         let made: Vec<Rows> = (0..1000i64)
             .map(|i| {
                 let mut r = Rows::new(2);
-                // copy: not block data (a test's literal rows)
                 r.extend_from_slice(&[i, i + 1, i + 2, i + 3]);
                 r
             })
@@ -4450,7 +4812,6 @@ mod tests {
         in_chunk(|| {
             let fill = |base: i64| {
                 let mut r = Rows::new(3);
-                // copy: not block data (a test's literal rows)
                 r.extend_from_slice(&(0..90_000).map(|v| base + v).collect::<Vector<i64>>());
                 r
             };
@@ -4471,7 +4832,6 @@ mod tests {
     fn a_reader_in_place_keeps_the_relation() {
         in_chunk(|| {
             let mut r = Rows::new(2);
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&[5, 6, 7, 8]);
             let reading = r.in_block().unwrap();
             let free = reading.facts.block.free_bytes();
