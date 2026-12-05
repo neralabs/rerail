@@ -7,6 +7,7 @@ description = "The planning and execution interface below setfix (the Class Exec
 
 [dependencies]
 rerail-blocks = { path = "../blocks" }
+rerail-reads = { path = "../reads" }
 rerail-section = { path = "../section" }
 # A read's priced form (AD-018, `access::Form`).
 rerail-logic-core = { path = "../logic_core", default-features = false }

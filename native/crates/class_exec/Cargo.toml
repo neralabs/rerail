@@ -3,12 +3,18 @@ name = "rerail-class-exec"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The class and cone executor behind rerail-exec: computes signatures over CompPlan, dispatches monomorphic BUILT join classes or JIT-compatible chunk pipelines over RunAt and LocalRels, with zero dependency on rerail-setfix."
+description = "The class and cone executor behind rerail-exec: computes signatures over CompPlan, dispatches monomorphic BUILT join classes, Cranelift SIMD JIT, GPU UKL kernels, or simultaneous hybrid CPU+GPU execution over RunAt and shared rerail_blocks memory, with zero dependency on rerail-setfix."
+
+[features]
+default = ["device"]
+device = ["rerail-join-classes/device", "dep:rerail-accel-gpu"]
 
 [dependencies]
 anyhow = "1"
 rerail-blocks = { path = "../blocks" }
+rerail-clif = { path = "../clif" }
 rerail-exec = { path = "../exec" }
+rerail-reads = { path = "../reads" }
 rerail-join-chunk = { path = "../join_chunk" }
 rerail-join-classes = { path = "../join_classes" }
 rerail-join-forms = { path = "../join_forms" }
@@ -16,3 +22,13 @@ rerail-join-gen = { path = "../join_gen" }
 rerail-join-site = { path = "../join_site" }
 rerail-jp-rowprog = { path = "../jp_rowprog" }
 rerail-logic-core = { path = "../logic_core", default-features = false }
+rerail-accel-gpu = { path = "../../../accel/gpu", optional = true }
+cranelift-codegen = "=0.125.4"
+cranelift-frontend = "=0.125.4"
+cranelift-module = "=0.125.4"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cranelift-jit = "=0.125.4"
+
+[dev-dependencies]
+rerail-tape-format = { path = "../tape_format" }

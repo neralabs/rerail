@@ -33,9 +33,9 @@ pub enum Term {
 pub enum Lit {
     Atom { neg: bool, rel: String, args: Vec<Term> },
     Cmp { op: String, a: Term, b: Term },
-    /// `$out = count { body }`, `$out = max $x : { body }` (and `min`, `sum`): the body's variables bound outside it
-    /// correlate it with the rule's.
-    Agg { out: String, func: String, arg: Option<Term>, body: Vec<Lit> },
+    /// `$out = count { body }`, `$out = max $x : { body }` (and `min`, `sum`), `$out = join $x by ($k, …) sep "s" :
+    /// { body }` (`by` and `sep` a join's): the body's variables bound outside it correlate it with the rule's.
+    Agg { out: String, func: String, arg: Option<Term>, by: Vec<Term>, sep: String, body: Vec<Lit> },
 }
 
 #[derive(Clone, Debug)]
@@ -178,10 +178,27 @@ impl P<'_> {
             let at = self.i;
             let func = self.ident();
             if matches!(func.as_str(), "count" | "sum" | "min" | "max" | "mean" | "join") {
-                if func == "join" || func == "mean" {
+                if func == "mean" {
                     return Err(format!("a {func} aggregate"));
                 }
                 let arg = if self.peek() == Some(b'{') { None } else { Some(self.term()?) };
+                // A join's `by ($k, …) sep "s"` (`rr::parse`): the rows' order, then the separator.
+                let (mut by, mut sep) = (Vec::new(), String::new());
+                if func == "join" {
+                    let at = self.i;
+                    if self.ident() == "by" && self.eat("(") {
+                        by = self.terms(b')')?;
+                    } else {
+                        self.i = at;
+                    }
+                    let at = self.i;
+                    if self.ident() == "sep" {
+                        let Term::Str(s) = self.term()? else { return Err("a join's separator".into()) };
+                        sep = s;
+                    } else {
+                        self.i = at;
+                    }
+                }
                 if arg.is_some() && !self.eat(":") {
                     return Err("an aggregate's `:`".into());
                 }
@@ -198,7 +215,7 @@ impl P<'_> {
                         return Err("an aggregate body's separator".into());
                     }
                 }
-                return Ok(Lit::Agg { out: out.clone(), func, arg, body });
+                return Ok(Lit::Agg { out: out.clone(), func, arg, by, sep, body });
             }
             self.i = at;
         }
@@ -274,12 +291,15 @@ pub struct Capture {
     /// `dir`, then the runs beside it of the same program (its phases': the stage cut runs a layer as a run of its
     /// own), whose rows `file` reads where `dir` holds none.
     pub dirs: Vec<PathBuf>,
+    /// The capture's other runs, the most rules shared with this one's first: where its facts are read from when its
+    /// own runs hold none (`file`).
+    pub kin: Vec<PathBuf>,
     pub programs: Vec<Program>,
     pub sym_ids: HashMap<String, i64>,
     pub sym_texts: BTreeMap<i64, String>,
-    /// Each node's text (`fn.rr_node_text_any`), the run's reads and, where it read none, its span of its
-    /// document's source (`with_corpus`).
-    pub node_texts: Option<Vec<Vec<i64>>>,
+    /// Node reads made from the corpus (`with_corpus`), by file (`fn.rr_node_text_any`, `fn.text_len`): the run's
+    /// reads and, where it read none, the node's span of its document's source.
+    pub filled: HashMap<String, Vec<Vec<i64>>>,
 }
 
 /// Each `# program: ...` section of a file, by its order.
@@ -345,15 +365,34 @@ impl Capture {
             }
             programs.push(p);
         }
-        // The runs of the same program beside it (its rules the same), its own first.
+        // The runs of the same program over the same inputs beside it (its rules the same, and its facts where both
+        // state a relation's: phase 0 runs one program over each rule library, each its own data), its own first.
         let own_rules = std::fs::read(dir.join("rules.tsv")).unwrap_or_default();
+        let fact_rows = |d: &Path| -> BTreeMap<String, BTreeSet<String>> {
+            let mut m: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for l in std::fs::read_to_string(d.join("facts.tsv")).unwrap_or_default().lines().filter(|l| !l.starts_with('#')) {
+                if let Some((rel, row)) = l.split_once('\t') {
+                    m.entry(rel.to_owned()).or_default().insert(row.to_owned());
+                }
+            }
+            m
+        };
+        let own_facts = fact_rows(dir);
+        let mut same_program = Vec::new();
         let mut dirs = vec![dir.to_owned()];
         if let Some(parent) = dir.parent()
             && let Ok(entries) = std::fs::read_dir(parent)
         {
             let mut others: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|d| d != dir && std::fs::read(d.join("rules.tsv")).is_ok_and(|r| r == own_rules)).collect();
             others.sort();
-            dirs.extend(others);
+            for d in others {
+                let theirs = fact_rows(&d);
+                if own_facts.iter().all(|(rel, rows)| theirs.get(rel).is_none_or(|t| t == rows)) {
+                    dirs.push(d);
+                } else {
+                    same_program.push(d);
+                }
+            }
         }
         // Their facts of relations it states none of (a setting's, stated where the run states it).
         for d in &dirs[1..] {
@@ -374,10 +413,30 @@ impl Capture {
                 p.facts.extend(more);
             }
         }
-        // The runs' symbols: one arena, the process's.
+        let kin = {
+            let own: HashSet<&[u8]> = own_rules.split(|&b| b == b'\n').collect();
+            let mut k: Vec<(usize, PathBuf)> = dir
+                .parent()
+                .and_then(|p| std::fs::read_dir(p).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                // Not the same program's runs over other inputs: their relations are of other data.
+                .filter(|d| !dirs.contains(d) && !same_program.contains(d))
+                .map(|d| {
+                    let r = std::fs::read(d.join("rules.tsv")).unwrap_or_default();
+                    (r.split(|&b| b == b'\n').filter(|l| !l.is_empty() && own.contains(l)).count(), d)
+                })
+                .filter(|(n, _)| *n > 0)
+                .collect();
+            k.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            k.into_iter().map(|(_, d)| d).collect()
+        };
+        // The runs' symbols: one arena, the process's; its kin's too, which name the facts read from them.
         let (mut sym_ids, mut sym_texts) = (HashMap::new(), BTreeMap::new());
         let mut clash = 0usize;
-        for d in &dirs {
+        for d in dirs.iter().chain(&kin) {
             for l in std::fs::read_to_string(d.join("symbols.tsv")).unwrap_or_default().lines() {
                 if let Some((id, text)) = l.split_once('\t')
                     && let Ok(id) = id.parse::<i64>()
@@ -394,7 +453,7 @@ impl Capture {
         if clash > 0 {
             return Err(format!("{clash} symbols of the runs beside {} name other texts", dir.display()));
         }
-        Ok(Capture { dir: dir.to_owned(), dirs, programs, sym_ids, sym_texts, node_texts: None })
+        Ok(Capture { dir: dir.to_owned(), dirs, kin, programs, sym_ids, sym_texts, filled: HashMap::new() })
     }
 
     /// Every node's text, from the corpus the run read (`corpus`, the folder its documents' paths are under): a
@@ -406,20 +465,32 @@ impl Capture {
         let (_, nodes) = self.file("main.node").ok_or("the capture holds no nodes (main.node)")?;
         let mut texts = self.file("fn.rr_node_text_any").map(|(_, r)| r).unwrap_or_default();
         let have: HashSet<i64> = texts.iter().map(|r| r[0]).collect();
+        // `@text_len`: the text's characters (`syntax::text_len`).
+        let mut lens = self.file("fn.text_len").map(|(_, r)| r).unwrap_or_default();
+        let have_len: HashSet<i64> = lens.iter().map(|r| r[0]).collect();
         let mut sources: HashMap<i64, Vec<u8>> = HashMap::new();
         for d in &docs {
             let path = self.sym_texts.get(&d[1]).ok_or_else(|| format!("document {}'s path, symbol {}, is not named", d[0], d[1]))?;
-            let bytes = std::fs::read(corpus.join(path)).map_err(|e| format!("{}: {e}", corpus.join(path).display()))?;
+            // A path the run named absolute (where its corpus was then): its longest tail under `corpus`.
+            let p = Path::new(path);
+            let at = (0..p.components().count()).map(|k| corpus.join(p.components().skip(k).collect::<PathBuf>())).find(|f| f.is_file()).unwrap_or_else(|| corpus.join(p));
+            let bytes = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
             sources.insert(d[0], bytes);
         }
         let mut next = self.sym_texts.keys().next_back().copied().unwrap_or(0).max(1 << 42) + 1;
         let mut added = 0;
         for n in &nodes {
             let [d, id, _, start, end] = n[..] else { continue };
-            if have.contains(&id) {
+            if have.contains(&id) && have_len.contains(&id) {
                 continue;
             }
             let Some(text) = sources.get(&d).and_then(|s| s.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)).and_then(|b| std::str::from_utf8(b).ok()) else { continue };
+            if !have_len.contains(&id) {
+                lens.push(vec![id, text.chars().count() as i64]);
+            }
+            if have.contains(&id) {
+                continue;
+            }
             let sym = match self.sym_ids.get(text) {
                 Some(&s) => s,
                 None => {
@@ -432,7 +503,8 @@ impl Capture {
             texts.push(vec![id, sym]);
             added += 1;
         }
-        self.node_texts = Some(texts);
+        self.filled.insert("fn.rr_node_text_any".into(), texts);
+        self.filled.insert("fn.text_len".into(), lens);
         Ok(added)
     }
 
@@ -444,13 +516,18 @@ impl Capture {
 
     /// The rows of relation `rel`'s file `name` (`rows/NAME.tsv`), a line of columns first.
     pub fn file(&self, name: &str) -> Option<(usize, Vec<Vec<i64>>)> {
-        if name == "fn.rr_node_text_any"
-            && let Some(texts) = &self.node_texts
-        {
-            return Some((2, texts.clone()));
+        if let Some(rows) = self.filled.get(name) {
+            return Some((2, rows.clone()));
         }
+        // What the program's runs hold none of: its inputs an earlier stage made (a staged program reads the stage
+        // before's relations, the corpus's facts and node reads), the run most like it's (`kin`, by rules shared).
+        self.dirs.iter().chain(&self.kin).find_map(|d| Self::file_at(name, d))
+    }
+
+    /// File `name` of one run's rows.
+    fn file_at(name: &str, d: &Path) -> Option<(usize, Vec<Vec<i64>>)> {
         let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
-        let text = self.dirs.iter().find_map(|d| std::fs::read_to_string(d.join("rows").join(format!("{file}.tsv"))).ok())?;
+        let text = std::fs::read_to_string(d.join("rows").join(format!("{file}.tsv"))).ok()?;
         let mut lines = text.lines();
         let k = lines.next()?.split('\t').filter(|c| !c.is_empty()).count();
         let rows = lines.map(|l| l.split('\t').map(|v| v.parse().unwrap_or(i64::MIN)).collect()).collect();
@@ -459,16 +536,65 @@ impl Capture {
 
     /// The rows the run read or made of `rel`, as `k` columns: its own, a doc-keyed relation's without the doc, a
     /// table's, a node read's.
+    /// Whether the program's own runs made `rel` (its rows under its own name, not as an input read, `main.…`): a
+    /// staged program's cone over relations an earlier stage made is that stage's.
+    pub fn made(&self, rel: &str) -> bool {
+        let clean: String = rel.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
+        self.dirs.iter().any(|d| [format!("{clean}.tsv"), format!("{clean}_rr_dk.tsv")].iter().any(|f| d.join("rows").join(f).is_file()))
+    }
+
+    /// The store's rows of a relation the program makes (`main.rel`, not empty): what runs before this one made of
+    /// it (phase 0 runs once a rule library, each reading the libraries before's), and with its own rows the
+    /// relation's. Their width.
+    pub fn stored(&self, rel: &str) -> Option<usize> {
+        let (k, store) = if let Some((k, rows)) = self.file(&format!("main.{rel}")).filter(|(_, rows)| !rows.is_empty()) {
+            (rows.first().map_or(k, Vec::len), rows)
+        } else {
+            let (_, rows) = self.file(&format!("main.{rel}_rr_dk")).filter(|(_, rows)| !rows.is_empty())?;
+            (rows[0].len() - 1, rows.into_iter().map(|r| r[1..].to_vec()).collect())
+        };
+        // Only where it holds rows the run did not make: a store of the run's own output (a later wave's read of it)
+        // adds nothing, and read whole it would stand in for the cone's work.
+        let made: HashSet<Vec<i64>> = [rel.to_owned(), format!("{rel}_rr_dk")]
+            .iter()
+            .find_map(|f| self.dirs.iter().find_map(|d| Self::file_at(f, d).map(|(_, rows)| if f.ends_with("_rr_dk") { rows.into_iter().map(|r| r[1..].to_vec()).collect::<Vec<_>>() } else { rows })))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        store.iter().any(|r| !made.contains(r)).then_some(k)
+    }
+
+    /// Whether the program's own runs hold `rel` in any form (its rows, its store's, a node read's, an earlier phase's
+    /// export): an input the stage read itself.
+    pub fn held(&self, rel: &str) -> bool {
+        let func = match rel {
+            "text" | "node_text" => "rr_node_text_any",
+            "str" => "rr_node_str",
+            "value" => "rr_node_value",
+            other => other,
+        };
+        let names = [rel.to_owned(), format!("main.{rel}"), format!("{rel}_rr_dk"), format!("main.{rel}_rr_dk"), format!("fn.{func}")];
+        if self.dirs.iter().any(|d| names.iter().any(|n| d.join("rows").join(format!("{n}.tsv")).is_file())) || self.filled.contains_key(&format!("fn.{func}")) {
+            return true;
+        }
+        rel.strip_prefix(STAGE).and_then(|r| r.split_once("__")).is_some_and(|(_, name)| self.held(name))
+    }
+
     pub fn rows(&self, rel: &str, k: usize) -> Option<(String, Vec<Vec<i64>>)> {
         let drop = |rows: Vec<Vec<i64>>| rows.into_iter().map(|r| r[1..].to_vec()).collect();
-        for name in [rel.to_owned(), format!("main.{rel}")] {
-            if let Some((n, rows)) = self.file(&name).filter(|(n, _)| *n == k) {
-                let _ = n;
-                return Some((name, rows));
-            }
-            let dk = format!("{name}_rr_dk");
-            if let Some((_, rows)) = self.file(&dk).filter(|(n, _)| *n == k + 1) {
-                return Some((dk, drop(rows)));
+        // Run by run, the program's own first: a run's own rows of it, in any form, before a sibling's (one run held
+        // it as read, `main.`, and its sibling held an empty one of its own).
+        for d in self.dirs.iter().chain(&self.kin) {
+            for name in [rel.to_owned(), format!("main.{rel}")] {
+                // An empty relation's file is its width's whatever its header says (one held empty is written as
+                // wide as its relation was made, not as its demand-keyed form): no row to read wrong.
+                if let Some((_, rows)) = Self::file_at(&name, d).filter(|(n, rows)| *n == k || rows.is_empty()) {
+                    return Some((name, rows));
+                }
+                let dk = format!("{name}_rr_dk");
+                if let Some((_, rows)) = Self::file_at(&dk, d).filter(|(n, rows)| *n == k + 1 || rows.is_empty()) {
+                    return Some((dk, drop(rows)));
+                }
             }
         }
         // A node read is a join's function step, under the function the lowering calls for it (`rr::lower`'s
@@ -738,9 +864,24 @@ impl Capture {
             }
         };
         let (_, _, exits, relations) = found.ok_or_else(|| format!("program {p} has no cone {cone}"))?.clone();
+        let relations_set: HashSet<String> = relations.iter().cloned().collect();
         let mut rules: BTreeMap<String, Vec<Rule>> = BTreeMap::new();
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
         let mut arity: BTreeMap<String, usize> = BTreeMap::new();
+        // A relation the stage made whose rules read what the stage holds none of (its node table, read but not
+        // captured): its own rows, read; made again from another stage's inputs it is that stage's data.
+        let held = |rel: &str| self.held(rel);
+        let (own, relations): (Vec<String>, Vec<String>) = relations.into_iter().partition(|r| {
+            !exits.contains(r)
+                && self.made(r)
+                && prog.rules.get(r).is_some_and(|rs| rs.iter().any(|rule| reads(rule).iter().any(|(_, _, rel, _)| !relations_set.contains(*rel) && !held(rel) && !prog.facts.contains_key(*rel))))
+        });
+        for r in &own {
+            arity.insert(r.clone(), prog.rules[r][0].head.len());
+            if let Some((file, _)) = self.rows(r, prog.rules[r][0].head.len()) {
+                sources.insert(r.clone(), Source::Rows(file));
+            }
+        }
         let mut todo: Vec<String> = relations.clone();
         for r in &relations {
             sources.insert(r.clone(), Source::Cone);
@@ -749,7 +890,20 @@ impl Capture {
             if let Some(e) = prog.unread.get(&r) {
                 return Err(format!("{r}'s rules: {e}"));
             }
-            let rs = prog.rules.get(&r).cloned().unwrap_or_default();
+            let mut rs = prog.rules.get(&r).cloned().unwrap_or_default();
+            // Its store's rows (`stored`), a rule reading them.
+            if !rs.is_empty()
+                && let Some(k) = self.stored(&r)
+            {
+                let vars: Vec<Term> = (0..k).map(|c| Term::Var(format!("s{c}"))).collect();
+                rs.push(Rule { rel: r.clone(), head: vars.clone(), body: vec![Lit::Atom { neg: false, rel: format!("main.{r}"), args: vars }], text: format!("{r}(..) :- main.{r}(..) (its store's rows)") });
+            }
+            // A relation's facts beside its rules (`py_want("builtins")`): rules of no body, one a row.
+            if !rs.is_empty() {
+                for row in prog.facts.get(&r).into_iter().flatten() {
+                    rs.push(Rule { rel: r.clone(), head: row.clone(), body: Vec::new(), text: format!("{r}({row:?}) (a fact)") });
+                }
+            }
             for rule in &rs {
                 arity.insert(rule.rel.clone(), rule.head.len());
                 for (_, _, rel, args) in reads(rule) {
@@ -849,8 +1003,8 @@ impl Capture {
                                 strs(a, all);
                                 strs(b, all);
                             }
-                            Lit::Agg { arg, body, .. } => {
-                                arg.iter().for_each(|t| strs(t, all));
+                            Lit::Agg { arg, by, body, .. } => {
+                                arg.iter().chain(by).for_each(|t| strs(t, all));
                                 lits(body, all);
                             }
                         }
@@ -984,6 +1138,13 @@ impl Gen<'_> {
             _ => Dom::Name,
         };
         let tx = |i: usize| self.text(&args[i], bound, vars);
+        // A regex for Postgres: its groups' names dropped (Postgres's regexes name none), where it is a constant.
+        let rx = |i: usize| -> Res<String> {
+            match (&args[i], self.d == Dialect::Postgres) {
+                (Term::Str(p), true) => Ok(q(&pg_rx(p))),
+                _ => self.text(&args[i], bound, vars),
+            }
+        };
         let nu = |i: usize| self.expr(&args[i], bound, Dom::Name, vars);
         let pg = self.d == Dialect::Postgres;
         let bit = |c: String| format!("(CASE WHEN {c} THEN 1 ELSE 0 END)");
@@ -1006,6 +1167,23 @@ impl Gen<'_> {
             }
             ("strlen", 1) => (len(tx(0)?), false),
             ("contains", 2) => (bit(if pg { format!("strpos({}, {}) > 0", tx(0)?, tx(1)?) } else { format!("instr({}, {}) > 0", tx(0)?, tx(1)?) }), false),
+            // `@prefix(x, @set(a, b, …))`, `@suffix`: any of them (`strings::functions`' sets).
+            ("prefix" | "suffix", 2) if let Term::Call(set, items) = &args[1]
+                && set == "set" =>
+            {
+                let a = tx(0)?;
+                let mut any = Vec::new();
+                for t in items {
+                    let b = self.text(t, bound, vars)?;
+                    any.push(match (f, pg) {
+                        ("prefix", true) => format!("left({a}, char_length({b})) = {b}"),
+                        ("prefix", false) => format!("substr({a}, 1, length({b})) = {b}"),
+                        (_, true) => format!("right({a}, char_length({b})) = {b}"),
+                        (_, false) => format!("(substr({a}, -length({b})) = {b} AND length({a}) >= length({b}))"),
+                    });
+                }
+                (bit(format!("({})", any.join(" OR "))), false)
+            }
             ("suffix", 2) => {
                 let (a, b) = (tx(0)?, tx(1)?);
                 (bit(if pg { format!("right({a}, char_length({b})) = {b}") } else { format!("substr({a}, -length({b})) = {b} AND length({a}) >= length({b})") }), false)
@@ -1031,16 +1209,16 @@ impl Gen<'_> {
             ("mul", 2) => (format!("({} * {})", nu(0)?, nu(1)?), false),
             // Regexes: Rust's, as the engine's; Postgres's own where it reads them alike.
             ("rx", 2) => {
-                let (a, p) = (tx(0)?, tx(1)?);
+                let (a, p) = (tx(0)?, rx(1)?);
                 // The engine's `rx` searches (`rr::lower`: a rule's `match` is anchored as it lowers).
                 (if pg { bit(format!("{a} ~ {p}")) } else { format!("rx_find({a}, {p})") }, false)
             }
             ("rx_replace" | "replace_all", 3) => {
-                let (a, p, r) = (tx(0)?, tx(1)?, tx(2)?);
+                let (a, p, r) = (tx(0)?, rx(1)?, tx(2)?);
                 (if pg { format!("regexp_replace({a}, {p}, {r}, 'g')") } else { format!("rx_replace({a}, {p}, {r})") }, true)
             }
             ("rx_extract", 3) => {
-                let (a, p, g) = (tx(0)?, tx(1)?, nu(2)?);
+                let (a, p, g) = (tx(0)?, rx(1)?, nu(2)?);
                 (if pg { format!("(regexp_match({a}, {p}))[{g}]") } else { format!("rx_extract({a}, {p}, {g})") }, true)
             }
             // C's `%0Nd`, the sign first, never truncated (`functions::eval`'s `zero_pad`).
@@ -1053,6 +1231,12 @@ impl Gen<'_> {
                 }, true)
             }
             // `substr(s, i, n)`: from 0-based `i`, `n` characters, SQLite's otherwise (`functions::substr`).
+            // Postgres's takes `int` positions.
+            // SQLite's negative length (the characters before the position) as Postgres has none.
+            ("substr", 3) if pg => {
+                let (s, i, n) = (tx(0)?, nu(1)?, nu(2)?);
+                (format!("(CASE WHEN {n} < 0 THEN substr({s}, CAST(greatest({i} + 1 + {n}, 1) AS INT), CAST({i} + 1 - greatest({i} + 1 + {n}, 1) AS INT)) ELSE substr({s}, CAST({i} + 1 AS INT), CAST({n} AS INT)) END)"), true)
+            }
             ("substr", 3) => (format!("substr({}, {} + 1, {})", tx(0)?, nu(1)?, nu(2)?), true),
             ("pkg_up", 2) => {
                 let (a, k) = (tx(0)?, nu(1)?);
@@ -1073,6 +1257,15 @@ impl Gen<'_> {
                 }
             }
             ("rx_group", 3) if !pg => (format!("rx_group({}, {}, {})", tx(0)?, tx(1)?, tx(2)?), true),
+            // Postgres's regexes name no groups: the group by its number, the pattern's names dropped.
+            ("rx_group", 3) => {
+                let (Term::Str(p), Term::Str(g)) = (&args[1], &args[2]) else { return Err("@rx_group of no constant pattern and group".into()) };
+                let (p, k) = pg_group(p, g).ok_or_else(|| format!("@rx_group: no group {g} in {p}"))?;
+                (format!("(regexp_match({}, {}))[{k}]", tx(0)?, q(&p)), true)
+            }
+            ("sha256", 1) => (if pg { format!("encode(sha256(convert_to({}, 'UTF8')), 'hex')", tx(0)?) } else { format!("sha256({})", tx(0)?) }, true),
+            // A JSON string literal (`strings::json_str`): both escape as it does.
+            ("json_str", 1) => (if pg { format!("CAST(to_json(CAST({} AS TEXT)) AS TEXT)", tx(0)?) } else { format!("json_quote(CAST({} AS TEXT))", tx(0)?) }, true),
             _ => return Err(format!("the function @{f}/{} ({})", args.len(), if pg { "postgres" } else { "sqlite" })),
         })
     }
@@ -1154,7 +1347,44 @@ impl Gen<'_> {
                             }
                         }
                     }
-                    Lit::Agg { out, func, arg, body: inner } => {
+                    Lit::Agg { out, func, arg, by, sep, body: inner } if func == "join" => {
+                        // `rr_join`: the distinct rows' (`by`…, `x`), ordered by them (numbers by value, texts by
+                        // code point: byte order), `x`'s texts joined by `sep`; "" over no rows.
+                        let mut ib = bound.clone();
+                        let (f, w) = self.conj(inner, vars, &|_, rel: &str| tab(usize::MAX, rel), None, &format!("{pre}a{i}_"), &mut ib)?;
+                        let x = arg.as_ref().ok_or("a join of nothing")?;
+                        let pg = self.d == Dialect::Postgres;
+                        // The lab's values are symbols: keys by their texts.
+                        let key = |t: &Term| -> Res<String> {
+                            let s = self.text(t, &ib, vars)?;
+                            Ok(if pg { format!("{s} COLLATE \"C\"") } else { s })
+                        };
+                        let mut cols = Vec::new();
+                        for t in by.iter().chain([x]) {
+                            cols.push(key(t)?);
+                        }
+                        let xt = self.text(x, &ib, vars)?;
+                        let names: Vec<String> = (0..cols.len()).map(|k| format!("k{k}")).collect();
+                        let mut inner_q = format!("SELECT DISTINCT {}, {xt} AS xt", cols.iter().zip(&names).map(|(c, n)| format!("{c} AS {n}")).collect::<Vec<_>>().join(", "));
+                        if !f.is_empty() {
+                            let _ = write!(inner_q, " FROM {}", f.join(", "));
+                        }
+                        if !w.is_empty() {
+                            let _ = write!(inner_q, " WHERE {}", w.join(" AND "));
+                        }
+                        let agg = if pg { "string_agg" } else { "group_concat" };
+                        let sub = format!("coalesce((SELECT {agg}(xt, {} ORDER BY {}) FROM ({inner_q}) AS {pre}j{i}), '')", q(sep), names.join(", "));
+                        let e = format!("{ID_OF}{sub})");
+                        match bound.get(out) {
+                            Some(b) => wh.push(format!("{b} = {e}")),
+                            None => {
+                                bound.insert(out.clone(), e);
+                            }
+                        }
+                        used.insert(i);
+                        grew = true;
+                    }
+                    Lit::Agg { out, func, arg, body: inner, .. } => {
                         let mut ib = bound.clone();
                         let (f, w) = self.conj(inner, vars, &|_, rel: &str| tab(usize::MAX, rel), None, &format!("{pre}a{i}_"), &mut ib)?;
                         let what = match (func.as_str(), arg) {
@@ -1456,10 +1686,16 @@ pub fn glob_regexes(cap: &Capture, p: usize, syms: &mut BTreeMap<i64, String>) -
 pub fn base_tables(cap: &Capture, p: usize, plan: &Plan) -> Bases {
     let mut out: Bases = plan.fact_rows(cap, p).into_iter().map(|(r, rows)| (table(plan, &r), (plan.arity[&r], rows))).collect();
     for (rel, s) in &plan.sources {
-        if let Source::Rows(_) = s
-            && let Some((_, rows)) = cap.rows(rel, plan.arity[rel])
-        {
-            out.insert(table(plan, rel), (plan.arity[rel], rows));
+        if let Source::Rows(file) = s {
+            // The file the plan named (a kept relation's is its store's, `kept`), a demand-keyed one's key dropped.
+            let rows = match cap.file(file) {
+                Some((_, rows)) if file.ends_with("_rr_dk") => Some(rows.into_iter().map(|r| r[1..].to_vec()).collect()),
+                Some((_, rows)) if !file.starts_with("fn.") || cap.rows(rel, plan.arity[rel]).is_none() => Some(rows),
+                _ => cap.rows(rel, plan.arity[rel]).map(|(_, rows)| rows),
+            };
+            if let Some(rows) = rows {
+                out.insert(table(plan, rel), (plan.arity[rel], rows));
+            }
         }
         if let Source::Empty = s {
             out.insert(table(plan, rel), (plan.arity[rel], Vec::new()));
@@ -1479,12 +1715,28 @@ pub struct Want {
 
 pub fn expected(cap: &Capture, plan: &Plan, width: usize) -> Res<Want> {
     let mut out = Want { rows: BTreeSet::new(), unchecked: Vec::new(), unchecked_x: BTreeSet::new() };
+    // The exits' rows are the program's own runs' (`made`), never a kin run's: those it read are an earlier stage's.
+    if !plan.exits.iter().any(|e| cap.made(e)) {
+        return Err(format!("the run kept no rows of its exits ({}): an earlier stage made them, or the run held none", plan.exits.join(" ")));
+    }
     for (x, e) in plan.exits.iter().enumerate() {
-        let Some((_, rows)) = cap.rows(e, plan.arity[e]) else {
+        if !cap.made(e) {
+            out.unchecked.push(e.clone());
+            out.unchecked_x.insert(x as i64);
+            continue;
+        }
+        let Some((file, mut rows)) = cap.rows(e, plan.arity[e]) else {
             out.unchecked.push(e.clone());
             out.unchecked_x.insert(x as i64);
             continue;
         };
+        // The relation is its run's rows and its store's (`stored`), as the cone makes it.
+        if !file.starts_with("main.")
+            && cap.stored(e).is_some()
+            && let Some((_, more)) = cap.rows(&format!("main.{e}"), plan.arity[e])
+        {
+            rows.extend(more);
+        }
         for r in rows {
             let mut v = vec![Some(x as i64)];
             v.extend(r.into_iter().map(Some));
@@ -1507,9 +1759,14 @@ pub fn thread_cpu() -> f64 {
 
 pub struct Ran {
     pub engine: String,
-    /// Best of the runs: CPU, wall, in seconds.
+    /// The first run's (a fresh connection's, its plans and catalog cold), best of the sessions: CPU, wall, in seconds.
+    pub first: f64,
+    pub first_wall: f64,
+    /// The second run's (warm): CPU, wall, in seconds; the first's where one run was made.
     pub cpu: f64,
     pub wall: f64,
+    /// Whether Postgres compiled any of the statement's expressions (its plan's `JIT`).
+    pub jit: bool,
     pub rows: usize,
     pub wrong: Option<String>,
     pub plan: String,
@@ -1568,7 +1825,71 @@ fn regexes(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.create_scalar_function(c"rx_group", 3, flags, move |ctx| {
         let (Some(s), Some(p), Some(n)) = (ctx.get::<Option<String>>(0)?, ctx.get::<Option<String>>(1)?, ctx.get::<Option<String>>(2)?) else { return Ok(None) };
         Ok(r4(&p).and_then(|r| r.captures(&s)?.name(&n).map(|m| m.as_str().to_owned())))
+    })?;
+    // `@sha256`: the text's digest, lower hex (`strings::functions`).
+    db.create_scalar_function(c"sha256", 1, flags, |ctx| {
+        use sha2::Digest;
+        let Some(s) = ctx.get::<Option<String>>(0)? else { return Ok(None) };
+        Ok(Some(sha2::Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()))
     })
+}
+
+/// A Rust regex as Postgres reads it: its groups' names dropped.
+fn pg_rx(pattern: &str) -> String {
+    pg_group(pattern, "\u{0}").map_or_else(|| pg_group_text(pattern), |(p, _)| p)
+}
+
+fn pg_group_text(pattern: &str) -> String {
+    let mut s = pattern.to_owned();
+    for open in ["(?P<", "(?<"] {
+        while let Some(at) = s.find(open) {
+            let Some(end) = s[at..].find('>') else { break };
+            if matches!(s.as_bytes().get(at + open.len()), Some(b'=' | b'!')) {
+                break;
+            }
+            s.replace_range(at + 1..at + end + 1, "");
+        }
+    }
+    s
+}
+
+/// A Rust regex's group `name` as Postgres reads it: the pattern with its groups' names dropped, and the group's
+/// number (capturing groups counted by their open parentheses, as both number them).
+fn pg_group(pattern: &str, name: &str) -> Option<(String, usize)> {
+    let b = pattern.as_bytes();
+    let (mut out, mut i, mut n, mut class, mut found) = (String::new(), 0, 0, false, None);
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\\' {
+            out.push_str(&pattern[i..(i + 2).min(b.len())]);
+            i += 2;
+            continue;
+        }
+        if class {
+            class = c != b']';
+        } else if c == b'[' {
+            class = true;
+        } else if c == b'(' {
+            let rest = &pattern[i + 1..];
+            let named = rest.strip_prefix("?P<").or_else(|| rest.strip_prefix("?<")).filter(|r| !r.starts_with('=') && !r.starts_with('!'));
+            if let Some(r) = named {
+                n += 1;
+                let end = r.find('>')?;
+                if &r[..end] == name {
+                    found = Some(n);
+                }
+                out.push('(');
+                i += 1 + (rest.len() - r.len()) + end + 1;
+                continue;
+            }
+            if !rest.starts_with('?') {
+                n += 1;
+            }
+        }
+        out.push(c as char);
+        i += 1;
+    }
+    Some((out, found?))
 }
 
 pub fn run_sqlite(sql: &Sql, bases: &Bases, syms: &BTreeMap<i64, String>, want: &Want, repeat: usize, count: &[String], keep: Option<&Path>) -> Res<Ran> {
@@ -1602,54 +1923,16 @@ pub fn run_sqlite(sql: &Sql, bases: &Bases, syms: &BTreeMap<i64, String>, want: 
         tx.commit().map_err(e)?;
     }
     db.execute_batch("ANALYZE").map_err(e)?;
-    let (mut best_cpu, mut best_wall, mut rows, mut wrong) = (f64::MAX, f64::MAX, 0, None);
-    let mut plan = String::new();
+    let (mut first, mut best_cpu, mut best_wall, mut rows, mut wrong) = ((f64::MAX, f64::MAX), f64::MAX, f64::MAX, 0, None);
     // Kept, a run's tables are written as they stand: one run, no savepoint to roll them back.
-    let repeat = if keep.is_some() { 1 } else { repeat };
+    let repeat = if keep.is_some() { 1 } else { repeat.max(2) };
     for i in 0..repeat {
         if keep.is_none() {
             db.execute_batch("SAVEPOINT lab").map_err(e)?;
         }
         let (c0, w0) = (thread_cpu(), std::time::Instant::now());
         let mut got = BTreeSet::new();
-        // Each step's time where it is long (`RERAIL_LAB_STEP_TIMES`): which of a cone's steps costs it.
-        let times = i == 0 && std::env::var_os("RERAIL_LAB_STEP_TIMES").is_some();
-        for s in &sql.before {
-            let at = std::time::Instant::now();
-            match s {
-                Step::Exec(x) => {
-                    db.execute_batch(x).map_err(|er| format!("{er}: {x}"))?;
-                    // A table a step makes, analyzed as made (its time counted): SQLite plans the steps after it by
-                    // statistics, and a temporary table has none. Unanalyzed, `del_unbinds` read every identifier for
-                    // each `child` row (72 s of cone 87's 77 s; 16 ms planned on statistics).
-                    if let Some(made) = x.strip_prefix("CREATE TEMP TABLE ").and_then(|r| r.split_whitespace().next()) {
-                        db.execute_batch(&format!("ANALYZE {made}")).map_err(e)?;
-                    }
-                    if times && at.elapsed().as_secs_f64() > 0.05 {
-                        eprintln!("step {:.2} s: {}", at.elapsed().as_secs_f64(), x.chars().take(300).collect::<String>());
-                        if let Some(sel) = x.find(" AS ").map(|a| &x[a + 4..])
-                            && let Ok(mut st) = db.prepare(&format!("EXPLAIN QUERY PLAN {sel}"))
-                        {
-                            let lines: Vec<String> = st.query_map([], |r| r.get::<_, String>(3)).map(|it| it.flatten().collect()).unwrap_or_default();
-                            eprintln!("  plan: {}", lines.join(" | "));
-                        }
-                    }
-                }
-                Step::Rounds { body, until_empty } => loop {
-                    for x in body {
-                        db.execute_batch(x).map_err(|er| format!("{er}: {x}"))?;
-                    }
-                    let mut empty = true;
-                    for t in until_empty {
-                        let n: i64 = db.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {t})"), [], |r| r.get(0)).map_err(e)?;
-                        empty &= n == 0;
-                    }
-                    if empty {
-                        break;
-                    }
-                },
-            }
-        }
+        sqlite_steps(&db, sql, None)?;
         {
             let mut st = db.prepare(&sql.statement).map_err(|er| format!("{er}: {}", sql.statement))?;
             let mut q = st.query([]).map_err(e)?;
@@ -1678,21 +1961,111 @@ pub fn run_sqlite(sql: &Sql, bases: &Bases, syms: &BTreeMap<i64, String>, want: 
                 let n: i64 = db.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap_or(-1);
                 counts.push((t.clone(), n));
             }
-            let mut st = db.prepare(&format!("EXPLAIN QUERY PLAN {}", sql.statement)).map_err(e)?;
-            let mut q = st.query([]).map_err(e)?;
-            while let Some(r) = q.next().map_err(e)? {
-                let _ = writeln!(plan, "{} {} {}", r.get::<_, i64>(0).unwrap_or(0), r.get::<_, i64>(1).unwrap_or(0), r.get::<_, String>(3).unwrap_or_default());
-            }
+            first = (cpu, wall);
+        } else {
+            best_cpu = best_cpu.min(cpu);
+            best_wall = best_wall.min(wall);
         }
         if keep.is_none() {
             db.execute_batch("ROLLBACK TO lab; RELEASE lab").map_err(e)?;
         }
         rows = got.len();
         wrong = compare(&got, want);
-        best_cpu = best_cpu.min(cpu);
-        best_wall = best_wall.min(wall);
     }
-    Ok(Ran { engine: "sqlite".into(), cpu: best_cpu, wall: best_wall, rows, wrong, plan, counts })
+    if best_cpu == f64::MAX {
+        (best_cpu, best_wall) = first;
+    }
+    // The plans, in a pass of their own (untimed): each step's that makes a table, then the statement's.
+    let mut plans = Vec::new();
+    if keep.is_none() {
+        db.execute_batch("SAVEPOINT lab").map_err(e)?;
+        sqlite_steps(&db, sql, Some(&mut plans))?;
+        plans.push(("out".to_owned(), sqlite_plan(&db, &sql.statement)?));
+        db.execute_batch("ROLLBACK TO lab; RELEASE lab").map_err(e)?;
+    }
+    let plan = format!(
+        "[{}]",
+        plans
+            .iter()
+            .map(|(s, nodes)| format!("{{\"step\": {}, \"nodes\": [{}]}}", json_str(s), nodes.iter().map(|(id, parent, d)| format!("[{id}, {parent}, {}]", json_str(d))).collect::<Vec<_>>().join(", ")))
+            .collect::<Vec<_>>()
+            .join(",\n")
+    );
+    Ok(Ran { engine: "sqlite".into(), first: first.0, first_wall: first.1, cpu: best_cpu, wall: best_wall, jit: false, rows, wrong, plan, counts })
+}
+
+/// A string as JSON.
+pub fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// SQLite's plan of `select` (`EXPLAIN QUERY PLAN`): its nodes, each (id, parent, detail).
+fn sqlite_plan(db: &rusqlite::Connection, select: &str) -> Res<Vec<(i64, i64, String)>> {
+    let e = |x: rusqlite::Error| x.to_string();
+    let mut st = db.prepare(&format!("EXPLAIN QUERY PLAN {select}")).map_err(e)?;
+    let mut q = st.query([]).map_err(e)?;
+    let mut nodes = Vec::new();
+    while let Some(r) = q.next().map_err(e)? {
+        nodes.push((r.get::<_, i64>(0).unwrap_or(0), r.get::<_, i64>(1).unwrap_or(0), r.get::<_, String>(3).unwrap_or_default()));
+    }
+    Ok(nodes)
+}
+
+/// The steps of `sql` before its statement, run in order; with `plans`, each step's plan that makes a table, before it
+/// runs.
+fn sqlite_steps(db: &rusqlite::Connection, sql: &Sql, mut plans: Option<&mut Vec<(String, Vec<(i64, i64, String)>)>>) -> Res<()> {
+    let e = |x: rusqlite::Error| x.to_string();
+    for s in &sql.before {
+        match s {
+            Step::Exec(x) => {
+                let made = x.strip_prefix("CREATE TEMP TABLE ").and_then(|r| r.split_whitespace().next()).filter(|t| x.starts_with(&format!("CREATE TEMP TABLE {t} AS ")));
+                if let (Some(t), Some(p)) = (made, plans.as_deref_mut()) {
+                    p.push((t.to_owned(), sqlite_plan(db, &x[format!("CREATE TEMP TABLE {t} AS ").len()..])?));
+                }
+                db.execute_batch(x).map_err(|er| format!("{er}: {x}"))?;
+                // A table a step makes, indexed and analyzed as made, as the base tables are (its time counted):
+                // SQLite plans the steps after it by its indexes' statistics, and a temporary table has none.
+                // Unanalyzed, `del_unbinds` read every identifier for each `child` row (72 s of golden cone 87's 77
+                // s; 16 ms planned on statistics); analyzed but unindexed, its row count alone, `import_alias` took
+                // every dotted name for each `module_text` row (422 s of the data_layer chunk's).
+                if let Some(made) = made {
+                    let k: i64 = db.query_row(&format!("SELECT count(*) FROM pragma_table_info('{made}')"), [], |r| r.get(0)).map_err(e)?;
+                    for c in 0..k {
+                        db.execute_batch(&format!("CREATE INDEX {made}_{c} ON {made} (c{c})")).map_err(e)?;
+                    }
+                    db.execute_batch(&format!("ANALYZE {made}")).map_err(e)?;
+                }
+            }
+            Step::Rounds { body, until_empty } => loop {
+                for x in body {
+                    db.execute_batch(x).map_err(|er| format!("{er}: {x}"))?;
+                }
+                let mut empty = true;
+                for t in until_empty {
+                    let n: i64 = db.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {t})"), [], |r| r.get(0)).map_err(e)?;
+                    empty &= n == 0;
+                }
+                if empty {
+                    break;
+                }
+            },
+        }
+    }
+    Ok(())
 }
 
 /// Postgres, through `psql` on the server at `pg` (`SOCKETDIR:PORT`), database `db`: the bases loaded once
@@ -1715,7 +2088,10 @@ impl Pg {
             .output()
             .map_err(|e| format!("psql: {e}"))?;
         if !out.status.success() {
-            return Err(format!("psql: {}", String::from_utf8_lossy(&out.stderr)));
+            // Its error, not the run marks and statistics logged before it.
+            let err = String::from_utf8_lossy(&out.stderr);
+            let at = err.find("ERROR:").unwrap_or(0);
+            return Err(format!("psql: {}", err[at..].lines().take(3).collect::<Vec<_>>().join(" | ")));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     }
@@ -1736,89 +2112,126 @@ impl Pg {
                 let _ = writeln!(s, "CREATE INDEX {t}_{c} ON {t} (c{c});");
             }
         }
-        s.push_str("ANALYZE;\n");
+        // Statistics as fine as the tables allow: a sample of up to 300,000 rows a table (target 1000), and each
+        // table's columns' joint statistics (distinct counts, dependencies, common values), up to 8 columns.
+        for (t, (k, _)) in bases {
+            if (2..=8).contains(k) {
+                let _ = writeln!(s, "CREATE STATISTICS {t}_st (ndistinct, dependencies, mcv) ON {} FROM {t};", (0..*k).map(|c| format!("c{c}")).collect::<Vec<_>>().join(", "));
+            }
+        }
+        s.push_str("SET default_statistics_target = 1000;\nANALYZE;\n");
         self.psql(&s).map(|_| ())
     }
 
-    pub fn run(&self, engine: &str, settings: &str, sql: &Sql, want: &Want, repeat: usize) -> Res<Ran> {
-        let mut steps = String::new();
+    /// The steps of `sql` before its statement, as a script; after each step that makes a table, an index on each of
+    /// its columns and its statistics (`ANALYZE`), as the base tables have them. With `plans`, each such step run under
+    /// `EXPLAIN (ANALYZE …, FORMAT JSON)` into a file of its own, named in `plans`.
+    fn steps(&self, sql: &Sql, mut plans: Option<&mut Vec<(String, PathBuf)>>) -> String {
+        let mut s = String::new();
         for st in &sql.before {
             match st {
                 Step::Exec(x) => {
-                    let _ = writeln!(steps, "{x};");
+                    let made = x.strip_prefix("CREATE TEMP TABLE ").and_then(|r| r.split_whitespace().next()).filter(|t| x.starts_with(&format!("CREATE TEMP TABLE {t} AS ")));
+                    match (made, plans.as_deref_mut()) {
+                        (Some(t), Some(p)) => {
+                            let f = self.work.join(format!("plan-{}.json", p.len()));
+                            let _ = writeln!(s, "\\o {}\nEXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) {x};\n\\o", f.display());
+                            p.push((t.to_owned(), f));
+                        }
+                        _ => {
+                            let _ = writeln!(s, "{x};");
+                        }
+                    }
+                    if let Some(t) = made {
+                        let _ = writeln!(
+                            s,
+                            "DO $lab$ DECLARE c text; BEGIN FOR c IN SELECT attname FROM pg_attribute WHERE attrelid = '{t}'::regclass AND attnum > 0 AND NOT attisdropped LOOP EXECUTE format('CREATE INDEX ON {t} (%I)', c); END LOOP; END $lab$;\nANALYZE {t};"
+                        );
+                    }
                 }
                 Step::Rounds { body, until_empty } => {
                     let exec: String = body.iter().map(|x| format!("EXECUTE {};", q(x))).collect::<Vec<_>>().join(" ");
                     let cond = until_empty.iter().map(|t| format!("NOT EXISTS (SELECT 1 FROM {t})")).collect::<Vec<_>>().join(" AND ");
-                    let _ = writeln!(steps, "DO $lab$ BEGIN LOOP {exec} EXIT WHEN {cond}; END LOOP; END $lab$;");
+                    let _ = writeln!(s, "DO $lab$ BEGIN LOOP {exec} EXIT WHEN {cond}; END LOOP; END $lab$;");
                 }
             }
         }
+        s
+    }
+
+    /// Cone `sql` under `settings`, in `repeat` sessions of two runs each: a fresh backend's first (its catalog
+    /// caches, plans and JIT code cold) and the same backend's second, each the best of the sessions. CPU (user +
+    /// system) and wall as the server counts them, statement by statement (`log_statement_stats`, sent to the client):
+    /// the backend may be in a container no `ps` here sees. The plans: each step's that makes a table and the
+    /// statement's, `EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON)`, as `[{"step": …, "plan": …}]`.
+    pub fn run(&self, engine: &str, settings: &str, sql: &Sql, want: &Want, repeat: usize) -> Res<Ran> {
         let out = self.work.join("out.tsv");
-        let (mut best_cpu, mut best_wall, mut rows, mut wrong) = (f64::MAX, f64::MAX, 0, None);
-        let mut plan = String::new();
-        for i in 0..repeat {
-            // `\!` expands no variable: the backend's pid reaches the shell through the environment.
-            let mut s = format!("SET search_path = lab; {settings}\nSELECT pg_backend_pid() AS pid \\gset\n\\setenv LAB_PID :pid\n\\! ps -o time= -p $LAB_PID\n");
-            s.push_str("BEGIN;\n\\timing on\n");
-            s.push_str(&steps);
-            let _ = writeln!(s, "CREATE TEMP TABLE lab_out AS {};", sql.statement);
-            s.push_str("\\timing off\n");
-            let _ = writeln!(s, "\\copy lab_out TO '{}'", out.display());
-            s.push_str("\\! ps -o time= -p $LAB_PID\n");
-            if i == 0 {
-                s.push_str("ROLLBACK;\nBEGIN;\n");
-                s.push_str(&steps);
-                let _ = writeln!(s, "\\o {}\nEXPLAIN (ANALYZE, BUFFERS) {};\n\\o", self.work.join(format!("{engine}.plan")).display(), sql.statement);
-            }
-            s.push_str("ROLLBACK;\n");
-            let text = self.psql(&s)?;
-            let wall: f64 = text.lines().filter_map(|l| l.strip_prefix("Time: ")).filter_map(|l| l.split_whitespace().next()?.parse::<f64>().ok()).sum::<f64>() / 1e3;
-            let cpu_at = |t: &str| -> Option<f64> {
-                let t = t.trim();
-                let (m, s) = t.split_once(':')?;
-                Some(m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?)
+        // A statement past 300 s is cancelled: the cone reads as failed, "statement timeout", not as a time.
+        let head = format!("SET search_path = lab; {settings}\nSET client_min_messages = log; SET statement_timeout = '300s';\n");
+        let body = self.steps(sql, None);
+        let timed = |k: usize| {
+            format!(
+                "BEGIN;\nDO $lab$ BEGIN RAISE LOG 'lab run {k}'; END $lab$;\nSET log_statement_stats = on;\n{body}CREATE TEMP TABLE lab_out AS {};\nSET log_statement_stats = off;\n\\copy lab_out TO '{}'\nROLLBACK;\n",
+                sql.statement,
+                out.display()
+            )
+        };
+        let (mut first, mut second) = ((f64::MAX, f64::MAX), (f64::MAX, f64::MAX));
+        let (mut rows, mut wrong) = (0, None);
+        for _ in 0..repeat.max(1) {
+            let text = self.psql(&format!("{head}{}{}", timed(1), timed(2)))?;
+            let runs = statement_stats(&text);
+            let [one, two] = runs.as_slice() else {
+                return Err(format!("psql: {} runs' statistics, not 2: {}", runs.len(), text.chars().take(400).collect::<String>()));
             };
-            // The two `ps` lines: the first and the last line that read as a time.
-            let c0 = text.lines().find_map(cpu_at);
-            let c1 = text.lines().rev().find_map(cpu_at);
-            let cpu = match (c0, c1) {
-                (Some(a), Some(b)) => b - a,
-                _ => f64::NAN,
-            };
+            first = (first.0.min(one.0), first.1.min(one.1));
+            second = (second.0.min(two.0), second.1.min(two.1));
             let got: BTreeSet<Vec<Option<i64>>> = std::fs::read_to_string(&out)
                 .map_err(|e| e.to_string())?
                 .lines()
                 .map(|l| l.split('\t').map(|v| if v == "\\N" { None } else { v.parse().ok() }).collect())
                 .collect();
-            if i == 0 {
-                plan = std::fs::read_to_string(self.work.join(format!("{engine}.plan"))).unwrap_or_default();
-            }
             rows = got.len();
             wrong = compare(&got, want);
-            best_cpu = best_cpu.min(cpu);
-            best_wall = best_wall.min(wall);
         }
-        // `ps` counts the backend's CPU in steps of 10 ms: a cone shorter than that is timed over runs enough to make
-        // a second of wall in one backend, its CPU the mean of a run.
-        if best_wall < 0.05 {
-            let n = ((1.0 / best_wall.max(1e-3)).ceil() as usize).clamp(10, 500);
-            let mut s = format!("SET search_path = lab; {settings}\nSELECT pg_backend_pid() AS pid \\gset\n\\setenv LAB_PID :pid\n\\! ps -o time= -p $LAB_PID\n");
-            for _ in 0..n {
-                s.push_str("BEGIN;\n");
-                s.push_str(&steps);
-                let _ = writeln!(s, "CREATE TEMP TABLE lab_out AS {};\nROLLBACK;", sql.statement);
-            }
-            s.push_str("\\! ps -o time= -p $LAB_PID\n");
-            let text = self.psql(&s)?;
-            let cpu_at = |t: &str| -> Option<f64> {
-                let (m, s) = t.trim().split_once(':')?;
-                Some(m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?)
-            };
-            if let (Some(a), Some(b)) = (text.lines().find_map(cpu_at), text.lines().rev().find_map(cpu_at)) {
-                best_cpu = (b - a) / n as f64;
-            }
+        let mut files = Vec::new();
+        let mut s = format!("{head}\\pset format unaligned\n\\pset tuples_only on\nBEGIN;\n");
+        s.push_str(&self.steps(sql, Some(&mut files)));
+        let f = self.work.join("plan-out.json");
+        let _ = writeln!(s, "\\o {}\nEXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) {};\n\\o\nROLLBACK;", f.display(), sql.statement);
+        files.push(("out".to_owned(), f));
+        self.psql(&s)?;
+        let mut parts = Vec::new();
+        let mut jit = false;
+        for (step, f) in &files {
+            let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            jit |= text.contains("\"JIT\":");
+            parts.push(format!("{{\"step\": {}, \"plan\": {}}}", json_str(step), text.trim()));
         }
-        Ok(Ran { engine: engine.into(), cpu: best_cpu, wall: best_wall, rows, wrong, plan, counts: Vec::new() })
+        let plan = format!("[{}]", parts.join(",\n"));
+        Ok(Ran { engine: engine.into(), first: first.0, first_wall: first.1, cpu: second.0, wall: second.1, jit, rows, wrong, plan, counts: Vec::new() })
     }
+}
+
+/// Each timed run's CPU (user + system) and wall, in seconds, from a session's messages: the statements' statistics
+/// (`log_statement_stats`) after each `lab run K` mark, summed.
+fn statement_stats(text: &str) -> Vec<(f64, f64)> {
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for l in text.lines() {
+        if l.contains("LOG:  lab run ") {
+            runs.push((0.0, 0.0));
+        } else if let Some(r) = runs.last_mut()
+            && l.contains(" s user, ")
+            && l.contains(" s elapsed")
+            && !l.contains("total]")
+        {
+            // "!\t0.000040 s user, 0.000010 s system, 0.000049 s elapsed"
+            let n: Vec<f64> = l.trim_start_matches(['!', '\t', ' ']).split(',').filter_map(|p| p.split_whitespace().next()?.parse().ok()).collect();
+            if let [u, s, w] = n.as_slice() {
+                r.0 += u + s;
+                r.1 += w;
+            }
+        }
+    }
+    runs
 }

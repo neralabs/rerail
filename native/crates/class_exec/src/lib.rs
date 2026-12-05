@@ -10,7 +10,10 @@
 //!   every stratum while signature coverage and unfit/unbuilt counts are gathered.
 
 pub mod aot;
+pub mod gpu;
+pub mod jit;
 pub mod runner;
+pub mod tape;
 #[cfg(test)]
 mod runner_tests;
 
@@ -72,18 +75,27 @@ pub struct ClassExecutor {
     pub allow_requests: bool,
     /// Optional JIT registry for step-level (`StepJitFn`) and whole-cone (`ConeJitFn`) native kernels.
     pub jit: Arc<dyn JitRegistry>,
+    /// Fraction of eligible root scan rows dispatched to GPU UKL (`0.0` = CPU only, `1.0` = 100% GPU UKL,
+    /// `0.0 < f < 1.0` = simultaneous Hybrid CPU+GPU over shared `Facts` blocks).
+    pub gpu_fraction: f32,
 }
 
 impl ClassExecutor {
     /// S4d6c mode: signs every rule, counts `class unfit` and `class unbuilt`, and declines every stratum.
     pub fn declining() -> Self {
-        ClassExecutor { execute: false, allow_generic: false, allow_requests: false, jit: Arc::new(NoJit) }
+        ClassExecutor {
+            execute: false,
+            allow_generic: false,
+            allow_requests: false,
+            jit: Arc::new(NoJit),
+            gpu_fraction: 0.0,
+        }
     }
 
     /// S5+ / Cone execution mode: executes strata and non-specialized cones via the JIT-compatible chunk runner
     /// (with optional step-level and whole-cone JIT kernels from `jit`).
     pub fn executing(jit: Arc<dyn JitRegistry>) -> Self {
-        ClassExecutor { execute: true, allow_generic: true, allow_requests: true, jit }
+        ClassExecutor { execute: true, allow_generic: true, allow_requests: true, jit, gpu_fraction: 0.0 }
     }
 }
 
@@ -99,6 +111,7 @@ struct PreparedCone {
     plan: ConePlan,
     state: runner::ConeState,
     jit: Arc<dyn JitRegistry>,
+    gpu_fraction: f32,
 }
 
 // SAFETY: `PreparedCone` is created on one thread and resumed on one thread at a time (matching `OnSetfix`).
@@ -106,6 +119,10 @@ unsafe impl Send for PreparedCone {}
 
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
     fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
+        if self.gpu_fraction > 0.0 && self.state.stage_idx == 0 && !self.state.seeded {
+            gpu::run_cone_hybrid(&self.plan, at, &*self.jit, self.gpu_fraction)?;
+            return Ok(Ran::Done);
+        }
         runner::run_cone_state(&self.plan, &mut self.state, at, &*self.jit)
     }
 }
@@ -157,14 +174,16 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         for pipe in &plan.pipelines {
             for op in &pipe.ops {
                 if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op
+                    && !rerail_exec::plan_at::catalogue::node_read(name)
                     && !rerail_exec::plan_at::catalogue::has_func(name)
                 {
                     return Err(Unfit::Unbuilt { rule: pipe.rule, names: format!("func:{name}") });
                 }
             }
         }
-        let state = runner::ConeState::new(&plan);
-        Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit) }))
+        let mut state = runner::ConeState::new(&plan);
+        state.prepare_jit(&plan, &*self.jit);
+        Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit), gpu_fraction: self.gpu_fraction }))
     }
 }
 

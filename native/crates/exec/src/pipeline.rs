@@ -18,6 +18,118 @@ use crate::rule::{Key, Of, Src, Step, Term};
 use crate::spec::Source;
 use crate::{CompPlan, Gate, HeadInfo, HeadRole, ProducerWrite, Request, Unfit};
 
+/// Row-id window `[lo..hi)` restricting a root `Scan` for morsel / hybrid CPU+GPU partitioning over shared blocks.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScanWindow {
+    pub lo: u32,
+    pub hi: u32,
+}
+
+impl ScanWindow {
+    /// Full unfiltered scan window covering every row.
+    pub const ALL: Self = ScanWindow { lo: 0, hi: u32::MAX };
+
+    #[inline]
+    pub fn clamp(self, start: u32, end: u32) -> (u32, u32) {
+        let lo = start.max(self.lo);
+        let hi = end.min(self.hi);
+        if lo >= hi { (lo, lo) } else { (lo, hi) }
+    }
+}
+
+/// Execution placement target produced by `choose_placement` (C-ABI constants shared with GPU UKL planning kernels).
+pub const PLACEMENT_CPU: u32 = 0;
+pub const PLACEMENT_GPU: u32 = 1;
+pub const PLACEMENT_HYBRID: u32 = 2;
+
+/// Flat 32-byte C-ABI operator descriptor for GPU-capable cost estimation & placement planning over shared blocks
+/// (`rerail_blocks::vector::Vector<PlanOpDesc>`), matching `abstraction-design` P1–P9.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanOpDesc {
+    /// `0=Scan, 1=Probe, 2=Semi, 3=Anti, 4=Filter, 5=Map, 6=Agg, 7=TapeAxis, 8=AstMatch, 9=Other`.
+    pub op_tag: u32,
+    /// Input / probed relation row count (`0` for non-relation ops).
+    pub src_rows: u32,
+    /// Estimated selectivity in parts-per-million (`1_000_000` = 1.0x).
+    pub sel_ppm: u32,
+    /// Operator arity / key count.
+    pub arity: u32,
+    /// `1` if this operator lowers to a GPU UKL kernel, `0` otherwise.
+    pub gpu_capable: u32,
+    pub _pad: u32,
+    /// Estimated per-input-row work weight.
+    pub cost_weight: u64,
+}
+const _: () = assert!(core::mem::size_of::<PlanOpDesc>() == 32);
+// SAFETY: `PlanOpDesc` is `#[repr(C)]` with only integer fields and zero uninitialized padding.
+unsafe impl rerail_blocks::Pod for PlanOpDesc {}
+
+/// Flat C-ABI placement decision computed over `PlanOpDesc` arrays (CPU or GPU planning).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementDecision {
+    /// `PLACEMENT_CPU` (0), `PLACEMENT_GPU` (1), or `PLACEMENT_HYBRID` (2).
+    pub target: u32,
+    /// For `PLACEMENT_HYBRID`, GPU executes `[0..split)` and CPU executes `[split..total_rows)` simultaneously.
+    pub split: u32,
+    pub est_cpu_cost: u64,
+    pub est_gpu_cost: u64,
+}
+
+/// Pure flat-array cost & placement planner over `PlanOpDesc` slices (identical logic on CPU or GPU planning kernel).
+pub fn choose_placement(
+    descs: &[PlanOpDesc],
+    total_rows: u32,
+    gpu_available: bool,
+    gpu_fraction: f32,
+) -> PlacementDecision {
+    const GPU_DISPATCH_OVERHEAD: u64 = 16_384;
+    const HYBRID_MIN_ROWS: u32 = 2_048;
+
+    let mut cur_rows = u64::from(total_rows);
+    let mut cpu_cost = 0u64;
+    let mut gpu_cost = GPU_DISPATCH_OVERHEAD;
+    let mut all_gpu = !descs.is_empty();
+    for d in descs {
+        if d.gpu_capable == 0 {
+            all_gpu = false;
+        }
+        let step_work = cur_rows.saturating_mul(d.cost_weight.max(1));
+        cpu_cost = cpu_cost.saturating_add(step_work);
+        // GPU amortizes parallel work across SIMD groups/warps (~8x throughput above launch overhead).
+        gpu_cost = gpu_cost.saturating_add((step_work / 8).max(1));
+        cur_rows = cur_rows.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
+        if cur_rows == 0 && total_rows > 0 {
+            cur_rows = 1;
+        }
+    }
+    if !gpu_available || !all_gpu || total_rows == 0 {
+        return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
+    }
+    let frac = gpu_fraction.clamp(0.0, 1.0);
+    if frac <= 0.0 {
+        return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
+    }
+    if frac >= 0.999 {
+        return PlacementDecision {
+            target: PLACEMENT_GPU,
+            split: total_rows,
+            est_cpu_cost: cpu_cost,
+            est_gpu_cost: gpu_cost,
+        };
+    }
+    if total_rows < HYBRID_MIN_ROWS {
+        let target = if gpu_cost < cpu_cost { PLACEMENT_GPU } else { PLACEMENT_CPU };
+        let split = if target == PLACEMENT_GPU { total_rows } else { 0 };
+        return PlacementDecision { target, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
+    }
+    let split = ((total_rows as f64) * f64::from(frac)).round() as u32;
+    let split = split.clamp(1, total_rows.saturating_sub(1));
+    PlacementDecision { target: PLACEMENT_HYBRID, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost }
+}
+
 /// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.
 pub const CHUNK: usize = 256;
 /// Number of `u64` live-mask words per chunk (`256 / 64 = 4`).
@@ -177,13 +289,268 @@ pub type StepJitFn = unsafe extern "C" fn(step_ctx: *mut u8, chunk: *mut FlatChu
 /// Whole-cone JIT kernel C ABI: executes a compiled `ConePlan` over `cone_ctx` and returns `0` on success.
 pub type ConeJitFn = unsafe extern "C" fn(cone_ctx: *mut u8) -> i32;
 
-/// Optional JIT kernel provider consulted by the generic runner for both individual steps (`step_kernel`, keyed by
-/// `OpPlan` digest) and whole cones (`cone_kernel`, keyed by `ConePlan::digest`).
+/// Native continuation invoked by `JitConeVtable::probe_expand` on each filled child chunk after an expanding `Probe`.
+pub type JitContFn = unsafe extern "C" fn(vtable: *mut u8, chunk: *mut FlatChunk) -> i32;
+
+/// Non-generic C-ABI vtable passed to Cranelift-compiled whole-cone JIT kernels (`compile_cone`), allowing
+/// monomorphized native cone code to drive scans, probes, head emits, and round advancement over any `RunAt` without
+/// knowing concrete `R`.
+#[repr(C)]
+pub struct JitConeVtable {
+    /// Opaque pointer to `ConeRuntimeCtx<'_, R>`.
+    pub ctx: *mut u8,
+    /// Caller-owned reusable `FlatChunk` backed by `ChunkBuf::new(max_slots)`.
+    pub chunk: *mut FlatChunk,
+    /// Fills `chunk` with up to `CHUNK` rows from root pipeline `pi`'s `Scan` starting at `*cursor` (updating `*cursor`).
+    /// Returns the number of live rows placed (`0` when scan is exhausted, `-1` on error).
+    pub scan_next: unsafe extern "C" fn(ctx: *mut u8, pi: u32, cursor: *mut u64, chunk: *mut FlatChunk) -> i32,
+    /// Executes an in-place `Semi` or `Anti` probe at `(pi, op_idx)` over `chunk`, returning remaining live lane count.
+    pub semi_anti: unsafe extern "C" fn(ctx: *mut u8, pi: u32, op_idx: u32, chunk: *mut FlatChunk) -> i32,
+    /// Executes an expanding inner `Probe` at `(pi, op_idx)` over `chunk`, invoking `cont(vtable, child_chunk)` on
+    /// each filled child chunk. Returns `0` on success, `-1` on error.
+    pub probe_expand: unsafe extern "C" fn(
+        vtable: *mut u8,
+        pi: u32,
+        op_idx: u32,
+        chunk: *const FlatChunk,
+        cont: JitContFn,
+    ) -> i32,
+    /// Emits all live rows of `chunk` into root pipeline `pi`'s `SinkPlan::Head`. Returns `0` on success, `-1` on error.
+    pub emit_head: unsafe extern "C" fn(ctx: *mut u8, pi: u32, chunk: *const FlatChunk) -> i32,
+    /// Advances `ctx.locals` after an acyclic stage. Returns `0` on success.
+    pub advance_all: unsafe extern "C" fn(ctx: *mut u8) -> i32,
+    /// Resolves `TapeHandle` for `tape_id` into `*out`. Returns `1` if found, `0` if absent.
+    pub tape_handle: unsafe extern "C" fn(ctx: *mut u8, tape_id: u32, out: *mut TapeHandle) -> i32,
+    /// Expands an expanding `OpPlan::TapeAxis` (`Children`/`Descendants`/`Ancestors`) at `(pi, op_idx)` into child
+    /// `FlatChunk`s, invoking Cranelift continuation `cont(vtable, child_chunk)` on every filled batch.
+    pub tape_expand: unsafe extern "C" fn(
+        vtable: *mut u8,
+        pi: u32,
+        op_idx: u32,
+        chunk: *const FlatChunk,
+        cont: JitContFn,
+    ) -> i32,
+    /// Executes a branching `OpPlan::AstMatch` at `(pi, op_idx)` over `TapeView`, emitting matches into child
+    /// `FlatChunk`s and invoking Cranelift continuation `cont(vtable, child_chunk)` on every filled batch.
+    pub ast_match: unsafe extern "C" fn(
+        vtable: *mut u8,
+        pi: u32,
+        op_idx: u32,
+        chunk: *const FlatChunk,
+        cont: JitContFn,
+    ) -> i32,
+}
+
+/// Per-code metadata matching `DeviceCode` / language code tables so `OpPlan::TapeAxis` and `OpPlan::AstMatch` check
+/// `kind`, `field`, and `flags` (bit 0 = named) in O(1) on both CPU JIT and GPU UKL without tree-sitter or SQLite.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TapeCode {
+    pub kind: u16,
+    pub field: u16,
+    /// Bit 0 = named, bit 1 = extra, bit 2 = missing, bit 3 = error (matching `rerail_compiler::program`).
+    pub flags: u8,
+    pub _pad: [u8; 3],
+}
+
+/// C-ABI shared handle to a document's tape in memory (format 16, 16z, or 17), matching `rerail_reads::view::TapeView`
+/// and `rerail_clif::reads` (`Family::Tape`) so Rust, Cranelift CLIF JIT, and GPU UKL read the exact same tape bytes
+/// zero-copy.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TapeHandle {
+    pub bytes_ptr: *const u8,
+    pub bytes_len: usize,
+    pub view: *const rerail_reads::view::TapeView,
+    pub cache: *const u8,
+    pub codes_ptr: *const TapeCode,
+    pub codes_len: u32,
+    pub node_base: u32,
+    pub doc_id: i64,
+}
+
+impl Default for TapeHandle {
+    fn default() -> Self {
+        TapeHandle {
+            bytes_ptr: core::ptr::null(),
+            bytes_len: 0,
+            view: core::ptr::null(),
+            cache: core::ptr::null(),
+            codes_ptr: core::ptr::null(),
+            codes_len: 0,
+            node_base: 0,
+            doc_id: 0,
+        }
+    }
+}
+
+/// Structural AST axis / property operation executed directly over a shared `TapeView` block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TapeAxisKind {
+    /// In-place scalar: `tape_parent(node)` (lanes with `NONE` die).
+    Parent,
+    /// In-place scalar: `tape_first_child(node)` (lanes with `NONE` die).
+    FirstChild,
+    /// In-place scalar: `tape_next(node)` (lanes with `NONE` die).
+    NextSibling,
+    /// In-place scalar: `codes[tape_number(node)].kind`.
+    Kind,
+    /// In-place scalar: `codes[tape_number(node)].field`.
+    Field,
+    /// In-place scalar: `tape_size(node)`.
+    Size,
+    /// In-place scalar: `tape_start(node)`.
+    Start,
+    /// In-place scalar: `tape_end(node)`.
+    End,
+    /// Expanding: every direct child of `node`.
+    Children,
+    /// Expanding: every descendant of `node` (`node + 1 .. node + size(node)`).
+    Descendants,
+    /// Expanding: every ancestor of `node` (climbing `parent` until `NONE`).
+    Ancestors,
+}
+
+impl TapeAxisKind {
+    #[inline]
+    pub const fn is_scalar(self) -> bool {
+        !matches!(self, TapeAxisKind::Children | TapeAxisKind::Descendants | TapeAxisKind::Ancestors)
+    }
+
+    #[inline]
+    pub const fn returns_node(self) -> bool {
+        matches!(
+            self,
+            TapeAxisKind::Parent
+                | TapeAxisKind::FirstChild
+                | TapeAxisKind::NextSibling
+                | TapeAxisKind::Children
+                | TapeAxisKind::Descendants
+                | TapeAxisKind::Ancestors
+        )
+    }
+}
+
+/// Structural AST matcher / transducer VM instruction (1-to-1 with `rerail_compiler::program` packed word opcodes),
+/// executing zero-copy over `TapeView` + `TapeCode` and emitting captures directly into `FlatChunk` slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AstInst {
+    /// Fail unless `codes[tape_number(cur)].kind == kind`.
+    Kind(u16),
+    /// Fail unless `codes[tape_number(cur)].field == field`.
+    Field(u16),
+    /// Fail unless `(codes[tape_number(cur)].flags & mask) == want`.
+    Flags { mask: u8, want: u8 },
+    /// Fail unless `tape_size(cur) >= min_size`.
+    MinSize(u32),
+    /// Move cursor to first child (`named`: first named child); fail if none.
+    FirstChild { named: bool },
+    /// Move cursor to next sibling (`named`: next named sibling); fail if none.
+    NextSibling { named: bool },
+    /// Move cursor to parent; fail if root.
+    Parent,
+    /// Non-deterministically branch over every direct child (`named`: named only) of cursor.
+    EachChild { named: bool },
+    /// Non-deterministically branch over every descendant (`named`: named only) in cursor's subtree.
+    Descend { named: bool },
+    /// Non-deterministically branch over every following sibling (`named`: named only) of cursor.
+    Following { named: bool },
+    /// Save current cursor into cursor register `reg` (`0..16`).
+    SaveCursor(u8),
+    /// Restore current cursor from cursor register `reg` (`0..16`).
+    RestoreCursor(u8),
+    /// Record current cursor node id into capture register `cap` (`0..16`).
+    Capture(u8),
+    /// Push branch `target` onto the work stack and continue at `pc + 1`.
+    Fork { target: u16, greedy: bool },
+    /// Unconditional jump to `target`.
+    Goto(u16),
+    /// Emit current capture registers into downstream `FlatChunk` slots.
+    Emit,
+    /// Terminate this thread without emitting.
+    Stop,
+}
+
+impl AstInst {
+    /// Decodes a `rerail_compiler::program` packed `u32` word sequence (`opcode | mode << 8 | operand << 16`)
+    /// directly into `AstInst`s so any compiled transducer / AST matcher program executes inside `ConePlan`.
+    pub fn from_packed_words(words: &[u32]) -> Result<Vec<AstInst>, u8> {
+        let mut out = Vec::with_capacity(words.len());
+        for &w in words {
+            let op = w as u8;
+            let mode = (w >> 8) as u8;
+            let operand = (w >> 16) as u16;
+            let inst = match op {
+                0x00 => AstInst::Stop,
+                0x01 => AstInst::Kind(operand),
+                0x02 => AstInst::Field(operand),
+                0x03 => AstInst::Flags { mask: mode, want: operand as u8 },
+                0x05 => AstInst::MinSize(u32::from(operand)),
+                0x10 => AstInst::EachChild { named: (mode & 1) != 0 },
+                0x11 => AstInst::NextSibling { named: (mode & 1) != 0 },
+                0x12 => AstInst::Parent,
+                0x13 => AstInst::Descend { named: (mode & 1) != 0 },
+                0x14 => AstInst::Following { named: (mode & 1) != 0 },
+                0x15 => AstInst::SaveCursor(operand as u8),
+                0x16 => AstInst::RestoreCursor(operand as u8),
+                0x20 => AstInst::Capture(operand as u8),
+                0x30 => AstInst::Fork { target: operand, greedy: (mode & 1) != 0 },
+                0x31 => AstInst::Goto(operand),
+                0x40 => AstInst::Emit,
+                other => return Err(other),
+            };
+            out.push(inst);
+        }
+        Ok(out)
+    }
+
+    /// Returns `true` if `program` is strictly linear (deterministic, 0-or-1 match per lane, no branching/loops),
+    /// making it eligible for direct in-place Cranelift CLIF lowering with inlined `rerail_clif::reads`!
+    pub fn is_linear_program(program: &[AstInst]) -> bool {
+        if program.is_empty() {
+            return false;
+        }
+        let mut emits = 0usize;
+        for (i, inst) in program.iter().enumerate() {
+            match *inst {
+                AstInst::Kind(_)
+                | AstInst::Field(_)
+                | AstInst::Flags { .. }
+                | AstInst::MinSize(_)
+                | AstInst::FirstChild { named: false }
+                | AstInst::NextSibling { named: false }
+                | AstInst::Parent => {}
+                AstInst::SaveCursor(r) | AstInst::RestoreCursor(r) if r < 8 => {}
+                AstInst::Capture(c) if c < 16 => {}
+                AstInst::Emit if i + 1 == program.len() => emits += 1,
+                _ => return false,
+            }
+        }
+        emits == 1
+    }
+}
+
+/// Optional JIT kernel provider consulted by the generic runner for both individual/fused steps (`step_kernel`,
+/// `compile_step_run`) and whole cones (`cone_kernel`, `compile_cone`).
 pub trait JitRegistry: Send + Sync {
+    /// Pre-registered step kernel lookup by single `OpPlan` digest (used by custom/test registries).
     fn step_kernel(&self, _step_digest: u64) -> Option<(StepJitFn, *mut u8)> {
         None
     }
+    /// Pre-registered whole-cone kernel lookup by `ConePlan::digest` (receives `*mut ConeRuntimeCtx`).
     fn cone_kernel(&self, _cone_digest: u64) -> Option<(ConeJitFn, *mut u8)> {
+        None
+    }
+    /// Whether this JIT can compile `op` into a fused in-place `StepJitFn` over `FlatChunk`.
+    fn supports_step_op(&self, _op: &OpPlan) -> bool {
+        false
+    }
+    /// Compiles (or retrieves from cache) a fused native `StepJitFn` executing `ops[0..]` in order over `FlatChunk`.
+    fn compile_step_run(&self, _ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
+        None
+    }
+    /// Compiles (or retrieves from cache) a whole-cone `ConeJitFn` taking `*mut JitConeVtable` as its `cone_ctx`.
+    fn compile_cone(&self, _plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
         None
     }
 }
@@ -361,6 +728,28 @@ pub enum OpPlan {
         out: usize,
         bind: bool,
     },
+    /// First-class structural AST axis / property read directly over a shared `TapeView` block (in-place for scalar
+    /// axes, expanding for `Children`/`Descendants`/`Ancestors`; inlines `rerail_clif::reads` in Tier 2 JIT).
+    TapeAxis {
+        tape: usize,
+        axis: TapeAxisKind,
+        node: KeyPlan,
+        out: usize,
+        bind: bool,
+        kind_filter: Option<u16>,
+        field_filter: Option<u16>,
+        named_only: bool,
+    },
+    /// First-class compiled AST matcher / transducer program executing zero-copy over `TapeView` and streaming
+    /// captures directly into `FlatChunk` slots (linear patterns compile to inlined CLIF in Tier 2 JIT; branching
+    /// patterns stream through a stack VM into Cranelift continuations).
+    AstMatch {
+        tape: usize,
+        root: KeyPlan,
+        program: Vec<AstInst>,
+        captures: Vec<(u8, usize)>,
+        max_matches: u32,
+    },
 }
 
 impl OpPlan {
@@ -422,7 +811,7 @@ pub struct PipelinePlan {
 }
 
 impl PipelinePlan {
-    fn finalize(mut self) -> Self {
+    pub fn finalize(mut self) -> Self {
         self.step_digests = self.ops.iter().map(OpPlan::digest).collect();
         let mut h = DefaultHasher::new();
         self.nslots.hash(&mut h);
@@ -943,6 +1332,113 @@ impl ConePlan {
             digest,
         })
     }
+
+    /// Lowers pipeline `pi` into a flat C-ABI `PlanOpDesc` array in a `rerail_blocks::vector::Vector` for
+    /// GPU-capable cost estimation and CPU/GPU/Hybrid placement decisions (`choose_placement`).
+    pub fn plan_descriptors(
+        &self,
+        pi: usize,
+        input_rows: &[u32],
+    ) -> rerail_blocks::vector::Vector<PlanOpDesc> {
+        let mut out = rerail_blocks::vector::Vector::new();
+        let Some(p) = self.pipelines.get(pi) else {
+            return out;
+        };
+        let rows_of_scan = |src: ScanSrc| match src {
+            ScanSrc::Input(i) => input_rows.get(i).copied().unwrap_or(0),
+            _ => 0,
+        };
+        let rows_of_probe = |src: ProbeSrc| match src {
+            ProbeSrc::Input(i) => input_rows.get(i).copied().unwrap_or(0),
+            _ => 0,
+        };
+        for op in &p.ops {
+            let d = match op {
+                OpPlan::Scan { src, binds, consts, tests, range, .. } => PlanOpDesc {
+                    op_tag: 0,
+                    src_rows: rows_of_scan(*src),
+                    sel_ppm: if consts.is_empty() && tests.is_empty() && range.is_none() {
+                        1_000_000
+                    } else {
+                        500_000
+                    },
+                    arity: binds.len() as u32,
+                    gpu_capable: u32::from(matches!(src, ScanSrc::Input(_)) && range.is_none()),
+                    _pad: 0,
+                    cost_weight: 2,
+                },
+                OpPlan::Probe { src, keys, range, neg, semi, .. } => PlanOpDesc {
+                    op_tag: if *neg { 3 } else if *semi { 2 } else { 1 },
+                    src_rows: rows_of_probe(*src),
+                    sel_ppm: if *neg { 750_000 } else if *semi { 500_000 } else { 1_000_000 },
+                    arity: keys.len() as u32,
+                    gpu_capable: u32::from(matches!(src, ProbeSrc::Input(_)) && !keys.is_empty() && range.is_none()),
+                    _pad: 0,
+                    cost_weight: 12,
+                },
+                OpPlan::Eq { .. } | OpPlan::Ne { .. } | OpPlan::Lt { .. } | OpPlan::Doc { .. } => PlanOpDesc {
+                    op_tag: 4,
+                    src_rows: 0,
+                    sel_ppm: 500_000,
+                    arity: 2,
+                    gpu_capable: 1,
+                    _pad: 0,
+                    cost_weight: 2,
+                },
+                OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => PlanOpDesc {
+                    op_tag: 5,
+                    src_rows: 0,
+                    sel_ppm: 1_000_000,
+                    arity: 1,
+                    gpu_capable: 1,
+                    _pad: 0,
+                    cost_weight: 2,
+                },
+                OpPlan::Agg { src, keys, kind, .. } => PlanOpDesc {
+                    op_tag: 6,
+                    src_rows: rows_of_probe(*src),
+                    sel_ppm: 1_000_000,
+                    arity: keys.len() as u32,
+                    gpu_capable: u32::from(
+                        matches!(src, ProbeSrc::Input(_))
+                            && !keys.is_empty()
+                            && matches!(kind, AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max),
+                    ),
+                    _pad: 0,
+                    cost_weight: 16,
+                },
+                OpPlan::TapeAxis { .. } => PlanOpDesc {
+                    op_tag: 7,
+                    src_rows: 0,
+                    sel_ppm: 500_000,
+                    arity: 1,
+                    gpu_capable: 0,
+                    _pad: 0,
+                    cost_weight: 10,
+                },
+                OpPlan::AstMatch { captures, .. } => PlanOpDesc {
+                    op_tag: 8,
+                    src_rows: 0,
+                    sel_ppm: 250_000,
+                    arity: captures.len() as u32,
+                    gpu_capable: 0,
+                    _pad: 0,
+                    cost_weight: 24,
+                },
+                _ => PlanOpDesc {
+                    op_tag: 9,
+                    src_rows: 0,
+                    sel_ppm: 500_000,
+                    arity: 0,
+                    gpu_capable: 0,
+                    _pad: 0,
+                    cost_weight: 8,
+                },
+            };
+            out.push(d);
+        }
+        out
+    }
 }
 
 /// Inlines a single-producer streamed `consumer` pipeline directly onto the tail of `producer` by remapping
@@ -1072,6 +1568,25 @@ fn inline_stream_consumer(
                 sep: *sep,
                 out: map_slot(*out),
                 bind: *bind,
+            },
+            OpPlan::TapeAxis { tape, axis, node, out, bind, kind_filter, field_filter, named_only } => {
+                OpPlan::TapeAxis {
+                    tape: *tape,
+                    axis: *axis,
+                    node: map_key(*node),
+                    out: map_slot(*out),
+                    bind: *bind,
+                    kind_filter: *kind_filter,
+                    field_filter: *field_filter,
+                    named_only: *named_only,
+                }
+            }
+            OpPlan::AstMatch { tape, root, program, captures, max_matches } => OpPlan::AstMatch {
+                tape: *tape,
+                root: map_key(*root),
+                program: program.clone(),
+                captures: captures.iter().map(|&(cap, s)| (cap, map_slot(s))).collect(),
+                max_matches: *max_matches,
             },
         };
         ops.push(mapped);

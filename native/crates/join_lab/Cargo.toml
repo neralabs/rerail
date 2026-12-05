@@ -26,6 +26,8 @@ rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "fun
 # The cone baseline lab's regex functions in SQLite (`cones`), the engine's.
 regex = "=1.13.1"
 globset = "=0.4.21"
+# `@sha256` in SQLite (`cones`): the engine's (`strings::functions`).
+sha2 = "0.11"
 # The thread's CPU clock (`profile`).
 libc = "0.2.189"
 # The binary's codes' directory a view's home names (decision 0697), and the hash a capture's digests are.

@@ -50,6 +50,7 @@ pub mod join_spec;
 pub(crate) mod join_shapes;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use join_shapes::shape_names;
+pub mod class_run;
 pub mod compose;
 pub mod emit;
 pub mod issue;
@@ -364,12 +365,127 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
         // Expose zero-copy to any downstream setfix fallback stratum, compute column sketches, and update planner stats
         // (`live_stats`) so downstream strata see the true row count, NDV, fanout, frequencies, and key sets.
         let (rec, live) = super::native::component::hold_held(self.db, &name, rel);
+        if let Some(r) = super::run::current() {
+            r.width.note_rows(&name, rec.n);
+        }
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
         held.publish_derived(&name, rec);
         let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
         live_stats(&mut self.model, &name, live);
         self.native_rels.insert(name);
         Ok(())
+    }
+    fn post_requests(&mut self, _rel: usize, loc: &rerail_exec::local::LocalRel) -> anyhow::Result<rerail_blocks::vector::Vector<u64>> {
+        use super::native::component::Asked;
+        let (lo, hi) = loc.delta;
+        let mut rows: Vec<Vector<i64>> = Vec::new();
+        for id in lo..hi {
+            if !loc.is_dead(id) {
+                let mut v = rerail_blocks::vector::Vector::with_capacity(loc.k);
+                for c in 0..loc.k {
+                    v.push(loc.get(id, c));
+                }
+                rows.push(v);
+            }
+        }
+        if rows.is_empty() {
+            return Ok(rerail_blocks::vector::Vector::new());
+        }
+        if let Some(asking) = self.asking.as_deref_mut() {
+            let ticket = asking.post(&loc.name, &Asked::rows(rows)).map_err(|e| anyhow::anyhow!("{e}"))?;
+            return Ok(rerail_blocks::vector![ticket]);
+        }
+        let Some(answer) = self.answer.as_deref_mut() else {
+            return Err(anyhow::anyhow!("{}: a request, and no one to answer it", loc.name));
+        };
+        let mut pending: Vec<(String, Vec<Vector<i64>>)> = vec![(loc.name.clone(), rows)];
+        while !pending.is_empty() {
+            let mut next_held: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
+            for (req, rrows) in pending {
+                let t0 = std::time::Instant::now();
+                let given = answer(&req, &Asked::rows(rrows)).map_err(|e| anyhow::anyhow!("{e}"))?;
+                run_counts().answer_wait.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                run_counts().answer_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                for (p, got) in given {
+                    if let Some(hreq) = p.strip_prefix(super::answers::HELD_BACK) {
+                        if !got.is_empty() {
+                            next_held.entry(hreq.to_owned()).or_default().extend(got);
+                        }
+                    } else {
+                        if let Some(at) = self.logging {
+                            let log = self.answer_logs.entry(at).or_default();
+                            rerail_blocks::maps::long(|| {
+                                log.entry(p.clone()).or_default().extend(got.iter().cloned());
+                            });
+                        }
+                        let entry = self.class_answers.entry(p).or_default();
+                        for r in got {
+                            entry.push(r.iter().copied().collect());
+                        }
+                    }
+                }
+            }
+            pending = next_held.into_iter().collect();
+        }
+        Ok(rerail_blocks::vector::Vector::new())
+    }
+    fn take_answers(&mut self, rel: &str) -> Vec<Vec<i64>> {
+        self.class_answers.remove(rel).unwrap_or_default()
+    }
+    fn node_read(&self, name: &str, n: i64, more: &[i64]) -> Option<rerail_exec::plan_at::catalogue::EvalVal> {
+        let long = self.long.get_or_init(|| {
+            crate::code_rule_dsl::facts::vtab::bound_source(self.db, crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES)
+        });
+        match crate::code_rule_dsl::logic::strings::functions::node_read(name, long.as_deref(), n, more)? {
+            rusqlite::types::Value::Integer(i) => Some(rerail_exec::plan_at::catalogue::EvalVal::Int(i)),
+            rusqlite::types::Value::Text(s) => Some(rerail_exec::plan_at::catalogue::EvalVal::Text(s)),
+            _ => None,
+        }
+    }
+    fn width_limits(&self) -> (usize, bool) {
+        match super::run::current() {
+            Some(r) => (r.width.cap(), r.width.cutting()),
+            None => (super::native::width::DEFAULT_ROWS, false),
+        }
+    }
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        let mut rules = Vec::new();
+        if let Some(s) = self.specd.as_deref() {
+            let vs = &self.versions;
+            for (rk, order) in &s.orders {
+                let b = vs.at(*rk);
+                if b.rel(b.head()) == table {
+                    let line = format!("{} :- {}.", b.head_text(), b.shown(order).join(", "));
+                    if !rules.contains(&line) {
+                        rules.push(line);
+                    }
+                }
+            }
+            for (rk, _, order) in &s.probes {
+                let b = vs.at(*rk);
+                if b.rel(b.head()) == table {
+                    let line = format!("{} :- {}.", b.head_text(), b.shown(order).join(", "));
+                    if !rules.contains(&line) {
+                        rules.push(line);
+                    }
+                }
+            }
+        }
+        if cut {
+            if let Some(r) = super::run::current() {
+                if rules.is_empty() {
+                    r.width.note_cut_by(table, format!("{table}(...)"));
+                } else {
+                    for line in rules {
+                        r.width.note_cut_by(table, line);
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            let err = super::native::width::with_rules(super::native::width::too_wide(table, cap), |_| rules);
+            Err(anyhow::Error::new(Error::Sql(err)))
+        }
     }
     fn observe(&mut self, read: rerail_exec::ReadSeen) {
         rerail_exec::orders::note(read.rel, read.k, read.cols, read.probes, read.found, read.test, read.class, read.rows);
@@ -634,6 +750,12 @@ pub struct Run<'a, 'b> {
     /// The static check of the program the run's part is of (decision 0364 §5): given by the caller
     /// (`Maintain::proofs`), else made of the run's own version when first asked.
     proofs: std::sync::OnceLock<Arc<wellfounded::Proofs>>,
+    /// Lazy handle to `LONG_TEXT_NODES` for `RunAt::node_read` (class/cone executor).
+    long: std::sync::OnceLock<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>>,
+    /// Request answers pending delivery to an active or resumed `ClassExecutor` stratum.
+    class_answers: BTreeMap<String, Vec<Vec<i64>>>,
+    /// Component names of strata currently suspended on `Ran::Asking` inside `ClassExecutor`.
+    class_asked: HashSet<String>,
 }
 
 /// The runner's answer to requests (`Run::answer`): a request relation and its new rows (atoms and integers), to the
@@ -2957,6 +3079,9 @@ impl<'a> Run<'a, '_> {
             logs_posted: false,
             quiet: Arc::clone(&self.quiet),
             proofs: self.proofs.clone(),
+            long: std::sync::OnceLock::new(),
+            class_answers: BTreeMap::new(),
+            class_asked: HashSet::new(),
         }, arena, (0, 0), keep))
     }
 
@@ -4443,8 +4568,7 @@ impl<'a> Run<'a, '_> {
                 Err(_) => return Ok((false, already_ended)),
             }
         };
-        let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
-        ce.allow_requests = false;
+        let ce = class_run::cone_executor();
         let Ok(mut prep) = rerail_exec::Executor::<Self>::prepare(&ce, &planned.as_comp_plan()) else {
             return Ok((false, already_ended));
         };
@@ -4459,19 +4583,7 @@ impl<'a> Run<'a, '_> {
     /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
     /// signatures & unfit/unbuilt counts), then setfix.
     fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
-        let exec_on = matches!(
-            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").as_deref(),
-            Ok("on" | "1" | "true")
-        );
-        let class_exec = if exec_on {
-            let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
-            // `add_answers` in planner currently delivers request answers into setfix's component map; keep
-            // request-bearing strata on setfix until `add_answers` writes to `Held`.
-            ce.allow_requests = false;
-            ce
-        } else {
-            rerail_class_exec::ClassExecutor::declining()
-        };
+        let class_exec = class_run::class_executor(true);
         let setfix = Setfix { scc, rules };
         let executors: [&dyn rerail_exec::Executor<Self>; 2] = [&class_exec, &setfix];
         let empty_orders = rerail_exec::OrderPlan::default();
@@ -4501,8 +4613,22 @@ impl<'a> Run<'a, '_> {
                 }
             };
             out = self.run_prepared(p);
+            if x.name() == "class" {
+                // Any synchronous request answers not consumed by this SCC belong to downstream strata (`self.answered`).
+                for (rel, rows) in std::mem::take(&mut self.class_answers) {
+                    let dst = self.answered.entry(rel).or_default();
+                    for r in rows {
+                        let mut v = rerail_blocks::vector::Vector::with_capacity(r.len());
+                        v.extend_from_slice(&r);
+                        dst.push(v);
+                    }
+                }
+                if matches!(out, Ok(Native::Asking(..))) {
+                    self.class_asked.insert(component_name(scc));
+                }
+            }
             if !matches!(out, Ok(Native::Declined)) {
-                if x.name() == "class" && matches!(out, Ok(Native::Ran)) {
+                if x.name() == "class" && matches!(out, Ok(Native::Ran | Native::Asking(..))) {
                     if let Some(specd) = self.specd.take() {
                         for key in specd.keys.into_iter().flatten() {
                             Model::ran(key, 1.0);
@@ -8617,7 +8743,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }
@@ -8801,61 +8927,17 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): computed before `seal_only`,
     // `unloads`, and `after_last` so every input and upstream derived relation read by a deferred stratum stays loaded
     // and live until the cone's exit stratum runs.
-    let cone_exec_on = matches!(
-        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_EXEC").as_deref(),
-        Ok("on" | "1" | "true")
-    );
-    let mut cone_deferred: HashSet<usize> = HashSet::new();
-    let mut cone_at_exit: HashMap<usize, rerail_exec::cones::FusedCone> = HashMap::new();
-    if cone_exec_on && maintaining.is_none() && hooks.strata.is_none() && native.contains("program") && run.fx().direct {
-        let nodes: Vec<rerail_exec::cones::StratumNode> = sccs
-            .iter()
-            .enumerate()
-            .map(|(i, scc)| {
-                let rules = &by_stratum[i];
-                let reads = stratum_reads(f0, &run_vs, scc, rules);
-                let fusable = !scc.is_empty()
-                    && !rules.is_empty()
-                    && scc.iter().all(|r| {
-                        !held_views.contains(r)
-                            && !f0.produced(r)
-                            && !f0.request(r)
-                            && !f0.has_facts(r)
-                            && f0.native(r).is_none()
-                            && !f0.gate(r)
-                    });
-                rerail_exec::cones::StratumNode {
-                    id: i,
-                    heads: scc.iter().map(str::to_owned).collect(),
-                    reads: reads.into_iter().collect(),
-                    fusable,
-                }
-            })
-            .collect();
-        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
-        for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
-            if let Some(&exit_at) = cone.strata.last() {
-                for &m in &cone.strata {
-                    if m != exit_at {
-                        cone_deferred.insert(m);
-                    }
-                    for r in &nodes[m].reads {
-                        if !cone.internals.contains(r) {
-                            last.entry(r.clone()).and_modify(|l| *l = (*l).max(exit_at)).or_insert(exit_at);
-                            if held_views.contains(r)
-                                && let Some(&vi) = stratum_of.get(r.as_str())
-                            {
-                                for base in &nodes[vi].reads {
-                                    last.entry(base.clone()).and_modify(|l| *l = (*l).max(exit_at)).or_insert(exit_at);
-                                }
-                            }
-                        }
-                    }
-                }
-                cone_at_exit.insert(exit_at, cone);
-            }
-        }
-    }
+    let cone_exec_on = class_run::cone_exec_on();
+    let (cone_deferred, mut cone_at_exit) = if cone_exec_on
+        && maintaining.is_none()
+        && hooks.strata.is_none()
+        && native.contains("program")
+        && run.fx().direct
+    {
+        class_run::discover_cones(f0, &run_vs, &sccs, &by_stratum, &run.views, &held_views, &stratum_of, &mut last, &pinned)
+    } else {
+        (HashSet::new(), HashMap::new())
+    };
     // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
     // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
     // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.
@@ -10744,15 +10826,46 @@ fn take_answers<'a, 'b>(
         run_counts().ask_suspended.fetch_add(a.since.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         let given: Vec<(String, super::native::component::Given)> = a.tickets.iter().flat_map(|t| arrived.remove(t).unwrap_or_default()).collect();
         let _stratum = super::profile::span(|| format!("stratum {} (after its answers)", if a.key.len() > 80 { format!("{}…", &a.key[..80]) } else { a.key.clone() }));
-        let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
-        add_answers(&run.db, &mut run.answered, log, &component_name(&sccs[a.at]), &sccs[a.at], given)?;
+        let cname = component_name(&sccs[a.at]);
+        let was_class = run.class_asked.remove(&cname);
+        if was_class {
+            let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
+            if let Some(log) = log {
+                rerail_blocks::maps::long(|| {
+                    for (p, rows) in given.iter().filter(|(p, _)| !p.starts_with(super::answers::HELD_BACK)) {
+                        log.entry(p.clone()).or_default().extend(rows.iter().cloned());
+                    }
+                });
+            }
+            for (p, rows) in given {
+                if p.starts_with(super::answers::HELD_BACK) {
+                    continue;
+                }
+                if sccs[a.at].contains(&p) {
+                    let dst = run.class_answers.entry(p).or_default();
+                    for r in rows {
+                        dst.push(r.iter().copied().collect());
+                    }
+                } else {
+                    run.answered.entry(p).or_default().extend(rows);
+                }
+            }
+        } else {
+            let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
+            add_answers(&run.db, &mut run.answered, log, &cname, &sccs[a.at], given)?;
+        }
         match run.native_resume(a.d)? {
             Native::Ran => {
                 outcome.native.insert(a.key);
                 carry.extend(sccs[a.at].iter().filter(|r| !last.contains_key(*r)).map(str::to_owned));
             }
             Native::Waiting(d) => waiting.push((a.at, a.key, d)),
-            Native::Asking(d, tickets) => asked.push(Asked { at: a.at, key: a.key, d, tickets, since: std::time::Instant::now() }),
+            Native::Asking(d, tickets) => {
+                if was_class {
+                    run.class_asked.insert(cname);
+                }
+                asked.push(Asked { at: a.at, key: a.key, d, tickets, since: std::time::Instant::now() });
+            }
             Native::Declined => return Err(Error::Plan(format!("{}: a stratum that asked declined", a.key))),
         }
     }
