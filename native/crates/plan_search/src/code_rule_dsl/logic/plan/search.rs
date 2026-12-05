@@ -4908,11 +4908,56 @@ impl Model {
                 }
                 t.col(c, b, i, self).fan
             };
-            // The document column a bound node fixes neither leads nor divides (`doc_fixed`).
+            // The document column a bound node fixes neither leads nor divides (`doc_fixed`), and symmetrically a
+            // `$node -> $doc` FD (`docof($n, $d)` or `_rr_dk` col 0 alongside any `node`-typed column) has selectivity 1.0.
             let fixed_doc = t.doc_fixed(&cols);
-            let keys: Vector<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc).collect();
-            let mut first = keys[0];
-            for &c in &keys[1..] {
+            let is_node_col_of = |r: &str, c2: usize| pf.decl(r).and_then(|d| d.cols().nth(c2)).is_some_and(|(_, ty)| pf.v.text(ty) == "node");
+            let docof_cols = |r: &str| -> Option<(usize, usize)> {
+                if let Some(&rerail_section::Tuple2(nc, dc)) = self.docof.get(r) {
+                    Some((nc as usize, dc as usize))
+                } else if r == "docof" {
+                    Some((0, 1))
+                } else {
+                    None
+                }
+            };
+            let fd_determined = |c: usize| -> bool {
+                let TermRef::Var(vd) = args[c] else { return false };
+                cols.iter().any(|&c2| {
+                    if c2 == c { return false; }
+                    let TermRef::Var(vn) = args[c2] else { return false };
+                    if vn == vd { return false; }
+                    if c == 0 && rel.ends_with("_rr_dk") && is_node_col_of(rel, c2) {
+                        return true;
+                    }
+                    if docof_cols(rel) == Some((c2, c))
+                        && (0..b.len()).any(|j| {
+                            if j == i { return false; }
+                            let Some(d) = b.plain_atom(j) else { return false };
+                            let drel = b.rel(d);
+                            if d.neg() || !drel.ends_with("_rr_dk") { return false; }
+                            let dargs = b.args(j);
+                            matches!(dargs.first(), Some(TermRef::Var(y)) if *y == vd)
+                                && dargs.iter().enumerate().skip(1).any(|(k, t)| matches!(t, TermRef::Var(x) if *x == vn) && is_node_col_of(drel, k))
+                        })
+                    {
+                        return true;
+                    }
+                    (0..b.len()).any(|j| {
+                        if j == i { return false; }
+                        let Some(d) = b.plain_atom(j) else { return false };
+                        if d.neg() { return false; }
+                        let Some((nc, dc)) = docof_cols(b.rel(d)) else { return false };
+                        let dargs = b.args(j);
+                        matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
+                            && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
+                    })
+                })
+            };
+            let free_cols: Vec<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc && !fd_determined(c)).collect();
+            let eff_cols: &[usize] = if free_cols.is_empty() { &cols } else { &free_cols };
+            let mut first = eff_cols[0];
+            for &c in &eff_cols[1..] {
                 if postings(c) < postings(first) {
                     first = c;
                 }
@@ -4928,7 +4973,7 @@ impl Model {
             // not one of `ndv`. `pv($o, 218, $k)` by `$k`, 644 rows a value, was priced at 92 a binding (`218` one
             // of 7 values) where it holds 43% of the rows: 382 were read, and the plan probed it before `icall`.
             let card = t.card;
-            for &c in &keys {
+            for &c in eff_cols {
                 if c != first {
                     match t.col(c, b, i, self).counted {
                         Some(f) if card > 0.0 => rows *= (f / card).min(1.0),
@@ -4964,8 +5009,8 @@ impl Model {
                 }
                 vars.iter().all(|v| reached.contains(*v) || pinned.contains(*v))
             };
-            if cols.len() >= 2 && cols.len() < args.len() && cols.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
-                let combinations = keys.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
+            if eff_cols.len() >= 2 && cols.len() < args.len() && eff_cols.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
+                let combinations = eff_cols.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
                 rows = rows.max(card / combinations);
             }
             if let Some(most) = doc_rows {
@@ -6663,6 +6708,36 @@ pub fn input_view_shape(v: &super::super::program_image::Version, rule: super::s
         _ => None,
     };
     (key.is_some_and(|k| at.contains(&k)) || at.len() == args.len()).then(|| (base.to_owned(), at))
+}
+
+/// Rule `rule` as a plain column projection of a single positive atom (no constants, distinct body variables, distinct
+/// head variables): `(base_rel, projected_col_positions, body_arity)`. Used to chain zero-copy views on top of already
+/// held in-place views (e.g. `rr_h_cover($n) :- docof($n, _)` over `docof` -> `node`).
+pub fn plain_view_shape(v: &super::super::program_image::Version, rule: super::super::program_image::RuleRef<'_>) -> Option<(String, Vector<usize>, usize)> {
+    if crate::code_rule_dsl::logic::profile::var_os("RERAIL_COPY_VIEWS").is_some() {
+        return None;
+    }
+    let mut body = rule.body();
+    let (Some(only), None) = (body.next(), body.next()) else { return None };
+    let Lit::Atom(a) = only.view() else { return None };
+    if a.neg() {
+        return None;
+    }
+    let base = v.rel_name(a.rel());
+    let args: Vec<TermRef<'_>> = a.args().collect();
+    let mut vars = HashSet::new();
+    if !args.iter().all(|t| match t {
+        TermRef::Var(x) => vars.insert(*x),
+        TermRef::Wild => true,
+        _ => false,
+    }) {
+        return None;
+    }
+    let at: Vector<usize> = rule.head().args().map(|t| t.var().and_then(|x| args.iter().position(|y| y.var() == Some(x)))).collect::<Option<_>>()?;
+    if at.iter().collect::<HashSet<_>>().len() != at.len() {
+        return None;
+    }
+    Some((base.to_owned(), at, args.len()))
 }
 
 

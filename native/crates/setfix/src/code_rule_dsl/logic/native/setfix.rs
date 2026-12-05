@@ -2410,6 +2410,10 @@ impl Rel {
     }
     /// Rows `indexed..n` counted in the sketches; `pending` emptied (they are in the orders now).
     fn indexed_to_n(&mut self) {
+        if self.indexed == self.n {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let _reads_for = rerail_blocks::col::reads::tag(2);
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
         // Its live rows only: one killed before it is counted is never counted (`uncount_row`); every value is its
@@ -2451,6 +2455,12 @@ impl Rel {
     /// if its probes paid for it (`Index::settle`).
     fn set_delta(&mut self, lo: usize, hi: usize) {
         let w = self.wave + 1;
+        if self.n == 0 {
+            self.lo = lo;
+            self.hi = hi;
+            self.wave = w;
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
         // A delta of rows already in runs (a closure gone semi-naive from its seeds, `set_delta(0, n)` after the
@@ -2500,6 +2510,10 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
+        if self.n == 0 {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let profiled = crate::code_rule_dsl::logic::profile::on();
         for (i, ix) in self.idx.iter_mut().enumerate() {
@@ -9555,6 +9569,12 @@ impl InRel {
     pub fn types(&self) -> &[u8] {
         &self.types
     }
+    /// If this relation is an unfiltered zero-copy view of a source (no dead rows, no equality filters, no row-id
+    /// subset), returns its underlying source and projected column indexes.
+    pub fn plain_view(&self) -> Option<(&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, &[usize])> {
+        let v = self.view.as_ref()?;
+        (self.ndead == 0 && v.eqs.is_empty() && v.ids.is_none()).then_some((&v.src, v.cols.as_slice()))
+    }
     /// A relation of `rows` (each of `types.len()` values), for one a run left in a table rather than in the engine.
     pub fn flat(rows: &[Vector<i64>], types: Vec<u8>) -> Arc<InRel> {
         let flat: Vector<i64> = rows.iter().flat_map(|r| r.iter().copied()).collect();
@@ -10644,6 +10664,19 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
+        if rel.n == 0 && rel.from.is_none() {
+            return InRel {
+                vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: 0,
+                rows: Rows::new(rel.k), view: None, base: false, types: rel.types, syms: rel.syms,
+                stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(),
+                sorted: runs::Sorted::no_rows(), sketches: rel.sketches, serves: rel.serves,
+                dead: rel.dead, ndead: 0, summaries: rel.summaries, measured: Default::default(),
+                ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(),
+                tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(),
+                name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(),
+                level: rel.level, stats: rel.stats,
+            };
+        }
         {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its rows' orders finished (index_rest)".into());
             rel.index_rest();

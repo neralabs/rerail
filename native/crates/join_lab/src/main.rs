@@ -48,6 +48,11 @@ fn cones_main(args: &[String]) -> Result<(), String> {
         let mut all = String::from("cone\tfound\trelations\texits\trerail_ms\tengine\tfirst_ms\tcpu_ms\twall_ms\trows\tcheck\n");
         let rerail = flag(args, "--engine-cpu").map(engine_cpu).transpose()?.unwrap_or_default();
         let mut cones: Vec<(usize, String, Vec<String>, Vec<String>)> = cap.programs.get(p).ok_or("no such program")?.cones.clone();
+        // `--cones N1,N2,...`: restrict `--all` to a specific set of cone numbers (e.g. top-N sampled cones for large packs).
+        if let Some(only) = flag(args, "--cones") {
+            let keep: std::collections::HashSet<usize> = only.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            cones.retain(|c| keep.contains(&c.0));
+        }
         // `--skip TSV`: the cones an earlier table holds lines of (a run stopped part way), not run again.
         if let Some(f) = flag(args, "--skip") {
             let done: std::collections::HashSet<usize> = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?.lines().filter_map(|l| l.split('\t').next()?.parse().ok()).collect();
@@ -189,9 +194,31 @@ fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::p
         println!("  bases: {}", plan.sources.iter().filter(|(_, s)| !matches!(s, cones::Source::Cone)).map(|(r, s)| format!("{r}={s:?}")).collect::<Vec<_>>().join(" "));
         println!("  components: {}", comps.join(", "));
     }
+    let timeout_secs: u64 = flag(args, "--timeout").map_or(Ok(300), str::parse::<u64>).map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
     let mut table = String::from("engine\tfirst_ms\tcpu_ms\twall_ms\trows\tcheck\n");
     for e in engines {
+        if e == "souffle" || e == "souffle-c" {
+            let width = plan.exits.iter().map(|ex| plan.arity[ex]).max().unwrap_or(0);
+            let mut unchecked = Vec::new();
+            let ran = (|| -> Result<cones::Ran, String> {
+                let want = cones::expected(cap, &plan, width)?;
+                unchecked.clone_from(&want.unchecked);
+                rerail_join_lab::souffle_cones::run_souffle(e, e == "souffle-c", &plan, &bases, syms, &want, repeat, &work.join(e), timeout_secs)
+            })();
+            let line = match ran {
+                Ok(r) => {
+                    std::fs::write(work.join(format!("{e}.plan.json")), &r.plan).map_err(|x| x.to_string())?;
+                    let not = if unchecked.is_empty() { String::new() } else { format!(" (unchecked, never held: {})", unchecked.join(" ")) };
+                    format!("{e}\t{:.3}\t{:.3}\t{:.3}\t{}\t{}{not}", r.first * 1e3, r.cpu * 1e3, r.wall * 1e3, r.rows, r.wrong.as_deref().unwrap_or("ok"))
+                }
+                Err(x) => format!("{e}\t-\t-\t-\t-\tfailed: {}", x.replace(['\t', '\n', '\r'], " ").chars().take(300).collect::<String>()),
+            };
+            table.push_str(&line);
+            table.push('\n');
+            lines.push(line);
+            continue;
+        }
         let d = if e == "sqlite" { Dialect::Sqlite } else { Dialect::Postgres };
         let counting = args.iter().any(|a| a == "--counts") && e == "sqlite";
         let mut unchecked = Vec::new();
@@ -236,6 +263,7 @@ fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::p
                     _ => return Err(format!("no engine {e}: sqlite, pg, pg-jit, pg-spike, pg-steps, each Postgres one also -nojit")),
                 };
                 let settings = if nojit { settings.replace("SET jit = on;", "SET jit = off;") } else { settings.to_owned() };
+                let settings = format!("{settings} SET statement_timeout = '{timeout_secs}s';");
                 pg.run(e, &settings, &sql, &want, repeat)
             }
         })();

@@ -168,6 +168,7 @@ impl Fx<'_> {
     }
     fn open_planned(&self, spec: &super::native::component::spec::Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<()> {
         let _span = super::profile::span(|| "engine open (load inputs, build indexes)".into());
+        let _phase = phase(3);
         if self.direct {
             super::native::component::open_spec_planned(self.db, spec, planned)?;
         } else {
@@ -177,6 +178,7 @@ impl Fx<'_> {
     }
     fn run(&self, name: &str, waves: u32) -> Result<String> {
         let _span = super::profile::span(|| "engine run (joins)".into());
+        let _phase = phase(4);
         crate::code_rule_dsl::prof::count("walk callers: Fx::run calls", 1);
         Ok(if self.direct { super::native::component::run(self.db, name, waves)? } else { self.db.query_row("SELECT set_fixpoint_run(?1, ?2)", rusqlite::params![name, waves], |r| r.get(0))? })
     }
@@ -253,6 +255,7 @@ impl Fx<'_> {
     }
     fn close(&self, name: &str) -> Result<()> {
         let _span = super::profile::span(|| "engine close".into());
+        let _phase = phase(5);
         if self.direct {
             super::native::component::close(self.db, name)?;
         } else {
@@ -690,6 +693,9 @@ pub struct Run<'a, 'b> {
     /// The values the run's cross-file cone executors made, by executor and reads (`forms::CrossFormCall::values`),
     /// shared with its strands; held while one is made, so it is made once.
     cone_values: Arc<std::sync::Mutex<Vec<(String, Arc<dyn std::any::Any + Send + Sync>)>>>,
+    /// Root input name for each relation held in place as a zero-copy view (`hold_view_in_place`), so chained
+    /// projections (e.g. `rr_h_cover($n) :- docof($n, _)`) can reuse the root input's source and held statistics.
+    view_base: HashMap<String, String>,
     /// SPIKE: the session's tree where it holds no syntax batch (`spike_strata::Tree::bare`): the relations
     /// `spike_eval` holds for its strata, its strands' too.
     spike_bare: Arc<std::sync::OnceLock<Arc<spike_strata::Tree>>>,
@@ -1598,6 +1604,7 @@ impl<'a> Run<'a, '_> {
             _ => src.len() as i64,
         };
         super::native::component::hold_view_in_place(self.db, rel, Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
+        self.view_base.insert(rel.to_owned(), base.to_owned());
         if let Some(live) = self.view_stats_held(base, &names, cols, n, batch.is_some()) {
             self.model.stats.lazy.0.remove(rel);
             live_stats(&mut self.model, rel, live);
@@ -3060,6 +3067,7 @@ impl<'a> Run<'a, '_> {
             orders: HashMap::new(),
             keyless: HashSet::new(),
             native_rels: reads.iter().filter(|r| self.native_rels.contains(*r)).cloned().collect(),
+            view_base: self.view_base.clone(),
             spike_bare: Arc::clone(&self.spike_bare),
             demands: Default::default(),
             pending: HashMap::new(),
@@ -3107,7 +3115,7 @@ impl<'a> Strand<'a> {
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members calls", 1);
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members members", members.len());
         times.clear();
-        times.resize(members.len(), (t0, t0, [0.0; 3]));
+        times.resize(members.len(), (t0, t0, [0.0; 3 + PHASES]));
         // The atoms it makes are its own until it retires (decision 0114 §4): reserved, then published.
         struct End<'r>(Option<crate::content_store::atoms::Reservation>, &'r mut crate::content_store::atoms::Reserved);
         impl Drop for End<'_> {
@@ -3676,23 +3684,36 @@ impl<'a> Run<'a, '_> {
         out
     }
 
-    /// Rule `r` as a view of a bound input (Q37): its body one positive atom of an input bound in place (no
-    /// constants, each variable once), its head distinct variables of it, and its rows the input's, one each: the
-    /// head keeps the input's key (`node`'s node, `doc`'s and `tape`'s first column) or every column. The input, its
-    /// source, and the source's column of each head column.
+    /// Rule `r` as a view of a bound input (Q37) or of an already-held unfiltered zero-copy view: its body one
+    /// positive atom (no constants, each variable once), its head distinct variables of it, and its rows the source's,
+    /// one each: the head keeps a key column (`keys_rows`) or every column. Returns `(root_base, src, cols)`.
     fn input_view(&self, r: RuleKey) -> Option<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>)> {
         let (v, rule) = self.versions.rule_at(r);
-        let (base, at) = input_view_shape(v, rule, |rel| self.inputs.contains(rel))?;
-        let base = base.as_str();
-        let args_len = rule.body().next().and_then(|l| l.atom()).map_or(0, |a| a.args().count());
-        let src = crate::code_rule_dsl::facts::vtab::bound_source(self.db, base)?;
-        let src = src.frozen().unwrap_or(src);
-        let names = crate::code_rule_dsl::facts::vtab::named(base, src.as_ref());
-        if names.len() != args_len {
+        if let Some((base, at)) = input_view_shape(v, rule, |rel| self.inputs.contains(rel)) {
+            let base = base.as_str();
+            let args_len = rule.body().next().and_then(|l| l.atom()).map_or(0, |a| a.args().count());
+            let src = crate::code_rule_dsl::facts::vtab::bound_source(self.db, base)?;
+            let src = src.frozen().unwrap_or(src);
+            let names = crate::code_rule_dsl::facts::vtab::named(base, src.as_ref());
+            if names.len() != args_len {
+                return None;
+            }
+            let cols: Vector<usize> = at.iter().map(|&c| names.iter().position(|n| *n == self.model.col(base, c))).collect::<Option<_>>()?;
+            return Some((base.to_owned(), src, cols));
+        }
+        // Chained zero-copy view: single-atom projection of an already-held unfiltered view (e.g. `rr_h_cover($n) :- docof($n, _)`).
+        let (base, at, args_len) = plain_view_shape(v, rule)?;
+        let held = super::native::component::held(self.db, &base)?;
+        let (src, vcols) = held.plain_view()?;
+        if vcols.len() != args_len {
             return None;
         }
-        let cols: Vector<usize> = at.iter().map(|&c| names.iter().position(|n| *n == self.model.col(base, c))).collect::<Option<_>>()?;
-        Some((base.to_owned(), src, cols))
+        let cols: Vector<usize> = at.iter().map(|&c| vcols[c]).collect();
+        if !cols.iter().any(|&c| src.keys_rows(c)) && at.len() != args_len {
+            return None;
+        }
+        let root = self.view_base.get(&base).cloned().unwrap_or(base);
+        Some((root, Arc::clone(src), cols))
     }
 
     /// Stratum `scc` (`rules`) as a view of an input's columns (`input_view`): its relation, and what it views.
@@ -3702,8 +3723,8 @@ impl<'a> Run<'a, '_> {
         Some((rel.to_owned(), format!("{rel} = {base}{cols:?}")))
     }
 
-    /// Stratum `scc` (`rules`) shaped as a view of an input's columns (`input_view_shape`), whether or not the input
-    /// is bound yet (a file-local part's export is bound when its first reader runs): its relation.
+    /// Stratum `scc` (`rules`) shaped as a view of an input's columns (`input_view_shape`) or of an already-held
+    /// zero-copy view: its relation.
     fn view_shaped<'s>(&self, scc: &'s super::front::Comp, rules: &[RuleKey]) -> Option<&'s str> {
         let f = self.fields();
         let (Some(rel), 1, [r]) = (scc.iter().next(), scc.len(), rules) else { return None };
@@ -3711,7 +3732,10 @@ impl<'a> Run<'a, '_> {
             return None;
         }
         let (v, rule) = self.versions.rule_at(*r);
-        input_view_shape(v, rule, |x| self.inputs.contains(x)).map(|_| rel)
+        if input_view_shape(v, rule, |x| self.inputs.contains(x)).is_some() {
+            return Some(rel);
+        }
+        plain_view_shape(v, rule).filter(|(base, _, _)| self.view_base.contains_key(base)).map(|_| rel)
     }
 
     /// T's `native_stratum`: plans with the stratum as the component being solved when a rule reads it. The stratum
@@ -4946,14 +4970,15 @@ impl<'a> Run<'a, '_> {
         // (decision 0123): its seeds', then, once its relations' rows are known, its probes' and whole plans'.
         // The component's spec: its relations, and each rule planned and written as a native join (`spec`'s own CPU
         // is the joins' specs and their checks; planning is in its `plan #…` spans).
-        let spec_span = super::profile::span(|| "spec".into());
+        let spec_span = (super::profile::span(|| "spec".into()), phase(2));
         let mut lines: Vec<SpecLine> = Vec::new();
         // The relations' lines go here, once the seeds SQL derives are known (below).
         let rel_at = lines.len();
         lines.push(SpecLine::NoWrite);
         // Its rows keep levels where a session maintains it by them (decision 0090, the `levels` qualifier), unless
-        // the static check proves it needs none (decision 0364 §5).
-        if scc.iter().any(|r| f.qualified(r, "levels")) && self.proof(scc).is_err() {
+        // the static check proves it needs none (decision 0364 §5). Non-recursive strata (`cyclic.is_empty()`) have
+        // no cyclic relations to level and need not run the well-foundedness prover.
+        if !cyclic.is_empty() && scc.iter().any(|r| f.qualified(r, "levels")) && self.proof(scc).is_err() {
             lines.push(SpecLine::Leveled(rels.iter().enumerate().filter(|(_, r)| cyclic.contains(**r)).map(|(i, _)| i).collect()));
         }
         // A component that answers requests (decision 0065 §2a) cannot fall back to SQL whole: a rule with no native
@@ -5002,11 +5027,11 @@ impl<'a> Run<'a, '_> {
         // A rule's planning, as a span named by its number and body size (`plan #0009 violation, 15 literals`).
         let rule_no = |r: RuleKey| r.number();
         let planning = |r: RuleKey, what: &str| {
-            super::profile::span(|| {
+            (super::profile::span(|| {
                 let no = rule_no(r).map_or("?".to_owned(), |k| format!("{k:04}"));
                 let (v, rule) = vs.rule_at(r);
                 format!("{what} #{no} {}, {} literals", v.rel_name(rule.head().rel()), rule.body().count())
-            })
+            }), phase(1))
         };
         let planning_key = |k: body::RuleKey, what: &str| {
             super::profile::span(|| {
@@ -5497,7 +5522,7 @@ impl<'a> Run<'a, '_> {
                     let (spec, order) = match whole.iter().find(|(p, _, _)| *p == r) {
                         Some((_, w, o)) => (w.clone(), o.clone()),
                         None => {
-                            let _span = planning_key(r, "plan whole at open");
+                            let _span = (planning_key(r, "plan whole at open"), phase(1));
                             let ((new, _, _), _) = self.model.plan_rule_live(pf, &b, None)?;
                             let Some(w) = self.whole_join_spec(&b, &new, None, &ri, scc, native_rels) else { continue };
                             whole.push((r, w.clone(), new.clone()));
@@ -5589,7 +5614,7 @@ impl<'a> Run<'a, '_> {
         }
         self.model.late(pf, &b, None, false)?;
         plan_site("a stratum's whole plan, when its wave came");
-        let span = planning(r, "plan whole when its wave came");
+        let span = (planning(r, "plan whole when its wave came"), phase(1));
         let ((order, _, _), _) = self.model.plan_rule_reused(pf, &b, None)?;
         drop(span);
         lazy.keys.insert(k, self.model.reused_key(&b, None));
@@ -5610,7 +5635,7 @@ impl<'a> Run<'a, '_> {
         let b = vs.at(r);
         self.model.late(pf, &b, Some(ai), false)?;
         plan_site("a stratum's probe, when its delta came");
-        let span = planning(r, "plan when its delta came");
+        let span = (planning(r, "plan when its delta came"), phase(1));
         let ((order, _, _), x) = self.model.plan_rule_reused(pf, &b, Some(ai))?;
         drop(span);
         let at = order.iter().position(|s| s.at == ai).expect("the delta atom");
@@ -5974,7 +5999,7 @@ impl<'a> Run<'a, '_> {
                         continue;
                     }
                     self.model.late(pf, b, None, true)?;
-                    let _span = planning(r, "replan whole");
+                    let _span = (planning(r, "replan whole"), phase(1));
                     let asked = round.len();
                     let ((new, _, _), _) = self.model.plan_rule_live_in(pf, b, None, Some(&mut round))?;
                     searched_whole.push((k, new, (round.len() > asked).then_some(asked)));
@@ -6040,7 +6065,7 @@ impl<'a> Run<'a, '_> {
                 let (r, ai) = (probes[k].0, probes[k].1);
                 let b = &line_bodies[nseeds + k];
                 self.model.late(pf, b, Some(ai), true)?;
-                let span = planning(r, "replan");
+                let span = (planning(r, "replan"), phase(1));
                 let t0 = if profiling { super::profile::now() } else { 0.0 };
                 let asked = round.len();
                 let ((new, _, _), x) = self.model.plan_rule_live_in(pf, b, Some(ai), Some(&mut round))?;
@@ -8756,7 +8781,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), view_base: HashMap::new(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }
@@ -9102,9 +9127,22 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let strata_t0 = std::time::Instant::now();
     let mut loop_times: Vec<Option<(f64, f64, u8)>> = if board.is_none() { vec![None; sccs.len()] } else { Vec::new() };
     let mut loop_open: Option<(usize, f64)> = None;
+    // `RERAIL_STRATA_TRACE`: the loop thread's CPU at each stratum's position (its check, its run here, its retire),
+    // less what the board did meanwhile for others (`issuer_cpu`: collecting, issuing, retiring, answers and waves
+    // resumed), charged to that stratum (`Board::at_loop`).
+    let mut iter_cpu: Option<(usize, f64, [f64; PHASES])> = None;
+    let mut issuer_cpu = 0.0f64;
+    let mut issuer_ph = [0.0f64; PHASES];
     super::lanes::executor().stream("strata", |stream| -> Result<()> {
     for (at, scc) in sccs.iter().enumerate() {
         if let Some(b) = board.as_mut() {
+            if let Some((p, c0, p0)) = iter_cpu.take() {
+                let p1 = phases();
+                b.at_loop(p, thread_cpu() - c0 - issuer_cpu, std::array::from_fn(|k| p1[k] - p0[k] - issuer_ph[k]));
+            }
+            if b.tracing() {
+                (iter_cpu, issuer_cpu, issuer_ph) = (Some((at, thread_cpu(), phases())), 0.0, [0.0; PHASES]);
+            }
             b.close();
         }
         if let Some((p, a)) = loop_open.take() {
@@ -9112,6 +9150,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         // Answers come as events: their strata resume. One that reads a stratum still asking waits for its answers
         // (helping nothing: the board's components go on, and are taken as they end).
+        let (i0, ip0) = (trace_cpu(), phases());
         if !asked.is_empty() {
             take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::ZERO)?;
             let reads_asked = |asked: &[Asked<Run<'_, '_>>]| {
@@ -9142,6 +9181,8 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 finish_wave(&mut run, &mut waiting, &mut outcome, &mut carry, &sccs, &last, &mut asked)?;
             }
         }
+        issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
         if let Some(b) = board.as_mut() {
             b.advance(at, &waiting.iter().map(|w| w.0).chain(asked.iter().map(|a| a.at)).collect::<Vec<_>>());
         } else {
@@ -9152,8 +9193,17 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             let (done, still): (Vector<usize>, Vector<usize>) = std::mem::take(&mut evaluated).into_iter().partition(|k| !waiting.iter().any(|w| w.0 == *k) && !asked.iter().any(|a| a.at == *k));
             evaluated = still;
             for k in done {
+                let (k0, kp0) = (trace_cpu(), phases());
                 let reads = with_answers(f0, db, &sccs[k], stratum_read_digests.remove(&k).flatten(), run.answer_logs.remove(&k));
                 kept_strata_ran(ks, db, &run, &sccs[k], reads.as_ref(), &mut fresh);
+                let dc = trace_cpu() - k0;
+                let kp1 = phases();
+                let dph = std::array::from_fn(|i| kp1[i] - kp0[i]);
+                if let Some(b) = board.as_mut() {
+                    b.at_loop(k, dc, dph);
+                }
+                issuer_cpu += dc;
+                for i in 0..PHASES { issuer_ph[i] += dph[i]; }
             }
         }
         // A relation a stratum still asking reads is kept to a later position.
@@ -10213,16 +10263,23 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         }
                         Ok(true)
                     };
+                    let (i0, ip0) = (trace_cpu(), phases());
                     b.collect(&mut run, stream, &ambient)?;
                     b.issue(at, &mut run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)?;
-                    b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
+                    issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
+                    let (i0, ip0) = (trace_cpu(), phases());
+                    let got = b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
                         // What the jobs that ended while the loop waits finished reading goes now (decision 0592).
                         if let Some(rl) = reads_left.as_mut() {
                             let gone = rl.finished(b.take_finished());
                             release_unread(db, run, gone, &pinned, &held, &input_set, &last, at, &mut early);
                         }
                         b.issue(at, run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)
-                    })?
+                    })?;
+                    issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
+                    got
                 }
                 None => issue::Got::Not,
             };
@@ -10365,6 +10422,10 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 run.model.ndv.insert((r, c), if d == 0 { 1.0 } else { d as f64 });
             }
         }
+    }
+    if let (Some((p, c0, p0)), Some(b)) = (iter_cpu.take(), board.as_mut()) {
+        let p1 = phases();
+        b.at_loop(p, thread_cpu() - c0 - issuer_cpu, std::array::from_fn(|k| p1[k] - p0[k] - issuer_ph[k]));
     }
     // The strata still asking, and those waiting on their waves, finish (each may wait on the other's).
     while !asked.is_empty() || !waiting.is_empty() {
@@ -10910,17 +10971,81 @@ fn level_trace() -> Option<String> {
 /// A member's start and end in its component's job (`run_members`), and what its running segments took: their wall,
 /// this thread's CPU in them less what it ran for others while it waited (`exec::helped`), and that helped CPU. The
 /// rest of its start-to-end is time it was parked on its device wave (`RERAIL_STRATA_TRACE`'s columns).
-type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3]);
+type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3 + PHASES]);
 
 /// Runs `f`, one running segment of a member (`MemberTime`), adding its wall, own CPU and helped CPU to `acc`.
-fn segment<R>(acc: &mut [f64; 3], f: impl FnOnce() -> R) -> R {
-    let (w0, c0, h0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped());
+fn segment<R>(acc: &mut [f64; 3 + PHASES], f: impl FnOnce() -> R) -> R {
+    let (w0, c0, h0, p0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped(), phases());
     let r = f();
     let h = rerail_accel::exec::helped() - h0;
     acc[0] += w0.elapsed().as_secs_f64();
     acc[1] += thread_cpu() - c0 - h;
     acc[2] += h;
+    // Its parts' CPU (`RERAIL_STRATA_TRACE`): what it helped others with meanwhile is in them too (the trace's
+    // helped column says how much).
+    let p1 = phases();
+    for k in 0..PHASES {
+        acc[3 + k] += p1[k] - p0[k];
+    }
     r
+}
+
+/// Whether the run's strata are traced (`RERAIL_STRATA_TRACE`): only then are the CPU clocks below read, as on macOS
+/// each read is a system call.
+pub(super) fn strata_traced() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_STRATA_TRACE").is_some())
+}
+
+/// This thread's CPU seconds where the strata are traced, else 0.
+pub(super) fn trace_cpu() -> f64 {
+    if strata_traced() { thread_cpu() } else { 0.0 }
+}
+
+/// A stratum's parts, for `RERAIL_STRATA_TRACE`: each thread's CPU in each, exclusive (a rule planned inside `spec` is
+/// planning's, not spec's). 0 none of these, 1 planning (a rule's plan, replan or kept plan taken), 2 the spec's
+/// rest (its lines, statistics asked, checks), 3 open (inputs loaded, indexes built, joins compiled), 4 run, 5 close.
+pub(super) const PHASES: usize = 6;
+
+thread_local! {
+    /// The part this thread is in and since when (its CPU), and each part's CPU so far.
+    static PHASE: std::cell::Cell<(usize, f64, [f64; PHASES])> = const { std::cell::Cell::new((0, 0.0, [0.0; PHASES])) };
+}
+
+/// Charges this thread's CPU since the last switch to the part it was in, enters `k`, and returns the part it left.
+fn phase_switch(k: usize) -> usize {
+    let now = thread_cpu();
+    PHASE.with(|p| {
+        let (cur, since, mut acc) = p.get();
+        acc[cur] += now - since;
+        p.set((k, now, acc));
+        cur
+    })
+}
+
+/// While held, this thread is in part `k` (`PHASES`); dropped, back in the part it was in. Nothing where the strata
+/// are not traced.
+pub(super) struct Phase(Option<usize>);
+
+pub(super) fn phase(k: usize) -> Phase {
+    Phase(strata_traced().then(|| phase_switch(k)))
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            phase_switch(prev);
+        }
+    }
+}
+
+/// This thread's CPU in each part so far (zeros where the strata are not traced).
+pub(super) fn phases() -> [f64; PHASES] {
+    if !strata_traced() {
+        return [0.0; PHASES];
+    }
+    let cur = PHASE.with(|p| p.get().0);
+    phase_switch(cur);
+    PHASE.with(|p| p.get().2)
 }
 
 /// This thread's CPU seconds (wasm32: `prof::single_thread_cpu`).
