@@ -1751,7 +1751,8 @@ describe("Rerail daemon", () => {
    * The most schema nodes all listed tools' answer checks may give a validator to compile together: an SDK client
    * compiles every one at each listing, whichever tools it then calls. Today's total, as `compiledNodes` counts it, is
    * 8,293 nodes over the 45 checks the test daemon lists; the budget leaves it a quarter more, as the bound for one
-   * does: about eleven more tools of today's mean size, 184 nodes. With the code rule document written out in the five rule tools it was 35,643.
+   * does: about eleven more tools of today's mean size, 184 nodes. With the code rule document written out in the
+   * five rule tools it was 35,643.
    */
   const LISTING_MAX_NODES = 10_400;
 
