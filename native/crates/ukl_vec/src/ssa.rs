@@ -439,7 +439,7 @@ struct Phi {
 /// `data` is the program's constant memory (`Program::data`): a scalar of it a kernel loads is its value. Empty, every
 /// load of it is a load.
 pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool) -> R<Ssa> {
-    build_with(vt, data, names, called, &|_| None, &|_| false, &|_| None)
+    build_with(vt, data, names, called, &|_| None, &|_| false, &|_| None, &|_| false)
 }
 
 /// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
@@ -825,7 +825,19 @@ fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out:
 /// every kernel's calls of one pass its arguments (`Func::same_calls`' marks, joined): one no call of which passes
 /// pointers in lanes none each lane's own (`CALL_ALL_SAME`) tests nothing; one no call of which passes a pointer in
 /// lanes that may be one keeps those each lane's own in lanes in its uniform-pointer version, which every call calls.
-pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool, apart: &dyn Fn(u32) -> Option<Vec<u8>>) -> R<Ssa> {
+/// A call of a function `cold` says (`UKL_COLD`, `UKL_RARE`: a rare case) is each running lane's call in turn
+/// (`Fb::cold_call`), of its version of one lane.
+#[allow(clippy::too_many_arguments)]
+pub fn build_with(
+    vt: &Tape,
+    data: &[u8],
+    names: &dyn Fn(u32) -> String,
+    called: &dyn Fn(u32) -> bool,
+    joined: &dyn Fn(u32) -> Option<Vec<bool>>,
+    inside: &dyn Fn(u32) -> bool,
+    apart: &dyn Fn(u32) -> Option<Vec<u8>>,
+    cold: &dyn Fn(u32) -> bool,
+) -> R<Ssa> {
     let v = View::new(vt);
     let n = v.len();
     let mut exits = vec![false; n];
@@ -886,6 +898,7 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
     }
     let inside: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(_, &b)| inside(v.w(b, 1))).map(|(k, _)| k).collect();
+    let cold: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(_, &b)| cold(v.w(b, 1))).map(|(k, _)| k).collect();
     let marks: HashMap<usize, Vec<u8>> = kids.iter().enumerate().skip(1).filter(|(k, _)| inside.contains(k)).map(|(k, &b)| (k, apart(v.w(b, 1)).unwrap_or_default())).collect();
     let apart: HashSet<usize> = marks.iter().filter(|(_, m)| m.iter().all(|&x| x & CALL_ALL_SAME == 0)).map(|(&k, _)| k).collect();
     // A library function no call of which passes a pointer in lanes that may be one: those it takes in lanes (each
@@ -959,6 +972,7 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             b.ver = at;
             b.one_of = Some(&one_of);
             b.apart.clone_from(&apart);
+            b.cold.clone_from(&cold);
             b.versions = &versions;
             b.one_entry = one_entry;
             b.distinct_args.clone_from(&distinct_args);
@@ -1320,6 +1334,8 @@ struct Fb<'a, 't> {
     asks: std::cell::RefCell<Vec<bool>>,
     /// `Func::same_calls`.
     same_calls: Vec<(u32, Vec<u8>)>,
+    /// The functions whose calls are each running lane's in turn (`build_with`'s `cold`).
+    cold: HashSet<usize>,
     /// `Func::gone`.
     gone: Vec<V>,
     /// The masks of every lane still in the function: the entry's less lanes gone for good (`rejoin`).
@@ -1426,6 +1442,7 @@ impl<'a, 't> Fb<'a, 't> {
             distinct_args: Vec::new(),
             asks: std::cell::RefCell::new(Vec::new()),
             same_calls: Vec::new(),
+            cold: HashSet::new(),
             gone: Vec::new(),
             live: HashSet::new(),
             apart: HashSet::new(),
@@ -3705,14 +3722,12 @@ impl<'a, 't> Fb<'a, 't> {
     fn call(&mut self, n: usize) -> R<Option<V>> {
         let v = self.v;
         let p = v.p(n);
-        let (m, temp, id) = (M(p[1]), p[2], p[3]);
+        let id = p[3];
         let (body, k) = self.bodies[&id];
         if k == INLINE {
             return self.inline(n);
         }
         let bp = v.p(body);
-        let slot = bp[3];
-        let callee = self.built[k].as_ref().expect("a callee built before its callers");
         let kids: Vec<usize> = v.children(n).collect();
         let mut xs = Vec::with_capacity(kids.len());
         for (a, &c) in kids.iter().enumerate() {
@@ -3720,6 +3735,72 @@ impl<'a, 't> Fb<'a, 't> {
             let x = self.value(c)?;
             xs.push(if pm.is_agg() { x } else { self.fit(x, pm) });
         }
+        if self.cold.contains(&k) && {
+            let c = self.cur();
+            !self.one_lane(c)
+        } {
+            return Ok(self.cold_call(n, &xs));
+        }
+        Ok(self.call_with(n, &xs))
+    }
+
+    /// A call of a `cold` function (`build_with`'s), with arguments `xs`: each running lane's call in turn, under a
+    /// mask of that lane (`one_lane`'s `x == u`), so of the function's version of one lane, its result that lane's.
+    fn cold_call(&mut self, n: usize, xs: &[V]) -> Option<V> {
+        let m = M(self.v.p(n)[1]);
+        let s0 = self.cur();
+        let rest = self.temp(M::VOID);
+        self.write(rest, s0);
+        let res = (m != M::VOID && !m.is_agg()).then(|| {
+            let var = self.temp(m);
+            let u = self.undef(m);
+            self.write(var, u);
+            var
+        });
+        let top = self.block();
+        let exit = self.block();
+        self.jump(top);
+        self.switch_to(top);
+        let r = self.read(rest);
+        let any = self.ins(O::Any, M::B, r, 0, 0, 0);
+        self.shaped(any, Shape::Uniform);
+        let (go, out) = self.br(any);
+        self.switch_to(out);
+        self.jump(exit);
+        self.switch_to(go);
+        self.set_cur(r);
+        let lane = self.ins(O::Lane, M::U32, 0, 0, 0, 0);
+        self.shaped(lane, Shape::Lanes);
+        let u = self.scalar(lane);
+        let is = self.bin(Op::Eq, M::U32, lane, u);
+        let is = self.mask_of(is);
+        let one = self.mask_op(O::MAnd, r, is);
+        self.set_cur(one);
+        let got = self.call_with(n, xs);
+        if let (Some(var), Some(x)) = (res, got) {
+            self.assign(var, x);
+        }
+        let left = self.mask_op(O::MAndNot, r, one);
+        self.write(rest, left);
+        self.jump(top);
+        self.seal(top);
+        self.seal(exit);
+        self.switch_to(exit);
+        self.set_cur(s0);
+        match res {
+            Some(var) => Some(self.read(var)),
+            None => got,
+        }
+    }
+
+    /// A call (not inlined) of node `n`'s function, with arguments `xs`.
+    fn call_with(&mut self, n: usize, xs: &[V]) -> Option<V> {
+        let v = self.v;
+        let p = v.p(n);
+        let (m, temp, id) = (M(p[1]), p[2], p[3]);
+        let (body, k) = self.bodies[&id];
+        let slot = v.p(body)[3];
+        let callee = self.built[k].as_ref().expect("a callee built before its callers");
         let (ret_m, ret_s) = callee.ret;
         let rm = if ret_m.is_agg() { M::VOID } else { ret_m };
         let rs = if m == M::VOID || m.is_agg() { Shape::None } else { ret_s };
@@ -3771,7 +3852,7 @@ impl<'a, 't> Fb<'a, 't> {
                 let s0 = self.cur();
                 let mut differ = None;
                 // The version's arguments: each pointer's first lane, the one its test made.
-                let mut ones = xs.clone();
+                let mut ones = xs.to_vec();
                 for &a in &lanes {
                     let first = self.scalar(xs[a]);
                     ones[a] = first;
@@ -3788,7 +3869,7 @@ impl<'a, 't> Fb<'a, 't> {
                 let var = (rm != M::VOID).then(|| self.temp(rm));
                 let (each, all) = self.br(any);
                 let join = self.block();
-                for (blk, f, args) in [(each, k, &xs), (all, one, &ones)] {
+                for (blk, f, args) in [(each, k, xs), (all, one, &ones[..])] {
                     self.switch_to(blk);
                     let r = self.call_to(f, args, rm, rs, advance);
                     result(self, f);
@@ -3807,13 +3888,13 @@ impl<'a, 't> Fb<'a, 't> {
                 r
             }
         };
-        Ok(if m == M::VOID {
+        if m == M::VOID {
             None
         } else if let Some(to) = to {
             Some(to)
         } else {
             Some(r)
-        })
+        }
     }
 
     /// A call of function `f` (built) with arguments `xs`, each uniform where its parameter is; its result in the

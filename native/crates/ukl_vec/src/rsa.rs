@@ -311,7 +311,8 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
     // kernels share their functions' text (`one_group`), the declared calls too.
     let shared = |id: u32| in_lib(id) || (one_group && declared(id));
     let apart = |id: u32| lib.same.get(&key(prog, id)).cloned();
-    let mut ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id), &joined, &shared, &apart);
+    let cold = |id: u32| prog.funcs[id as usize].cold;
+    let mut ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id), &joined, &shared, &apart, &cold);
     // Too large to compile still: its own large functions calls too, the bound lowered until it fits.
     if matches!(&ssa, Err(e) if e.0.contains("too large to compile")) {
         let c = lib_candidates(&k.tape, &declared, false);
@@ -319,7 +320,7 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
         let values: HashMap<&str, usize> = all.funcs[1..].iter().map(|f| (f.name.as_str(), f.insts.len())).collect();
         for &least in &LARGE_VALUES {
             let big: HashSet<u32> = c.keys().copied().filter(|&id| values.get(prog.funcs[id as usize].name.as_str()).is_some_and(|&n| n > least)).collect();
-            ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id) || big.contains(&id), &joined, &shared, &apart);
+            ssa = crate::ssa::build_with(&k.tape, prog.data(), &names, &|id| declared(id) || in_lib(id) || big.contains(&id), &joined, &shared, &apart, &cold);
             if !matches!(&ssa, Err(e) if e.0.contains("too large to compile")) {
                 break;
             }
