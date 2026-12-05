@@ -174,6 +174,7 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         for pipe in &plan.pipelines {
             for op in &pipe.ops {
                 if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op
+                    && !rerail_exec::plan_at::catalogue::node_read(name)
                     && !rerail_exec::plan_at::catalogue::has_func(name)
                 {
                     return Err(Unfit::Unbuilt { rule: pipe.rule, names: format!("func:{name}") });
