@@ -81,14 +81,17 @@ const ACCESS_HEADER = "x-rerail-access";
 
 /**
  * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, taken at the
- * tool's first answer from {@link answerCheck}. The SDK's client compiles one for every listed tool as it lists them,
- * and those of the tools a case never calls were most of the case's time.
+ * tool's first answer from {@link answerCheck}, each answer it checks added to `checked`. The SDK's client compiles one
+ * for every listed tool as it lists them, and those of the tools a case never calls were most of the case's time.
  */
-function checksCompiledAtFirstAnswer(): jsonSchemaValidator {
+function checksCompiledAtFirstAnswer(checked: unknown[]): jsonSchemaValidator {
   return {
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
       let check: JsonSchemaValidator<T> | undefined;
-      return input => (check ??= answerCheck<T>(schema))(input);
+      return input => {
+        checked.push(input);
+        return (check ??= answerCheck<T>(schema))(input);
+      };
     },
   };
 }
@@ -1375,9 +1378,12 @@ describe("Rerail daemon", () => {
     return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
   }
 
-  /** An SDK MCP client on `daemon`'s `/mcp`, sending `headers` too, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
-  async function mcpClient(daemon: RerailDaemon, headers: Record<string, string> = {}): Promise<Client> {
-    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
+  /**
+   * An SDK MCP client on `daemon`'s `/mcp`, sending `headers` too, checking each answer as {@link checksCompiledAtFirstAnswer}
+   * says and adding each answer it checks to `checked`.
+   */
+  async function mcpClient(daemon: RerailDaemon, headers: Record<string, string> = {}, checked: unknown[] = []): Promise<Client> {
+    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer(checked) });
     const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS, ...headers } } });
     await client.connect(transport as Parameters<Client["connect"]>[0]);
     return client;
@@ -1582,9 +1588,16 @@ describe("Rerail daemon", () => {
     }
   });
 
-  /** Whether an output schema's definition is declared open: any object, with a description and nothing else. */
+  /** The keywords that only annotate a schema, for which a validator compiles no check. */
+  const ANNOTATIONS = new Set(["$schema", "$comment", "title", "description", "examples", "default", "deprecated", "readOnly", "writeOnly"]);
+
+  /**
+   * Whether an output schema's definition is declared open: any object, a schema of type object and no other keyword
+   * but annotations, so none that restricts the object (`properties`, `required`, `additionalProperties`, a `$ref`, a
+   * combinator).
+   */
   const declaredOpen = (definition: unknown): boolean =>
-    isJsonNode(definition) && Object.keys(definition).sort().join() === "description,type" && definition["type"] === "object";
+    isJsonNode(definition) && definition["type"] === "object" && Object.keys(definition).every(key => key === "type" || ANNOTATIONS.has(key));
 
   /** How an output schema's definition of the code rule document declares it: open, written out, or none. */
   const documentDeclared = (definition: unknown): string => (definition === undefined ? "none" : declaredOpen(definition) ? "open" : "written out");
@@ -1681,9 +1694,6 @@ describe("Rerail daemon", () => {
     }));
     expect(listings).toEqual(tools.map(tool => ({ tool: tool.name, document: holders.includes(tool.name) ? "open" : "none", parts: [], writtenOut: false })));
   });
-
-  /** The keywords that only annotate a schema, for which a validator compiles no check. */
-  const ANNOTATIONS = new Set(["$schema", "$comment", "title", "description", "examples", "default", "deprecated", "readOnly", "writeOnly"]);
 
   /** The keywords whose value maps names to schemas: each key there is a name, not a keyword. */
   const NAMED_SCHEMAS = new Set(["properties", "patternProperties", "definitions", "$defs"]);
@@ -1802,16 +1812,19 @@ describe("Rerail daemon", () => {
     return copy;
   }
 
-  /** The SDK client set up as the answers cases use it: a daemon with a real pack, on a test repository the client works in. */
-  async function ruleToolsClient(): Promise<Client> {
+  /**
+   * The SDK client set up as the answers cases use it: a daemon with a real pack, on a test repository the client works
+   * in. Once it has listed the tools, the SDK's own client checks each answer that holds structured content against the
+   * output schema the daemon listed for its tool, throws for one that fails, and adds each answer it checks to `checked`.
+   */
+  async function ruleToolsClient(checked: unknown[] = []): Promise<Client> {
     root = await realpath(await mkdtemp(join(tmpdir(), "rerail-daemon-")));
     installJsonPack("complexity", ["complexity-cyclomatic-python"], join(root, "home"));
     startTestRepository(root, join(root, "rerail.sqlite"));
-    // The SDK's own client: it checks each answer against the output schema the daemon lists, and refuses one that fails.
-    return mcpClient(await start(), { [CALLER_CWD_HEADER]: encodeURIComponent(root) });
+    return mcpClient(await start(), { [CALLER_CWD_HEADER]: encodeURIComponent(root) }, checked);
   }
 
-  it("answers an error in place of a rule tool's answer that holds a broken code rule, which the tool's listing leaves open", async () => {
+  it("answers an error in place of a rule tool's answer that holds a broken code rule", async () => {
     const client = await ruleToolsClient();
     // Every read of a stored or installed code rule parses it, so no handler answers a broken one; here each rule tool's
     // handler stands in for one that does, answering its real answer with one rule's id a number.
@@ -1826,8 +1839,7 @@ describe("Rerail daemon", () => {
       });
     });
     try {
-      // As a coding agent's client, which from its listing on checks each answer against the tool's listed output schema:
-      // that check accepts any object in the place of a code rule.
+      // As a coding agent's client, which lists the tools before it calls one.
       await client.listTools();
       const answers: Array<{ tool: string; refused: boolean; received: boolean }> = [];
       for (const call of ruleToolCalls()) {
@@ -1835,7 +1847,7 @@ describe("Rerail daemon", () => {
         answers.push({ tool: call.name, refused: answer.isError === true, received: answer.structuredContent !== undefined });
       }
       // Each handler answered a broken rule, and the daemon, checking each answer against its operation's own schema
-      // before it sends it, answered an error in its place.
+      // before it sends it, answered an error in its place, with no structured content for the client to check.
       expect(broken).toEqual(ruleToolCalls().map(call => call.name));
       expect(answers).toEqual(ruleToolCalls().map(call => ({ tool: call.name, refused: true, received: false })));
     } finally {
@@ -1845,10 +1857,14 @@ describe("Rerail daemon", () => {
   });
 
   it("accepts each rule tool's answer by its listing, refusing what the SDK's own listing refuses but in the rule, which the daemon refuses", async () => {
-    const client = await ruleToolsClient();
+    const checked: unknown[] = [];
+    const client = await ruleToolsClient(checked);
     try {
-      const answers = await ruleToolAnswers(client);
+      // As a coding agent's client, which lists the tools before it calls one: the SDK's own client then checks each
+      // rule tool's answer against the output schema the daemon lists, and the case's calls throw for one that fails.
       const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool]));
+      const answers = await ruleToolAnswers(client);
+      expect(checked.length, "answers the SDK's client checked").toBe(ruleToolCalls().length);
       expect([...listed.values()].filter(tool => CODE_RULE in outputDefinitions(tool)).map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
       const own = await sdkOwnListing(RULE_TOOLS);
       const ownCompiler = new AjvJsonSchemaValidator();
