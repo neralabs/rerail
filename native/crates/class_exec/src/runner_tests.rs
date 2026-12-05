@@ -602,3 +602,78 @@ fn s8_request_suspends_with_asking_and_resumes() {
     assert!(matches!(prep.run(&mut rrun).expect("resume"), Ran::Done));
     assert_eq!(rrun.inner.exit_rows("req"), [vec![7], vec![8]].into_iter().collect());
 }
+
+/// AOT BUILT fast-path: verifies monomorphic `rerail_join_classes::class::run_site` fires for BUILT shapes
+/// (`Scan<OneRun>,Probe<Search<KeyLed>>,Anti<Search<KeyLed>>` and streamed cone producer) and produces exact rows.
+#[test]
+fn aot_built_fast_path_dispatches_join_anti_and_streamed_cone() {
+    let mut run = TestRun::new();
+    let mut a_rows = Vec::new();
+    let mut b_rows = Vec::new();
+    let mut c_rows = Vec::new();
+    for i in 0..400i64 {
+        a_rows.push(vec![i, i % 50]);
+        b_rows.push(vec![i % 50, i * 2]);
+        if i % 5 == 0 {
+            c_rows.push(vec![i]);
+        }
+    }
+    let a_refs: Vec<&[i64]> = a_rows.iter().map(Vec::as_slice).collect();
+    let b_refs: Vec<&[i64]> = b_rows.iter().map(Vec::as_slice).collect();
+    let c_refs: Vec<&[i64]> = c_rows.iter().map(Vec::as_slice).collect();
+    run.add_rel("a", 2, &a_refs, vec![(0, 400, vec![0, 1])], true);
+    run.add_rel("b", 2, &b_refs, vec![], true);
+    run.add_rel("c", 1, &c_refs, vec![(0, c_refs.len() as u32, vec![0])], true);
+
+    // Cone: mid(x, z) [Streamed] :- a(x, y), b(y, z), !c(x).
+    //       out(x, z) [Exit]     :- mid(x, z), x < z.
+    let r_mid = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+        JoinItem::Atom { neg: true, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+    ]);
+    let r_out = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Full(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Lt { a: Tok::Slot(0), b: Tok::Slot(1), or_eq: false },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "aot_cone".into(),
+        lines: vec![
+            SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: r_mid.encode(), est: Est(rerail_blocks::vector![800.0]) },
+            SLine::Seed { head: 1, join: r_out.encode(), est: Est(rerail_blocks::vector![400.0]) },
+        ],
+    };
+    let planned = plan_component_with_roles(
+        &cs.encode(),
+        &mut run,
+        CLASS_LIMITS,
+        Some(&[HeadRole::Streamed, HeadRole::Exit]),
+    )
+    .expect("plan");
+    let before = crate::aot::aot_hits();
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+    let after = crate::aot::aot_hits();
+    assert!(after > before, "expected AOT BUILT fast-path to execute (before={before}, after={after})");
+    assert!(!run.exits.contains_key("mid"), "Streamed internal head must not be published");
+
+    let mut want: BTreeSet<Vec<i64>> = BTreeSet::new();
+    for x in 0..400i64 {
+        if x % 5 == 0 {
+            continue;
+        }
+        let y = x % 50;
+        for j in (0..400i64).filter(|j| j % 50 == y) {
+            let z = j * 2;
+            if x < z {
+                want.insert(vec![x, z]);
+            }
+        }
+    }
+    assert_eq!(run.exit_rows("out"), want);
+}

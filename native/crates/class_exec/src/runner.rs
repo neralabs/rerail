@@ -287,7 +287,15 @@ fn finish_exits<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, rounds: u64,
 
 /// Runs a root pipeline (starts with `OpPlan::Scan` reading an input or head relation, or a 0-atom constant rule).
 fn run_root_pipeline<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, pi: usize, jit: &dyn JitRegistry) -> anyhow::Result<()> {
-    let p = &ctx.plan.pipelines[pi];
+    let plan = ctx.plan;
+    let p = &plan.pipelines[pi];
+    // Fast path: dispatch through a pre-compiled monomorphic `BUILT` join class (`rerail_join_classes::class::run_site`)
+    // whenever no step-level JIT override is installed for this pipeline.
+    let has_step_jit = p.ops.iter().zip(&p.step_digests).any(|(op, &d)| op.is_in_place() && jit.step_kernel(d).is_some());
+    if !has_step_jit && crate::aot::try_run_built(ctx, pi, jit)? {
+        return Ok(());
+    }
+
     let mut buf = ChunkBuf::new(p.nslots);
     let Some(first) = p.ops.first() else {
         // 0-atom rule: emit a single row from constants.
@@ -300,27 +308,24 @@ fn run_root_pipeline<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, pi: usi
         return run_steps(ctx, pi, 0, buf.as_chunk_mut(), jit);
     };
     let src = *src;
-    let binds = binds.clone();
-    let consts = consts.clone();
-    let tests = tests.clone();
     let range = *range;
 
     match src {
         ScanSrc::Input(inp_idx) => {
             let rel = Arc::clone(&ctx.inputs[inp_idx]);
-            scan_held_rel(ctx, &rel, &binds, &consts, &tests, range, &mut buf, |ctx, chunk| {
+            scan_held_rel(ctx, &rel, binds, consts, tests, range, &mut buf, |ctx, chunk| {
                 run_steps(ctx, pi, 1, chunk, jit)
             })?;
         }
         ScanSrc::HeadFull(h) => {
             let n = ctx.locals.get(h).map_or(0, LocalRel::len);
-            scan_local_range(ctx, h, 0, n, &binds, &consts, &tests, range, &mut buf, |ctx, chunk| {
+            scan_local_range(ctx, h, 0, n, binds, consts, tests, range, &mut buf, |ctx, chunk| {
                 run_steps(ctx, pi, 1, chunk, jit)
             })?;
         }
         ScanSrc::HeadDelta(h) => {
             let (lo, hi) = ctx.locals.get(h).map_or((0, 0), |l| l.delta);
-            scan_local_range(ctx, h, lo, hi, &binds, &consts, &tests, range, &mut buf, |ctx, chunk| {
+            scan_local_range(ctx, h, lo, hi, binds, consts, tests, range, &mut buf, |ctx, chunk| {
                 run_steps(ctx, pi, 1, chunk, jit)
             })?;
         }
@@ -390,6 +395,24 @@ fn scan_held_rel<R: RunAt + ?Sized>(
     }
     // Check if ranged scan can narrow to a slice on a single recorded `lying` run.
     let (start_id, end_id) = ranged_scan_bounds(rel, range);
+    if start_id >= end_id {
+        return Ok(());
+    }
+    // Fast bulk path: contiguous columnar copy per CHUNK when unfiltered and no dead rows.
+    if rel.ndead == 0 && consts.is_empty() && tests.is_empty() && range.is_none() {
+        let mut id = start_id;
+        while id < end_id {
+            let len = ((end_id - id) as usize).min(CHUNK);
+            let chunk = buf.as_chunk_mut();
+            for &(col, slot) in binds {
+                rel.rows.read_range(col, id, &mut chunk.col_mut(slot)[..len]);
+            }
+            chunk.set_live_prefix(len);
+            on_chunk(ctx, chunk)?;
+            id += len as u32;
+        }
+        return Ok(());
+    }
     let mut lane = 0usize;
     buf.as_chunk_mut().clear();
 
@@ -546,6 +569,27 @@ fn scan_local_range<R: RunAt + ?Sized>(
     if lo >= hi {
         return Ok(());
     }
+    let fast_bulk = consts.is_empty()
+        && tests.is_empty()
+        && range.is_none()
+        && ctx.locals.get(h).is_some_and(|l| l.ndead == 0);
+    if fast_bulk {
+        let mut id = lo;
+        while id < hi {
+            let len = ((hi - id) as usize).min(CHUNK);
+            {
+                let loc = ctx.locals.get(h).expect("materialized local head");
+                let chunk = buf.as_chunk_mut();
+                for &(col, slot) in binds {
+                    loc.rows.read_range(col, id, &mut chunk.col_mut(slot)[..len]);
+                }
+                chunk.set_live_prefix(len);
+            }
+            on_chunk(ctx, buf.as_chunk_mut())?;
+            id += len as u32;
+        }
+        return Ok(());
+    }
     let mut lane = 0usize;
     buf.as_chunk_mut().clear();
     let mut id = lo;
@@ -579,7 +623,7 @@ fn scan_local_range<R: RunAt + ?Sized>(
 
 /// Drives steps `op_idx..` of pipeline `pi` over `chunk`, calling step-level JIT kernels when present, and emitting
 /// into `pipeline.sink` at the end.
-fn run_steps<R: RunAt + ?Sized>(
+pub(crate) fn run_steps<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
     pi: usize,
     op_idx: usize,
@@ -589,14 +633,16 @@ fn run_steps<R: RunAt + ?Sized>(
     if chunk.is_empty() {
         return Ok(());
     }
-    let nops = ctx.plan.pipelines[pi].ops.len();
+    let plan = ctx.plan;
+    let p = &plan.pipelines[pi];
+    let nops = p.ops.len();
     let mut idx = op_idx;
     while idx < nops {
         if chunk.is_empty() {
             return Ok(());
         }
-        let step_digest = ctx.plan.pipelines[pi].step_digests[idx];
-        let op = ctx.plan.pipelines[pi].ops[idx].clone();
+        let step_digest = p.step_digests[idx];
+        let op = &p.ops[idx];
 
         // Step-level JIT hook for any in-place operator.
         if op.is_in_place() {
@@ -615,23 +661,26 @@ fn run_steps<R: RunAt + ?Sized>(
                 idx += 1;
             }
             OpPlan::Probe { src, form, keys, binds, tests, range, neg, semi } => {
-                if neg || semi {
-                    exec_semi_or_anti(ctx, src, form, &keys, &tests, range, neg, chunk);
+                if *neg || *semi {
+                    exec_semi_or_anti(ctx, *src, *form, keys, tests, *range, *neg, chunk);
                     idx += 1;
                 } else {
                     // Expanding inner join: collect matches into a child `ChunkBuf` and recurse to `idx + 1`.
-                    return exec_probe_join(ctx, pi, idx, src, form, &keys, &binds, &tests, range, chunk, jit);
+                    return exec_probe_join(ctx, pi, idx, *src, *form, keys, binds, tests, *range, chunk, jit);
                 }
             }
             OpPlan::Eq { a, b } => {
+                let (a, b) = (*a, *b);
                 filter_lanes(chunk, |c, l| eval_key(c, l, a) == eval_key(c, l, b));
                 idx += 1;
             }
             OpPlan::Ne { a, b } => {
+                let (a, b) = (*a, *b);
                 filter_lanes(chunk, |c, l| eval_key(c, l, a) != eval_key(c, l, b));
                 idx += 1;
             }
             OpPlan::Lt { a, b, or_eq } => {
+                let (a, b, or_eq) = (*a, *b, *or_eq);
                 if or_eq {
                     filter_lanes(chunk, |c, l| eval_key(c, l, a) <= eval_key(c, l, b));
                 } else {
@@ -640,6 +689,7 @@ fn run_steps<R: RunAt + ?Sized>(
                 idx += 1;
             }
             OpPlan::Doc { a, b, eq } => {
+                let (a, b, eq) = (*a, *b, *eq);
                 filter_lanes(chunk, |c, l| {
                     let same = rerail_jp_rowprog::doc_of(eval_key(c, l, a)) == rerail_jp_rowprog::doc_of(eval_key(c, l, b));
                     if eq { same } else { !same }
@@ -647,6 +697,7 @@ fn run_steps<R: RunAt + ?Sized>(
                 idx += 1;
             }
             OpPlan::InSet { a, set, want } => {
+                let (a, want) = (*a, *want);
                 filter_lanes(chunk, |c, l| {
                     let v = eval_key(c, l, a);
                     set.contains(&v) == want
@@ -654,6 +705,7 @@ fn run_steps<R: RunAt + ?Sized>(
                 idx += 1;
             }
             OpPlan::Let { out, src } => {
+                let (out, src) = (*out, *src);
                 map_lanes(chunk, |c, l| {
                     let v = eval_key(c, l, src);
                     c.set(out, l, v);
@@ -661,6 +713,7 @@ fn run_steps<R: RunAt + ?Sized>(
                 idx += 1;
             }
             OpPlan::DocOf { out, n, bind } => {
+                let (out, n, bind) = (*out, *n, *bind);
                 if bind {
                     map_lanes(chunk, |c, l| {
                         let d = rerail_jp_rowprog::doc_of(eval_key(c, l, n));
@@ -672,33 +725,32 @@ fn run_steps<R: RunAt + ?Sized>(
                 idx += 1;
             }
             OpPlan::Cat { out, a, b, bind } => {
-                exec_cat(ctx, chunk, out, a, b, bind);
+                exec_cat(ctx, chunk, *out, *a, *b, *bind);
                 idx += 1;
             }
             OpPlan::Split { whole, a, b, ka, kb, last } => {
-                return exec_split(ctx, pi, idx, chunk, whole, a, b, ka, kb, last, jit);
+                return exec_split(ctx, pi, idx, chunk, *whole, *a, *b, *ka, *kb, *last, jit);
             }
             OpPlan::Func { name, args, out, bind, .. } => {
-                exec_func(ctx, chunk, &name, &args, out, bind)?;
+                exec_func(ctx, chunk, name, args, *out, *bind)?;
                 idx += 1;
             }
             OpPlan::TextTest { op, s, p, want } => {
-                exec_text_test(ctx, chunk, &op, s, p, want)?;
+                exec_text_test(ctx, chunk, op, *s, *p, *want)?;
                 idx += 1;
             }
             OpPlan::Agg { src, form, keys, tests, col, kind, out, bind, bound } => {
-                exec_agg(ctx, chunk, src, form, &keys, &tests, col, kind, out, bind, bound);
+                exec_agg(ctx, chunk, *src, *form, keys, tests, *col, *kind, *out, *bind, *bound);
                 idx += 1;
             }
             OpPlan::StrJoin { src, keys, tests, x, by, sep, out, bind } => {
-                exec_str_join(ctx, chunk, src, &keys, &tests, x, &by, sep, out, bind);
+                exec_str_join(ctx, chunk, *src, keys, tests, *x, by, *sep, *out, *bind);
                 idx += 1;
             }
         }
     }
     if !chunk.is_empty() {
-        let p = ctx.plan.pipelines[pi].clone();
-        emit_sink(ctx, &p, chunk, jit)?;
+        emit_sink(ctx, p, chunk, jit)?;
     }
     Ok(())
 }
@@ -881,7 +933,11 @@ fn probe_source<R: RunAt + ?Sized>(
                         cols.push(c);
                     }
                 }
-                let mut o = if hashed { LocalOrder::hash_led(cols, key_cols.len()) } else { LocalOrder::key_led(cols) };
+                let mut o = if hashed {
+                    LocalOrder::hash_led(cols, key_cols.len())
+                } else {
+                    LocalOrder::key_led_with_keys(cols, key_cols.len())
+                };
                 o.sync(&rel.rows, rel.k, rel.n as u32);
                 orders.push(o);
                 orders.len() - 1
@@ -1323,7 +1379,7 @@ fn exec_agg<R: RunAt + ?Sized>(
                 }
                 count += 1;
                 sum = sum.wrapping_add(v);
-                prod = prod.wrapping_mul(v);
+                prod = prod.saturating_mul(v);
                 best = Some(match (best, kind) {
                     (None, _) => v,
                     (Some(cur), AggKind::Min) => cur.min(v),
@@ -1380,13 +1436,25 @@ fn exec_str_join<R: RunAt + ?Sized>(
             for (ki, &(_, kp)) in keys.iter().enumerate() {
                 key_vals[ki] = eval_key(chunk, l, kp);
             }
-            probe_source(ctx, src, Form::All, &key_cols, &key_vals, &mut matches);
-            let mut items: Vec<(Vec<i64>, String)> = Vec::new();
+            #[derive(PartialEq, Eq, PartialOrd, Ord)]
+            enum SortKey {
+                Num(i64),
+                Text(String),
+            }
+            let form = if key_cols.is_empty() { Form::All } else { Form::SearchKeyLed };
+            probe_source(ctx, src, form, &key_cols, &key_vals, &mut matches);
+            let mut items: Vec<(Vec<SortKey>, String)> = Vec::new();
             for &id in &matches {
                 if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
                     continue;
                 }
-                let sort_k: Vec<i64> = by.iter().map(|&(c, _)| read_src_val(ctx, src, id, c)).collect();
+                let sort_k: Vec<SortKey> = by
+                    .iter()
+                    .map(|&(c, is_text)| {
+                        let v = read_src_val(ctx, src, id, c);
+                        if is_text { SortKey::Text(ctx.at.text(v)) } else { SortKey::Num(v) }
+                    })
+                    .collect();
                 let v = read_src_val(ctx, src, id, x.0);
                 let s = if x.1 { ctx.at.text(v) } else { v.to_string() };
                 items.push((sort_k, s));
@@ -1416,7 +1484,8 @@ fn emit_sink<R: RunAt + ?Sized>(
     match &p.sink {
         SinkPlan::Head { head, out, emit } => {
             let k = out.len();
-            let mut row = vec![0i64; k];
+            let mut stack_row = [0i64; 32];
+            let mut dyn_row = if k > 32 { vec![0i64; k] } else { Vec::new() };
             let is_lat = ctx.locals.get(*head).is_some_and(LocalRel::is_lattice);
             for wi in 0..LIVE_WORDS {
                 let mut m = chunk.live[wi];
@@ -1425,16 +1494,17 @@ fn emit_sink<R: RunAt + ?Sized>(
                     let b = m.trailing_zeros() as usize;
                     m &= m - 1;
                     let lane = base + b;
+                    let row: &mut [i64] = if k <= 32 { &mut stack_row[..k] } else { &mut dyn_row[..k] };
                     for (ci, term) in out.iter().enumerate() {
                         row[ci] = eval_term(ctx, chunk, lane, *term);
                     }
                     if is_lat {
                         let at = &*ctx.at;
                         if let Some(loc) = ctx.locals.get_mut(*head) {
-                            loc.fold_row(&row, &|c| at.text(c));
+                            loc.fold_row(row, &|c| at.text(c));
                         }
                     } else if let Some(loc) = ctx.locals.get_mut(*head) {
-                        loc.push_unique(&row);
+                        loc.push_unique(row);
                     }
                 }
             }
@@ -1443,9 +1513,11 @@ fn emit_sink<R: RunAt + ?Sized>(
         SinkPlan::Stream { consumer, out, target_binds, target_consts, target_tests } => {
             let consumer = *consumer;
             let c_slots = ctx.plan.pipelines[consumer].nslots;
+            let k = out.len();
             let mut next = ChunkBuf::new(c_slots);
             let mut out_lane = 0usize;
-            let mut row = vec![0i64; out.len()];
+            let mut stack_row = [0i64; 32];
+            let mut dyn_row = if k > 32 { vec![0i64; k] } else { Vec::new() };
             for wi in 0..LIVE_WORDS {
                 let mut m = chunk.live[wi];
                 let base = wi * 64;
@@ -1453,6 +1525,7 @@ fn emit_sink<R: RunAt + ?Sized>(
                     let b = m.trailing_zeros() as usize;
                     m &= m - 1;
                     let lane = base + b;
+                    let row: &mut [i64] = if k <= 32 { &mut stack_row[..k] } else { &mut dyn_row[..k] };
                     for (ci, term) in out.iter().enumerate() {
                         row[ci] = eval_term(ctx, chunk, lane, *term);
                     }

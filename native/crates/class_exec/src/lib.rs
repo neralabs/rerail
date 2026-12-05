@@ -9,6 +9,7 @@
 //! - In S4d6c (`ClassExecutor::declining()`), `Prepared::run` returns `Ran::Declined` so setfix still executes
 //!   every stratum while signature coverage and unfit/unbuilt counts are gathered.
 
+pub mod aot;
 pub mod runner;
 #[cfg(test)]
 mod runner_tests;

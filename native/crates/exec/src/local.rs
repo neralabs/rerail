@@ -161,17 +161,56 @@ pub struct LocalOrder {
     pub ids: Vec<u32>,
     /// Parallel 32-bit hashes when `hashed > 0` (same length as `ids`).
     pub hashes: Vec<u32>,
+    /// Fence keys (leading column value every `rerail_blocks::order::FENCE` rows) for key-led orders.
+    pub fences: Vec<i64>,
+    /// 8-bit key prints (1 byte per row) over the leading `printed` columns for key-led orders.
+    pub prints: Vec<u8>,
+    /// Number of leading key columns included in `prints`.
+    pub printed: usize,
     /// Number of rows from `LocalRel` currently indexed in `ids`.
     pub upto: u32,
 }
 
 impl LocalOrder {
     pub fn key_led(cols: Vec<usize>) -> Self {
-        LocalOrder { cols, hashed: 0, ids: Vec::new(), hashes: Vec::new(), upto: 0 }
+        let printed = cols.len().min(1);
+        LocalOrder {
+            cols,
+            hashed: 0,
+            ids: Vec::new(),
+            hashes: Vec::new(),
+            fences: Vec::new(),
+            prints: Vec::new(),
+            printed,
+            upto: 0,
+        }
+    }
+
+    pub fn key_led_with_keys(cols: Vec<usize>, nkeys: usize) -> Self {
+        let printed = nkeys.min(cols.len());
+        LocalOrder {
+            cols,
+            hashed: 0,
+            ids: Vec::new(),
+            hashes: Vec::new(),
+            fences: Vec::new(),
+            prints: Vec::new(),
+            printed,
+            upto: 0,
+        }
     }
 
     pub fn hash_led(cols: Vec<usize>, hashed: usize) -> Self {
-        LocalOrder { cols, hashed, ids: Vec::new(), hashes: Vec::new(), upto: 0 }
+        LocalOrder {
+            cols,
+            hashed,
+            ids: Vec::new(),
+            hashes: Vec::new(),
+            fences: Vec::new(),
+            prints: Vec::new(),
+            printed: 0,
+            upto: 0,
+        }
     }
 
     /// Whether this order answers a probe on `keys` (leading columns match `keys` as a set, and every hashed column is
@@ -186,22 +225,31 @@ impl LocalOrder {
 
     /// Updates this order to cover rows `0..n` of `rows` (width `k`).
     pub fn sync(&mut self, rows: &Rows, k: usize, n: u32) {
-        if self.upto >= n || k == 0 {
+        if self.upto >= n || k == 0 || self.cols.is_empty() {
             return;
         }
-        let prev = self.upto;
-        self.ids.extend(prev..n);
         let cols = &self.cols;
         let hashed = self.hashed;
+        let total = n as usize;
         if hashed > 0 {
-            let mut pairs: Vec<(u32, u32)> = self.ids.iter().map(|&id| {
-                let mut h = rerail_blocks::SEED;
-                for &c in &cols[..hashed] {
-                    h = rerail_blocks::mix(h, rows.get(id, c));
-                }
-                let h32 = (h ^ (h >> 32)) as u32;
-                (h32, id)
-            }).collect();
+            let mut key_cols: Vec<Vec<i64>> = cols[..hashed]
+                .iter()
+                .map(|&c| {
+                    let mut v = vec![0i64; total];
+                    rows.read_range(c, 0, &mut v);
+                    v
+                })
+                .collect();
+            let mut pairs: Vec<(u32, u32)> = (0..total)
+                .map(|i| {
+                    let mut h = rerail_blocks::SEED;
+                    for kc in &key_cols {
+                        h = rerail_blocks::mix(h, kc[i]);
+                    }
+                    (((h ^ (h >> 32)) as u32), i as u32)
+                })
+                .collect();
+            key_cols.clear();
             pairs.sort_unstable_by(|&(ha, a), &(hb, b)| {
                 ha.cmp(&hb).then_with(|| {
                     for &c in cols {
@@ -222,15 +270,51 @@ impl LocalOrder {
                 self.ids.push(id);
             }
         } else {
-            self.ids.sort_unstable_by(|&a, &b| {
-                for &c in cols {
-                    let ord = rows.get(a, c).cmp(&rows.get(b, c));
-                    if ord != Ordering::Equal {
-                        return ord;
+            // Bulk-read leading column once so comparisons stay in registers/L1 cache and fences cost zero extra reads.
+            let mut col0 = vec![0i64; total];
+            rows.read_range(cols[0], 0, &mut col0);
+            let mut pairs: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, i as u32)).collect();
+            let rest = &cols[1..];
+            if rest.is_empty() {
+                pairs.sort_unstable();
+            } else {
+                pairs.sort_unstable_by(|&(va, a), &(vb, b)| {
+                    va.cmp(&vb).then_with(|| {
+                        for &c in rest {
+                            let ord = rows.get(a, c).cmp(&rows.get(b, c));
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                        a.cmp(&b)
+                    })
+                });
+            }
+            self.ids.clear();
+            self.fences.clear();
+            self.prints.clear();
+            self.ids.reserve(total);
+            self.fences.reserve(total.div_ceil(rerail_blocks::order::FENCE));
+            for (pos, &(v0, id)) in pairs.iter().enumerate() {
+                if pos % rerail_blocks::order::FENCE == 0 {
+                    self.fences.push(v0);
+                }
+                self.ids.push(id);
+            }
+            if self.printed > 0 {
+                let p = self.printed.min(cols.len());
+                self.prints.reserve(total);
+                if p == 1 {
+                    for &(v0, _) in &pairs {
+                        self.prints.push(rerail_blocks::order::print_vals(core::iter::once(v0)));
+                    }
+                } else {
+                    for &(v0, id) in &pairs {
+                        let it = core::iter::once(v0).chain(cols[1..p].iter().map(|&c| rows.get(id, c)));
+                        self.prints.push(rerail_blocks::order::print_vals(it));
                     }
                 }
-                a.cmp(&b)
-            });
+            }
         }
         self.upto = n;
     }
@@ -253,9 +337,9 @@ impl LocalOrder {
             let b = a + sub[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
             (lo + a, lo + b)
         } else {
-            let a = self.ids.partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Less);
-            let b = a + self.ids[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
-            (a, b)
+            rerail_blocks::order::find(self.ids.len(), &self.fences, &self.prints, self.printed, key, |pos, q| {
+                cmp_key(rows, self.ids[pos], &self.cols[..q], &key[..q])
+            })
         };
         match id_range {
             None => out.extend_from_slice(&self.ids[lo..hi]),
@@ -285,8 +369,9 @@ impl LocalOrder {
         }
         let m = key.len();
         let rcol = self.cols[m];
-        let a = self.ids.partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Less);
-        let b = a + self.ids[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
+        let (a, b) = rerail_blocks::order::find(self.ids.len(), &self.fences, &self.prints, self.printed, key, |pos, q| {
+            cmp_key(rows, self.ids[pos], &self.cols[..q], &key[..q])
+        });
         let slice = &self.ids[a..b];
         let start = match lo_bound {
             None => 0,
@@ -543,7 +628,7 @@ impl LocalRel {
     /// Ensures an order answering `keys` exists (creating one on demand for internal cone probes) and syncs it to `0..n`.
     /// Returns its index in `self.orders`.
     pub fn ensure_order(&mut self, keys: &[usize], hashed: bool) -> usize {
-        if let Some(i) = self.orders.iter().position(|o| o.answers(keys)) {
+        if let Some(i) = self.orders.iter().position(|o| o.answers(keys) && (o.hashed > 0) == hashed) {
             self.orders[i].sync(&self.rows, self.k, self.n);
             return i;
         }
@@ -553,7 +638,11 @@ impl LocalRel {
                 cols.push(c);
             }
         }
-        let mut ord = if hashed { LocalOrder::hash_led(cols, keys.len()) } else { LocalOrder::key_led(cols) };
+        let mut ord = if hashed {
+            LocalOrder::hash_led(cols, keys.len())
+        } else {
+            LocalOrder::key_led_with_keys(cols, keys.len())
+        };
         ord.sync(&self.rows, self.k, self.n);
         self.orders.push(ord);
         self.orders.len() - 1
