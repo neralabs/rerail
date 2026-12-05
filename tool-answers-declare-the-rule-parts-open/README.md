@@ -1,16 +1,16 @@
 # SDK clients list Rerail's tools with a quarter of the CPU
 
-For [pull request #1448](https://github.com/neralabs/rerail/pull/1448), head 3b3bfa18e6. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/tool-answers-declare-the-rule-parts-open`, not opened yet, head 03dfad180e. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
 **Code owner: may five MCP tools' output schemas declare the code rule document open at its root, its shape given once by library_rules_upsert's input?**
 
-**We recommend:** yes, after a code owner's word on the approach; an SDK client's listTools() took 205 ms of CPU against 784 ms at main, it accepts every answer, and the daemon still checks each answer whole.
+**We recommend:** yes, once a code owner agrees (asked on #1398 on 4 December, not yet answered); an SDK client's listTools() took 205 ms of CPU against 784 ms at main; the daemon checks each answer whole.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 516 lines in 5 files: 89 ship, 427 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 4 |
+| 542 lines in 5 files: 89 ship, 453 are tests and text | Code owner. A code owner's word: it changes what five tools declare. | A code owner's word. It stands on main alone; nothing else needs to land. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -97,10 +97,10 @@ The description is the record: "How you tested it" holds the measurement, the re
 |---|---|---|
 | Linux x64 | An SDK client's listTools() at main, with only the recursive parts open, and at the head, each from a build of its own source, 5 runs at rest | Medians of CPU: listTools() 784, 390 and 205 ms; the 36 checks 767, 369 and 192 ms; the five rule tools' 654, 259 and 71 ms. |
 | Both | The test file over `main`'s source, and at the head | Over `main`'s source the open document, budget, listing budget and answers cases failed on each system; the contract and refusal cases passed, `main`'s daemon checking each answer too. At the head the file passed (67 of 67 on Linux x64; 64 passed, 3 skipped on Windows 11). |
-| Both | Mutants of each deciding line | Tools registered with no output schema, or a tools/call handler of the daemon's own: the refusal case failed. One recursive part kept: the open document and contract cases failed. At b20dcb2683: closed records dropped, the contract case failed; the document written out by two tools or all, the open document and budget cases; open to any value, the answers and open document cases; a 2,000-character description edit passed. |
+| Both | Mutants of each deciding line | No output schema registered, or a tools/call handler of the daemon's own: the refusal case failed. One recursive part kept: the open document and contract cases. The definition closed: the answers case failed in the SDK's own client. Bare or annotated: every case passed; with `properties`, `required`, a `$ref` or `anyOf`: the open document case. At b20dcb2683: closed records dropped, the contract case; written out, open document and budget. |
 | Windows 11 | 30 runs of the test file at the head beside CI's shard neighbours | 30 of 30, 170 cases passed and 3 skipped in each. Linux x64's 30 run on GitHub's runner before the ready mark. |
 | Linux x64 | The test files that reach the changed modules, at b20dcb2683 and over `main` f7f1feb6de's source | At b20dcb2683 125 of 127 files passed and 1 was skipped; one attribution timing case failed once under load, as it did over `main`'s source in 1 of 10 runs. Over `main`'s source this change's three cases failed. Integration 19 of 19 at both. Windows 11 not run: no machine had 16.6 GB free. The list is the same at this head; not run again. |
 
-**Sources.** The branch at 3b3bfa18e6 and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
+**Sources.** The branch at 03dfad180e and its diff against `main` 328864acf9, read on 5 December 2026. The description for the runs.
 
 </details>
