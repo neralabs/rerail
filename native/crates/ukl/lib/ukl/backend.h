@@ -754,10 +754,10 @@ UKL_INLINE void ukl_sg_barrier() { mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_ME
 // its atomics: a plain load, `volatile` or not, may be answered by a cache another threadgroup's write has not
 // reached (Apple's). So an atomic load is an atomic read-modify-write that changes nothing, an atomic store an
 // exchange, and a coherent load (`ukl_ldc_*`, ukl/memory.h) reads its words' halves so.
-UKL_INLINE uint32_t ukl_atomic_load(UKL_GLOBAL uint32_t* p) { return atomic_or((volatile __global uint32_t*)p, 0u); }
+UKL_INLINE uint32_t ukl_atomic_load(UKL_COHERENT uint32_t* p) { return atomic_or(p, 0u); }
 // A poll of a word another group writes (Metal's comment): every atomic load here is already one.
-UKL_INLINE uint32_t ukl_atomic_poll(UKL_GLOBAL uint32_t* p) { return ukl_atomic_load(p); }
-UKL_INLINE void ukl_atomic_store(UKL_GLOBAL uint32_t* p, uint32_t v) { (void)atomic_xchg((volatile __global uint32_t*)p, v); }
+UKL_INLINE uint32_t ukl_atomic_poll(UKL_COHERENT uint32_t* p) { return ukl_atomic_load(p); }
+UKL_INLINE void ukl_atomic_store(UKL_COHERENT uint32_t* p, uint32_t v) { (void)atomic_xchg(p, v); }
 UKL_INLINE uint64_t __ukl_cl_coherent_load64(volatile __global const uint64_t* p)
 {
     volatile __global uint32_t* w = (volatile __global uint32_t*)p;
@@ -780,14 +780,14 @@ UKL_INLINE void __ukl_cl_coherent_store_bits64(volatile __global uint64_t* p, ui
     }
 }
 #define UKL_COHERENT_STORE_BITS64(p, m, x) __ukl_cl_coherent_store_bits64(p, m, x)
-UKL_INLINE uint32_t ukl_atomic_add(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_add((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_sub(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_sub((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_or(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_or((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_and(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_and((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_xchg((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_min((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_max((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg((volatile __global uint32_t*)p, e, n); }
+UKL_INLINE uint32_t ukl_atomic_add(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_add(p, v); }
+UKL_INLINE uint32_t ukl_atomic_sub(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_sub(p, v); }
+UKL_INLINE uint32_t ukl_atomic_or(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_or(p, v); }
+UKL_INLINE uint32_t ukl_atomic_and(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_and(p, v); }
+UKL_INLINE uint32_t ukl_atomic_exchange(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_xchg(p, v); }
+UKL_INLINE uint32_t ukl_atomic_min(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_min(p, v); }
+UKL_INLINE uint32_t ukl_atomic_max(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_max(p, v); }
+UKL_INLINE uint32_t ukl_atomic_cas(UKL_COHERENT uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg(p, e, n); }
 // A fence between this thread's device accesses as other threads see them: OpenCL C 3.0's (the device's sub-groups,
 // `UKL_OPENCL_SUBGROUPS`; 2.0's too: AMD's waves). OpenCL 1.2's `mem_fence` orders a work-item's own accesses alone
 // (on an Arc 140V a pool's taker read a pushed block's link from before its push, and a block was handed out twice;
@@ -928,10 +928,6 @@ UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
 
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
-#endif
-
-#if !defined(UKL_WEBGPU) && !defined(ukl_msg_fence_device)
-#define ukl_msg_fence_device ukl_fence_device
 #endif
 
 // The same atomics on a coherent word (`UKL_COHERENT`): an atomic is served where the word's writes meet already.

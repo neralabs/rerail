@@ -182,9 +182,14 @@ UKL_INLINE void ukl_b_refuse(UKL_PRIVATE const UklB* r, uint32_t at)
 UKL_INLINE bool ukl_b_meet(UKL_PRIVATE const UklB* r, uint32_t x)
 {
     uint32_t epoch = UKL_B_M(r)[UKL_LEX_EPOCH];
-    ukl_share_fence();
+#if UKL_SHARE
+    ukl_share_release();
+#endif
     bool last = ukl_atomic_exchange(&r->meet[x], epoch) == epoch;
-    ukl_share_fence();
+#if UKL_SHARE
+    if (last)
+        ukl_share_acquire();
+#endif
     return last;
 }
 
