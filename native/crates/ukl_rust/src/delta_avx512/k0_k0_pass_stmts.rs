@@ -32,6 +32,6 @@ pub unsafe fn k0_pass_stmts_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(5).read_unaligned(), fp.add(1792 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(6).read_unaligned(), fp.add(2048 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i3461baad8e16c477(cx);
+		i0c6d64522c745dcc(cx);
 	}
 }

@@ -3881,7 +3881,14 @@ impl<'a, 't> Fb<'a, 't> {
         let asked = self.asks.borrow().clone();
         let own: Vec<bool> = lanes.iter().map(|&a| self.distinct(xs[a], &mut ONE_LANE_STEPS.clone())).collect();
         let apart = own.iter().any(|&d| d);
-        *self.asks.borrow_mut() = asked;
+        // But where the answer drops a test of whether they are one (a callee with a uniform-pointer version, not a
+        // library function's self-testing call): asked of the arguments too.
+        let tests = self.uniform.get(&k).is_some_and(|&one| {
+            !lanes.iter().all(|&a| self.built[one].as_ref().is_some_and(|f| f.args[a].1 != Shape::Uniform)) && !(!m.is_agg() && self.inside.contains(&k))
+        });
+        if !tests {
+            *self.asks.borrow_mut() = asked;
+        }
         if !lanes.is_empty() && self.uniform.contains_key(&k) {
             let mut marks = vec![0u8; xs.len()];
             for (&a, &d) in lanes.iter().zip(&own) {
@@ -4305,15 +4312,15 @@ impl<'a, 't> Fb<'a, 't> {
             let mut want: Vec<bool> = callee.args.iter().zip(args).map(|(&(m, s), &y)| one || s == Shape::Uniform || (!m.is_agg() && self.insts[self.resolve(y) as usize].shape == Shape::Uniform)).collect();
             let lanes_wanted = want.iter().zip(&callee.args).any(|(&w, a)| w && a.1 != Shape::Uniform);
             want.push(one);
-            // A kernel's calls (its body's, which it passes its builtins): each argument whether it is each lane's
-            // own (`distinct`), as its lane's index in the group is.
+            // Each argument whether it is each lane's own (`distinct`), as a kernel's lane index in the group is, or a
+            // frame variable's address in lanes: asked by the callee (`asks`), answered by any caller.
             let mut own = false;
             // Asked of the function's version in lanes: the same every round, whichever version the call made (but
             // where that version is the one being built, calling its uniform-pointer one: that one's).
             let fun = self.versions.get(base).map_or(base, |&k| k as usize);
             let asks = &self.built[fun].as_ref().unwrap_or(callee).asks;
             for (a, &y) in args.iter().enumerate() {
-                let d = self.kernel && asks.get(a).copied().unwrap_or(false) && self.distinct(y, &mut ONE_LANE_STEPS.clone());
+                let d = asks.get(a).copied().unwrap_or(false) && self.distinct(y, &mut ONE_LANE_STEPS.clone());
                 own |= d;
                 want.push(d);
             }
