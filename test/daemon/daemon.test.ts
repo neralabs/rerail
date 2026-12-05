@@ -1727,9 +1727,11 @@ describe("Rerail daemon", () => {
 
   /**
    * The most schema nodes all listed tools' answer checks may give a validator to compile together: an SDK client
-   * compiles every one at each listing, whichever tools it then calls. PLACEHOLDER_TOTAL
+   * compiles every one at each listing, whichever tools it then calls. Today's total is 8,293 nodes over the 45 checks
+   * the test daemon lists; the budget leaves it a quarter more, as the bound for one does: about eleven more tools of
+   * today's mean size, 184 nodes. With the code rule document written out in the five rule tools it was 35,643.
    */
-  const LISTING_MAX_NODES = 10_000;
+  const LISTING_MAX_NODES = 10_400;
 
   // What the whole listing gives a client to compile, which the bound for one tool leaves growing with each tool.
   it("lists all MCP tools' answer checks within the schema nodes a client compiles at each listing", async () => {
