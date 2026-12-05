@@ -181,8 +181,8 @@ describe("check-owned-builtins", () => {
 
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
-  // planted again, however it reaches the two.
-  it("flags a write into a session's folder or a held-steers folder outside session-records.ts, however it reaches the write", () => {
+  // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
+  it("flags a call of writeLedgerFile or openLedgerFile outside session-records.ts, however it reaches the two", () => {
     const problems = ownedBuiltinProblems([
       { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
       { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },

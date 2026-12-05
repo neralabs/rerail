@@ -16,6 +16,20 @@ describe("the list of a session's record stores", () => {
     expect(new Set(places).size).toBe(places.length);
   });
 
+  // The writers take only a store of the list: `tsc`, which `npm run check` runs over this file, fails a store made
+  // anywhere else, whose files `rerail scrub` would never read. Neither write runs here.
+  it("takes into its writers no store made outside the module", () => {
+    const writes = [
+      // @ts-expect-error: a store made outside the module lacks the mark its own carry (`listedStore`).
+      async (path: string) => await records.writeRecord({ kind: "whole", folder: "held", file: ".made", noun: "store made here", form: value => value }, path, {}),
+      async (path: string) => await records.appendRecordLine(
+        // @ts-expect-error: a store made outside the module lacks the mark its own carry (`listedStore`).
+        { kind: "lines", folder: "session", file: "made.jsonl", noun: "store made here", form: value => value }, path, {}, { prefix: "", truncateTo: null },
+      ),
+    ];
+    expect(writes).toHaveLength(2);
+  });
+
   // A held file is found by how its name ends after its session's digest, so no store's ending may end another's.
   it("gives each store of the held-steers folder an ending no other store's name ends with", () => {
     const held = records.SESSION_RECORD_STORES.filter(store => store.folder === "held").map(store => store.file);

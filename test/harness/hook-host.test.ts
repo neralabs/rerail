@@ -420,6 +420,19 @@ describe("hook host durable state", () => {
     expect(await readPending(path)).toEqual([]);
   });
 
+  // A host's id for a subagent, or a rule's id, may hold what the scrub takes for a token: the held file keeps each id
+  // as written, so a later hook hands the steer to its subagent and credits its rules.
+  it("hands a subagent whose id holds a token the steer held for it, with its rule's id, at its next context event", async () => {
+    const path = pendingPath(await temporaryDirectory(), "claude-code", "session-1");
+    const madeToken = () => ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
+    const ruleId = `acme:${madeToken()}`;
+    const subagent = { ...delivery("for the subagent", [ruleId]), rules: [{ id: ruleId, state: "steered" as const }], agentId: madeToken() };
+
+    await holdStopSteers(path, [subagent], "SubagentStop");
+
+    expect(await routeDeliveries(path, "PreToolUse", [], { PreToolUse: true }, subagent.agentId)).toEqual([{ ...subagent, late: true }]);
+  });
+
   it.skipIf(process.platform === "win32")("refuses held steers through a symlink under .rerail, says so, and writes nothing where it leads", async () => {
     const root = await temporaryDirectory();
     const storageRoot = join(root, ".rerail", "sessions");

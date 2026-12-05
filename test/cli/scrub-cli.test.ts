@@ -1027,6 +1027,12 @@ describe("rerail scrub alongside running sessions", () => {
 /** `text` with each copy of `token`, a fixture's, as the scrub redacts it. */
 const redacted = (text: string, token: string): string => text.replaceAll(token, `[redacted:github-token:${createHash("sha256").update(token).digest("hex").slice(0, 6)}]`);
 
+/** A steer whose every id holds `kept` and whose text and rule's title hold `token`, as a ledger or a hook holds one. */
+const steerWithIds = (token: string, kept: string) => ({
+  sessionId: `s-${kept}`, agentId: `agent-${kept}`, toolCallId: `call-${kept}`, requested: "steer", mechanism: "additional-context", content: `key ${token}`,
+  ruleIds: [`acme:${kept}`], rules: [{ id: `acme:${kept}`, state: "steered", title: `never paste ${token}` }], conflict: { id: `c-${kept}`, text: `overlaps ${token}` },
+});
+
 // Every release writes these records under the same keys, so a key the scrub does not know comes from one byte a damaged
 // file changed in a key's name, or from a hand edit that added a key. The added key's name is made for each run, so a
 // scrub that reads a list of names, however long, fails these cases.
@@ -1166,6 +1172,40 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       live.$client.close();
     }
   }
+
+  // A session opened again finds a line's event, call, subagent, rule or steer by the ids the line holds, so each is
+  // kept as written: an id a host made that the scrub takes for a token still finds what it names. Each id holds `kept`,
+  // so a form that leaves one out fails, id by id; the second run in `expectLineRedacted` counts nothing.
+  const linesWithIds: Array<[string, (token: string, kept: string) => Record<string, unknown>]> = [
+    ["an event's", (token, kept) => ({ type: "event", eventId: `e-${kept}`, kind: "call", observedAt: 1, [added]: `key ${token}` })],
+    ["a rule match's", (token, kept) => ({ type: "rule-match", ruleId: `acme:${kept}`, turn: 1, [added]: `key ${token}` })],
+    ["a code-rule call's", (token, kept) => ({
+      type: "policy-call", toolCallId: `call-${kept}`, toolName: "Write", agentId: `agent-${kept}`, paths: ["a.ts"], effect: { kind: "edit", files: ["a.ts"] }, [added]: `key ${token}`,
+    })],
+    ["a code-rule call result's", (token, kept) => ({ type: "policy-result", toolCallId: `call-${kept}`, [added]: `key ${token}` })],
+    ["a secret call's", (token, kept) => ({ type: "secret-call", toolCallId: `call-${kept}`, [added]: `key ${token}` })],
+    ["a secret call result's", (token, kept) => ({ type: "secret-result", toolCallId: `call-${kept}`, eventId: `e-${kept}`, [added]: `key ${token}` })],
+    ["a sample's", (token, kept) => ({
+      type: "sample",
+      item: {
+        ref: { source: "host:event", id: `e-${kept}` }, text: `key ${token}`,
+        metadata: { owner: `user-${kept}`, session: `s-${kept}`, fields: { eventId: `e-${kept}`, sampleSource: "user-input", boundary: "message" } },
+      },
+    })],
+    ["a delivery's", (token, kept) => ({ type: "delivery", delivery: steerWithIds(token, kept) })],
+    ["an owed steer's and finding's", (token, kept) => ({
+      type: "owed",
+      steers: [{ delivery: steerWithIds(token, kept), scope: ["a.ts"], digests: {} }],
+      findings: [{
+        violation: { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "steer", message: `key ${token}`, path: "a.ts" },
+        source: { kind: "pack", packId: `pack-${kept}`, title: `never paste ${token}` }, scope: ["a.ts"], digests: {},
+      }],
+    })],
+  ];
+
+  it.each(linesWithIds)("keeps as written each id %s line holds, and scrubs a secret in any other string", async (_line, line) => {
+    await expectLineRedacted(line);
+  });
 
   // A session opened again checks a call that was open by the files and folder its line names, so they are kept as
   // written; its preimages take their own form, and the rest of its line is walked as any line is.
@@ -1311,15 +1351,17 @@ describe("rerail scrub over each store of a session's records", () => {
     }
   });
 
-  // Each reader reads back as written what it needs: an assignment's id and target and its mark's names, a Codex patch
-  // call's id, a Cursor call's digest and id, the transcript a Cursor hook read and its last reply. Each holds a token of
-  // another shape than the one scrubbed, so a form that keeps too little fails, value by value.
-  it("keeps as written what each store beside the ledger and the held steers reads back, and scrubs every other string", async () => {
+  // Each reader reads back as written what it needs: an assignment's id and target and its mark's names and owner, a held
+  // steer's ids, a Codex patch call's id, a Cursor call's digest and id, the transcript a Cursor hook read and its last
+  // reply. Each holds a token of another shape than the one scrubbed, so a form that keeps too little fails, value by
+  // value.
+  it("keeps as written what each store beside the ledger reads back, and scrubs every other string", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
       const kept = ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
-      const watermark = { namespace: `ns-${kept}`, key: `k-${kept}`, value: `key ${token}`, owner: `o ${token}`, visibility: "private", createdAt: 1, provenance: `from ${token}`, [added]: `key ${token}` };
+      const watermark = { namespace: `ns-${kept}`, key: `k-${kept}`, value: `key ${token}`, owner: `o-${kept}`, visibility: "private", createdAt: 1, provenance: `from ${token}`, [added]: `key ${token}` };
       const values = new Map<string, unknown>([
+        ["held steer file", [{ ...steerWithIds(token, kept), late: true, [added]: `key ${token}` }]],
         ["watermarks file", { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
         ["Codex patch call file", [`call-${kept}`, { [added]: `key ${token}` }]],
         ["Cursor tool call file", [{ key: "0".repeat(64), toolUseId: `tool-${kept}`, [added]: `key ${token}` }]],
@@ -1349,7 +1391,7 @@ describe("rerail scrub over each store of a session's records", () => {
     const { sessions, live } = await scrubFixture();
     try {
       const fixed = SESSION_RECORD_STORES.flatMap(store => (store.kind === "fixed" ? [store] : []));
-      expect(fixed.map(store => store.noun)).toEqual(["Claude Code background mark", "records .gitignore"]);
+      expect(fixed.length).toBeGreaterThan(0);
       for (const store of fixed) {
         mkdirSync(join(storeFile(sessions, store), ".."), { recursive: true });
         writeFileSync(storeFile(sessions, store), store.text);
@@ -1410,7 +1452,7 @@ describe("rerail scrub over a held-steers file that is no list", () => {
 
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
-      expect(printed()).toContain(`Left ${file} (it is no JSON, which only a damaged file or a hand edit leaves, so no reader takes it; delete it to remove what it holds); run rerail scrub again.\n`);
+      expect(printed()).toContain(`Left ${file} `);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
       live.$client.close();

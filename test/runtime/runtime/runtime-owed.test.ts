@@ -89,6 +89,8 @@ const DIGEST = renderSteer([finding("a.ts")], { kind: "late" });
 // Assembled from parts, so no secret scanner takes this file for one holding a key.
 const SECRET = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
 const REDACTED = `[redacted:gitlab-token:${createHash("sha256").update(SECRET).digest("hex").slice(0, 6)}]`;
+/** An id a host made that the scrub takes for a GitLab token, another each run. */
+const madeToken = (): string => ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
 
 /** `STEER` for session `sessionId` as a ledger records it. */
 function ledgerDelivery(sessionId: string) {
@@ -490,6 +492,43 @@ describe("what a session owes its agent while it is closed", () => {
       expect(restored()[0]).toEqual(expect.arrayContaining([{ kind: "edit", files: [file] }, { [name]: { text: "export const b = 1;\n" } }, cwd]));
     } finally {
       begin.mockRestore();
+      await owing.runtime.dispose();
+    }
+  });
+
+  // A host's id for a call or a subagent may hold what the scrub takes for a token. The session opened again finds the
+  // call its result closes, and the subagent a steer is owed to, by the ids its ledger kept as written.
+  it("checks as the call's own, after a restart, the edit of a call whose id holds a token, once its result comes", async () => {
+    const owing = await owingSession();
+    const { session } = owing;
+    const tool = { sessionId: session.sessionId, session, toolCallId: madeToken(), toolName: "Write" } as const;
+    const file = join(owing.root, "a.ts");
+    try {
+      await owing.runtime.ingest({ kind: "call", eventId: "call", ...tool, input: { file_path: file, content: BAD }, effect: { kind: "edit", files: [file] } });
+      await owing.reopen();
+      await writeFile(file, BAD);
+      const atResult = await owing.runtime.ingest({ kind: "result", eventId: "result", ...tool, output: "ok" });
+      await waitForCheck(owing, () => expect(owing.reads.some(read => read.bad)).toBe(true));
+      expect([...atResult, ...await owing.prompt("next")].map(delivery => delivery.content)).toEqual([STEER]);
+      expect(owing.reads.filter(read => read.bad)).toEqual([{ path: "a.ts", mode: "session", bad: true }]);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  it("gives a subagent whose id holds a token the steer owed to it across a restart, at its next call, and not the session's own agent", async () => {
+    const agentId = madeToken();
+    const agents = vi.spyOn(CodeRuleBridge.prototype, "agentsOf").mockImplementation(() => [agentId]);
+    const owing = await owingSession();
+    const { session } = owing;
+    try {
+      await owing.steer();
+      await owing.reopen();
+      expect(await owing.prompt("after-restart")).toEqual([]);
+      const call = { kind: "call", eventId: "sub-call", sessionId: session.sessionId, session, toolCallId: "sub-read", toolName: "Read", input: {}, effect: { kind: "read" }, agentId } as const;
+      expect((await owing.runtime.ingest(call)).map(delivery => [delivery.content, delivery.agentId])).toEqual([[STEER, agentId]]);
+    } finally {
+      agents.mockRestore();
       await owing.runtime.dispose();
     }
   });
