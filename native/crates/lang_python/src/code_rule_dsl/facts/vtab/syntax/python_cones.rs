@@ -1924,8 +1924,8 @@ struct RefsIn {
     guest_of: FxHashSet<i64>,
     builtin: FxHashSet<String>,
     given: bool,
-    include: Vec<String>,
-    exclude: Vec<String>,
+    include: Vec<crate::code_rule_dsl::text::source::CompiledPathGlob>,
+    exclude: Vec<crate::code_rule_dsl::text::source::CompiledPathGlob>,
     /// references_sibling(i, decorator, name, rename, by), by i.
     sibling: Vec<(i64, String, String, String, String)>,
     /// references_field has a row.
@@ -2104,8 +2104,8 @@ impl Executor for Refs {
             guest_of: read("guest_of", 2).iter().map(|r| r[0]).collect(),
             builtin: builtin.iter().map(|r| t(r[0])).collect(),
             given: read("references_given", 1).iter().any(|r| r[0] == 1),
-            include: include.iter().map(|r| t(r[0])).collect(),
-            exclude: exclude.iter().map(|r| t(r[0])).collect(),
+            include: include.iter().filter_map(|r| crate::code_rule_dsl::text::source::compile_path_glob(&t(r[0]))).collect(),
+            exclude: exclude.iter().filter_map(|r| crate::code_rule_dsl::text::source::compile_path_glob(&t(r[0]))).collect(),
             sibling: sib,
             fields: !read("references_field", 2).is_empty(),
         };
@@ -2318,7 +2318,6 @@ impl Executor for Aliases {
 /// read rows (`ctx`).
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, syms: &mut Interner, rx: &mut Regexes, out: &mut DocRefs) {
-    use crate::code_rule_dsl::logic::strings::path_glob;
     let n = t.len();
     let all = || 0..n as u32;
     let cell = |l: u32| t.cell(l);
@@ -2326,7 +2325,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     out.file_open = ctx.tape_error.contains(&out.key);
     // ---- references-defs: the document's module (rf_pydoc, rf_scope_out, rf_module), its path's (rf_path_module).
     let Some((path, doc_module)) = ctx.doc.get(&out.key) else { return };
-    let scoped = !ctx.given || (ctx.include.iter().any(|g| path_glob(g, path)) && !ctx.exclude.iter().any(|g| path_glob(g, path)));
+    let scoped = !ctx.given || (ctx.include.iter().any(|g| g.is_match(path)) && !ctx.exclude.iter().any(|g| g.is_match(path)));
     if !(path.ends_with(".py") || path.ends_with(".pyi")) || !scoped {
         return;
     }
