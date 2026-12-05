@@ -8745,7 +8745,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // input lives as long as the view's last reader. Dropped after the view's own stratum, a maintained reader of the
     // view read its rows now (`moved_versions`) as none, and every edit reached all of them (0090 §4).
     let held_views: HashSet<String> = run.views.iter().cloned().chain(sccs.iter().zip(&by_stratum).filter_map(|(scc, rules)| run.view_shaped(scc, rules).map(str::to_owned))).collect();
-    let last = last_reads(f0, &run_vs, &sccs, &by_stratum, &held_views);
+    let mut last = last_reads(f0, &run_vs, &sccs, &by_stratum, &held_views);
     let first = first_reads(f0, &run_vs, &sccs, &by_stratum, &run.views);
     let stratum_of: HashMap<&str, usize> = sccs.iter().enumerate().flat_map(|(j, scc)| scc.iter().map(move |r| (r, j))).collect();
     let mut unloaded: BTreeSet<String> = BTreeSet::new();
@@ -8925,16 +8925,43 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
             })
             .collect();
-        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
+        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).chain(stays.iter().cloned()).collect();
         for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
             if let Some(&exit_at) = cone.strata.last() {
                 for &m in &cone.strata {
                     if m != exit_at {
                         cone_deferred.insert(m);
+                        // Ensure inputs scheduled to load at a deferred stratum are loaded by `exit_at` at latest.
+                        let deferred_loads = std::mem::take(&mut loads[m]);
+                        loads[exit_at].extend(deferred_loads);
                     }
                     for r in &nodes[m].reads {
                         if !cone.internals.contains(r) {
                             pinned.insert(r.clone());
+                            // Keep external cone inputs alive until `exit_at` finishes.
+                            let prev_last = last.get(r).copied();
+                            let entry = last.entry(r.clone()).or_insert(exit_at);
+                            if *entry < exit_at {
+                                *entry = exit_at;
+                                if let Some(pl) = prev_last {
+                                    let old_b = (pl + 1).min(sccs.len());
+                                    let new_b = (exit_at + 1).min(sccs.len());
+                                    if old_b != new_b
+                                        && let Some(pos) = after_last[old_b].iter().position(|x| x == r)
+                                    {
+                                        let moved = after_last[old_b].swap_remove(pos);
+                                        after_last[new_b].push(moved);
+                                    }
+                                }
+                            }
+                            for u_pos in m..=exit_at {
+                                if let Some(idx) = unloads[u_pos].iter().position(|x| x == r) {
+                                    let moved = unloads[u_pos].swap_remove(idx);
+                                    if exit_at + 1 < unloads.len() {
+                                        unloads[exit_at + 1].push(moved);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -9030,6 +9057,13 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             continue;
         }
         if let Some(cone) = cone_at_exit.remove(&at) {
+            // Load any inputs scheduled for this exit (including those moved from deferred cone strata) before running.
+            if let Some(load) = hooks.load.as_deref_mut() {
+                let now: Vec<String> = std::mem::take(&mut loads[at]);
+                if !now.is_empty() {
+                    load(&now)?;
+                }
+            }
             if run.try_run_fused_cone(&sccs, &by_stratum, &cone)? {
                 for &m in &cone.strata {
                     outcome.native.insert(stratum_key(&sccs[m]));

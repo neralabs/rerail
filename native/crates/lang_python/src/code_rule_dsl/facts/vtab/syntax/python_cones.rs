@@ -348,30 +348,118 @@ impl DocScopes {
     }
 }
 
-/// The batch's symbols: each text once.
+/// Compact 1-or-more bucket to avoid per-key heap `Vec` allocations in per-document maps where >95% of keys have 1 value.
+enum OneOrMore<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMore<T> {
+    #[inline]
+    fn push(&mut self, v: T) {
+        match self {
+            OneOrMore::One(_) => {
+                let mut vec = Vec::with_capacity(2);
+                let prev = std::mem::replace(self, OneOrMore::Many(Vec::new()));
+                if let OneOrMore::One(first) = prev {
+                    vec.push(first);
+                }
+                vec.push(v);
+                *self = OneOrMore::Many(vec);
+            }
+            OneOrMore::Many(vec) => vec.push(v),
+        }
+    }
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            OneOrMore::One(x) => std::slice::from_ref(x),
+            OneOrMore::Many(v) => v.as_slice(),
+        }
+    }
+    #[inline]
+    fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.as_slice().iter()
+    }
+}
+
+#[inline]
+fn map_push<K: Eq + std::hash::Hash, V>(m: &mut FxHashMap<K, OneOrMore<V>>, k: K, v: V) {
+    match m.entry(k) {
+        std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().push(v),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(OneOrMore::One(v));
+        }
+    }
+}
+
+/// Fast FxHash64 of a `&str` for `hashbrown::HashTable`-backed interners (zero duplicate `String` keys).
+#[inline]
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = rustc_hash::FxBuildHasher.build_hasher();
+    h.write(s.as_bytes());
+    h.finish()
+}
+
+/// The batch's symbols: each text stored once (`hashbrown::HashTable<Sym>` avoids duplicating every `String` key).
 #[derive(Default)]
 struct Interner {
     syms: Vec<String>,
-    of: FxHashMap<String, Sym>,
+    of: hashbrown::HashTable<Sym>,
 }
 
 impl Interner {
+    #[inline]
     fn sym(&mut self, t: &str) -> Sym {
-        if let Some(&s) = self.of.get(t) {
+        let h = hash_str(t);
+        if let Some(&s) = self.of.find(h, |&idx| self.syms[idx as usize] == t) {
             return s;
         }
         let s = self.syms.len() as Sym;
         self.syms.push(t.to_owned());
-        self.of.insert(t.to_owned(), s);
+        let syms = &self.syms;
+        self.of.insert_unique(h, s, |&idx| hash_str(&syms[idx as usize]));
         s
+    }
+}
+
+/// Zero-copy layered interner for `python.refs`: shares `python.scopes`'s symbol table (`0..base_syms.len()`)
+/// read-only so `s1` symbols never need re-hashing or re-interning, and interns only genuinely new strings into
+/// a per-worker `extra` table.
+struct RefInterner<'a> {
+    base_syms: &'a [String],
+    base_of: &'a FxHashMap<&'a str, Sym>,
+    extra: Interner,
+}
+
+impl<'a> RefInterner<'a> {
+    fn new(base_syms: &'a [String], base_of: &'a FxHashMap<&'a str, Sym>) -> Self {
+        RefInterner { base_syms, base_of, extra: Interner::default() }
+    }
+    #[inline]
+    fn get(&self, s: Sym) -> &str {
+        let i = s as usize;
+        if i < self.base_syms.len() {
+            &self.base_syms[i]
+        } else {
+            &self.extra.syms[i - self.base_syms.len()]
+        }
+    }
+    #[inline]
+    fn sym(&mut self, t: &str) -> Sym {
+        if let Some(&s) = self.base_of.get(t) {
+            return s;
+        }
+        self.base_syms.len() as Sym + self.extra.sym(t)
     }
 }
 
 /// The most fields a tree's rules name (`SharedTree::field`'s bits).
 const MAX_FIELDS: usize = 16;
 
-/// Unified kind and field lookup tables for both `python.scopes` and `python.refs`, keyed by atom and precomputed
-/// once per document's tape code table (~100-300 codes) so the per-node SIMD sweep does zero hash lookups.
+/// Unified kind and field lookup tables for both `python.scopes` and `python.refs`, keyed by atom and cached
+/// once per language `CodeTable` per worker so neither per-document table rebuilds nor per-node hash lookups occur.
 struct UnifiedNames {
     s_kinds: Vec<KindSet<'static>>,
     r_kinds: Vec<KindSet<'static>>,
@@ -381,6 +469,8 @@ struct UnifiedNames {
     nfields: usize,
     codes: FxHashMap<u32, [u16; MAX_FIELDS]>,
     with_refs: bool,
+    cached_key: (usize, u8),
+    cached_info: Vec<(u64, u64, u16, bool, bool)>,
 }
 
 impl UnifiedNames {
@@ -395,7 +485,27 @@ impl UnifiedNames {
             nfields: ALL_FIELDS.len(),
             codes: FxHashMap::default(),
             with_refs,
+            cached_key: (0, 0),
+            cached_info: Vec::new(),
         }
+    }
+    fn code_info_for(&mut self, f: crate::code_rule_dsl::facts::core::FactsIn<'_>) -> &[(u64, u64, u16, bool, bool)] {
+        let key = (f.code_table_key(), f.tag);
+        if key.0 != 0 && self.cached_key == key && !self.cached_info.is_empty() {
+            return &self.cached_info;
+        }
+        let nc = f.code_count();
+        self.cached_info.clear();
+        self.cached_info.reserve(nc);
+        for c in 0..nc as u32 {
+            let (atom, fc) = f.code_entry(c);
+            let (sm, rm, is_comment) = self.masks(atom);
+            let fb = self.field_bit(atom, fc);
+            let named = f.code_flags(c) & 1 != 0;
+            self.cached_info.push((sm, rm, fb, named, is_comment));
+        }
+        self.cached_key = key;
+        &self.cached_info
     }
     fn masks(&mut self, atom: u32) -> (u64, u64, bool) {
         if let Some(&m) = self.masks.get(&atom) {
@@ -467,18 +577,8 @@ impl SharedTree {
     fn read(p: &Projected, names: &mut UnifiedNames) -> SharedTree {
         let n = p.len() as usize;
         let f = p.f();
-        let nc = f.code_count();
-        // Precompute (s_mask, r_mask, field_bit, is_named) once per tape code (~100-300 entries): zero hash lookups
-        // and zero `each_child_field` rescans during the per-node sweep.
-        let mut code_info: Vec<(u64, u64, u16, bool, bool)> = Vec::with_capacity(nc);
-        for c in 0..nc as u32 {
-            let (atom, fc) = f.code_entry(c);
-            let (sm, rm, is_comment) = names.masks(atom);
-            let fb = names.field_bit(atom, fc);
-            let named = f.code_flags(c) & 1 != 0;
-            code_info.push((sm, rm, fb, named, is_comment));
-        }
         let with_refs = names.with_refs;
+        let code_info = names.code_info_for(f);
         let mut x = Vec::with_capacity(n);
         let mut end = Vec::with_capacity(n);
         let mut start = Vec::with_capacity(n);
@@ -736,18 +836,23 @@ impl Executor for Scopes {
         let mut handoff_trees: Option<Vec<SharedTree>> = for_refs.then(|| Vec::with_capacity(active.len()));
         if active.len() >= 4 {
             use rayon::prelude::*;
-            let built: Vec<(DocScopes, Option<SharedTree>, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+            // Per-shard `Interner` + `UnifiedNames` via rayon `fold`: ~10-30 shard interners instead of 3,000+
+            // per-document interners, followed by parallel `remap_syms`.
+            let shards: Vec<(Vec<(usize, DocScopes, Option<SharedTree>)>, Interner)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 active
                     .par_iter()
+                    .enumerate()
                     .carried()
-                    .map_init(
-                        || UnifiedNames::new(for_refs),
-                        |names, &di| {
-                            let p = &batch.docs[di];
-                            let st = SharedTree::read(p, names);
-                            let d = Doc::over(p, &st);
+                    .fold(
+                        || {
                             let mut local = Interner::default();
                             let local_magic = (local.sym("__qualname__"), local.sym("__module__"));
+                            (Vec::new(), local, local_magic, UnifiedNames::new(for_refs))
+                        },
+                        |(mut acc, mut local, local_magic, mut names), (pos, &di)| {
+                            let p = &batch.docs[di];
+                            let st = SharedTree::read(p, &mut names);
+                            let d = Doc::over(p, &st);
                             let mut out = DocScopes { doc: di, ..DocScopes::default() };
                             imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut local, &mut out);
                             let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
@@ -758,18 +863,40 @@ impl Executor for Scopes {
                             document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
                             out.finish();
                             drop(d);
-                            (out, for_refs.then_some(st), local.syms)
+                            acc.push((pos, out, for_refs.then_some(st)));
+                            (acc, local, local_magic, names)
                         },
                     )
+                    .map(|(acc, local, _, _)| (acc, local))
                     .collect()
             });
-            v.docs.reserve(built.len());
-            for (mut out, st, local_syms) in built {
-                let map: Vec<Sym> = local_syms.iter().map(|s| syms.sym(s)).collect();
-                out.remap_syms(&map);
-                v.docs.push(out);
-                if let (Some(trees), Some(st)) = (&mut handoff_trees, st) {
-                    trees.push(st);
+            let mut shard_maps: Vec<Vec<Sym>> = Vec::with_capacity(shards.len());
+            let mut shard_docs: Vec<Vec<(usize, DocScopes, Option<SharedTree>)>> = Vec::with_capacity(shards.len());
+            for (acc, local) in shards {
+                let map: Vec<Sym> = local.syms.iter().map(|s| syms.sym(s)).collect();
+                shard_maps.push(map);
+                shard_docs.push(acc);
+            }
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                shard_docs.par_iter_mut().zip(shard_maps.par_iter()).for_each(|(acc, map)| {
+                    for (_, out, _) in acc.iter_mut() {
+                        out.remap_syms(map);
+                    }
+                });
+            });
+            let mut ordered: Vec<Option<(DocScopes, Option<SharedTree>)>> = (0..active.len()).map(|_| None).collect();
+            for acc in shard_docs {
+                for (pos, out, st) in acc {
+                    ordered[pos] = Some((out, st));
+                }
+            }
+            v.docs.reserve(active.len());
+            for item in ordered {
+                if let Some((out, st)) = item {
+                    v.docs.push(out);
+                    if let (Some(trees), Some(st)) = (&mut handoff_trees, st) {
+                        trees.push(st);
+                    }
                 }
             }
         } else {
@@ -1141,28 +1268,51 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         t.sort_unstable();
         t.dedup();
     }
-    // home(s, x, t): where a raw binding of x in s binds.
-    let home = |s: u32, x: Sym| -> Vec<u32> {
-        if !rbound.contains(&(s, x)) {
-            return Vec::new();
-        }
-        decl.get(&(s, x)).cloned().unwrap_or_else(|| vec![s])
-    };
-    // ---- layer 3: owned bindings.
-    let mut defn: FxHashMap<(u32, Sym), Vec<u32>> = FxHashMap::default();
+    // home(s, x, t): where a raw binding of x in s binds (zero-alloc slice in the common non-global/nonlocal case).
+    let mut defn: FxHashMap<(u32, Sym), OneOrMore<u32>> = FxHashMap::default();
     for &(s, x, f) in &rdefn {
-        for t in home(s, x) {
-            defn.entry((t, x)).or_default().push(f);
+        if !rbound.contains(&(s, x)) {
+            continue;
+        }
+        let one = [s];
+        let homes: &[u32] = decl.get(&(s, x)).map_or(&one, Vec::as_slice);
+        for &t in homes {
+            map_push(&mut defn, (t, x), f);
         }
     }
-    let mut asg: FxHashMap<(u32, Sym), Vec<(u32, u32)>> = FxHashMap::default();
+    let mut asg: FxHashMap<(u32, Sym), OneOrMore<(u32, u32)>> = FxHashMap::default();
     for &(s, x, r, a) in &rasg {
-        for t in home(s, x) {
-            asg.entry((t, x)).or_default().push((r, a));
+        if !rbound.contains(&(s, x)) {
+            continue;
+        }
+        let one = [s];
+        let homes: &[u32] = decl.get(&(s, x)).map_or(&one, Vec::as_slice);
+        for &t in homes {
+            map_push(&mut asg, (t, x), (r, a));
         }
     }
-    let otgt: FxHashSet<(u32, Sym)> = rotgt.iter().flat_map(|&(s, x)| home(s, x).into_iter().map(move |t| (t, x))).collect();
-    let ibind: FxHashSet<(u32, Sym)> = ribind.iter().flat_map(|&(s, x)| home(s, x).into_iter().map(move |t| (t, x))).collect();
+    let mut otgt: FxHashSet<(u32, Sym)> = FxHashSet::default();
+    for &(s, x) in &rotgt {
+        if !rbound.contains(&(s, x)) {
+            continue;
+        }
+        let one = [s];
+        let homes: &[u32] = decl.get(&(s, x)).map_or(&one, Vec::as_slice);
+        for &t in homes {
+            otgt.insert((t, x));
+        }
+    }
+    let mut ibind: FxHashSet<(u32, Sym)> = FxHashSet::default();
+    for &(s, x) in &ribind {
+        if !rbound.contains(&(s, x)) {
+            continue;
+        }
+        let one = [s];
+        let homes: &[u32] = decl.get(&(s, x)).map_or(&one, Vec::as_slice);
+        for &t in homes {
+            ibind.insert((t, x));
+        }
+    }
     let bound_in = |s: u32, x: Sym| -> bool {
         defn.contains_key(&(s, x)) || asg.contains_key(&(s, x)) || params.contains(&(s, x)) || otgt.contains(&(s, x)) || ibind.contains(&(s, x)) || (d.is(s, CLASS) && (x == qualname || x == module))
     };
@@ -1311,49 +1461,49 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
     }
     // ---- layer 4: LEGB, walk and look, with the class bodies' late bindings and the globals bound before a read.
     let cell = |l: u32| d.cell(l);
-    let mut names_of: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+    // `nameref` emits at most one symbol per node `nn`: flat direct-indexed array instead of HashMap<u32, Vec<Sym>>.
+    let mut name_of: Vec<Sym> = vec![u32::MAX; n];
     for &(nn, x) in &nameref {
-        names_of.entry(nn).or_default().push(x);
+        name_of[nn as usize] = x;
     }
     let mut walk: Vec<u32> = Vec::new();
     for &(nn, s0) in &starts {
+        let x = name_of[nn as usize];
+        if x == u32::MAX || tp_ref.contains(&(nn, x)) {
+            continue;
+        }
         let ncell = cell(nn);
-        for &x in names_of.get(&nn).into_iter().flatten() {
-            if tp_ref.contains(&(nn, x)) {
-                continue;
+        walk.clear();
+        walk.push(s0);
+        let mut at = 0;
+        while at < walk.len() {
+            let s = walk[at];
+            at += 1;
+            let bound = bound_in(s, x);
+            let gbefore = gbind.get(&(s, x)).is_some_and(|bs| bs.iter().any(|&b| cell(b) < ncell && !d.within(nn, b)));
+            let cls_late = bound
+                && d.is(s, CLASS)
+                && (s == s0 || starts.binary_search(&(nn, s)).is_ok())
+                && !otgt.contains(&(s, x))
+                && !ibind.contains(&(s, x))
+                && x != qualname
+                && x != module
+                && !defn.get(&(s, x)).is_some_and(|fs| fs.iter().any(|&f| cell(f) < ncell))
+                && !asg.get(&(s, x)).is_some_and(|as_| as_.iter().any(|&(_, a)| cell(a) < ncell && !d.within(nn, a)));
+            if (bound && !cls_late) || (!bound && gbefore) {
+                v.look.push((nn, x, s));
             }
-            walk.clear();
-            walk.push(s0);
-            let mut at = 0;
-            while at < walk.len() {
-                let s = walk[at];
-                at += 1;
-                let bound = bound_in(s, x);
-                let gbefore = gbind.get(&(s, x)).is_some_and(|bs| bs.iter().any(|&b| cell(b) < ncell && !d.within(nn, b)));
-                let cls_late = bound
-                    && d.is(s, CLASS)
-                    && starts.binary_search(&(nn, s)).is_ok()
-                    && !otgt.contains(&(s, x))
-                    && !ibind.contains(&(s, x))
-                    && x != qualname
-                    && x != module
-                    && !defn.get(&(s, x)).is_some_and(|fs| fs.iter().any(|&f| cell(f) < ncell))
-                    && !asg.get(&(s, x)).is_some_and(|as_| as_.iter().any(|&(_, a)| cell(a) < ncell && !d.within(nn, a)));
-                if (bound && !cls_late) || (!bound && gbefore) {
-                    v.look.push((nn, x, s));
-                }
-                if (!bound && !gbefore) || cls_late {
-                    let up = if d.is(s, LSCOPE) { d.near_lfscope[s as usize] } else { NONE };
-                    if up != NONE && !walk.contains(&up) {
-                        walk.push(up);
-                    }
+            if (!bound && !gbefore) || cls_late {
+                let up = if d.is(s, LSCOPE) { d.near_lfscope[s as usize] } else { NONE };
+                if up != NONE && !walk.contains(&up) {
+                    walk.push(up);
                 }
             }
         }
     }
     // ---- binding(s, x, site, form).
     for (&(s, x), fs) in &defn {
-        for &f in fs {
+        for &f in fs.as_slice() {
             if d.is(f, FUNC) {
                 v.binding.push((s, x, f, 0));
             }
@@ -1363,7 +1513,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         }
     }
     for (&(s, x), as_) in &asg {
-        for &(_, a) in as_ {
+        for &(_, a) in as_.as_slice() {
             v.binding.push((s, x, a, 2));
         }
     }
@@ -1381,7 +1531,12 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             continue;
         }
         for &x in locals {
-            for s in home(s0, x) {
+            if !rbound.contains(&(s0, x)) {
+                continue;
+            }
+            let one = [s0];
+            let homes: &[u32] = decl.get(&(s0, x)).map_or(&one, Vec::as_slice);
+            for &s in homes {
                 v.binding.push((s, x, a, 4));
             }
         }
@@ -1413,8 +1568,12 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             11
         };
         let x = syms.sym(d.text(t));
-        for s in home(s0, x) {
-            v.binding.push((s, x, t, form));
+        if rbound.contains(&(s0, x)) {
+            let one = [s0];
+            let homes: &[u32] = decl.get(&(s0, x)).map_or(&one, Vec::as_slice);
+            for &s in homes {
+                v.binding.push((s, x, t, form));
+            }
         }
     }
     // ---- deletions: del_unbinds(st, n); del_site(s, n, st) where the `del` is unconditional (del_conditional).
@@ -1894,7 +2053,7 @@ impl DocRefs {
             sort_dedup_flat(rows, Self::width(e));
         }
     }
-    fn remap_syms(&mut self, map: &[Sym]) {
+    fn remap_extra_syms(&mut self, base: u32, map: &[Sym]) {
         for (e, rows) in self.rows.iter_mut().enumerate() {
             let cols = REFS_EXITS[e].1;
             let skip = usize::from(Self::keyed(e));
@@ -1902,13 +2061,22 @@ impl DocRefs {
             if w == 0 || rows.is_empty() {
                 continue;
             }
-            let sym_cols: Vec<usize> = cols[skip..].iter().enumerate().filter_map(|(k, ty)| (*ty == "sym").then_some(k)).collect();
-            if sym_cols.is_empty() {
+            let mut sym_cols = [0usize; 8];
+            let mut nsc = 0usize;
+            for (k, &ty) in cols[skip..].iter().enumerate() {
+                if ty == "sym" {
+                    sym_cols[nsc] = k;
+                    nsc += 1;
+                }
+            }
+            if nsc == 0 {
                 continue;
             }
             for r in rows.chunks_exact_mut(w) {
-                for &k in &sym_cols {
-                    r[k] = map[r[k] as usize];
+                for &k in &sym_cols[..nsc] {
+                    if r[k] >= base {
+                        r[k] = map[(r[k] - base) as usize];
+                    }
                 }
             }
         }
@@ -2110,7 +2278,13 @@ impl Executor for Refs {
             fields: !read("references_field", 2).is_empty(),
         };
         phase("documents");
-        let mut syms = Interner::default();
+        let base_len = scopes.syms.len() as u32;
+        let mut base_of: FxHashMap<&str, Sym> = FxHashMap::default();
+        base_of.reserve(scopes.syms.len());
+        for (i, s) in scopes.syms.iter().enumerate() {
+            base_of.insert(s.as_str(), i as Sym);
+        }
+        let mut all_syms: Vec<String> = scopes.syms.clone();
         let mut docs: Vec<DocRefs> = Vec::with_capacity(scopes.docs.len());
         // Take ownership of `SharedTree`s handed off by `python.scopes` so each tree is dropped immediately after
         // `refs_document` finishes (nothing retained in `static HELD`). If `python.scopes` ran standalone first,
@@ -2118,49 +2292,81 @@ impl Executor for Refs {
         let taken = scopes.trees.lock().unwrap_or_else(|p| p.into_inner()).take();
         if scopes.docs.len() >= 4 {
             use rayon::prelude::*;
-            let built: Vec<(DocRefs, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| match taken {
+            let shards: Vec<(Vec<(usize, DocRefs)>, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| match taken {
                 Some(trees) => trees
                     .into_par_iter()
                     .enumerate()
                     .carried()
-                    .map_init(Regexes::default, |rx, (idx, st)| {
-                        let s1 = &scopes.docs[idx];
-                        let p = &batch.docs[s1.doc];
-                        let key = i64::from(batch.file(s1.doc));
-                        let tree = Tree::for_refs(p, &st);
-                        let mut local = Interner::default();
-                        let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
-                        refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, rx, &mut out);
-                        out.finish();
-                        (out, local.syms)
-                    })
+                    .fold(
+                        || (Vec::new(), RefInterner::new(&scopes.syms, &base_of), Regexes::default()),
+                        |(mut acc, mut local, mut rx), (idx, st)| {
+                            let s1 = &scopes.docs[idx];
+                            let p = &batch.docs[s1.doc];
+                            let key = i64::from(batch.file(s1.doc));
+                            let tree = Tree::for_refs(p, &st);
+                            let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
+                            refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, &mut rx, &mut out);
+                            out.finish();
+                            acc.push((idx, out));
+                            (acc, local, rx)
+                        },
+                    )
+                    .map(|(acc, local, _)| (acc, local.extra.syms))
                     .collect(),
                 None => scopes
                     .docs
                     .par_iter()
+                    .enumerate()
                     .carried()
-                    .map_init(
-                        || (UnifiedNames::new(true), Regexes::default()),
-                        |(names, rx), s1| {
+                    .fold(
+                        || (Vec::new(), RefInterner::new(&scopes.syms, &base_of), UnifiedNames::new(true), Regexes::default()),
+                        |(mut acc, mut local, mut names, mut rx), (idx, s1)| {
                             let p = &batch.docs[s1.doc];
                             let key = i64::from(batch.file(s1.doc));
-                            let st = SharedTree::read(p, names);
+                            let st = SharedTree::read(p, &mut names);
                             let tree = Tree::for_refs(p, &st);
-                            let mut local = Interner::default();
                             let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
-                            refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, rx, &mut out);
+                            refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, &mut rx, &mut out);
                             out.finish();
-                            (out, local.syms)
+                            acc.push((idx, out));
+                            (acc, local, names, rx)
                         },
                     )
+                    .map(|(acc, local, _, _)| (acc, local.extra.syms))
                     .collect(),
             });
-            for (mut out, local_syms) in built {
-                let map: Vec<Sym> = local_syms.iter().map(|s| syms.sym(s)).collect();
-                out.remap_syms(&map);
-                docs.push(out);
+            let mut extra_merged = Interner::default();
+            let mut shard_maps: Vec<Vec<Sym>> = Vec::with_capacity(shards.len());
+            let mut shard_docs: Vec<Vec<(usize, DocRefs)>> = Vec::with_capacity(shards.len());
+            for (acc, extra_syms) in shards {
+                let map: Vec<Sym> = extra_syms.iter().map(|s| base_len + extra_merged.sym(s)).collect();
+                shard_maps.push(map);
+                shard_docs.push(acc);
+            }
+            all_syms.extend(extra_merged.syms);
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                shard_docs.par_iter_mut().zip(shard_maps.par_iter()).for_each(|(acc, map)| {
+                    if map.is_empty() {
+                        return;
+                    }
+                    for (_, out) in acc.iter_mut() {
+                        out.remap_extra_syms(base_len, map);
+                    }
+                });
+            });
+            let mut ordered: Vec<Option<DocRefs>> = (0..scopes.docs.len()).map(|_| None).collect();
+            for acc in shard_docs {
+                for (idx, out) in acc {
+                    ordered[idx] = Some(out);
+                }
+            }
+            for item in ordered {
+                if let Some(out) = item {
+                    docs.push(out);
+                }
             }
         } else {
+            let mut syms = RefInterner::new(&scopes.syms, &base_of);
             let mut rx = Regexes::default();
             match taken {
                 Some(trees) => {
@@ -2188,8 +2394,9 @@ impl Executor for Refs {
                     }
                 }
             }
+            all_syms.extend(syms.extra.syms);
         }
-        let v = RefsValue { syms: syms.syms, docs };
+        let v = RefsValue { syms: all_syms, docs };
         drop(span);
         Ok(Arc::new(v))
     }
@@ -2317,7 +2524,7 @@ impl Executor for Aliases {
 /// its rules state it, over the tape (`t`), python.scopes' rows (`s1`, its symbols mapped by `of1`), and the batch's
 /// read rows (`ctx`).
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, syms: &mut Interner, rx: &mut Regexes, out: &mut DocRefs) {
+fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, syms: &mut RefInterner<'_>, rx: &mut Regexes, out: &mut DocRefs) {
     let n = t.len();
     let all = || 0..n as u32;
     let cell = |l: u32| t.cell(l);
@@ -2412,13 +2619,13 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     let is_function = |l: u32| def_name[l as usize].is_some() && t.is(l, R_FUNC);
     let mut qn: Vec<Option<Sym>> = vec![None; n];
     for &f in &defs {
-        let x = syms.syms[def_name[f as usize].unwrap_or_default() as usize].clone();
+        let x = syms.get(def_name[f as usize].unwrap_or_default()).to_owned();
         let s = near_dc[f as usize];
         let q = if s == NONE {
             Some(dot(&module, &x))
         } else {
             qn[s as usize].map(|ps| {
-                let p = &syms.syms[ps as usize];
+                let p = syms.get(ps);
                 if t.is(s, R_CLASS) { format!("{p}.{x}") } else { format!("{p}.<locals>.{x}") }
             })
         };
@@ -2435,7 +2642,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         for &f in fs {
             let u = start(f);
             let k = fs.iter().filter(|&&g| start(g) < u).count();
-            let s = format!("{path}:{}#{k}", syms.syms[q as usize]);
+            let s = format!("{path}:{}#{k}", syms.get(q));
             sym[f as usize] = Some(syms.sym(&s));
         }
     }
@@ -2448,9 +2655,10 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         }
     }
     // ---- python.scopes' rows, by node and by scope and name.
+    // `RefInterner` shares `scopes.syms` as IDs `0..base_len`, so every `s1` `Sym` is already valid with zero hashing.
     let mut nref: Vec<Option<Sym>> = vec![None; n];
     for &(l, x) in &s1.nameref {
-        nref[l as usize] = Some(syms.sym(&s1_syms[x as usize]));
+        nref[l as usize] = Some(x);
     }
     let mut bind_only = vec![false; n];
     for &l in &s1.bind_only {
@@ -2460,39 +2668,54 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     for &(_, l) in &s1.del_unbinds {
         deleted[l as usize] = true;
     }
-    let mut look_of: FxHashMap<u32, Vec<(Sym, u32)>> = FxHashMap::default();
-    for &(l, x, s) in &s1.look {
-        look_of.entry(l).or_default().push((syms.sym(&s1_syms[x as usize]), s));
+    // `s1.look` is already sorted by `l`: pack into one flat buffer + `(start, end)` span array instead of a HashMap of Vecs.
+    let mut look_buf: Vec<(Sym, u32)> = Vec::with_capacity(s1.look.len());
+    let mut look_span: Vec<(u32, u32)> = vec![(0, 0); n];
+    {
+        let mut idx = 0;
+        while idx < s1.look.len() {
+            let l = s1.look[idx].0;
+            let a = look_buf.len() as u32;
+            while idx < s1.look.len() && s1.look[idx].0 == l {
+                look_buf.push((s1.look[idx].1, s1.look[idx].2));
+                idx += 1;
+            }
+            look_span[l as usize] = (a, look_buf.len() as u32);
+        }
     }
-    let mut params: FxHashMap<(u32, Sym), Vec<u32>> = FxHashMap::default();
+    let look_slice = |l: u32| -> &[(Sym, u32)] {
+        let (a, b) = look_span[l as usize];
+        &look_buf[a as usize..b as usize]
+    };
+    let mut params: FxHashMap<(u32, Sym), OneOrMore<u32>> = FxHashMap::default();
     for &(f, x, i) in &s1.param {
-        params.entry((f, syms.sym(&s1_syms[x as usize]))).or_default().push(i);
+        map_push(&mut params, (f, x), i);
     }
-    let mut defn: FxHashMap<(u32, Sym), Vec<u32>> = FxHashMap::default();
+    let mut defn: FxHashMap<(u32, Sym), OneOrMore<u32>> = FxHashMap::default();
     for &(s, x, f) in &s1.defn {
-        defn.entry((s, syms.sym(&s1_syms[x as usize]))).or_default().push(f);
+        map_push(&mut defn, (s, x), f);
     }
-    let mut asg: FxHashMap<(u32, Sym), Vec<(u32, u32)>> = FxHashMap::default();
-    let mut asg_value: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    let mut asg: FxHashMap<(u32, Sym), OneOrMore<(u32, u32)>> = FxHashMap::default();
+    let mut asg_value: FxHashMap<u32, OneOrMore<u32>> = FxHashMap::default();
     for &(s, x, r, a) in &s1.asg {
-        asg.entry((s, syms.sym(&s1_syms[x as usize]))).or_default().push((r, a));
-        asg_value.entry(a).or_default().push(r);
+        map_push(&mut asg, (s, x), (r, a));
+        map_push(&mut asg_value, a, r);
     }
-    let mut binding: FxHashMap<(u32, Sym), Vec<(u32, u8)>> = FxHashMap::default();
+    let mut binding: FxHashMap<(u32, Sym), OneOrMore<(u32, u8)>> = FxHashMap::default();
     for &(s, x, site, form) in &s1.binding {
-        binding.entry((s, syms.sym(&s1_syms[x as usize]))).or_default().push((site, form));
+        map_push(&mut binding, (s, x), (site, form));
     }
     let del_sites: Vec<(u32, Sym, u32)> = s1.del_site.iter().map(|&(s, l, st)| (s, syms.sym(t.text(l)), st)).collect();
     let mut tp_ref = vec![false; n];
     for &(l, _) in &s1.tp_ref {
         tp_ref[l as usize] = true;
     }
-    let mut param_list: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    let mut param_list: FxHashMap<u32, OneOrMore<u32>> = FxHashMap::default();
     for &(f, ps) in &s1.param_list {
-        param_list.entry(f).or_default().push(ps);
+        map_push(&mut param_list, f, ps);
     }
-    let text_sym = |syms: &mut Interner, l: u32| syms.sym(t.text(l));
-    let builtin = |syms: &Interner, x: Sym| ctx.builtin.contains(&syms.syms[x as usize]);
+    let text_sym = |syms: &mut RefInterner<'_>, l: u32| syms.sym(t.text(l));
+    let builtin = |syms: &RefInterner<'_>, x: Sym| ctx.builtin.contains(syms.get(x));
     // ---- where a node's reference belongs: rf_site, rf_in_body, rf_fn_in, rf_top, rf_owner, rf_owner_class.
     let read = |l: u32| nref[l as usize].is_some() && !bind_only[l as usize] && !deleted[l as usize] && !ctx.guest_of.contains(&cell(l));
     let object = |l: u32| t.hangs(l, RF_OBJECT) && t.is(t.par[l as usize], R_ATTR);
@@ -2558,7 +2781,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     let mut mbind: FxHashMap<(u32, Sym), Vec<(u32, u8)>> = FxHashMap::default();
     for &(s, x, site, form) in &s1.binding {
         if t.is(s, R_MODULE | R_CLASS) && !from_function(s, site) {
-            mbind.entry((s, syms.sym(&s1_syms[x as usize]))).or_default().push((site, form));
+            mbind.entry((s, x)).or_default().push((site, form));
         }
     }
     for &(s, x, st) in &del_sites {
@@ -2614,7 +2837,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         }
         match forward.get(&i) {
             Some(f) => f,
-            None => look_of.get(&i).map_or(&[], Vec::as_slice),
+            None => look_slice(i),
         }
     };
     let has_param = |s: u32, x: Sym| params.contains_key(&(s, x));
@@ -2622,15 +2845,15 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     let dead = |i: u32| t.is(i, R_IMPORT_FROM) && unpackaged && t.child_by(i, RF_MODULE_NAME).any(|r| t.is(r, R_RELATIVE));
     // Document-local index of python/imports' import_alias(i, a, m, y, l) by alias node a: avoids batch-wide string
     // cloning and per-node ancestor walks (imports() only emits direct children a of statement i).
-    let mut alias_by_node: FxHashMap<u32, Vec<(u32, Sym, Sym, Sym)>> = FxHashMap::default();
+    let mut alias_by_node: FxHashMap<u32, OneOrMore<(u32, Sym, Sym, Sym)>> = FxHashMap::default();
     for &(i, a, m, y, l) in &s1.import_alias {
-        alias_by_node.entry(a).or_default().push((i, m, y, l));
+        map_push(&mut alias_by_node, a, (i, m, y, l));
     }
     let aliases = |a: u32| -> &[(u32, Sym, Sym, Sym)] {
-        alias_by_node.get(&a).map_or(&[], Vec::as_slice)
+        alias_by_node.get(&a).map_or(&[], OneOrMore::as_slice)
     };
     let mut target_memo: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
-    let mut import_target = |syms: &mut Interner, a: u32| -> Vec<Sym> {
+    let mut import_target = |syms: &mut RefInterner<'_>, a: u32| -> Vec<Sym> {
         if let Some(q) = target_memo.get(&a) {
             return q.clone();
         }
@@ -2638,15 +2861,14 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         for &(i, m, y, l) in aliases(a) {
             let ms = &s1_syms[m as usize];
             let ys = &s1_syms[y as usize];
-            let ls = &s1_syms[l as usize];
             if t.is(i, R_IMPORT_FROM) && !dead(i) {
                 q.push(syms.sym(&dot(ms, ys)));
             }
             if t.is(i, R_IMPORT) && ys.is_empty() && t.is(a, R_DOTTED) {
-                q.push(syms.sym(ls));
+                q.push(l);
             }
             if t.is(i, R_IMPORT) && ys.is_empty() && t.is(a, R_ALIASED) {
-                q.push(syms.sym(ms));
+                q.push(m);
             }
         }
         q.sort_unstable();
@@ -2707,7 +2929,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     };
     // ---- rf_names(i, q): what head name i denotes.
     let mut names_memo: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
-    let mut names = |syms: &mut Interner, i: u32| -> Vec<Sym> {
+    let mut names = |syms: &mut RefInterner<'_>, i: u32| -> Vec<Sym> {
         if let Some(q) = names_memo.get(&i) {
             return q.clone();
         }
@@ -2729,17 +2951,17 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 q.extend(mi.latest.iter().filter(|&&(_, f)| f == F_DEF || f == F_CLASS).filter_map(|&(site, _)| qn[site as usize]));
             }
             if live_n > 1 && mi.live_other && mi.latest.iter().any(|&(_, f)| f != F_ASSIGN) && !module.is_empty() {
-                let xs = syms.syms[x as usize].clone();
+                let xs = syms.get(x).to_owned();
                 q.push(syms.sym(&dot(&module, &xs)));
             }
         }
         for (s, x, site, follows) in seen_of(i) {
-            if defn.get(&(s, x)).is_some_and(|fs| fs.contains(&site)) && !rebound(s, x, site)
+            if defn.get(&(s, x)).is_some_and(|fs| fs.as_slice().contains(&site)) && !rebound(s, x, site)
                 && let Some(qf) = qn[site as usize]
             {
                 q.push(qf);
             }
-            if follows && binding.get(&(s, x)).is_some_and(|b| b.contains(&(site, F_IMPORT))) {
+            if follows && binding.get(&(s, x)).is_some_and(|b| b.as_slice().contains(&(site, F_IMPORT))) {
                 q.extend(import_target(syms, site));
             }
         }
@@ -2767,7 +2989,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             named.push((e, tt));
         } else if nn == e && !local(e, tt) {
             let x = t.text(e);
-            let built = ctx.builtin.contains(x) && !AFTER_310.contains(&x) && nref[e as usize].is_some_and(|r| syms.syms[r as usize] == x);
+            let built = ctx.builtin.contains(x) && !AFTER_310.contains(&x) && nref[e as usize].is_some_and(|r| syms.get(r) == x);
             if !built {
                 named.push((e, tt));
             }
@@ -2808,12 +3030,12 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         }
     }
     // rf_attr, rf_selfish, and the attribute forms.
-    let selfish = |syms: &Interner, o: u32| nref[o as usize].is_some_and(|r| matches!(syms.syms[r as usize].as_str(), "self" | "cls"));
+    let selfish = |syms: &RefInterner<'_>, o: u32| nref[o as usize].is_some_and(|r| matches!(syms.get(r), "self" | "cls"));
     let mut param_site_memo: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     let param_site = |o: u32| -> Vec<u32> {
         let mut ps_out = Vec::new();
         for &(x, s) in bind(o) {
-            for &i in params.get(&(s, x)).map_or(&[][..], Vec::as_slice) {
+            for &i in params.get(&(s, x)).map_or(&[][..], OneOrMore::as_slice) {
                 for ps in t.child_by(s, RF_PARAMETERS) {
                     ps_out.extend(t.child_at(ps, i));
                 }
@@ -2863,9 +3085,9 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                         }
                     }
                     if sites.is_empty() {
-                        let fs = syms.syms[f as usize].clone();
+                        let fs = syms.get(f).to_owned();
                         for qo in names(syms, o) {
-                            let q = format!("{}.{fs}", syms.syms[qo as usize]);
+                            let q = format!("{}.{fs}", syms.get(qo));
                             let q = syms.sym(&q);
                             refs.push((tt, [f_name, q, empty, empty]));
                         }
@@ -2885,7 +3107,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     }
     // ---- what the file binds for other files.
     // rf_decl_def, rf_decl_fn, rf_decl_cls, rf_declared, rf_bare_declared.
-    let locals = |syms: &Interner, f: u32| qn[f as usize].is_none_or(|q| syms.syms[q as usize].contains(".<locals>."));
+    let locals = |syms: &RefInterner<'_>, f: u32| qn[f as usize].is_none_or(|q| syms.get(q).contains(".<locals>."));
     let mut by_name: FxHashMap<Sym, (Vec<u32>, Vec<u32>)> = FxHashMap::default();
     for &f in &defs {
         if qn[f as usize].is_some() && !locals(syms, f) {
@@ -2932,8 +3154,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         let ys = &s1_syms[y as usize];
         if t.is(i, R_IMPORT_FROM) && !dead(i) && !ys.is_empty() {
             let q = syms.sym(&dot(&s1_syms[m as usize], ys));
-            let x = syms.sym(&s1_syms[l as usize]);
-            from_at.entry(x).or_default().push((start(a), q));
+            from_at.entry(l).or_default().push((start(a), q));
         }
     }
     for (&x, at) in &from_at {
@@ -2945,7 +3166,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         }
     }
     // rf_member_scope; rf_member_import, rf_member_key.
-    let member_scope = |syms: &mut Interner, m: u32| -> Vec<Sym> {
+    let member_scope = |syms: &mut RefInterner<'_>, m: u32| -> Vec<Sym> {
         if t.is(m, R_MODULE) {
             return member_names.clone();
         }
@@ -2954,7 +3175,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             && let Some(q) = qn[m as usize]
         {
             out.push(q);
-            let qs = syms.syms[q as usize].clone();
+            let qs = syms.get(q).to_owned();
             if let Some(a) = spelled(&qs) {
                 out.push(syms.sym(&a));
             }
@@ -2969,9 +3190,9 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         if sites.is_empty() {
             continue;
         }
-        let xs = syms.syms[x as usize].clone();
+        let xs = syms.get(x).to_owned();
         for md in member_scope(syms, m) {
-            let k = dot(&syms.syms[md as usize].clone(), &xs);
+            let k = dot(syms.get(md), &xs);
             let k = syms.sym(&k);
             for &site in &sites {
                 for q in import_target(syms, site) {
@@ -3007,7 +3228,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 let x = text_sym(syms, l);
                 let ty = syms.sym(fast_type_name(t.text(an)));
                 out.put(X_FIELD_DECL, &[c, x, ty]);
-                let key = format!("{}.{}", syms.syms[c as usize], syms.syms[x as usize]);
+                let key = format!("{}.{}", syms.get(c), syms.get(x));
                 let key = syms.sym(&key);
                 out.put(X_FIELD_KEY, &[key]);
                 out.put(X_ALIASED, &[key]);
@@ -3039,7 +3260,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 continue;
             }
             let Some(q) = qn[f as usize] else { continue };
-            let qs = syms.syms[q as usize].clone();
+            let qs = syms.get(q).to_owned();
             let mut spellings = vec![q];
             if let Some(a) = spelled(&qs) {
                 spellings.push(syms.sym(&a));
@@ -3077,7 +3298,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         let mut inits: FxHashMap<Sym, Vec<u32>> = FxHashMap::default();
         for &f in &defs {
             let k = near_dc[f as usize];
-            if is_function(f) && syms.syms[def_name[f as usize].unwrap_or_default() as usize] == "__init__" && t.is(k, R_CLASS)
+            if is_function(f) && syms.get(def_name[f as usize].unwrap_or_default()) == "__init__" && t.is(k, R_CLASS)
                 && let Some(c) = qn[k as usize]
             {
                 inits.entry(c).or_default().push(f);
@@ -3090,7 +3311,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 }
                 let seps: Vec<u32> = t.child_by(f, RF_PARAMETERS).flat_map(|ps| t.children(ps).iter().copied()).collect();
                 let mut args: Vec<(u32, Sym, Option<Sym>)> = Vec::new();
-                for &ps in param_list.get(&f).map_or(&[][..], Vec::as_slice) {
+                for &ps in param_list.get(&f).map_or(&[][..], OneOrMore::as_slice) {
                     for &p in t.children(ps) {
                         if t.is(p, R_IDENT) {
                             args.push((p, text_sym(syms, p), None));
@@ -3100,7 +3321,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                                 args.push((p, text_sym(syms, nm), None));
                             }
                         }
-                        let typed = |nm: u32, args: &mut Vec<(u32, Sym, Option<Sym>)>, syms: &mut Interner| {
+                        let typed = |nm: u32, args: &mut Vec<(u32, Sym, Option<Sym>)>, syms: &mut RefInterner<'_>| {
                             for a in t.child_by(p, RF_TYPE) {
                                 let ty = syms.sym(fast_type_name(t.text(a)));
                                 args.push((p, syms.sym(t.text(nm)), Some(ty)));
@@ -3122,7 +3343,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 for (p, x, ty) in args {
                     let positional_only = seps.iter().any(|&s| t.is(s, R_POS_SEP) && cell(s) > cell(p));
                     let keyword_only = seps.iter().any(|&s| cell(s) < cell(p) && (t.is(s, R_STAR_KIND) || (t.is(s, R_TYPED_PARAM) && t.child_at(s, 0).any(|sp| t.is(sp, R_STAR_KIND)))));
-                    let receiver = matches!(syms.syms[x as usize].as_str(), "self" | "cls") && !keyword_only;
+                    let receiver = matches!(syms.get(x), "self" | "cls") && !keyword_only;
                     if positional_only || receiver {
                         continue;
                     }
@@ -3152,7 +3373,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 continue;
             }
             let (Some(qf), Some(s)) = (qn[f as usize], sym[f as usize]) else { continue };
-            let qfs = syms.syms[qf as usize].clone();
+            let qfs = syms.get(qf).to_owned();
             let Some((owner, nm)) = qfs.rsplit_once('.') else { continue };
             let dd = t.par[f as usize];
             if !t.is(dd, R_DECORATED) {
@@ -3219,11 +3440,11 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             return Vec::new();
         }
         let r = start(h);
-        let looks = look_of.get(&h).map_or(&[][..], Vec::as_slice);
+        let looks = look_slice(h);
         let us: Vec<u32> = looks.iter().filter_map(|&(x, s)| binding.get(&(s, x)).and_then(|b| b.iter().map(|&(b, _)| start(b)).filter(|&u| u < r).max())).collect();
         let mut out = Vec::new();
         for &(x, s) in looks {
-            out.extend(binding.get(&(s, x)).into_iter().flatten().filter(|&&(b, _)| us.contains(&start(b))).copied());
+            out.extend(binding.get(&(s, x)).map_or(&[][..], OneOrMore::as_slice).iter().filter(|&&(b, _)| us.contains(&start(b))).copied());
         }
         out
     };
@@ -3231,7 +3452,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     let seen: FxHashMap<u32, Vec<(u32, u8)>> = heads.iter().map(|&h| (h, seen_bind(h))).collect();
     for &h in &heads {
         let base = (!t.is(h, R_IDENT) && !t.is(h, R_LITERAL))
-            || (t.is(h, R_IDENT) && !look_of.contains_key(&h) && !ctx.builtin.contains(t.text(h)))
+            || (t.is(h, R_IDENT) && look_slice(h).is_empty() && !ctx.builtin.contains(t.text(h)))
             || seen[&h].iter().any(|&(_, f)| f == F_PARAM || !matches!(f, F_DEF | F_CLASS | F_IMPORT | F_ASSIGN | F_PARAM | F_DEL));
         open.insert(h, base);
     }
@@ -3241,7 +3462,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             if open[&h] {
                 continue;
             }
-            let via = seen[&h].iter().any(|&(b, f)| f == F_ASSIGN && asg_value.get(&b).into_iter().flatten().any(|r| value_last.get(r).into_iter().flatten().any(|g| open.get(g) == Some(&true))));
+            let via = seen[&h].iter().any(|&(b, f)| f == F_ASSIGN && asg_value.get(&b).map_or(&[][..], OneOrMore::as_slice).iter().any(|r| value_last.get(r).into_iter().flatten().any(|g| open.get(g) == Some(&true))));
             if via {
                 open.insert(h, true);
                 changed = true;
@@ -3256,13 +3477,13 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         let mi = &minfo[&(m, x)];
         let site_open = mi.live.iter().any(|&(a, f)| {
             !matches!(f, F_DEF | F_CLASS | F_IMPORT | F_ASSIGN | F_PARAM)
-                || (f == F_ASSIGN && asg.get(&(m, x)).into_iter().flatten().any(|&(r, aa)| aa == a && value_last.get(&r).into_iter().flatten().any(|h| open.get(h) == Some(&true))))
+                || (f == F_ASSIGN && asg.get(&(m, x)).map_or(&[][..], OneOrMore::as_slice).iter().any(|&(r, aa)| aa == a && value_last.get(&r).into_iter().flatten().any(|h| open.get(h) == Some(&true))))
                 || (f == F_IMPORT && aliases(a).iter().any(|&(i, _, _, _)| dead(i)))
         });
         if site_open {
-            let xs = syms.syms[x as usize].clone();
+            let xs = syms.get(x).to_owned();
             for md in member_scope(syms, m) {
-                let q = dot(&syms.syms[md as usize].clone(), &xs);
+                let q = dot(syms.get(md), &xs);
                 opaque.push(syms.sym(&q));
             }
         }

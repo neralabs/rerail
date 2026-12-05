@@ -230,10 +230,22 @@ impl Annotations {
         let (true, true, Some(dialect)) = (self.string_annotation, python, dialect) else { return Ok(()) };
         let f = p.f();
         let build_by_range = || -> ByRange {
-            p.node_ids()
-                .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
-                .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
-                .collect()
+            use crate::code_rule_dsl::facts::core::{NONE, kind_atom};
+            let mut by_range = ByRange::default();
+            let tag = f.tag;
+            let kind_count = dialect.catalog.kind_count() as u16;
+            for c in 0..kind_count {
+                if dialect.catalog.kind_name(c).is_some_and(|k| HOSTS.contains(&k)) {
+                    f.each_of_kind(kind_atom(tag, c), &mut |id| {
+                        let local = p.local_of_node(id);
+                        if local != NONE {
+                            let n = p.global_node(local, id);
+                            by_range.insert((f.start(id), f.end(id)), (n, p.located_of(p.global(local))));
+                        }
+                    });
+                }
+            }
+            by_range
         };
         if let Some(g) = d.guest.as_deref() {
             if g.grammar == GRAMMAR {

@@ -2245,87 +2245,190 @@ impl Projected {
             }
 
             let mut n = 0usize;
+            // Cache per-code flags/kind/field once per (CodeTable, tag, dialect, shape) per run (decision 0442:
+            // run-local via `profile::shared`) instead of rebuilding ~2,000 entries on every document projection.
+            // bit 0 = named, bit 1 = skip (comment in Shape::T), bit 2 = spread.
+            #[derive(Default)]
+            struct SharedCodeInfo(std::sync::RwLock<rustc_hash::FxHashMap<(usize, u8, usize, u8), Arc<[(u8, u16, u16)]>>>);
+            let code_info: Arc<[(u8, u16, u16)]> = {
+                let key = (
+                    f.code_table_key(),
+                    f.tag,
+                    dialect.map_or(0usize, |d| d as *const Dialect as usize),
+                    u8::from(shape == Shape::T),
+                );
+                let shared = crate::code_rule_dsl::logic::profile::shared::<SharedCodeInfo>();
+                let hit = shared.0.read().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                if let Some(table) = hit {
+                    table
+                } else {
+                    let nc = f.code_count();
+                    let mut table: Vec<(u8, u16, u16)> = Vec::with_capacity(nc);
+                    for tc in 0..nc as u32 {
+                        let named = f.code_flags(tc) & 1 != 0;
+                        if !named {
+                            table.push((0, 0, 0));
+                        } else {
+                            let (atom, field) = f.code_entry(tc);
+                            let kind = kind_code(atom);
+                            let mut flags = 1u8;
+                            if dialect.is_none_or(|d| shape == Shape::T && d.code_class(kind) == Class::Comment) {
+                                flags |= 2;
+                            }
+                            if dialect.is_some_and(|d| d.granule_kind(kind) & granules::SPREAD != 0) {
+                                flags |= 4;
+                            }
+                            table.push((flags, kind, field));
+                        }
+                    }
+                    let arc: Arc<[(u8, u16, u16)]> = Arc::from(table);
+                    shared.0.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::clone(&arc));
+                    arc
+                }
+            };
             // The numbered nodes on the walk's path, each with whether a numbered direct child of it was marked yet (a
             // later one is after a sibling: `next_sibling`'s rows), its kind's code and its field (`text`'s gate reads
             // a node's parent's). A node's tape parent comes with the walk, so the path is popped down to it, with no
             // subtree's end read: a node above it on the path is closed.
-            let mut open: Vec<(u32, bool, u16, u16)> = Vec::new();
-            for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
-                // The node's tape code, decoded once: its flags, kind and field are its code's (`code_flags`,
-                // `code_entry`), not each read off the tape again.
-                let tape_code = f.code(id);
-                if f.code_flags(tape_code) & 1 == 0 {
-                    // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
-                    // Any anonymous child of one, zero-width too, is one of `op`'s rows.
-                    if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
-                        marks.mark(Item::Op, id);
-                        if f.end(id) > f.start(id) {
-                            marks.mark(Item::Token, id);
+            let mut open: Vec<(u32, bool, u16, u16)> = Vec::with_capacity(64);
+            let full_doc = ranges.len() == 1 && ranges[0] == (0, f.len() as u32);
+            if full_doc {
+                f.preorder_all_visit(|id, tape_code, tstart, tstop, tpar| {
+                    let above = (tpar != crate::code_rule_dsl::facts::core::NONE).then_some(tpar);
+                    let (flags, kind, field) = code_info[tape_code as usize];
+                    if flags & 1 == 0 {
+                        if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
+                            marks.mark(Item::Op, id);
+                            if tstop > tstart {
+                                marks.mark(Item::Token, id);
+                            }
+                        }
+                        return;
+                    }
+                    if flags & 2 != 0 {
+                        return;
+                    }
+                    let rooted = match above {
+                        _ if id == first => false,
+                        None => false,
+                        Some(q) if marks.has(Item::Node, q) => true,
+                        Some(_) => return,
+                    };
+                    if !rooted && n != 0 {
+                        return;
+                    }
+                    marks.mark(Item::Node, id);
+                    if n != 0 && field != 0 {
+                        marks.mark(Item::Field, id);
+                    }
+                    if id == 0 {
+                        marks.mark(Item::Child, id);
+                    }
+                    let mut parent = None;
+                    if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
+                        marks.mark(Item::Child, id);
+                        while open.last().is_some_and(|&(x, ..)| x != q) {
+                            open.pop();
+                        }
+                        if let Some(top) = open.last_mut() {
+                            if top.1 {
+                                marks.mark(Item::Sibling, id);
+                            }
+                            top.1 = true;
+                            parent = Some((top.2, top.3));
                         }
                     }
-                    continue;
-                }
-                let (atom, field) = f.code_entry(tape_code);
-                let kind = kind_code(atom);
-                if dialect.is_none_or(|dialect| shape == Shape::T && dialect.code_class(kind) == Class::Comment) {
-                    continue;
-                }
-                // T walks named children from the root: a node under one left out is not reached.
-                let rooted = match above {
-                    _ if id == first => false,
-                    None => false,
-                    Some(q) if marks.has(Item::Node, q) => true,
-                    // An outermost anchor's parent is left out: it hangs from the root.
-                    Some(_) if ranges.len() > 1 && ranges.iter().any(|&(a, _)| a == id) => true,
-                    Some(_) => continue,
-                };
-                if !rooted && n != 0 {
-                    continue;
-                }
-                marks.mark(Item::Node, id);
-                // An outermost anchor: the root's child in the projection (its tape parent the root, or left out).
-                if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
-                    marks.mark(Item::Anchor, id);
-                }
-                if n != 0 && field != 0 {
-                    marks.mark(Item::Field, id);
-                }
-                // A direct child of a numbered node: its parent is on the path. An anchor that hangs from the root is no
-                // child of it, and leaves the path as it is (what it closes, the next child of an open node pops).
-                if id == 0 {
-                    marks.mark(Item::Child, id);
-                }
-                let mut parent = None;
-                if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
-                    marks.mark(Item::Child, id);
-                    while open.last().is_some_and(|&(x, ..)| x != q) {
-                        open.pop();
-                    }
-                    if let Some(top) = open.last_mut() {
-                        if top.1 {
-                            marks.mark(Item::Sibling, id);
+                    let mut code = 0;
+                    if let Some(d) = dialect {
+                        code = kind;
+                        if flags & 4 != 0 {
+                            marks.mark(Item::Spread, id);
                         }
-                        top.1 = true;
-                        parent = Some((top.2, top.3));
+                        if let Some((Some(rows), _)) = text {
+                            let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
+                            if rows.has(f, d, id, code, field, parent) {
+                                marks.mark(Item::Text, id);
+                            }
+                        }
                     }
+                    open.push((id, false, code, field));
+                    n += 1;
+                });
+            } else {
+                for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
+                    let tape_code = f.code(id);
+                    let (flags, kind, field) = code_info[tape_code as usize];
+                    if flags & 1 == 0 {
+                        // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
+                        // Any anonymous child of one, zero-width too, is one of `op`'s rows.
+                        if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
+                            marks.mark(Item::Op, id);
+                            if f.end(id) > f.start(id) {
+                                marks.mark(Item::Token, id);
+                            }
+                        }
+                        continue;
+                    }
+                    if flags & 2 != 0 {
+                        continue;
+                    }
+                    // T walks named children from the root: a node under one left out is not reached.
+                    let rooted = match above {
+                        _ if id == first => false,
+                        None => false,
+                        Some(q) if marks.has(Item::Node, q) => true,
+                        // An outermost anchor's parent is left out: it hangs from the root.
+                        Some(_) if ranges.len() > 1 && ranges.iter().any(|&(a, _)| a == id) => true,
+                        Some(_) => continue,
+                    };
+                    if !rooted && n != 0 {
+                        continue;
+                    }
+                    marks.mark(Item::Node, id);
+                    // An outermost anchor: the root's child in the projection (its tape parent the root, or left out).
+                    if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
+                        marks.mark(Item::Anchor, id);
+                    }
+                    if n != 0 && field != 0 {
+                        marks.mark(Item::Field, id);
+                    }
+                    // A direct child of a numbered node: its parent is on the path. An anchor that hangs from the root is no
+                    // child of it, and leaves the path as it is (what it closes, the next child of an open node pops).
+                    if id == 0 {
+                        marks.mark(Item::Child, id);
+                    }
+                    let mut parent = None;
+                    if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
+                        marks.mark(Item::Child, id);
+                        while open.last().is_some_and(|&(x, ..)| x != q) {
+                            open.pop();
+                        }
+                        if let Some(top) = open.last_mut() {
+                            if top.1 {
+                                marks.mark(Item::Sibling, id);
+                            }
+                            top.1 = true;
+                            parent = Some((top.2, top.3));
+                        }
+                    }
+                    // Its kind's code, read once for the marks below.
+                    let mut code = 0;
+                    if let Some(d) = dialect {
+                        code = kind;
+                        if flags & 4 != 0 {
+                            marks.mark(Item::Spread, id);
+                        }
+                        if let Some((Some(rows), _)) = text {
+                            // Its parent's code and field off the path; a parent the projection leaves out (an anchor's), read.
+                            let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
+                            if rows.has(f, d, id, code, field, parent) {
+                                marks.mark(Item::Text, id);
+                            }
+                        }
+                    }
+                    open.push((id, false, code, field));
+                    n += 1;
                 }
-                // Its kind's code, read once for the marks below.
-                let mut code = 0;
-                if let Some(d) = dialect {
-                    code = kind;
-                    if d.granule_kind(code) & granules::SPREAD != 0 {
-                        marks.mark(Item::Spread, id);
-                    }
-                    // Its parent's code and field off the path; a parent the projection leaves out (an anchor's), read.
-                    let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
-                    if let Some((Some(rows), _)) = text
-                        && rows.has(f, d, id, code, field, parent)
-                    {
-                        marks.mark(Item::Text, id);
-                    }
-                }
-                open.push((id, false, code, field));
-                n += 1;
             }
             // The token order: the lexemes are the tokens and the named leaves with text that are no comment.
             if let Some(dialect) = dialect.filter(|_| token_order && core_tokens) {

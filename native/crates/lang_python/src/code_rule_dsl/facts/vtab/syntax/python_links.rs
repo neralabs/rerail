@@ -273,25 +273,51 @@ pub struct Links;
 /// A symbol: its index in the value's texts.
 type S = u32;
 
+#[inline]
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = rustc_hash::FxBuildHasher.build_hasher();
+    h.write(s.as_bytes());
+    h.finish()
+}
+
 #[derive(Default)]
 struct Interner {
     texts: Vec<String>,
-    at: FxHashMap<String, S>,
+    at: hashbrown::HashTable<S>,
 }
 
 impl Interner {
+    #[inline]
     fn sym(&mut self, s: &str) -> S {
-        if let Some(&x) = self.at.get(s) {
+        let h = hash_str(s);
+        if let Some(&x) = self.at.find(h, |&idx| self.texts[idx as usize] == s) {
             return x;
         }
         let x = self.texts.len() as S;
         self.texts.push(s.to_owned());
-        self.at.insert(s.to_owned(), x);
+        let texts = &self.texts;
+        self.at.insert_unique(h, x, |&idx| hash_str(&texts[idx as usize]));
         x
     }
-    fn get(&self, s: &str) -> Option<S> {
-        self.at.get(s).copied()
+    #[inline]
+    fn sym_owned(&mut self, s: String) -> S {
+        let h = hash_str(&s);
+        if let Some(&x) = self.at.find(h, |&idx| self.texts[idx as usize] == s) {
+            return x;
+        }
+        let x = self.texts.len() as S;
+        self.texts.push(s);
+        let texts = &self.texts;
+        self.at.insert_unique(h, x, |&idx| hash_str(&texts[idx as usize]));
+        x
     }
+    #[inline]
+    fn get(&self, s: &str) -> Option<S> {
+        let h = hash_str(s);
+        self.at.find(h, |&idx| self.texts[idx as usize] == s).copied()
+    }
+    #[inline]
     fn text(&self, x: S) -> &str {
         &self.texts[x as usize]
     }
@@ -376,10 +402,10 @@ impl Executor for Links {
         let texts = (call.texts)(&atoms)?;
         let mut syms = Interner::default();
         syms.texts.reserve(atoms.len());
-        syms.at.reserve(atoms.len());
+        syms.at.reserve(atoms.len(), |&idx| hash_str(&syms.texts[idx as usize]));
         let mut of: FxHashMap<i64, S> = FxHashMap::with_capacity_and_hasher(atoms.len(), Default::default());
-        for (&a, t) in atoms.iter().zip(&texts) {
-            of.insert(a, syms.sym(t));
+        for (&a, t) in atoms.iter().zip(texts) {
+            of.insert(a, syms.sym_owned(t));
         }
         let mut reads: FxHashMap<&str, Read> = FxHashMap::with_capacity_and_hasher(LINKS_READS.len(), Default::default());
         for (n, cols, mut data) in raw {
