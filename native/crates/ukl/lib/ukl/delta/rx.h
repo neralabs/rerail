@@ -232,6 +232,13 @@ UKL_INLINE void rx_closure(UKL_PRIVATE const RxVm* v, uint32_t k, uint32_t sid0,
             if (kind == RX_S_LOOK) {
                 if (!rx_look(v, s1, at)) break;
                 sid = s2;
+            } else if (kind == RX_S_EMPTY) {
+                sid = s1;
+            } else if (kind == RX_S_SPLIT) {
+                RX_SC(v, st + 2u * top) = s2;
+                RX_SC(v, st + 2u * top + 1u) = 0u;
+                top++;
+                sid = s1;
             } else if (kind == RX_S_UNION) {
                 if (s1 == 0u) break;
                 for (uint32_t i = s1 - 1u; i >= 1u; i--) {

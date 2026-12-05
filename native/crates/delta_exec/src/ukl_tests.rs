@@ -25,6 +25,17 @@ fn the_unicode_header_is_the_twins() {
     assert_eq!(include_str!("../../ukl/lib/ukl/delta/unicode.h"), want, "RERAIL_WRITE_UNICODE=1 writes it again");
 }
 
+/// `ukl/delta/rx_tables.h` is the twin's regex tables (`rx_tables_h`).
+#[test]
+fn the_rx_tables_header_is_the_twins() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl/delta/rx_tables.h");
+    let want = super::rx_tables_h();
+    if std::env::var_os("RERAIL_WRITE_UNICODE").is_some() {
+        std::fs::write(path, &want).unwrap();
+    }
+    assert_eq!(include_str!("../../ukl/lib/ukl/delta/rx_tables.h"), want, "RERAIL_WRITE_UNICODE=1 writes it again");
+}
+
 /// The *Priced Chain Orders* page's P8: `a_line_is_put_in_its_cheapest_order`'s rule with `.shape c bound y` (decision
 /// 0137). `a`'s term would be cheaper with `c` before `b`; the hint holds `c` back until `b` binds `y`, so it keeps key
 /// order. With `.shape c after b`, the same. A hint that no order can meet (`b` waiting on `c` and `c` on `b`) is

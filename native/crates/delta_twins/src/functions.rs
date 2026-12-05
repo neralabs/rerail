@@ -978,6 +978,8 @@ pub mod nfkc;
 pub mod printable;
 pub mod semver;
 pub mod rx;
+pub mod rx_compile;
+pub mod rx_tables;
 pub mod rx_word;
 
 /// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).

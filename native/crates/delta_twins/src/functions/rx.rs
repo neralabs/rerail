@@ -149,7 +149,8 @@ pub const P_WORDS: usize = 8;
 
 /// A state's kinds (its first word), and its words after: `S_RANGE` a byte in `[a, b]`, then state `c`; `S_SPARSE` `a`
 /// ranges at word `b`, each (first, last, next); `S_UNION` `a` alternates at word `b`, in priority order;
-/// `S_CAPTURE` slot `a`, then state `b`; `S_LOOK` look `a` (`L_*`), then state `b`.
+/// `S_CAPTURE` slot `a`, then state `b`; `S_LOOK` look `a` (`L_*`), then state `b`; `S_EMPTY` state `a`; `S_SPLIT`
+/// state `a`, then state `b` (a union of two, the compile's: `rx_compile`).
 pub const S_FAIL: u32 = 0;
 pub const S_RANGE: u32 = 1;
 pub const S_SPARSE: u32 = 2;
@@ -157,6 +158,8 @@ pub const S_UNION: u32 = 3;
 pub const S_CAPTURE: u32 = 4;
 pub const S_LOOK: u32 = 5;
 pub const S_MATCH: u32 = 6;
+pub const S_EMPTY: u32 = 7;
+pub const S_SPLIT: u32 = 8;
 
 /// The looks, as regex-automata's `Look` orders them: the text's start and end (`\A`, `\z`), a line's start and end
 /// at `\n` (`(?m)^`, `(?m)$`) and at `\r\n` (`(?Rm)`), word boundaries ASCII and Unicode and their negations (`\b`,
@@ -391,6 +394,11 @@ fn closure(v: &Vm<'_>, sc: &mut [u32], k: usize, sid: u32, at: usize, work: &cor
                     }
                     sid = s[2];
                 }
+                S_EMPTY => sid = s[1],
+                S_SPLIT => {
+                    push(sc, &mut top, s[2], 0);
+                    sid = s[1];
+                }
                 S_UNION => {
                     if s[1] == 0 {
                         break;
@@ -496,7 +504,7 @@ fn search_from(p: &[u8], x: &[u8], start: usize, anchored: bool, sc: &mut [u32],
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
     use super::*;
     use alloc::format;

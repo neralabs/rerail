@@ -625,6 +625,8 @@
 #define RX_S_CAPTURE 4u
 #define RX_S_LOOK 5u
 #define RX_S_MATCH 6u
+#define RX_S_EMPTY 7u
+#define RX_S_SPLIT 8u
 #define RX_L_START 0u
 #define RX_L_END 1u
 #define RX_L_START_LF 2u
@@ -643,6 +645,13 @@
 #define RX_L_WORD_END_HALF_ASCII 15u
 #define RX_L_WORD_START_HALF_UNICODE 16u
 #define RX_L_WORD_END_HALF_UNICODE 17u
+#define RX_C_HOLE 2147483648u
+#define RX_C_NEST 250u
+#define RX_C_LIMIT_WORDS 2621440u
+#define RX_C_NODE 772u
+#define RX_C_CACHE 1024u
+#define RX_C_LEVEL_WORDS 31u
+#define RX_C_CLASS_WORDS 6u
 #define NO_DOC ((int64_t)0x8000000000000000ull)
 #define VL_NEW 0xffffffffffffffffull
 #define FN_ADD 0u
