@@ -4496,6 +4496,11 @@ impl Batch {
                 eb += j.count;
             }
             prog.descs.push(d);
+            let word = |slot: u32| d.totals + 4 * u64::from(slot);
+            let mut words = vec![word(j.stage.out_slot)];
+            words.extend(j.write.as_ref().map(|w| word(w.out_slot)));
+            words.extend(j.dedup.map(|d| word(d[2])));
+            prog.scatter_words.push(words);
         }
         if u32::try_from(total + 1).is_err() {
             return Err(Error::BackendCapacity);
@@ -4791,7 +4796,6 @@ impl Batch {
         // Its descriptors' count, for their references below (decision 0737): the list itself goes back to the batch.
         let ndescs = prog.descs.len();
         let items = bytes(as_bytes(&prog.items))?;
-        let phases = bytes(as_bytes(&prog.phases))?;
         let scan_levels = bytes(as_bytes(&scans))?;
         let sorts = bytes(as_bytes(&prog.sorts))?;
         // The places the size scripts name, now that the buffers they name are made.
@@ -4802,6 +4806,9 @@ impl Batch {
             seg_counts[i].count = late(l);
         }
         let segs = bytes(as_bytes(&seg_counts))?;
+        // Its phases' table, then each phase's word saying it is quiet (`quiet_phases`).
+        let quiet = quiet_phases(&prog.phases, &prog.items, &seg_counts, &prog.scatter_words);
+        let phases = bytes(&[as_bytes(&prog.phases), as_bytes(&quiet)].concat())?;
         // A size op's `c` a value: the arena's own offsets (a claim's place less the arena's, `claim`), its
         // constants.
         let value = |l: Late| match l {
@@ -6286,6 +6293,42 @@ const PK_CLASS_GROW: u32 = 37;
 const ROWS_ITEMS: [u32; 19] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_DEDUP_PART, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
                                PK_ROW_SCATTER, PK_DEDUP_SCATTER, PK_LAT_CLAIM, PK_LAT_BEST, PK_IX_KEY, PK_IX_PLACE, PK_IX_MARK];
 
+/// Each phase's word saying it is quiet (1): it writes none of the count words the phases that can follow it are
+/// sized by (`Seg::count`), so where plain data is not shared within a dispatch its last group sees every count the
+/// next phase needs and finishes it in place (`join_stages`' `phase_quiet`). Its followers: the phase after it, and
+/// past it each a count of none passes over (every segment `SEG_EMPTY`). Its writes: its scatters' counts
+/// (`scatter_words`, a job's by its descriptor); a phase of a gate, a sum, a round, a size script, a scan's
+/// candidates, a class job, a set's places or a lattice fold's is never quiet (their ops, claims and words are not
+/// followed here). Measured, that costs nothing: each such phase that ran more than one group was followed by one a
+/// sharing finisher runs inline, which needs the dispatch's end here anyway. The Rust program checks the flags (`join_program`'s `quiet_checked`, test builds).
+fn quiet_phases(phases: &[[u32; 4]], items: &[[u32; 4]], segs: &[SegAt], scatter_words: &[Vec<u64>]) -> Vec<u32> {
+    let counts = |q: usize| segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().filter(|g| g.per & !SEG_EMPTY != 0).map(|g| g.count);
+    let passed_over = |q: usize| phases[q][3] != 0 && segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().all(|g| g.per & SEG_EMPTY != 0);
+    (0..phases.len())
+        .map(|p| {
+            let mut read = std::collections::HashSet::new();
+            let mut q = p + 1;
+            while q < phases.len() {
+                read.extend(counts(q));
+                if !passed_over(q) {
+                    break;
+                }
+                q += 1;
+            }
+            let quiet = items[phases[p][0] as usize..(phases[p][0] + phases[p][1]) as usize].iter().all(|it| {
+                let (kind, which) = (it[0] >> 24, (it[0] & 0xff_ffff) as usize);
+                match kind {
+                    PK_GATE | PK_SUM | PK_ROUND | PK_SIZE | PK_SCAN_PREP | PK_CLASS_COUNT | PK_CLASS_SCATTER | PK_CLASS_GROW | PK_SET_PLACE => false,
+                    PK_LAT_HCLEAR | PK_LAT_REHASH | PK_LAT_CLEAR | PK_LAT_CLAIM | PK_LAT_BEST | PK_LAT_MERGE => false,
+                    PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_DEDUP_SCATTER => scatter_words.get(which).is_some_and(|w| w.iter().all(|w| !read.contains(w))),
+                    _ => true,
+                }
+            });
+            u32::from(quiet)
+        })
+        .collect()
+}
+
 /// A job's items in a phase as many as a count on the device needs (`join_stages`' `Seg`).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -6329,6 +6372,9 @@ struct Program {
     made: Vec<std::rc::Rc<Place>>,
     /// Segments whose counts are words a size script writes (a scan level's), named late.
     seg_late: Vec<(usize, Late)>,
+    /// Each job's count words its scatter writes (`totals[out_slot]`, its stage's, its witness's write's, its dedup's),
+    /// by its descriptor: what `quiet_phases` finds a phase's scatters write.
+    scatter_words: Vec<Vec<u64>>,
     /// The view format its jobs read (0: several); none read a view.
     format: Option<u32>,
     levels: u32,

@@ -5758,6 +5758,44 @@ impl Prog {
 
     /// Phase `next - 1` reset and made the one running (`phase_enter`); its groups. A phase whose segments' counts
     /// start no group is passed over as run, to the one after it.
+    /// Phase `q` entered: where the phase entered before it on this program is quiet (`metal_join::quiet_phases`, the
+    /// host's word after the phases' table), it changed none of the counts the phases that can follow it are sized
+    /// by, as the device's finish in place of it reads them (`join_stages`' `phase_quiet`). Test builds: every run of
+    /// the program here checks the host's flags.
+    #[cfg(any(test, feature = "test-hooks"))]
+    unsafe fn quiet_checked(&self, q: u32) {
+        type Entered = std::collections::HashMap<(usize, u32), (u32, Vec<(usize, u32)>)>;
+        static ENTERED: std::sync::Mutex<Option<Entered>> = std::sync::Mutex::new(None);
+        let nphases = self.a.phases;
+        let counts = |ph: u32| {
+            let [_, _, s0, ns] = self.phase(ph);
+            (0..ns).map(move |k| &*self.segs.add((s0 + k) as usize)).filter(|g| g.per & !SEG_EMPTY != 0).map(|g| (g.count.c() as usize, *g.count.c()))
+        };
+        // Its followers' counts as they are now: the phase after it, and past it each a count of none passes over.
+        let mut now = Vec::new();
+        let mut f = q + 1;
+        while f < nphases {
+            now.extend(counts(f));
+            let [_, _, s0, ns] = self.phase(f);
+            if ns == 0 || (0..ns).any(|k| (*self.segs.add((s0 + k) as usize)).per & SEG_EMPTY == 0) {
+                break;
+            }
+            f += 1;
+        }
+        let mut g = ENTERED.lock().unwrap_or_else(|p| p.into_inner());
+        // A launch's own (its chain's stamp): between launches the host may change counts (a park's rooms mapped).
+        let before = g.get_or_insert_with(Default::default).insert((self.ctl as usize, self.a.stamp), (q, now));
+        if let Some((p, words)) = before
+            && q > p
+            && *self.phases.add(4 * nphases as usize + p as usize) != 0
+        {
+            for (w, v) in words {
+                let had = *(w as *const u32);
+                assert_eq!(had, v, "phase {p} said quiet (metal_join::quiet_phases) changed a count word phase {q}'s entry reads: {v} -> {had}");
+            }
+        }
+    }
+
     unsafe fn phase_enter(&self, mut next: u32) -> u32 {
         for _ in 0..=self.a.phases {
             if next == 0 {
@@ -5768,6 +5806,8 @@ impl Prog {
             self.ctl(0).store(q, SeqCst);
             self.ctl(3).store(none, SeqCst);
             let n = self.phase_groups(q);
+            #[cfg(any(test, feature = "test-hooks"))]
+            self.quiet_checked(q);
             if n != 0 {
                 return n;
             }

@@ -4309,10 +4309,19 @@ UKL_INLINE uint32_t prog_finished(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOB
     return 0u;
 }
 
+// Whether phase `p` of `nphases` is quiet (the host's word after the phases' table, `metal_join::quiet_phases`): it
+// writes none of the counts the phases that can follow it are sized by, so its last group, whatever group, sees every
+// count its finish reads (each written in an earlier dispatch), where plain data is not shared within one too.
+UKL_INLINE bool phase_quiet(UKL_GLOBAL const uint32_t* phases, uint32_t nphases, uint32_t p)
+{
+    return phases[4u * nphases + p] != 0u;
+}
+
 // Lane 0 of a group whose item `item` of phase `p` ran (`whole`: not a size script parked; `back`: an item put back):
 // the item counted, and where it finishes its phase, `prog_finished`, or (`UKL_CHAIN_LATER`) the next dispatch, one
 // group, marked to (`ctl[3]`'s bit 2). `alone`: the group is its dispatch's only one, or plain data is shared within a
-// dispatch (`join_run`): it finishes here, and may run the next phases itself (`inline_ok`). The writes the parks and
+// dispatch (`join_run`): it finishes here, and may run the next phases itself (`inline_ok`); a group of a quiet phase
+// (`phase_quiet`) finishes here too. The writes the parks and
 // the next dispatch's counts tell of are read by the host or a later dispatch: the dispatch's end orders them.
 UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL uint32_t* ctl,
                                 UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
@@ -4328,7 +4337,14 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL
         return 0u;
     }
     uint32_t want = ukl_atomic_poll(&target[p]);
-    uint32_t f = ukl_chain_count(&done[p], want != 0u ? want : phases[4u * p + 1u], slot + 4u * (d + 1u), alone);
+    // Where plain data is not shared within a dispatch, a group alone or of a quiet phase finishes in place; only one
+    // alone runs the next phases itself (`inline_ok && alone`): theirs read what this phase's other groups wrote.
+#if UKL_SHARE
+    bool sees = alone;
+#else
+    bool sees = alone || phase_quiet(phases, nphases, p);
+#endif
+    uint32_t f = ukl_chain_count(&done[p], want != 0u ? want : phases[4u * p + 1u], slot + 4u * (d + 1u), sees);
     if (f == UKL_CHAIN_NOT) return 0u;
     if (f == UKL_CHAIN_LATER) {
         // One group (`ctl[4]` too: a chain that starts again there runs one).
@@ -4368,12 +4384,12 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL
 // top bit (released by the host, bit 30), or a phase parked after its gate's rooms with its top two bits (released,
 // bit 29); then each phase's items done, each phase's groups as reset (0: all its items; a phase of segments, theirs),
 // then each dispatch's counts. `phases`: each phase's first item, its items, its first segment and its segments
-// (`segs`). Ordering: a group's writes, a device barrier and fence, then its count; the finisher's fence after its
+// (`segs`), then each phase's quiet word (`phase_quiet`). Ordering: a group's writes, a device barrier and fence, then its count; the finisher's fence after its
 // count, then its writes, its fence; the next dispatch after.
 UKL_DEFINE_KERNEL(join, join_run,
                RWBUFFER, Job,       jobs,    "[jobs]",
                ROBUFFER, Item,      items,   "[items]",
-               ROBUFFER, uint32_t,  phases,  "[4 * phases]",
+               ROBUFFER, uint32_t,  phases,  "[5 * phases]",
                ROBUFFER, Seg,       segs,    "[segs]",
                RWBUFFER, ScanLevel, scans,   "[scans]",
                ROBUFFER, SortPass,  sorts,   "[sorts]",
