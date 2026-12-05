@@ -1602,24 +1602,81 @@ describe("Rerail daemon", () => {
     return answers.filter(({ answer }) => reachedNames(answer, document.components.schemas, "#/components/schemas/").includes(name)).map(({ id }) => id).sort();
   }
 
+  /** `node` with each `$ref` written as `#`: a part of a schema reads the same whatever its definitions are named. */
+  function withRefsBlank(node: unknown): unknown {
+    if (!isJsonNode(node)) return node;
+    if (Array.isArray(node)) return node.map(withRefsBlank);
+    return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, key === "$ref" ? "#" : withRefsBlank(value)]));
+  }
+
+  /**
+   * The code rule document's recursive parts (AST rules, predicates, queries and the rest), each by its shape with its
+   * `$ref`s blank, named by the definition zod gives it as it writes the document alone: zod moves only a schema that
+   * recurs into a definition, and writes it the same in every schema that holds it, but for its definitions' names.
+   */
+  function ruleDocumentParts(): Map<string, string> {
+    const alone = z.toJSONSchema(codeRuleSchema, { target: "draft-7", io: "output" }) as { definitions?: Record<string, unknown> };
+    return new Map(Object.entries(alone.definitions ?? {}).map(([name, part]) => [JSON.stringify(withRefsBlank(part)), `part ${name}`]));
+  }
+
+  /** The nodes of `node` at any depth, itself first; with `stop`, none below a node it passes, nor that node. */
+  function nodesOf(node: unknown, stop: (node: unknown) => boolean = () => false): unknown[] {
+    if (stop(node)) return [];
+    return isJsonNode(node) ? [node, ...Object.values(node).flatMap(value => nodesOf(value, stop))] : [node];
+  }
+
+  /** The nodes the body of a tool's output schema reaches, a `$ref` read as its definition, none in a code rule document. */
+  function nodesOutsideRules(tool: Tool, isRuleDocument: (node: unknown) => boolean): unknown[] {
+    const definitions = outputDefinitions(tool);
+    const reached = new Set<string>();
+    const nodes: unknown[] = [];
+    const pending: unknown[] = [outputBody(tool)];
+    while (pending.length > 0) {
+      const found = nodesOf(pending.pop(), isRuleDocument);
+      nodes.push(...found);
+      for (const name of new Set(found.map(definitionRef))) {
+        if (name === undefined || reached.has(name)) continue;
+        reached.add(name);
+        pending.push(definitions[name]);
+      }
+    }
+    return nodes;
+  }
+
+  /** The names of the parts of `parts` among `nodes`, sorted. */
+  const partsAmong = (nodes: unknown[], parts: ReadonlyMap<string, string>): string[] =>
+    [...new Set(nodes.flatMap(node => parts.get(JSON.stringify(withRefsBlank(node))) ?? []))].sort();
+
+  /**
+   * The parts of the code rule document `tool`'s listing keeps anywhere, under any name, but those `ownTool`, the SDK's
+   * own listing of it, reaches outside a code rule: repository_rules_get's rule records hold rule values in `config`.
+   */
+  function keptParts(tool: Tool, ownTool: Tool, parts: ReadonlyMap<string, string>, isRuleDocument: (node: unknown) => boolean): string[] {
+    const outside = new Set(partsAmong(nodesOutsideRules(ownTool, isRuleDocument), parts));
+    return partsAmong(nodesOf(tool.outputSchema), parts).filter(part => !outside.has(part));
+  }
+
   it("declares open in each MCP tool whose answer holds a code rule the document the OpenAPI document names, and none of its parts", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
     const { body } = await getJson<OpenApiDocument>(daemon, "/openapi.json");
-    const components = body.components.schemas;
-    // The document and its parts, each component the OpenAPI document reaches from it; the tools whose answers hold it.
-    const parts = reachedNames(components[CODE_RULE], components, "#/components/schemas/");
+    // The tools whose answers hold a code rule, as the OpenAPI document gives each answer.
     const holders = operationsReaching(body, CODE_RULE);
-    expect(parts.length).toBeGreaterThan(0);
-    expect(tools.filter(tool => holders.includes(tool.name)).length).toBeGreaterThan(0);
+    const holder = tools.find(tool => holders.includes(tool.name));
+    expect(holder).toBeDefined();
+    const own = await sdkOwnListing(tools.map(tool => tool.name));
     const isRuleDocument = codeRuleDocumentTest();
-    // Each tool whose answer holds a code rule declares the document open by that name; no listing names one of its
-    // parts or writes the document out.
+    // The document's parts, found by their shape: the SDK's own listing of a tool that holds the document has each.
+    const parts = ruleDocumentParts();
+    expect(parts.size).toBeGreaterThan(0);
+    expect(partsAmong(nodesOf(own.get(holder!.name)!.outputSchema), parts)).toEqual([...parts.values()].sort());
+    // Each tool whose answer holds a code rule declares the document open by that name; no listing writes the document
+    // out, nor keeps one of its parts under any name.
     const listings = tools.map(tool => ({
       tool: tool.name,
       document: documentDeclared(outputDefinitions(tool)[CODE_RULE]),
-      parts: parts.filter(part => part in outputDefinitions(tool)),
+      parts: keptParts(tool, own.get(tool.name)!, parts, isRuleDocument),
       writtenOut: containsNode(tool.outputSchema ?? {}, isRuleDocument),
     }));
     expect(listings).toEqual(tools.map(tool => ({ tool: tool.name, document: holders.includes(tool.name) ? "open" : "none", parts: [], writtenOut: false })));
@@ -1654,14 +1711,32 @@ describe("Rerail daemon", () => {
    */
   const ANSWER_CHECK_MAX_NODES = 1_750;
 
+  /** Each tool `daemon` lists with an output schema, and the schema nodes a validator compiles of it. */
+  async function listedChecks(daemon: RerailDaemon): Promise<Array<{ tool: string; nodes: number }>> {
+    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    return tools.filter(tool => tool.outputSchema !== undefined).map(tool => ({ tool: tool.name, nodes: compiledNodes(tool) }));
+  }
+
   // What each listed tool gives a client to compile, which no load on the machine changes.
   it("lists every MCP tool's answer check within the schema nodes a client compiles for one", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const daemon = await start();
-    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
-    const checks = tools.filter(tool => tool.outputSchema !== undefined).map(tool => ({ tool: tool.name, nodes: compiledNodes(tool) }));
+    const checks = await listedChecks(await start());
     expect(checks.length).toBeGreaterThan(0);
     expect(checks.filter(check => check.nodes > ANSWER_CHECK_MAX_NODES)).toEqual([]);
+  });
+
+  /**
+   * The most schema nodes all listed tools' answer checks may give a validator to compile together: an SDK client
+   * compiles every one at each listing, whichever tools it then calls. PLACEHOLDER_TOTAL
+   */
+  const LISTING_MAX_NODES = 10_000;
+
+  // What the whole listing gives a client to compile, which the bound for one tool leaves growing with each tool.
+  it("lists all MCP tools' answer checks within the schema nodes a client compiles at each listing", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const checks = await listedChecks(await start());
+    expect(checks.length).toBeGreaterThan(0);
+    expect(checks.reduce((nodes, check) => nodes + check.nodes, 0), `${checks.length} checks`).toBeLessThanOrEqual(LISTING_MAX_NODES);
   });
 
   /** The tools whose answers the answers case reads, each holding code rule documents whole. */
@@ -1692,31 +1767,83 @@ describe("Rerail daemon", () => {
     });
   }
 
+  /** The calls of each rule tool the answers cases make, in order, against the test repository's library. */
+  function ruleToolCalls(): Array<{ name: (typeof RULE_TOOLS)[number]; arguments: Record<string, unknown> }> {
+    const [attached, other] = MOCK_CODE_RULES;
+    return [
+      { name: "library_rules_upsert", arguments: { id: other!.id, kind: "code", rule: other } },
+      { name: "library_rules_upsert", arguments: { id: attached!.id, kind: "code", rule: attached, attach: true } },
+      { name: "library_rules_list", arguments: {} },
+      { name: "library_rules_get", arguments: { id: attached!.id } },
+      { name: "repository_rules_get", arguments: {} },
+      { name: "rerail_rules_list", arguments: {} },
+    ];
+  }
+
   /** Each rule tool's answer, called through `client` against the test repository's library. */
   async function ruleToolAnswers(client: Client): Promise<Map<string, unknown>> {
-    const [attached, other] = MOCK_CODE_RULES;
     const answers = new Map<string, unknown>();
-    const call = async (name: string, args: Record<string, unknown>): Promise<void> => {
-      const answer = await client.callTool({ name, arguments: args });
-      expect(answer.isError, `${name}: ${JSON.stringify(answer.content)}`).toBeFalsy();
-      answers.set(name, answer.structuredContent);
-    };
-    await call("library_rules_upsert", { id: other!.id, kind: "code", rule: other });
-    await call("library_rules_upsert", { id: attached!.id, kind: "code", rule: attached, attach: true });
-    await call("library_rules_list", {});
-    await call("library_rules_get", { id: attached!.id });
-    await call("repository_rules_get", {});
-    await call("rerail_rules_list", {});
+    for (const call of ruleToolCalls()) {
+      const answer = await client.callTool(call);
+      expect(answer.isError, `${call.name}: ${JSON.stringify(answer.content)}`).toBeFalsy();
+      answers.set(call.name, answer.structuredContent);
+    }
     return answers;
   }
 
-  it("accepts each rule tool's answer by its listing, refusing what the SDK's own listing refuses but in the rule, which the daemon refuses", async () => {
+  /** A copy of `answer` whose first record of a code rule has its rule's id a number, which no code rule document has. */
+  function withRuleIdBroken(answer: unknown): unknown {
+    const copy = structuredClone(answer);
+    const [record] = codeRuleRecordsIn(copy);
+    if (record === undefined) throw new Error("the answer holds no code rule to break");
+    Reflect.set(record["rule"] as Record<string, unknown>, "id", 42);
+    return copy;
+  }
+
+  /** The SDK client set up as the answers cases use it: a daemon with a real pack, on a test repository the client works in. */
+  async function ruleToolsClient(): Promise<Client> {
     root = await realpath(await mkdtemp(join(tmpdir(), "rerail-daemon-")));
     installJsonPack("complexity", ["complexity-cyclomatic-python"], join(root, "home"));
     startTestRepository(root, join(root, "rerail.sqlite"));
-    const daemon = await start();
     // The SDK's own client: it checks each answer against the output schema the daemon lists, and refuses one that fails.
-    const client = await mcpClient(daemon, { [CALLER_CWD_HEADER]: encodeURIComponent(root) });
+    return mcpClient(await start(), { [CALLER_CWD_HEADER]: encodeURIComponent(root) });
+  }
+
+  it("answers an error in place of a rule tool's answer that holds a broken code rule, which the tool's listing leaves open", async () => {
+    const client = await ruleToolsClient();
+    // Every read of a stored or installed code rule parses it, so no handler answers a broken one; here each rule tool's
+    // handler stands in for one that does, answering its real answer with one rule's id a number.
+    const broken: string[] = [];
+    const handlers = RULE_TOOLS.map(name => {
+      const operation = operations.find(candidate => candidate.id === name)!;
+      const real = operation.handler;
+      return vi.spyOn(operation, "handler").mockImplementation(async (...args) => {
+        const answer = withRuleIdBroken(await real(...args));
+        broken.push(name);
+        return answer;
+      });
+    });
+    try {
+      // As a coding agent's client, which from its listing on checks each answer against the tool's listed output schema:
+      // that check accepts any object in the place of a code rule.
+      await client.listTools();
+      const answers: Array<{ tool: string; refused: boolean; received: boolean }> = [];
+      for (const call of ruleToolCalls()) {
+        const answer = await client.callTool(call);
+        answers.push({ tool: call.name, refused: answer.isError === true, received: answer.structuredContent !== undefined });
+      }
+      // Each handler answered a broken rule, and the daemon, checking each answer against its operation's own schema
+      // before it sends it, answered an error in its place.
+      expect(broken).toEqual(ruleToolCalls().map(call => call.name));
+      expect(answers).toEqual(ruleToolCalls().map(call => ({ tool: call.name, refused: true, received: false })));
+    } finally {
+      for (const handler of handlers) handler.mockRestore();
+      await client.close();
+    }
+  });
+
+  it("accepts each rule tool's answer by its listing, refusing what the SDK's own listing refuses but in the rule, which the daemon refuses", async () => {
+    const client = await ruleToolsClient();
     try {
       const answers = await ruleToolAnswers(client);
       const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool]));
@@ -1734,13 +1861,14 @@ describe("Rerail daemon", () => {
         expect(records.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
         expect(records.filter(copy => copy.listed !== copy.own), name).toEqual([]);
         // In the rule the listing is open. The daemon checks each answer against the operation's own schema before it
-        // sends it, and refuses each rule field of a wrong type the SDK's own listing refuses; its parse fills in a
-        // removed field that has a default, which the SDK's own listing, written in the output form, requires.
+        // sends it (the case that answers an error in place of a broken rule sends one through it), and that schema
+        // refuses each rule field of a wrong type the SDK's own listing refuses; its parse fills in a removed field that
+        // has a default, which the SDK's own listing, written in the output form, requires.
         const output = operations.find(operation => operation.id === name)!.output;
         const rules = await Promise.all(brokenCopies(answer, true).filter(({ mistyped }) => mistyped).map(async ({ broken, copy }) =>
-          ({ broken, own: ownCheck(copy).valid, daemon: (await output.safeParseAsync(copy)).success })));
+          ({ broken, own: ownCheck(copy).valid, operation: (await output.safeParseAsync(copy)).success })));
         expect(rules.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
-        expect(rules.filter(copy => !copy.own && copy.daemon), name).toEqual([]);
+        expect(rules.filter(copy => !copy.own && copy.operation), name).toEqual([]);
       }
     } finally {
       await client.close();
