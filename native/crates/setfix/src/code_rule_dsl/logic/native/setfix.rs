@@ -8985,6 +8985,7 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     let on = on(conn);
+    cone_capture::rel(table, &rel);
     on.derived.write().insert(table.to_owned(), rel);
     on.adopted.lock().insert(table.to_owned());
 }
@@ -9050,6 +9051,7 @@ pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     let conn = conn.db();
     forgotten_on_close();
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9081,6 +9083,7 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
     let dead = if old.ndead == 0 { Vector::new() } else { let mut d: Vector<u64> = old.dead.iter().copied().collect(); d.resize(n.div_ceil(64), 0); d };
     let mut rel = InRel::held(data, n, types, dead);
     Arc::get_mut(&mut rel).unwrap().stored = 0;
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(db).derived.write().insert(table.to_owned(), rel);
@@ -9112,6 +9115,8 @@ fn holds_sorted(conn: impl Scoped, table: &str, mut rel: Arc<InRel>) {
         r.sorted.note(&r.rows, r.k, &cols, 0, n as u32);
     }
     let _ = rel.name.set(table.to_owned());
+    // A form's rows (`plan`'s Rust forms, its passes'): held here, not filed by a stratum's close.
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(conn.db()).derived.write().insert(table.to_owned(), rel);
@@ -9186,6 +9191,7 @@ pub fn retain_distinct(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<
     }
     let rows: Vector<i64> = flat.iter().copied().collect();
     let rel = InRel::from_flat(rows, flat.len() / k, types);
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(conn).derived.write().insert(table.to_owned(), rel);
@@ -9255,6 +9261,7 @@ pub fn hold_source(conn: impl Scoped, table: &str, src: Arc<dyn crate::code_rule
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9271,7 +9278,10 @@ pub fn hold_empty(conn: impl Scoped, table: &str, types: Vec<u8>) {
     let conn = conn.db();
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || 0);
-    on(conn).derived.write().insert(table.to_owned(), InRel::flat(&[], types));
+    let rel = InRel::flat(&[], types);
+    // Held empty (a stratum whose every rule joins an empty relation): the cone lab checks it as such.
+    cone_capture::rel(table, &rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// Holds `table` in `conn`'s run as a relation of `rows` (flat, `types.len()` values each): the program's stated facts
@@ -9284,6 +9294,7 @@ pub fn hold_rows(conn: &Connection, table: &str, types: Vec<u8>, rows: Vector<i6
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9293,6 +9304,7 @@ pub fn hold_bound(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     // Not observed (`author_joins::observe`): an earlier run's set, which this run's maintenance changes, not its own.
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -11793,7 +11805,8 @@ pub mod cone_capture {
     use std::io::Write as _;
     use std::sync::Mutex;
 
-    static DONE: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+    /// Each relation written, by run folder and name: the live rows written of it.
+    static DONE: Mutex<Option<std::collections::HashMap<(String, String), usize>>> = Mutex::new(None);
     /// The run's atoms, to name the symbols a capture holds; and the symbols named already, by folder.
     /// Each run's atoms, by its folder: a run's store has its own, and a run inside it (a phase's) reads its own.
     static ATOMS: Mutex<Option<std::collections::HashMap<String, std::sync::Arc<crate::content_store::atoms::Atoms>>>> = Mutex::new(None);
@@ -11872,7 +11885,7 @@ pub mod cone_capture {
             .collect();
         for (name, pairs) in all {
             let key = (dir.clone(), format!("fn.{name}"));
-            DONE.lock().unwrap().get_or_insert_with(HashSet::new).remove(&key);
+            DONE.lock().unwrap().get_or_insert_with(Default::default).remove(&key);
             rows(&key.1, &["n".to_owned(), "v".to_owned()], &|c| c == 1, pairs.len(), &|r, c| Some(if c == 0 { pairs[r].0 } else { pairs[r].1 }));
         }
     }
@@ -11930,11 +11943,19 @@ pub mod cone_capture {
     pub(super) fn rows(name: &str, columns: &[String], symbol: &dyn Fn(usize) -> bool, n: usize, value: &dyn Fn(usize, usize) -> Option<i64>) {
         let Some(dir) = dir() else { return };
         ON.store(true, std::sync::atomic::Ordering::Relaxed);
-        // Every sighting, its live rows counted: a relation's first is the one written.
+        // Every sighting, its live rows counted: a relation's largest is the one written. Its first was not its
+        // state where the run grows it after (a fact table's rows and then its rules', `py_want`: 1, 35, 1; phase 0's
+        // relations, each rule library's run adding to the store's: `p0_names` 2 … 15).
         let live = (0..n).filter(|&r| columns.is_empty() || value(r, 0).is_some()).count();
         let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("sightings.tsv"))).and_then(|mut f| f.write_all(format!("{name}\t{live}\n").as_bytes()));
-        if !DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((dir.clone(), name.to_owned())) {
-            return;
+        {
+            let mut done = DONE.lock().unwrap();
+            let done = done.get_or_insert_with(Default::default);
+            let key = (dir.clone(), name.to_owned());
+            if done.get(&key).is_some_and(|&w| w >= live) {
+                return;
+            }
+            done.insert(key, live);
         }
         let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
         let folder = std::path::Path::new(&dir).join("rows");

@@ -66,6 +66,8 @@ pub fn key(p: &super::body::Placed) -> [u8; 32] {
         hash.update(b"\0");
         hash.update(crate::code_rule_dsl::logic::profile::var(switch).unwrap_or_default().as_bytes());
     }
+    // A captured run inlines nothing (`keeps::choose`): its choices are not another run's.
+    hash.update(if crate::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty()) { &b"\0captured"[..] } else { &b"\0"[..] });
     // A finding's message template is beside the program, not of it (decision 0225 §3): its edit plans nothing again.
     // The settings are one `.about` relation of the version's digest (a sum of its fact relations' hashes): its hash
     // is taken out and the settings other than `.message` put in, so the key reads no rule and a few settings. The

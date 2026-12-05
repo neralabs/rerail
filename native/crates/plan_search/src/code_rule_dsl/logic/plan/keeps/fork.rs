@@ -15,9 +15,10 @@ use super::{chain, inline, latest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Whether the pass is on (`RERAIL_SHAPE_PER_NAME`, on by default).
+/// Whether the pass is on (`RERAIL_SHAPE_PER_NAME`, on by default). Not in a run the cone lab captures
+/// (`RERAIL_CONE_CAPTURE`): a chain it unfolds into its readers is made nowhere, and the lab had no rows to check.
 pub fn on() -> bool {
-    !std::env::var("RERAIL_SHAPE_PER_NAME").is_ok_and(|v| v == "off")
+    !std::env::var("RERAIL_SHAPE_PER_NAME").is_ok_and(|v| v == "off") && !rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
 }
 
 /// The fork of a chain: its relation and key, the driver's relation and, per key column, the driver's column that
