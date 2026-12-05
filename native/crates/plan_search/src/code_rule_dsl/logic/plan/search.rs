@@ -5617,22 +5617,45 @@ impl Model {
         // available of that relation, by their columns as a mask, with their prices (found once a search).
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
+        // Pass 2 of the design "Planned Row Orders": a derived input whose rows the run holds is priced so too, by the form that
+        // would serve its probe. A key its rows' order leads (the order its keyed readers found, `access::lying_of`;
+        // else its default first order, every column in turn) is read in place, for nothing; a key its readers have
+        // probed shares its make among them; any other costs the least make of the forms a reader's open makes over its
+        // rows (AD-018's, `access::make_ns`). Unpriced, `look_rr_dk` was led by `bound_in`, probing `swalk_rr_dk` and
+        // `rpair_rr_dk` on keys neither lay in: two keyed copies, 2.04 s, where led by `rpair` both read in place (0.63 s).
         let priced_orders = super::super::native::setfix::access::order_prices();
-        let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
+        enum Orders<'a> {
+            /// A held input (0706 §3): its absent order's build, and its orders available by mask with a reader's share.
+            Held(f64, Vec<(u64, f64)>),
+            /// A derived input: its name and arity, the masks its lying order leads and its orders probed (mask,
+            /// readers, rows), each read from its record the first time a probe needs it (most probes are of a key
+            /// its order leads, and never read the second; read for every join of every search up front, the two
+            /// records cost +1.2% of `all`'s CPU), its rows, and each column's distinct values.
+            Derived { rel: &'a str, k: usize, lies: std::sync::OnceLock<Vec<u64>>, probed: std::sync::OnceLock<Vec<(u64, usize, u64)>>, rows: f64, ndv: Vec<f64> },
+        }
+        let orders: Vec<Option<Orders>> = joins
             .iter()
             .map(|&j| {
                 let Lit::Atom(a) = b.view(j) else { return None };
                 let rel = b.rel(a);
-                if !priced_orders || a.neg() || !self.stats.held.contains(rel) || self.derived.contains(rel) || self.view_src.contains_key(rel) || self.stats.solving.contains(rel) {
+                if !priced_orders || a.neg() || self.view_src.contains_key(rel) || self.stats.solving.contains(rel) {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let of = super::super::native::setfix::access::orders_of(rel);
-                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), of))
+                let k = b.args(j).len();
+                // A derived input whose rows the run holds: an earlier stratum's, its sketch's counts read (`held`
+                // lists the run's inputs, never a derived relation). Before (the inline decision's estimates), none.
+                if self.derived.contains(rel) && (0..k).any(|c| self.stats.counts.at(rel, c).is_some()) {
+                    return Some(Orders::Derived { rel, k, lies: Default::default(), probed: Default::default(), rows: self.card(rel), ndv: (0..k).map(|c| self.ndv_or_default(rel, c)).collect() });
+                }
+                if !self.stats.held.contains(rel) || self.derived.contains(rel) {
+                    return None;
+                }
+                Some(Orders::Held(build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), super::super::native::setfix::access::orders_of(rel)))
             })
             .collect();
         let order_cost = |i: usize, bound: u128| -> f64 {
-            let Some((absent, of)) = &orders[i] else { return 0.0 };
+            let Some(priced) = &orders[i] else { return 0.0 };
             if jmask[i] & bound == 0 {
                 return 0.0;
             }
@@ -5643,7 +5666,25 @@ impl Model {
             if cols == 0 || cols == all {
                 return 0.0;
             }
-            of.iter().find(|&&(m, _)| m == cols).map_or(*absent, |&(_, c)| c) / rerail_logic_core::code_rule_dsl::logic::access::PROBE_NS
+            use rerail_logic_core::code_rule_dsl::logic::access::{PROBE_NS, make_ns};
+            match priced {
+                Orders::Held(absent, of) => of.iter().find(|&&(m, _)| m == cols).map_or(*absent, |&(_, c)| c) / PROBE_NS,
+                Orders::Derived { rel, k, lies, probed, rows, ndv } => {
+                    let lies = lies.get_or_init(|| {
+                        let lying = super::super::native::setfix::access::lying_of(rel).unwrap_or_else(|| (0..*k as u16).collect());
+                        lying.iter().scan(0u64, |m, &c| { *m |= 1 << c.min(63); Some(*m) }).collect()
+                    });
+                    if lies.contains(&cols) {
+                        return 0.0;
+                    }
+                    let distinct: f64 = ndv.iter().enumerate().filter(|&(c, _)| cols >> c.min(63) & 1 == 1).map(|(_, d)| d).sum();
+                    let n = cols.count_ones();
+                    match probed.get_or_init(|| super::super::native::setfix::access::readers_of(rel)).iter().find(|p| p.0 == cols) {
+                        Some(&(_, readers, held)) => make_ns(held as f64, n, distinct) / f64::from((readers as u32).max(1)) / PROBE_NS,
+                        None => make_ns(*rows, n, distinct) / PROBE_NS,
+                    }
+                }
+            }
         };
         // By subset mask (at most `GREEDY` joins, so 4,096 subsets).
         let mut cells: Vec<Option<Cell>> = (0..1usize << joins.len()).map(|_| None).collect();

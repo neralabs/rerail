@@ -393,6 +393,46 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by (0, 2): an order made ahead of its walk");
 }
 
+/// Pass 2 of the design "Planned Row Orders": a keyed read of a derived relation files the order its rows lie in, the
+/// order its producer wrote (its first, 0, 1, 2), which the search reads as in place for a key it leads. A relation
+/// none has read has no record.
+#[test]
+fn a_keyed_read_files_the_order_its_relations_rows_lie_in() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000i64;
+    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
+    let mut rel = rels.pop().expect("p");
+    for id in 0..n {
+        rel.push(&[id % 7, id, id % 5]);
+    }
+    let rel = InRel::moved(rel);
+    assert_eq!(rel.lying_order().map(|o| o.to_vec()), Some(vec![0, 1, 2]), "its rows lie in its first order");
+    assert_eq!(super::access::lying_of("p"), None, "no read yet");
+    super::access::note_lying("p", &rel);
+    assert_eq!(super::access::lying_of("p"), Some(vec![0, 1, 2]), "the read filed its order");
+}
+
+/// An order's readers over the record's layers (`access::readers_of`): the plans that probed it in any layer, each
+/// once, its rows the last layer's.
+#[test]
+fn an_orders_readers_are_counted_once_across_the_records_layers() {
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    super::access::seed_readers("p", &[1, 2], &[10, 20, 30], 100);
+    let chunk = filed::ChunkFiled::new(filed::snapshot());
+    {
+        let _bound = filed::bind(&chunk);
+        super::access::seed_readers("p", &[1, 2], &[20, 40], 200);
+        super::access::seed_readers("p", &[0], &[50], 200);
+    }
+    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
+    let _bound = filed::bind(&layered);
+    let mut got = super::access::readers_of("p");
+    got.sort_unstable();
+    assert_eq!(got, vec![(0b001, 1, 200), (0b110, 4, 200)], "(1, 2)'s readers 10, 20, 30, 40; (0)'s 50");
+    assert!(super::access::readers_of("q").is_empty(), "another relation's none");
+}
+
 /// `serving::written` over a record in layers (decision 0742 §2: the run's as filed, then a stratum's layer of the
 /// writes it reads from), each relation's reads read where they lie: a key read only in the later layer is written,
 /// and a key whose layers each hold part (no probes in the first, the probes in the second) is folded across them as

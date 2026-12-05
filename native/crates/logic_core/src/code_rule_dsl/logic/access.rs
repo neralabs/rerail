@@ -269,6 +269,15 @@ pub fn form_ns(form: Form, r: &Read) -> Option<f64> {
     Some(make + r.probes * probe + past * row)
 }
 
+/// The least make, in ns, of the forms a reader's open makes for a key of `cols` columns over `rows` rows whose
+/// columns hold `distinct` values together (a block hash index, an order made ahead, value bitmaps; `form_ns`'s
+/// makes): what the join search prices a probe of a derived input by where no order serves its key (the design
+/// "Planned Row Orders", pass 2).
+pub fn make_ns(rows: f64, cols: u32, distinct: f64) -> f64 {
+    let read = Read { rows, cols, distinct, ..Read::default() };
+    [Form::Block, Form::Order, Form::Bitmaps].into_iter().filter_map(|f| form_ns(f, &read)).fold(f64::INFINITY, f64::min)
+}
+
 /// The cheapest form of `read`, and its price (ties to the earlier in `Form::ALL`).
 pub fn cheapest(read: &Read) -> (Form, f64) {
     Form::ALL

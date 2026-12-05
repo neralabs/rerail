@@ -3677,6 +3677,42 @@ fn a_probe_by_values_drawn_once_reads_the_mean_rows_a_value() {
 /// by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents (1.5 for 22 to 95 a scope), and
 /// the order from the bindings out at a 58th of what it ran. Bound by its document alone, a probe reads the
 /// document's rows as before; a relation with no document column is priced as before.
+/// Pass 2 of the design "Planned Row Orders": a probe of a derived input the run holds is priced by the form that
+/// serves its key. `q` read by `y` (its column 0, its default first order's lead) is read in place; `p` read by `y`
+/// (its column 1, which no order of `p` leads) costs the least make of a reader's forms over `p`'s 10,000 rows. Led by
+/// `q`, the join reads 1,000 rows fewer and builds that; led by `p`, it builds nothing, and is taken. Unpriced,
+/// `look_rr_dk` was led by `bound_in` and probed `swalk_rr_dk` and `rpair_rr_dk` on keys neither lay in (2.04 s), where
+/// led by `rpair` it read both in place (0.63 s).
+#[test]
+fn a_derived_inputs_probe_is_priced_by_the_form_that_serves_its_key() {
+    use crate::code_rule_dsl::logic::join_size::JoinCounts;
+    let p = parse_version(".decl p(x: number, y: number)\n.decl q(y: number, z: number)\n.decl h(x: number, z: number)\nh(x, z) :- p(x, y), q(y, z).\n.output h\n").unwrap();
+    let lead = |priced: bool| {
+        let mut model = bare_model(&p);
+        for (r, rows) in [("p", 10_000.0), ("q", 9_000.0)] {
+            model.stats.card.insert(r, rows);
+            for c in 0..2 {
+                model.ndv.insert((r, c), rows);
+                model.stats.fan.insert((r, c), 1.0);
+            }
+        }
+        if priced {
+            // Both derived and held: an earlier stratum's, their sketches' counts read.
+            model.derived = model.derived.with(["p", "q"]);
+            for (r, rows) in [("p", 10_000i64), ("q", 9_000)] {
+                model.stats.counts.insert((r, 0), std::sync::Arc::new(JoinCounts::of(0..rows)));
+            }
+        }
+        let (order, work, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).expect("planned");
+        let b = body::nth(&p, 0);
+        (b.rel(b.atom(order[0].at).expect("an atom")).to_owned(), work)
+    };
+    let (unpriced, work) = lead(false);
+    assert_eq!(unpriced, "q", "unpriced, the fewer rows lead ({work:.0})");
+    let (priced, work) = lead(true);
+    assert_eq!(priced, "p", "priced, the order that builds nothing leads ({work:.0})");
+}
+
 #[test]
 fn a_document_column_bound_beside_its_node_does_not_divide_a_probe() {
     let priced_as = |rel: &str, by: &str, scopes_measured: bool| {

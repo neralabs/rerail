@@ -11023,6 +11023,18 @@ impl InRel {
     /// The order on `cols`' columns (in the order their rows lie in) that every row is recorded to lie in (`sorted`:
     /// the ranges its writer noted, a frozen relation's in its block): the order a reader's probe of `cols` reads
     /// them in place by. `None` where some row is not known so.
+    /// The order its rows lie in: its columns in turn, as far as every row lies in them (`lies_on`'s test, the longest
+    /// lead that passes it). `None` where no column does.
+    pub(super) fn lying_order(&self) -> Option<Vector<usize>> {
+        let n = self.n as u32;
+        if n == 0 {
+            return None;
+        }
+        let lying = self.sorted.lying(0, n)?;
+        let whole = |head: &[usize]| self.sorted.within(head, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() == u64::from(n);
+        (1..=lying.len()).rev().find(|&l| whole(&lying[..l])).map(|l| lying[..l].iter().copied().collect())
+    }
+
     fn lies_on(&self, cols: &[usize]) -> Option<Vector<usize>> {
         let n = self.n as u32;
         if n == 0 || cols.is_empty() {
