@@ -314,7 +314,7 @@
 #define CH_PTABLE_AT 484u
 #define CH_DIR_AT 488u
 #define CH_END_AT 492u
-#define CH_ITEMS_AT 2560u
+#define CH_ITEMS_AT 2576u
 #define CH_ITEM_BYTES 16u
 #define CH_CHAIN_WORDS 12u
 #define CH_STEP_WORDS 8u
@@ -392,7 +392,7 @@
 #define CH_LSYMS_AT 576u
 #define CH_FNS_AT 1200u
 #define CH_FN_BYTES 16u
-#define CH_FN_NAMES 85u
+#define CH_FN_NAMES 86u
 #define CH_FN_WORDS 3u
 #define CH_KINDS 111u
 #define CH_FIELDS 45u
@@ -661,5 +661,6 @@
 #define FN_SHA256 50u
 #define FN_LOWER 51u
 #define FN_CONVERT 52u
-#define FN_COUNT 53u
-#define FN_SIGS {2u, 2u, 2u, 2u, 2u, 2u, 2u, 19u, 2u, 1u, 1u, 17u, 50u, 17u, 50u, 17u, 257u, 50u, 257u, 258u, 306u, 274u, 273u, 273u, 306u, 371u, 273u, 275u, 273u, 273u, 273u, 273u, 306u, 371u, 275u, 274u, 275u, 273u, 306u, 273u, 306u, 306u, 371u, 275u, 17u, 2u, 2u, 2u, 2u, 257u, 273u, 273u, 371u}
+#define FN_NFKC 53u
+#define FN_COUNT 54u
+#define FN_SIGS {2u, 2u, 2u, 2u, 2u, 2u, 2u, 19u, 2u, 1u, 1u, 17u, 50u, 17u, 50u, 17u, 257u, 50u, 257u, 258u, 306u, 274u, 273u, 273u, 306u, 371u, 273u, 275u, 273u, 273u, 273u, 273u, 306u, 371u, 275u, 274u, 275u, 273u, 306u, 273u, 306u, 306u, 371u, 275u, 17u, 2u, 2u, 2u, 2u, 257u, 273u, 273u, 371u, 273u}

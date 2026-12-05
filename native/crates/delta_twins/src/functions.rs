@@ -120,6 +120,9 @@ functions! {
     /// `snakeCase`, `kebabCase`; any other: `s`), its words split at the separators `seps` names (`dash`,
     /// `underscore`, `dot`, `space`, `slash`, `caseChange`, comma-separated; `""`: all of them).
     Convert = "convert"(Text, Text, Text) -> Text;
+    /// The text's Unicode NFKC (`unicode-normalization`'s `nfkc`, the main engine's): each character's compatibility
+    /// decomposition, its combining marks in canonical order, then composed (`nfkc`'s tables).
+    Nfkc = "nfkc"(Text) -> Text;
 }
 
 impl F {
@@ -585,6 +588,10 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             convert(t[0], t[1], t[2], out);
             text
         }
+        F::Nfkc => {
+            nfkc(t[0], out);
+            text
+        }
         F::Sha256 => {
             for b in sha256(t[0].as_bytes()) {
                 let _ = write!(out, "{b:02x}");
@@ -932,6 +939,9 @@ fn sha256(m: &[u8]) -> [u8; 32] {
 }
 
 pub mod unicode;
+// The twins hold no `static` (the crate's rules): its tables are constants, read where used.
+#[allow(clippy::large_const_arrays)]
+pub mod nfkc;
 
 /// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).
 fn in_ranges(r: &[(u32, u32)], c: char) -> bool {
@@ -1048,6 +1058,156 @@ fn convert(s: &str, to: &str, seps: &str, out: &mut Out<'_>) {
             word(&s[start..], out);
         }
         _ => out.push_str(s),
+    }
+}
+
+// ---- NFKC ----------------------------------------------------------------------------------------------------------
+
+/// Hangul's syllables, made of their jamo by arithmetic (Unicode §3.12): the first syllable, leading, vowel and trailing
+/// jamo (the trailing one before the first), and their counts.
+const HANGUL: (u32, u32, u32, u32) = (0xAC00, 0x1100, 0x1161, 0x11A7);
+const HANGUL_L: u32 = 19;
+const HANGUL_V: u32 = 21;
+const HANGUL_T: u32 = 28;
+
+/// The length of `c`'s full compatibility decomposition (1: itself), and where its characters lie in `nfkc::CHARS`
+/// (none: a Hangul syllable's, or itself).
+fn nk_entry(c: char) -> (usize, Option<usize>) {
+    let s = (c as u32).wrapping_sub(HANGUL.0);
+    if s < HANGUL_L * HANGUL_V * HANGUL_T {
+        return (if s.is_multiple_of(HANGUL_T) { 2 } else { 3 }, None);
+    }
+    match nfkc::DECOMP.binary_search_by_key(&(c as u32), |e| e.0) {
+        Ok(i) => (nfkc::DECOMP[i].2 as usize, Some(nfkc::DECOMP[i].1 as usize)),
+        Err(_) => (1, None),
+    }
+}
+
+/// The `j`th character of `c`'s full compatibility decomposition.
+fn nk_part(c: char, j: usize) -> char {
+    let s = (c as u32).wrapping_sub(HANGUL.0);
+    let y = match nk_entry(c) {
+        (_, Some(at)) => nfkc::CHARS[at + j],
+        _ if s < HANGUL_L * HANGUL_V * HANGUL_T => match j {
+            0 => HANGUL.1 + s / (HANGUL_V * HANGUL_T),
+            1 => HANGUL.2 + s % (HANGUL_V * HANGUL_T) / HANGUL_T,
+            _ => HANGUL.3 + s % HANGUL_T,
+        },
+        _ => c as u32,
+    };
+    char::from_u32(y).unwrap_or(c)
+}
+
+/// A place in `s`'s decomposition (`(k, j)`: the `j`th character of the one at byte `k`'s): its character.
+fn nk_at(s: &str, (k, j): (usize, usize)) -> char {
+    s[k..].chars().next().map_or('\0', |c| nk_part(c, j))
+}
+
+/// The place after `(k, j)` in `s`'s decomposition.
+fn nk_step(s: &str, (k, j): (usize, usize)) -> (usize, usize) {
+    let c = s[k..].chars().next().unwrap_or('\0');
+    if j + 1 < nk_entry(c).0 { (k, j + 1) } else { (k + c.len_utf8(), 0) }
+}
+
+/// `c`'s canonical combining class (0: a starter).
+fn nk_class(c: char) -> u32 {
+    let x = c as u32;
+    let i = nfkc::CLASS.partition_point(|r| r.1 < x);
+    nfkc::CLASS.get(i).filter(|r| r.0 <= x).map_or(0, |r| r.2)
+}
+
+/// The primary composite of `a` and `b`, if they have one.
+fn nk_compose(a: char, b: char) -> Option<char> {
+    let (x, y) = (a as u32, b as u32);
+    let (l, v, t) = (x.wrapping_sub(HANGUL.1), y.wrapping_sub(HANGUL.2), y.wrapping_sub(HANGUL.3));
+    if l < HANGUL_L && v < HANGUL_V {
+        return char::from_u32(HANGUL.0 + (l * HANGUL_V + v) * HANGUL_T);
+    }
+    let s = x.wrapping_sub(HANGUL.0);
+    if s < HANGUL_L * HANGUL_V * HANGUL_T && s % HANGUL_T == 0 && t > 0 && t < HANGUL_T {
+        return char::from_u32(x + t);
+    }
+    nfkc::COMPOSE.binary_search_by_key(&(x, y), |e| (e.0, e.1)).ok().and_then(|i| char::from_u32(nfkc::COMPOSE[i].2))
+}
+
+/// The non-starters of `s`'s decomposition from place `a` to `b`, in canonical order (by class, then place: each class
+/// present a walk, lowest first), each composed with starter `st` where nothing between blocks it (a mark left between
+/// of its class or more; those left are in order, so the last of them) and the two have a primary composite: the
+/// starter they make, and whether any is left (each written to `out`, where given).
+fn nk_marks(s: &str, a: (usize, usize), b: (usize, usize), mut st: Option<char>, mut out: Option<&mut Out<'_>>) -> (Option<char>, bool) {
+    let (mut class, mut last, mut left) = (0u32, 0u32, false);
+    loop {
+        let (mut next, mut at) = (u32::MAX, a);
+        while at != b {
+            let q = nk_class(nk_at(s, at));
+            if q > class && q < next {
+                next = q;
+            }
+            at = nk_step(s, at);
+        }
+        if next == u32::MAX {
+            return (st, left);
+        }
+        let mut at = a;
+        while at != b {
+            let c = nk_at(s, at);
+            at = nk_step(s, at);
+            if nk_class(c) != next {
+                continue;
+            }
+            if let Some(k) = st.filter(|_| last < next).and_then(|x| nk_compose(x, c)) {
+                st = Some(k);
+                continue;
+            }
+            (last, left) = (next, true);
+            if let Some(o) = out.as_deref_mut() {
+                o.push_char(c);
+            }
+        }
+        class = next;
+    }
+}
+
+/// `s`'s NFKC (Unicode §3.11, UAX 15), read in place: its characters' decompositions, each run of non-starters in
+/// canonical order (`nk_marks`), each character composed with the last starter where nothing between blocks it and
+/// the two have a primary composite. The starter is held until what follows can no longer change it: a starter it
+/// does not compose with, or marks left after it.
+fn nfkc(s: &str, out: &mut Out<'_>) {
+    let (mut at, end) = ((0, 0), (s.len(), 0));
+    let mut st: Option<char> = None;
+    while at != end {
+        let c = nk_at(s, at);
+        if nk_class(c) == 0 {
+            match st.and_then(|x| nk_compose(x, c)) {
+                Some(k) => st = Some(k),
+                None => {
+                    if let Some(x) = st {
+                        out.push_char(x);
+                    }
+                    st = Some(c);
+                }
+            }
+            at = nk_step(s, at);
+            continue;
+        }
+        let mut b = at;
+        while b != end && nk_class(nk_at(s, b)) != 0 {
+            b = nk_step(s, b);
+        }
+        match nk_marks(s, at, b, st, None) {
+            (made, false) => st = made,
+            (made, true) => {
+                if let Some(x) = made {
+                    out.push_char(x);
+                }
+                nk_marks(s, at, b, st, Some(out));
+                st = None;
+            }
+        }
+        at = b;
+    }
+    if let Some(x) = st {
+        out.push_char(x);
     }
 }
 

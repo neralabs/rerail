@@ -5021,6 +5021,7 @@ dependencies = [
  "rerail-delta-twins",
  "rerail-rr-syntax",
  "rerail-uglycl",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -1120,9 +1120,12 @@ UKL_RARE bool fl_parse(Ft x, UKL_PRIVATE uint64_t* out) {
 
 // ---- Unicode case (`lower`, `convert`) --------------------------------------------------------------------------------
 
-// The twin's tables (`unicode.h`, Rust's `char` and `str`), by number: 0 and 2 a case map's runs (lower, upper; four
-// words each: first, last, delta, stride), 1 and 3 its many-character entries (four: the character, its up to three),
-// 4 to 7 ranges (two words: first, last): Lowercase, Uppercase, Final_Sigma's Case_Ignorable and Cased.
+// The twin's tables (`unicode.h`), by number: 0 and 2 a case map's runs (lower, upper; four words each: first, last,
+// delta, stride), 1 and 3 its many-character entries (four: the character, its up to three), 4 to 7 ranges (two words:
+// first, last): Lowercase, Uppercase, Final_Sigma's Case_Ignorable and Cased (Rust's `char` and `str`); 8 to 11 NFKC's
+// (`unicode-normalization`'s): the decompositions (three: the character, where its characters lie in 9, how many),
+// their characters (one), the combining classes' runs (three: first, last, class), the primary composites (three:
+// first, second, composite).
 UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
     switch (t) {
     case 0u: return UC_LOWER_RUNS[i];
@@ -1132,7 +1135,11 @@ UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
     case 4u: return UC_LOWERCASE[i];
     case 5u: return UC_UPPERCASE[i];
     case 6u: return UC_SIGMA_SKIP[i];
-    default: return UC_SIGMA_CASED[i];
+    case 7u: return UC_SIGMA_CASED[i];
+    case 8u: return UC_NK_DECOMP[i];
+    case 9u: return UC_NK_CHARS[i];
+    case 10u: return UC_NK_CLASS[i];
+    default: return UC_NK_COMPOSE[i];
     }
 }
 UKL_INLINE uint32_t uc_count(uint32_t t) {
@@ -1144,7 +1151,11 @@ UKL_INLINE uint32_t uc_count(uint32_t t) {
     case 4u: return UC_LOWERCASE_N;
     case 5u: return UC_UPPERCASE_N;
     case 6u: return UC_SIGMA_SKIP_N;
-    default: return UC_SIGMA_CASED_N;
+    case 7u: return UC_SIGMA_CASED_N;
+    case 8u: return UC_NK_DECOMP_N;
+    case 9u: return UC_NK_CHARS_N;
+    case 10u: return UC_NK_CLASS_N;
+    default: return UC_NK_COMPOSE_N;
     }
 }
 // The first entry of table `t` (`w` words each) whose word `at` is `c` or more.
@@ -1298,6 +1309,144 @@ UKL_INLINE void fn_convert(Ft s, Ft to, Ft seps, UKL_PRIVATE Fo* o) {
     }
 }
 
+// ---- NFKC (`nfkc`) ----------------------------------------------------------------------------------------------------
+
+// The twin's (`functions::nfkc`), read in place: a place in the text's decomposition is `(k, j)`, the `j`th character of
+// the one at byte `k`'s. Hangul's syllables are made of their jamo by arithmetic (Unicode §3.12).
+#define NK_S 0xAC00u
+#define NK_L 0x1100u
+#define NK_V 0x1161u
+#define NK_T 0x11A7u
+#define NK_SN 11172u
+// `c`'s decomposition entry (table 8), else the entries' count.
+UKL_INLINE uint32_t nk_entry(uint32_t c) {
+    uint32_t i = uc_find(8u, 3u, 0u, c);
+    return i < uc_count(8u) && uc_word(8u, 3u * i) == c ? i : uc_count(8u);
+}
+// The length of `c`'s full compatibility decomposition (1: itself).
+UKL_INLINE uint32_t nk_len(uint32_t c) {
+    if (c - NK_S < NK_SN) return (c - NK_S) % 28u == 0u ? 2u : 3u;
+    uint32_t e = nk_entry(c);
+    return e < uc_count(8u) ? uc_word(8u, 3u * e + 2u) : 1u;
+}
+// The `j`th character of `c`'s full compatibility decomposition.
+UKL_INLINE uint32_t nk_part(uint32_t c, uint32_t j) {
+    uint32_t s = c - NK_S;
+    if (s < NK_SN) return j == 0u ? NK_L + s / 588u : j == 1u ? NK_V + s % 588u / 28u : NK_T + s % 28u;
+    uint32_t e = nk_entry(c);
+    return e < uc_count(8u) ? uc_word(9u, uc_word(8u, 3u * e + 1u) + j) : c;
+}
+// The character at place `(k, j)` of `x`'s decomposition.
+UKL_INLINE uint32_t nk_at(Ft x, uint32_t k, uint32_t j) {
+    uint32_t at = k;
+    return nk_part(ft_char(x, &at), j);
+}
+// `(*k, *j)` moved to the next place.
+UKL_INLINE void nk_step(Ft x, UKL_PRIVATE uint32_t* k, UKL_PRIVATE uint32_t* j) {
+    uint32_t at = *k, c = ft_char(x, &at);
+    if (*j + 1u < nk_len(c)) {
+        *j += 1u;
+    } else {
+        *k = at;
+        *j = 0u;
+    }
+}
+// `c`'s canonical combining class (0: a starter).
+UKL_INLINE uint32_t nk_class(uint32_t c) {
+    uint32_t i = uc_find(10u, 3u, 1u, c);
+    return i < uc_count(10u) && uc_word(10u, 3u * i) <= c ? uc_word(10u, 3u * i + 2u) : 0u;
+}
+// Whether `a` and `b` have a primary composite: it, at `*r`.
+UKL_INLINE bool nk_compose(uint32_t a, uint32_t b, UKL_PRIVATE uint32_t* r) {
+    if (a - NK_L < 19u && b - NK_V < 21u) {
+        *r = NK_S + ((a - NK_L) * 21u + (b - NK_V)) * 28u;
+        return true;
+    }
+    if (a - NK_S < NK_SN && (a - NK_S) % 28u == 0u && b - NK_T - 1u < 27u) {
+        *r = a + (b - NK_T);
+        return true;
+    }
+    uint32_t lo = 0u, hi = uc_count(11u);
+    while (lo < hi) {
+        uint32_t m = (lo + hi) / 2u, ma = uc_word(11u, 3u * m);
+        if (ma < a || (ma == a && uc_word(11u, 3u * m + 1u) < b)) lo = m + 1u;
+        else hi = m;
+    }
+    if (lo < uc_count(11u) && uc_word(11u, 3u * lo) == a && uc_word(11u, 3u * lo + 1u) == b) {
+        *r = uc_word(11u, 3u * lo + 2u);
+        return true;
+    }
+    return false;
+}
+// The non-starters of `x`'s decomposition from place `(ak, aj)` to `(bk, bj)`, in canonical order (by class, then
+// place: each class present a walk, lowest first), each composed with the starter `*st` (where `have`) when nothing
+// between blocks it (a mark left between of its class or more: those left are in order, so the last of them) and the
+// two have a primary composite: `*st` the starter they make; whether any is left; each left written to `o` (`emit`).
+UKL_INLINE bool nk_marks(Ft x, uint32_t ak, uint32_t aj, uint32_t bk, uint32_t bj, bool have, UKL_PRIVATE uint32_t* st, bool emit, UKL_PRIVATE Fo* o) {
+    uint32_t cls = 0u, last = 0u, left = 0u;
+    for (;;) {
+        uint32_t next = 0xFFFFFFFFu, k = ak, j = aj;
+        while (k != bk || j != bj) {
+            uint32_t q = nk_class(nk_at(x, k, j));
+            if (q > cls && q < next) next = q;
+            nk_step(x, &k, &j);
+        }
+        if (next == 0xFFFFFFFFu) break;
+        k = ak;
+        j = aj;
+        while (k != bk || j != bj) {
+            uint32_t c = nk_at(x, k, j), r = 0u;
+            nk_step(x, &k, &j);
+            if (nk_class(c) != next) continue;
+            if (have && last < next && nk_compose(*st, c, &r)) {
+                *st = r;
+                continue;
+            }
+            last = next;
+            left = 1u;
+            if (emit) fo_char(o, c);
+        }
+        cls = next;
+    }
+    return left != 0u;
+}
+// `x`'s NFKC (Unicode §3.11, UAX 15), read in place: its characters' decompositions, each run of non-starters in
+// canonical order (`nk_marks`), each character composed with the last starter where nothing between blocks it and the
+// two have a primary composite. The starter is held until what follows can no longer change it: a starter it does not
+// compose with, or marks left after it.
+UKL_RARE void fn_nfkc(Ft x, UKL_PRIVATE Fo* o) {
+    uint32_t k = 0u, j = 0u, st = 0u;
+    bool have = false;
+    while (k < x.len) {
+        uint32_t c = nk_at(x, k, j), r = 0u;
+        if (nk_class(c) == 0u) {
+            if (have && nk_compose(st, c, &r)) {
+                st = r;
+            } else {
+                if (have) fo_char(o, st);
+                st = c;
+                have = true;
+            }
+            nk_step(x, &k, &j);
+            continue;
+        }
+        uint32_t bk = k, bj = j;
+        while (bk < x.len && nk_class(nk_at(x, bk, bj)) != 0u) nk_step(x, &bk, &bj);
+        uint32_t made = st;
+        if (nk_marks(x, k, j, bk, bj, have, &made, false, o)) {
+            if (have) fo_char(o, made);
+            uint32_t again = st;
+            nk_marks(x, k, j, bk, bj, have, &again, true, o);
+            have = false;
+        } else {
+            st = made;
+        }
+        k = bk;
+        j = bj;
+    }
+    if (have) fo_char(o, st);
+}
+
 // ---- the call --------------------------------------------------------------------------------------------------------
 
 // Function `f` of `a` (its signature's kinds, in order): its answer (`FN_NONE`, `FN_NUM` with `*num`, `FN_TEXT` made
@@ -1438,6 +1587,7 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
     case FN_SHA256: fn_sha256(t0, o); return FN_TEXT;
     case FN_LOWER: uc_lower(t0, o); return FN_TEXT;
     case FN_CONVERT: fn_convert(t0, t1, t2, o); return FN_TEXT;
+    case FN_NFKC: fn_nfkc(t0, o); return FN_TEXT;
     default: return FN_NONE;
     }
 }
