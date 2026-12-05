@@ -82,12 +82,13 @@ pub const MAX_ARITY: usize = 16;
 
 /// The names it compares, in order: the views (`tape::View::ALL`'s), the comparisons' operators, the K-form's
 /// relations the single-file wave writes (`kform::RELATIONS`' first eight: no rule derives `k_shape`), a join shape
-/// hint's setting and waits (`shape`, `after`, `bound`: `k0_pass` reads them, `k_shape` holds the waits), K-form's step kinds
+/// hint's setting and waits (`shape`, `after`, `bound`: `k0_pass` reads them, `k_shape` holds the waits), the regex
+/// relations (`match`, `match_all`, `match_group`: `k0_pass` binds their groups or refuses them), K-form's step kinds
 /// (`intern::STEP_KINDS`). The first `CHAIN_NAMES` are the language's names before its step kinds
 /// (`intern::language_names`).
-pub const CHAIN_NAMES: [&str; 24] = [
+pub const CHAIN_NAMES: [&str; 27] = [
     "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
-    "after", "bound",
+    "after", "bound", "match", "match_all", "match_group",
 ];
 pub const NAMES: usize = CHAIN_NAMES.len() + 4;
 /// The K-form's relations' first name, and their count.
@@ -98,6 +99,10 @@ pub const KFORM: usize = 8;
 pub const N_SHAPE: usize = 21;
 pub const N_AFTER: usize = 22;
 pub const N_BOUND: usize = 23;
+/// The regex relations (R13 T7): a whole match of a pattern, each match of it, and a group over a span.
+pub const N_MATCH: usize = 24;
+pub const N_MATCH_ALL: usize = 25;
+pub const N_MATCH_GROUP: usize = 26;
 pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
 /// A function's call (`fn`; R13, the *Incremental Primitives* page §9).

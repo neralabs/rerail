@@ -29,6 +29,6 @@ pub unsafe fn k0_pass_count_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		{ let p = (argv.wrapping_add(19).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5376 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id10cfa28d24a467d(cx);
+		i20b44199fc65ca1e(cx);
 	}
 }

@@ -7,7 +7,7 @@
 use crate::block::{BODY_AT, Id};
 use crate::bloom::{self, Bloom};
 use crate::hash::row_digest;
-use crate::pod::{set_word, word};
+use crate::pod::{set_word, word, words};
 use crate::relation::{Relation, leading};
 use crate::runs::{MAX_IX, ShapeW};
 use core::cmp::Ordering;
@@ -202,7 +202,8 @@ impl<'a> OwnRows<'a> {
 #[derive(Clone, Copy)]
 pub struct Layer<'a> {
     pub bytes: &'a [u8],
-    pub head: LayerHead,
+    /// Its header, read where it lies in the block.
+    pub head: &'a LayerHead,
     pub rows: &'a Relation,
     pub parts: &'a Relation,
     pub gone: &'a Relation,
@@ -215,7 +216,7 @@ impl<'a> Layer<'a> {
         if bytes.len() < BODY_AT + LAYER_BODY {
             return Err("not a layer block");
         }
-        let head: LayerHead = word(bytes, BODY_AT);
+        let head: &'a LayerHead = &words(bytes, BODY_AT, 1)[0];
         if head.magic != LAYER_MAGIC {
             return Err("not a layer block");
         }
@@ -226,7 +227,7 @@ impl<'a> Layer<'a> {
         let rows = rel(head.rows, "the layer's rows, frozen")?;
         let parts = rel(head.parts, "the layer's parts, frozen")?;
         let gone = rel(head.gone, "the layer's gone, frozen")?;
-        Ok(Layer { bytes, head, rows, parts, gone, own: OwnRows::of(bytes, &head, rows) })
+        Ok(Layer { bytes, head, rows, parts, gone, own: OwnRows::of(bytes, head, rows) })
     }
 
     /// Its first own row's id: every id the layer below reads.

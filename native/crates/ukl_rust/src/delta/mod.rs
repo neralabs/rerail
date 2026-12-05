@@ -82,6 +82,8 @@ mod shared_73;
 mod shared_74;
 mod shared_75;
 mod shared_76;
+mod shared_77;
+mod shared_78;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
@@ -396,7 +398,7 @@ pub const PROGRAMS: [u64; 13] = [
     0x2bbb41e3ce4c45fe, // cache
     0xb5e5bb63f905c414, // drop
     0x0f1ab0ba47f26b7b, // semi
-    0x329b54f6c4ac3c24, // k0
+    0x3608be41e875d219, // k0
     0xe93d2a43e9109dc2, // intern
     0x802d4dbd4ee8c9ba, // trace
     0xcafbbf3d0ce51709, // house
@@ -471,7 +473,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("anti_rows_clear_items", semi_anti_rows_clear_items::anti_rows_clear_items_w8 as Kernel),
             ("anti_rows_clear", semi_anti_rows_clear::anti_rows_clear_w8 as Kernel),
         ],
-        0x329b54f6c4ac3c24 => vec![
+        0x3608be41e875d219 => vec![
             ("delta_batch_in", k0_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", k0_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", k0_delta_guard::delta_guard_w8 as Kernel),

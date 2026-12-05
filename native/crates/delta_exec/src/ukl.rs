@@ -34,6 +34,8 @@ use rerail_delta_twins::semi::{ReplaceP, SemiP};
 use rerail_delta_twins::intern as intern_twin;
 use rerail_delta_twins::chains as ch_twin;
 use rerail_delta_twins::wave as wave_twin;
+use rerail_delta_twins::functions::rx as rx_twin;
+use rerail_delta_twins::functions::rx_compile as rxc_twin;
 use rerail_blocks::atoms::AtomsRoot;
 use rerail_rr_syntax::tape::Kind;
 
@@ -82,7 +84,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_regex_case, k0_regex_refused_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
@@ -893,6 +895,25 @@ fn k0_fn_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "h(v, w) :- e(x, y), v = @add(x, \"k\"), w = x * 2, v < w.\nk(t) :- e(t, _), t = @now().\n"])
 }
 
+/// `match` and `match_all` over a text (R13 T7): each named group with a variable of its name an argument past those
+/// written; groups in a class, past an escape, look-behinds and groups no variable is named for are none; a negated one
+/// binds nothing; a pattern of escapes the string reads (`\u{e9}`).
+fn k0_regex_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", K0_REGEX_DOC])
+}
+
+/// `k0_regex_case`'s document of matches (`tests::k0_pass_binds_a_matchs_named_groups` reads it too).
+pub(crate) const K0_REGEX_DOC: &str = r#"pe(i, k, v) :- opt(i, b), match_all("\"(?<k>[a-z_]+)\": (?<v>-?[0-9]+|null)", b).
+h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?<=a)(?P<y>[0-9\\]]+)", s), !match("(?<x>q)", s), match("(?<y>\u{e9})", s).
+m(o, a, b, c) :- t(s), match_all("(?<c>x)", s, o, a, b), !match_all("y", s).
+"#;
+
+/// A match over a node (`match_all("re", n, m)`) in the second document, `match_group` in the third: the first by
+/// document and node order refused, named.
+fn k0_regex_refused_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", "p(m) :- e(n), match(\"(?<m>x)\", n), match_all(\"x\", n, m).\n", "q(g) :- e(n), match_group(\"x\", n, \"g\", g).\n"])
+}
+
 /// A join shape hint that is neither `B after A` nor `B bound x, …`, in a run of documents that are K0: refused, named.
 fn k0_shape_refused_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\n.shape e near x\n", "q(y) :- e(y, _).\n.shape e bound y\n"])
@@ -1554,10 +1575,12 @@ fn calls_rules(dir: &mut Directory) -> Cross {
 
 /// The texts every function of the table is called on (`table_rules`): its first text argument any of `TABLE_TEXTS`,
 /// a later one any of the first `TABLE_LATER` of them; likewise its numbers, `TABLE_NUMBERS`.
-const TABLE_TEXTS: [&str; 30] = [
+const TABLE_TEXTS: [&str; 39] = [
     "dash", "max-age", "", "a", "maxAge_v2.x/y z", "Straße",
     // `ed25519_ok`'s signature (RFC 8032's test 1, of the empty message), among the texts every argument takes.
     "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==",
+    // `semver_subset`'s range every argument takes: a prerelease bound and a caret over a prerelease.
+    ">=1.2.0 <2.0.0-0 || ^0.3.1-rc.1",
     "ΣΑΣ ΟΔΟΣ", "İz", "1.5", "-0x1F", "  a b  ", "a.b.c", "ǅungla", "%a_", "😀é'", "abcabc",
     // NFKC's: compatibility forms and long decompositions, marks out of order and blocked, Hangul made of its jamo
     // and a mark before any starter.
@@ -1570,8 +1593,13 @@ const TABLE_TEXTS: [&str; 30] = [
     // `ed25519_ok`'s keys: the signature's in lower and upper case, and RFC 8032 test 2's (a point, the wrong key).
     "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
     "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    // `semver`'s ranges: tilde, x-range, an operator apart from its version, build metadata, a hyphen of partials,
+    // caret on 0.0.z, numeric and text prerelease ids, the null set beside ANY, JS white space, and texts outside the
+    // grammar (a `*` stuck to a version, `x.1`, a leading zero).
+    "~1.2.3-beta.2 || 1.x || >= 2.0.0+b", "1.2 - 2.3.4-rc.1", "^0.0.3 <0.0.3-alpha.10", "<0.0.0-0 || *",
+    "=v1.2.3\u{a0}\u{3000}>1.0.0", "1.2.3*", "x.1", "01.2.3",
 ];
-const TABLE_LATER: usize = 7;
+const TABLE_LATER: usize = 8;
 const TABLE_NUMBERS: [i64; 7] = [2, 0, -1, 1, 5, 100, -40];
 
 /// Every function of the table (`rerail_delta_twins::functions`) called forwards: a rule each, `fx(f, a0, a1, a2, r)
@@ -2962,6 +2990,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_N_EQ", ch_twin::N_EQ),
         ("CH_N_AFTER", ch_twin::N_AFTER),
         ("CH_N_BOUND", ch_twin::N_BOUND),
+        ("CH_N_SHAPE", ch_twin::N_SHAPE),
+        ("CH_N_MATCH", ch_twin::N_MATCH),
+        ("CH_N_MATCH_ALL", ch_twin::N_MATCH_ALL),
+        ("CH_N_MATCH_GROUP", ch_twin::N_MATCH_GROUP),
         ("CH_VIEWS", ch_twin::VIEWS),
         ("CH_VIEW_DOC", ch_twin::VIEW_DOC as usize),
         ("CH_OP_SOURCE", ch_twin::OP_SOURCE as usize),
@@ -3242,6 +3274,51 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("WHY_COUNTS_GROUP", wave_twin::WHY_COUNTS_GROUP as usize),
         ("WHY_DEPTH", wave_twin::WHY_DEPTH as usize),
         ("CACHE_DEAD", cache_twin::DEAD as usize),
+        // A regex program's words (`functions::rx`, R13 T8): its header's, its states' kinds, its looks.
+        ("RX_P_STATES", rx_twin::P_STATES),
+        ("RX_P_SLOTS", rx_twin::P_SLOTS),
+        ("RX_P_START", rx_twin::P_START),
+        ("RX_P_STACK", rx_twin::P_STACK),
+        ("RX_P_STATES_AT", rx_twin::P_STATES_AT),
+        ("RX_P_NAMES_AT", rx_twin::P_NAMES_AT),
+        ("RX_P_EMPTY", rx_twin::P_EMPTY),
+        ("RX_P_WORDS", rx_twin::P_WORDS),
+        ("RX_S_FAIL", rx_twin::S_FAIL as usize),
+        ("RX_S_RANGE", rx_twin::S_RANGE as usize),
+        ("RX_S_SPARSE", rx_twin::S_SPARSE as usize),
+        ("RX_S_UNION", rx_twin::S_UNION as usize),
+        ("RX_S_CAPTURE", rx_twin::S_CAPTURE as usize),
+        ("RX_S_LOOK", rx_twin::S_LOOK as usize),
+        ("RX_S_MATCH", rx_twin::S_MATCH as usize),
+        ("RX_S_EMPTY", rx_twin::S_EMPTY as usize),
+        ("RX_S_SPLIT", rx_twin::S_SPLIT as usize),
+        ("RX_L_START", rx_twin::L_START as usize),
+        ("RX_L_END", rx_twin::L_END as usize),
+        ("RX_L_START_LF", rx_twin::L_START_LF as usize),
+        ("RX_L_END_LF", rx_twin::L_END_LF as usize),
+        ("RX_L_START_CRLF", rx_twin::L_START_CRLF as usize),
+        ("RX_L_END_CRLF", rx_twin::L_END_CRLF as usize),
+        ("RX_L_WORD_ASCII", rx_twin::L_WORD_ASCII as usize),
+        ("RX_L_WORD_ASCII_NEGATE", rx_twin::L_WORD_ASCII_NEGATE as usize),
+        ("RX_L_WORD_UNICODE", rx_twin::L_WORD_UNICODE as usize),
+        ("RX_L_WORD_UNICODE_NEGATE", rx_twin::L_WORD_UNICODE_NEGATE as usize),
+        ("RX_L_WORD_START_ASCII", rx_twin::L_WORD_START_ASCII as usize),
+        ("RX_L_WORD_END_ASCII", rx_twin::L_WORD_END_ASCII as usize),
+        ("RX_L_WORD_START_UNICODE", rx_twin::L_WORD_START_UNICODE as usize),
+        ("RX_L_WORD_END_UNICODE", rx_twin::L_WORD_END_UNICODE as usize),
+        ("RX_L_WORD_START_HALF_ASCII", rx_twin::L_WORD_START_HALF_ASCII as usize),
+        ("RX_L_WORD_END_HALF_ASCII", rx_twin::L_WORD_END_HALF_ASCII as usize),
+        ("RX_L_WORD_START_HALF_UNICODE", rx_twin::L_WORD_START_HALF_UNICODE as usize),
+        ("RX_L_WORD_END_HALF_UNICODE", rx_twin::L_WORD_END_HALF_UNICODE as usize),
+        // The compile's (`functions::rx_compile`): a hole's mark, the nesting limit, the most words a program takes,
+        // and its scratch rooms' sizes.
+        ("RX_C_HOLE", rxc_twin::HOLE as usize),
+        ("RX_C_NEST", rxc_twin::NEST as usize),
+        ("RX_C_LIMIT_WORDS", rxc_twin::LIMIT_WORDS),
+        ("RX_C_NODE", rxc_twin::NODE),
+        ("RX_C_CACHE", rxc_twin::CACHE),
+        ("RX_C_LEVEL_WORDS", rxc_twin::LEVEL_WORDS),
+        ("RX_C_CLASS_WORDS", rxc_twin::CLASS_WORDS),
     ]
 }
 
@@ -3261,7 +3338,7 @@ pub fn unicode_h() -> String {
         "// Generated by native/crates/delta_exec/src/ukl.rs (`unicode_h`); do not edit. The twin's Unicode tables\n\
          // (`rerail_delta_twins::functions::unicode`: Rust's case maps and the properties `str::to_lowercase` reads;\n\
          // `functions::nfkc`: NFKC's decompositions, classes and composites; `functions::printable`: what CPython's\n\
-         // `str.isprintable` rejects; `functions`' SHA-512 and Ed25519 constants), as words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib ukl::tests::the_unicode_header_is_the_twins`\n\
+         // `str.isprintable` rejects; `functions`' SHA-512 and Ed25519 constants; `functions::rx_word`: regex's `\\w`), as words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib ukl::tests::the_unicode_header_is_the_twins`\n\
          // writes it again.\n#pragma once\n",
     );
     let table = |s: &mut String, name: &str, words: Vec<u32>, per: usize| {
@@ -3291,6 +3368,8 @@ pub fn unicode_h() -> String {
     table(&mut s, "UC_NK_CLASS", triples(&nk::CLASS), 3);
     table(&mut s, "UC_NK_COMPOSE", triples(&nk::COMPOSE), 3);
     table(&mut s, "UC_PY_NOT_PRINTABLE", ranges(&rerail_delta_twins::functions::printable::NOT_PRINTABLE), 2);
+    // `rx`'s Unicode word characters past ASCII (`\\w`, regex-syntax's), as ranges.
+    table(&mut s, "RX_WORD", ranges(&rerail_delta_twins::functions::rx_word::WORD), 2);
     // `ed25519_ok`'s: SHA-512's constants as (high, low) words; the curve's d, 2d, sqrt(-1), base x and y as 16-bit
     // limbs; ℓ's bytes.
     use rerail_delta_twins::functions as f;
@@ -3300,6 +3379,53 @@ pub fn unicode_h() -> String {
     let limbs = [f::ED_D, f::ED_D2, f::ED_I, f::ED_BX, f::ED_BY].iter().flatten().map(|&l| l as u32).collect::<Vec<u32>>();
     table(&mut s, "ED_GF", limbs, 16);
     table(&mut s, "ED_L", f::ED_L.iter().map(|&b| b as u32).collect(), 1);
+    s
+}
+
+/// `ukl/delta/rx_tables.h`: the regex compile's Unicode data (`rerail_delta_twins::functions::rx_tables`, regex-syntax
+/// 0.8.12's), as UKL tables of words: a name's bytes one a word; a property's alias three (its bytes' first, their
+/// count, the property); a value four (the property, its bytes' first and count, its set or age); a set two (its
+/// ranges' first, their count); a range two (inclusive); a fold four (the character, then up to three).
+pub fn rx_tables_h() -> String {
+    use rerail_delta_twins::functions::rx_tables as t;
+    let mut s = String::from(
+        "// Generated by native/crates/delta_exec/src/ukl.rs (`rx_tables_h`); do not edit. The regex compile's Unicode data\n\
+         // (`rerail_delta_twins::functions::rx_tables`, regex-syntax 0.8.12's: property names and values, the sets they name,\n\
+         // simple case folding), as words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib\n\
+         // ukl::tests::the_rx_tables_header_is_the_twins` writes it again.\n#pragma once\n",
+    );
+    let table = |s: &mut String, name: &str, words: Vec<u32>, per: usize| {
+        *s += &format!("#define {name}_N {}u\nUKL_TABLE uint32_t {name}[{}] = {{\n", words.len() / per, words.len().max(1));
+        for line in words.chunks(per * 4) {
+            *s += &format!("    {}\n", line.iter().map(|w| format!("{w:#x}u,")).collect::<Vec<_>>().join(" "));
+        }
+        *s += "};\n";
+    };
+    table(&mut s, "RXT_NAMES", t::NAMES.iter().map(|&b| u32::from(b)).collect(), 1);
+    table(&mut s, "RXT_PROPS", t::PROPS.iter().flat_map(|&(a, b, c)| [a, b, c]).collect(), 3);
+    table(&mut s, "RXT_PROP_SET", t::PROP_SET.to_vec(), 1);
+    table(&mut s, "RXT_VALUES", t::VALUES.iter().flat_map(|&(a, b, c, d)| [a, b, c, d]).collect(), 4);
+    table(&mut s, "RXT_SETS", t::SETS.iter().flat_map(|&(a, b)| [a, b]).collect(), 2);
+    table(&mut s, "RXT_RANGES", t::RANGES.iter().flat_map(|&(a, b)| [a, b]).collect(), 2);
+    table(&mut s, "RXT_FOLD", t::FOLD.iter().flat_map(|&(c, f)| [c, f[0], f[1], f[2]]).collect(), 4);
+    table(&mut s, "RXT_AGES", t::AGES.to_vec(), 1);
+    for (name, v) in [
+        ("RXT_PROP_GC", t::PROP_GC),
+        ("RXT_PROP_SC", t::PROP_SC),
+        ("RXT_PROP_SCX", t::PROP_SCX),
+        ("RXT_PROP_AGE", t::PROP_AGE),
+        ("RXT_PROP_GCB", t::PROP_GCB),
+        ("RXT_PROP_SB", t::PROP_SB),
+        ("RXT_PROP_WB", t::PROP_WB),
+        ("RXT_SET_DIGIT", t::SET_DIGIT),
+        ("RXT_SET_SPACE", t::SET_SPACE),
+        ("RXT_SET_WORD", t::SET_WORD),
+        ("RXT_SET_UNASSIGNED", t::SET_UNASSIGNED),
+        ("RXT_SET_ALPHABETIC", t::SET_ALPHABETIC),
+        ("RXT_SET_NUMBER", t::SET_NUMBER),
+    ] {
+        s += &format!("#define {name} {v}u\n");
+    }
     s
 }
 

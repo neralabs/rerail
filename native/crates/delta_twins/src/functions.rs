@@ -134,6 +134,12 @@ functions! {
     /// public key in 64 hex digits: `ed25519_dalek`'s `verify_strict` (`facts_base`'s `crypto::ed25519_ok`). 0 for
     /// anything malformed.
     Ed25519Ok = "ed25519_ok"(Text, Text, Text) -> Number;
+    /// node-semver's `validRange`: 1 when the text parses as a range, else 0 (`semver`; the main engine's port,
+    /// `rerail_lang`'s `semver`, is its oracle).
+    SemverValid = "semver_valid"(Text) -> Number;
+    /// node-semver's `subset(a, b)`: 1 when every version range `a` admits, `b` admits too, else 0; none unless both
+    /// parse.
+    SemverSubset = "semver_subset"(Text, Text) -> Number;
 }
 
 impl F {
@@ -617,6 +623,8 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             text
         }
         F::Ed25519Ok => Some(Value::Number(i64::from(ed25519_ok(t[0].as_bytes(), t[1].as_bytes(), t[2].as_bytes())))),
+        F::SemverValid => num(i64::from(semver::valid(t[0].as_bytes()))),
+        F::SemverSubset => semver::subset(t[0].as_bytes(), t[1].as_bytes()).map(|b| Value::Number(i64::from(b))),
         F::Sha256 => {
             for b in sha256(t[0].as_bytes()) {
                 let _ = write!(out, "{b:02x}");
@@ -968,6 +976,11 @@ pub mod unicode;
 #[allow(clippy::large_const_arrays)]
 pub mod nfkc;
 pub mod printable;
+pub mod semver;
+pub mod rx;
+pub mod rx_compile;
+pub mod rx_tables;
+pub mod rx_word;
 
 /// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).
 fn in_ranges(r: &[(u32, u32)], c: char) -> bool {
