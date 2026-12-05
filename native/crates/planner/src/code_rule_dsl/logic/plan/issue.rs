@@ -457,6 +457,10 @@ impl<'a> Board<'a> {
         self.mark(at);
     }
 
+    pub(super) fn is_issued(&self, at: usize) -> bool {
+        self.member_of.get(at).is_some_and(Option::is_some)
+    }
+
     /// Decision 0282: each stratum's bottom level, as list scheduling ranks a task: its estimate, and the most of its
     /// readers'. A stratum on the run's critical path has the highest of those ready with it, so it is issued, and
     /// claimed by the stream, before larger strata off the path (the stream claimed the largest first, and the issue

@@ -2832,6 +2832,19 @@ impl Model {
                     .fold(1.0f64, f64::max);
                 return (1.0 / ndv).clamp(1e-6, 1.0);
             }
+            // Equality of a bound node-text call against a constant literal (`@rr_node_text_any($n) == "doc"`):
+            // a constant string matches a small share of nodes, not `filter_pass`'s 0.4 (which inflated expected
+            // witnesses in `witnessed()` 15x and caused `p0_declares_doc` to scan every node of every doc).
+            let const_text_call = match (x, y) {
+                (call @ TermRef::Call(f, _), k) | (k, call @ TermRef::Call(f, _))
+                    if b.constant(k).is_some()
+                        && matches!(b.v.text(f), "rr_node_text_any" | "rr_node_text")
+                        && all_bound(call, is_bound) => true,
+                _ => false,
+            };
+            if const_text_call {
+                return 0.08;
+            }
         }
         b.filter_pass(l)
     }

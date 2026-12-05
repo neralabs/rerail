@@ -8721,6 +8721,13 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let (first, ordered) = requests_first(&sccs, &deps, &f0);
     let sccs = first.map_or(sccs, Arc::new);
     let deps = ordered.unwrap_or(deps);
+    let (guarded, ordered_g, deferred_rels) = if hooks.maintain.is_none() && model.inputs.native.contains("program") {
+        guards_before_recursive(&sccs, &deps, &p0, &f0, &model.inputs.kept)
+    } else {
+        (None, None, HashSet::new())
+    };
+    let sccs = guarded.map_or(sccs, Arc::new);
+    let deps = ordered_g.unwrap_or(deps);
     let (order, level_of) = by_level(&sccs, &deps, model.inputs.native.contains("program"));
     let sccs = match order {
         Some(o) => Arc::new(sccs.reordered(o.iter().copied())),
@@ -9133,6 +9140,12 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut iter_cpu: Option<(usize, f64, [f64; PHASES])> = None;
     let mut issuer_cpu = 0.0f64;
     let mut issuer_ph = [0.0f64; PHASES];
+    let dead = (maintaining.is_none()
+        && strata_kept.is_none()
+        && !cone_exec_on
+        && native.contains("program")
+        && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_none()))
+        .then(|| std::cell::RefCell::new(DeadConsumers::new(&f0, &run_vs, &sccs, &deps, &by_stratum, &stays, &run.views, &deferred_rels)));
     super::lanes::executor().stream("strata", |stream| -> Result<()> {
     for (at, scc) in sccs.iter().enumerate() {
         if let Some(b) = board.as_mut() {
@@ -9168,9 +9181,16 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         if let Some(rl) = reads_left.as_mut() {
             let mut gone = rl.passed(at, &|j| asked.iter().any(|a| a.at == j));
             if let Some(b) = board.as_mut() {
-                gone.extend(rl.finished(b.take_finished()));
+                let fin = b.take_finished();
+                if let Some(d) = dead.as_ref() {
+                    d.borrow_mut().poll_indices(run.db, &sccs, &fin);
+                }
+                gone.extend(rl.finished(fin));
             }
             release_unread(db, &mut run, gone, &pinned, &held, &input_set, &last, at, &mut early);
+        } else if let (Some(b), Some(d)) = (board.as_mut(), dead.as_ref()) {
+            let fin = b.take_finished();
+            d.borrow_mut().poll_indices(run.db, &sccs, &fin);
         }
         if !waiting.is_empty() {
             let reads_waiting = || {
@@ -9788,6 +9808,22 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             run.logging = answering.then_some(at);
             evaluated.push(at);
         }
+        if let Some(d) = dead.as_ref() {
+            let mut d = d.borrow_mut();
+            d.poll_empty(run.db, &sccs, at, &waiting, &asked);
+            if !d.is_needed(at) && !board.as_ref().is_some_and(|b| b.is_issued(at)) {
+                d.mark_skipped(at);
+                drop(d);
+                for r in scc {
+                    let types: Vec<u8> = f0.types(r).iter().map(|t| sym_char(&run.model.inputs, t)).collect::<String>().into_bytes();
+                    super::native::component::hold_empty(db, r, types);
+                }
+                run.native_rels.extend(scc.iter().map(str::to_owned));
+                super::profile::stratum(&stratum_key(scc), "native set engine", || "dead consumer: every rule reading it joins an empty relation; held empty, not run".to_owned());
+                outcome.native.insert(key);
+                continue;
+            }
+        }
         let _stratum = super::profile::span(|| format!("stratum {}", if key.len() > 80 { format!("{}…({} relations)", &key[..80], scc.len()) } else { key.clone() }));
         // A produced relation above its request (decision 0065 §2a): its request is whole, so it is answered once, or
         // holds what a component's pauses answered. An input's rows are the caller's to write.
@@ -10120,6 +10156,12 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             // yet (a stratum below still waiting on its device wave or its requests, RERAIL_WAVE0=changes, or a
             // native stratum not run yet) is decided at the stratum's own check, and the level plans it.
             let mut plans_ahead = |j: usize, run: &Run<'_, '_>| -> bool {
+                if dead.as_ref().is_some_and(|d| {
+                    let b = d.borrow();
+                    !b.is_needed(j) || (b.is_deferred(j) && j > at)
+                }) {
+                    return false;
+                }
                 let Some(ks) = strata_kept.as_deref_mut() else { return true };
                 let rules: Vec<RuleKey> = sccs[j].iter().flat_map(|rel| rules_by.get(rel).into_iter().flatten().copied()).collect();
                 let reads = stratum_reads(f0, &run_vs, &sccs[j], &rules);
@@ -10226,6 +10268,12 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     // what it was kept reading. Not a view of an input (held again in place), and nothing it reads is
                     // kept and not yet held (`unheld`: the loop holds those at a reader's position).
                     let mut load_early = |j: usize, run: &Run<'_, '_>| -> Result<bool> {
+                        if dead.as_ref().is_some_and(|d| {
+                            let b = d.borrow();
+                            !b.is_needed(j) || b.is_deferred(j)
+                        }) {
+                            return Ok(false);
+                        }
                         if let Some(load) = hooks.load.as_deref_mut() {
                             let now: Vec<String> = std::mem::take(&mut loads[j]);
                             if !now.is_empty() {
@@ -10265,14 +10313,21 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     };
                     let (i0, ip0) = (trace_cpu(), phases());
                     b.collect(&mut run, stream, &ambient)?;
+                    if let Some(d) = dead.as_ref() {
+                        d.borrow_mut().poll_empty(run.db, &sccs, at, &waiting, &asked);
+                    }
                     b.issue(at, &mut run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)?;
                     issuer_cpu += trace_cpu() - i0;
         { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
                     let (i0, ip0) = (trace_cpu(), phases());
                     let got = b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
                         // What the jobs that ended while the loop waits finished reading goes now (decision 0592).
+                        let fin = b.take_finished();
+                        if let Some(d) = dead.as_ref() {
+                            d.borrow_mut().poll_indices(run.db, &sccs, &fin);
+                        }
                         if let Some(rl) = reads_left.as_mut() {
-                            let gone = rl.finished(b.take_finished());
+                            let gone = rl.finished(fin);
                             release_unread(db, run, gone, &pinned, &held, &input_set, &last, at, &mut early);
                         }
                         b.issue(at, run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)
@@ -10806,6 +10861,445 @@ fn requests_first(sccs: &super::front::Components, deps: &super::front::Edges, f
         e.extend(requests.iter().map(|q| (q.clone(), false)));
     }
     (Some(sccs.reordered(inside.into_iter().chain(outside))), Some(edges))
+}
+
+/// Orders non-recursive positive guard strata before non-pinned recursive helper strata (and their private upstream
+/// prerequisites) when every consumer rule of the recursive helper also positively joins a non-recursive guard that
+/// does not depend on the helper. Combined with `DeadConsumers`, when a rule's guard produces 0 rows (e.g.
+/// `p92_map_lambda` in Ruff C417), recursive helpers like `ast_parent` and their private prerequisites like
+/// `wrapper_node` are never computed.
+fn guards_before_recursive(
+    sccs: &super::front::Components,
+    deps: &super::front::Edges,
+    p0: &body::Placed,
+    f: &Fields<'_>,
+    kept: &BTreeSet<String>,
+) -> (Option<super::front::Components>, Option<super::front::Edges>, HashSet<String>) {
+    let n = sccs.len();
+    if n < 2 {
+        return (None, None, HashSet::new());
+    }
+    let of: HashMap<&str, usize> = sccs.iter().enumerate().flat_map(|(j, scc)| scc.iter().map(move |r| (r, j))).collect();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n]; // producer -> consumers
+    let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n]; // consumer -> producers
+    let mut is_rec = vec![false; n];
+    for j in 0..n {
+        if sccs[j].len() > 1 {
+            is_rec[j] = true;
+        }
+        let mut seen = BTreeSet::new();
+        for (d, _) in sccs[j].iter().flat_map(|r| deps.get(r).into_iter().flatten()) {
+            if let Some(&p) = of.get(d.as_str()) {
+                if p == j {
+                    is_rec[j] = true;
+                } else if seen.insert(p) {
+                    adj[p].push(j);
+                    rev[j].push(p);
+                }
+            }
+        }
+    }
+    let is_pinned = |j: usize| -> bool {
+        sccs[j].iter().any(|r| {
+            f.is_output(r)
+                || kept.contains(r)
+                || f.gate(r)
+                || f.request(r)
+                || f.produced(r)
+                || f.has_facts(r)
+                || f.native(r).is_some()
+        })
+    };
+    let pinned: Vec<bool> = (0..n).map(is_pinned).collect();
+    // Collect per-rule reads: (head_stratum, all_read_strata, pos_plain_read_strata).
+    let mut rules_reading: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut rule_pos: Vec<Vec<usize>> = Vec::with_capacity(p0.len());
+    for k in 0..p0.len() {
+        let r = p0.rule(k);
+        let head_j = of.get(p0.v.rel_name(r.head().rel())).copied();
+        let mut all_s = BTreeSet::new();
+        let mut pos_s = BTreeSet::new();
+        for lit in r.body() {
+            if let Some(a) = lit.atom() {
+                let name = p0.v.rel_name(a.rel());
+                if let Some(&s) = of.get(name) && Some(s) != head_j {
+                    all_s.insert(s);
+                    if matches!(lit.view(), Lit::Atom(pa) if !pa.neg()) {
+                        pos_s.insert(s);
+                    }
+                }
+            }
+        }
+        for s in all_s {
+            rules_reading[s].push(k);
+        }
+        rule_pos.push(pos_s.into_iter().collect());
+    }
+    let reaches = |from: usize, target: usize, adj: &[Vec<usize>]| -> bool {
+        let mut seen = vec![false; n];
+        let mut stack = vec![from];
+        seen[from] = true;
+        while let Some(u) = stack.pop() {
+            if u == target {
+                return true;
+            }
+            for &v in &adj[u] {
+                if !seen[v] {
+                    seen[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        false
+    };
+    let mut edges = deps.clone();
+    let mut added = false;
+    let mut deferred_rels: HashSet<String> = HashSet::new();
+    for h in 0..n {
+        if !is_rec[h] || pinned[h] || rules_reading[h].is_empty() {
+            continue;
+        }
+        // Every consumer rule reading `h` must also positively join at least one non-recursive guard stratum `g`
+        // that is not reachable from `h`. Wait on ALL such guards so whichever guard turns out empty prunes `h`
+        // and its private upstream prerequisites (e.g. `p92_map_lambda` pruning `wrapper_node` and `ast_parent`).
+        let mut guards = BTreeSet::new();
+        let mut all_guarded = true;
+        for &k in &rules_reading[h] {
+            let candidates: Vec<usize> = rule_pos[k]
+                .iter()
+                .copied()
+                .filter(|&g| g != h && !is_rec[g] && !reaches(h, g, &adj))
+                .collect();
+            if candidates.is_empty() {
+                all_guarded = false;
+                break;
+            }
+            guards.extend(candidates);
+        }
+        if !all_guarded || guards.is_empty() {
+            continue;
+        }
+        // Private upstream cone of `h`: non-pinned strata whose consumers are all inside `priv_set` and that no guard
+        // depends on.
+        let mut priv_set = BTreeSet::from([h]);
+        loop {
+            let mut grew = false;
+            let cur: Vec<usize> = priv_set.iter().copied().collect();
+            for u in cur {
+                for &p in &rev[u] {
+                    if !priv_set.contains(&p)
+                        && !pinned[p]
+                        && !adj[p].is_empty()
+                        && adj[p].iter().all(|c| priv_set.contains(c))
+                        && !guards.iter().any(|&g| p == g || reaches(p, g, &adj))
+                    {
+                        priv_set.insert(p);
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        // Roots of `priv_set` (no producer inside `priv_set`): add soft ordering edge `g -> root`.
+        let mut h_guarded = false;
+        for &u in &priv_set {
+            if rev[u].iter().any(|p| priv_set.contains(p)) {
+                continue;
+            }
+            for &g in &guards {
+                if u == g || reaches(u, g, &adj) || adj[g].contains(&u) {
+                    continue;
+                }
+                let Some(g_rel) = sccs[g].iter().next() else { continue };
+                for u_rel in sccs[u].iter() {
+                    edges.entry(u_rel.to_owned()).or_default().insert((g_rel.to_owned(), false));
+                }
+                adj[g].push(u);
+                rev[u].push(g);
+                added = true;
+                h_guarded = true;
+            }
+        }
+        if h_guarded {
+            for &u in &priv_set {
+                deferred_rels.extend(sccs[u].iter().map(str::to_owned));
+            }
+        }
+    }
+    if !added {
+        return (None, None, HashSet::new());
+    }
+    // Topological sort preserving original index order among ready strata (min-heap Kahn).
+    let mut indeg = vec![0usize; n];
+    for j in 0..n {
+        indeg[j] = rev[j].len();
+    }
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> = (0..n).filter(|&j| indeg[j] == 0).map(std::cmp::Reverse).collect();
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(std::cmp::Reverse(u)) = ready.pop() {
+        order.push(u);
+        for &v in &adj[u] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                ready.push(std::cmp::Reverse(v));
+            }
+        }
+    }
+    if order.len() != n {
+        return (None, None, HashSet::new());
+    }
+    (Some(sccs.reordered(order)), Some(edges), deferred_rels)
+}
+
+/// Tracks derived relations that finished with 0 rows in strictly O(V + E) total work across the run (incremental
+/// worklist + reference-counted live consumers), pruning any upcoming non-pinned stratum whose consumers all
+/// positively join an already-empty relation.
+struct DeadConsumers {
+    rel_of: Vec<Vec<usize>>,             // stratum -> relation ids
+    can_be_empty: Vec<bool>,             // stratum can be proven empty if all its base rules join an empty relation
+    always_needed: Vec<bool>,            // stratum must run (output, kept, gate, request, produced, view, native)
+    rule_self_pos: Vec<Vec<bool>>,       // stratum -> rule -> whether rule has a positive atom in its own stratum
+    rule_all_strata: Vec<Vec<Vec<usize>>>, // stratum -> rule -> all read strata (outside stratum)
+    rule_dead: Vec<Vec<bool>>,           // stratum -> rule -> already proven dead via an empty positive body atom
+    rel_pos_consumers: Vec<Vec<(usize, usize)>>, // rel id -> (stratum, rule) with positive atom of rel id
+    live_base_rules: Vec<usize>,         // per stratum: count of non-self-recursive rules not yet proven dead
+    live_readers: Vec<usize>,            // per stratum: count of live rules in needed consumer strata reading it
+    empty: Vec<bool>,                    // per rel id: known or proven empty
+    checked: Vec<bool>,                  // per stratum: already polled for 0-row relations
+    skipped: Vec<bool>,                  // per stratum: skipped as unneeded (never marked empty)
+    needed: Vec<bool>,                   // per stratum: whether any live consumer needs it
+    deferred: Vec<bool>,                 // per stratum: guarded helper deferred from speculative board issue
+    scan_up_to: usize,                   // high-water mark for `poll_empty` so it stays O(1) amortized
+}
+
+impl DeadConsumers {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        f: &Fields<'_>,
+        vs: &body::Versions,
+        sccs: &super::front::Components,
+        deps: &super::front::Edges,
+        by_stratum: &[Vec<RuleKey>],
+        stays: &BTreeSet<String>,
+        views: &HashSet<String>,
+        deferred_rels: &HashSet<String>,
+    ) -> DeadConsumers {
+        let n = sccs.len();
+        let mut rel_id: HashMap<&str, usize> = HashMap::new();
+        let mut stratum_of: HashMap<&str, usize> = HashMap::new();
+        let mut rel_of: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (j, scc) in sccs.iter().enumerate() {
+            for r in scc {
+                let id = rel_id.len();
+                rel_id.insert(r, id);
+                stratum_of.insert(r, j);
+                rel_of[j].push(id);
+            }
+        }
+        let nrels = rel_id.len();
+        let mut can_be_empty = vec![false; n];
+        let mut always_needed = vec![false; n];
+        let mut rule_self_pos = vec![Vec::new(); n];
+        let mut rule_all_strata = vec![Vec::new(); n];
+        let mut rule_dead = vec![Vec::new(); n];
+        let mut rel_pos_consumers: Vec<Vec<(usize, usize)>> = vec![Vec::new(); nrels];
+        let mut live_base_rules = vec![0usize; n];
+        let mut live_readers = vec![0usize; n];
+        for (j, (scc, rules)) in sccs.iter().zip(by_stratum).enumerate() {
+            let has_special = scc.iter().any(|r| f.request(r) || f.produced(r) || f.has_facts(r) || f.gate(r) || f.native(r).is_some() || views.contains(r));
+            can_be_empty[j] = !has_special && !rules.is_empty();
+            always_needed[j] = scc.iter().any(|r| stays.contains(r) || views.contains(r) || f.request(r) || f.produced(r) || f.gate(r) || f.native(r).is_some());
+            if has_special {
+                let dep_strata: BTreeSet<usize> = scc
+                    .iter()
+                    .flat_map(|r| deps.get(r).into_iter().flatten())
+                    .filter_map(|(d, _)| stratum_of.get(d.as_str()).copied())
+                    .filter(|&s| s != j)
+                    .collect();
+                if !dep_strata.is_empty() {
+                    let all_s: Vec<usize> = dep_strata.into_iter().collect();
+                    rule_self_pos[j].push(false);
+                    rule_all_strata[j].push(all_s);
+                    rule_dead[j].push(false);
+                }
+            }
+            for &rk in rules {
+                let (v, rule) = vs.rule_at(rk);
+                let ridx = rule_dead[j].len();
+                let mut pos = Vec::new();
+                let mut self_pos = false;
+                let mut all_s = BTreeSet::new();
+                for lit in rule.body() {
+                    if let Lit::Atom(a) = lit.view() && !a.neg() {
+                        let name = v.rel_name(a.rel());
+                        if scc.contains(name) {
+                            self_pos = true;
+                        } else if let Some(&rid) = rel_id.get(name) {
+                            pos.push(rid);
+                        }
+                    }
+                    if let Some(a) = lit.atom() {
+                        let name = v.rel_name(a.rel());
+                        if let Some(&s) = stratum_of.get(name) && s != j {
+                            all_s.insert(s);
+                        }
+                    }
+                }
+                pos.sort_unstable();
+                pos.dedup();
+                for rid in pos {
+                    rel_pos_consumers[rid].push((j, ridx));
+                }
+                if !self_pos {
+                    live_base_rules[j] += 1;
+                }
+                rule_self_pos[j].push(self_pos);
+                rule_all_strata[j].push(all_s.into_iter().collect());
+                rule_dead[j].push(false);
+            }
+        }
+        // Initial backward liveness & reference counts.
+        let mut needed = always_needed.clone();
+        for j in (0..n).rev() {
+            if !needed[j] {
+                continue;
+            }
+            for all_s in &rule_all_strata[j] {
+                for &d in all_s {
+                    needed[d] = true;
+                    live_readers[d] += 1;
+                }
+            }
+        }
+        let deferred: Vec<bool> = sccs.iter().map(|scc| scc.iter().any(|r| deferred_rels.contains(r))).collect();
+        DeadConsumers {
+            rel_of,
+            can_be_empty,
+            always_needed,
+            rule_self_pos,
+            rule_all_strata,
+            rule_dead,
+            rel_pos_consumers,
+            live_base_rules,
+            live_readers,
+            empty: vec![false; nrels],
+            checked: vec![false; n],
+            skipped: vec![false; n],
+            needed,
+            deferred,
+            scan_up_to: 0,
+        }
+    }
+
+    fn is_needed(&self, j: usize) -> bool {
+        self.needed[j]
+    }
+
+    fn is_deferred(&self, j: usize) -> bool {
+        self.deferred[j]
+    }
+
+    fn mark_skipped(&mut self, j: usize) {
+        self.skipped[j] = true;
+        self.checked[j] = true;
+    }
+
+    fn poll_indices(&mut self, db: crate::code_rule_dsl::facts::vtab::Db<'_>, sccs: &super::front::Components, finished: &[usize]) {
+        let mut newly_empty = Vec::new();
+        for &j in finished {
+            if j >= self.checked.len() || self.checked[j] || self.skipped[j] {
+                continue;
+            }
+            self.checked[j] = true;
+            for (r, &rid) in sccs[j].iter().zip(&self.rel_of[j]) {
+                if !self.empty[rid] && super::native::component::derived(db, r).is_some_and(|h| h.len() == 0) {
+                    self.empty[rid] = true;
+                    newly_empty.push(rid);
+                }
+            }
+        }
+        if !newly_empty.is_empty() {
+            self.propagate(newly_empty);
+        }
+    }
+
+    fn poll_empty(
+        &mut self,
+        db: crate::code_rule_dsl::facts::vtab::Db<'_>,
+        sccs: &super::front::Components,
+        at: usize,
+        waiting: &[(usize, String, Paused<Run<'_, '_>>)],
+        asked: &[Asked<Run<'_, '_>>],
+    ) {
+        let mut newly_empty = Vec::new();
+        let start = if waiting.is_empty() && asked.is_empty() { self.scan_up_to } else { 0 };
+        for j in start..at {
+            if self.checked[j] || self.skipped[j] || waiting.iter().any(|w| w.0 == j) || asked.iter().any(|a| a.at == j) {
+                continue;
+            }
+            self.checked[j] = true;
+            for (r, &rid) in sccs[j].iter().zip(&self.rel_of[j]) {
+                if !self.empty[rid] && super::native::component::derived(db, r).is_some_and(|h| h.len() == 0) {
+                    self.empty[rid] = true;
+                    newly_empty.push(rid);
+                }
+            }
+        }
+        if waiting.is_empty() && asked.is_empty() {
+            self.scan_up_to = self.scan_up_to.max(at);
+        }
+        if !newly_empty.is_empty() {
+            self.propagate(newly_empty);
+        }
+    }
+
+    fn propagate(&mut self, mut empty_q: Vec<usize>) {
+        let mut dead_strata: Vec<usize> = Vec::new();
+        while let Some(rid) = empty_q.pop() {
+            for &(j, ridx) in &self.rel_pos_consumers[rid] {
+                if self.rule_dead[j][ridx] {
+                    continue;
+                }
+                self.rule_dead[j][ridx] = true;
+                if self.needed[j] {
+                    for &d in &self.rule_all_strata[j][ridx] {
+                        self.live_readers[d] = self.live_readers[d].saturating_sub(1);
+                        if self.live_readers[d] == 0 && !self.always_needed[d] && self.needed[d] {
+                            self.needed[d] = false;
+                            dead_strata.push(d);
+                        }
+                    }
+                }
+                if !self.rule_self_pos[j][ridx] && self.can_be_empty[j] {
+                    self.live_base_rules[j] = self.live_base_rules[j].saturating_sub(1);
+                    if self.live_base_rules[j] == 0 {
+                        for &r2 in &self.rel_of[j] {
+                            if !self.empty[r2] {
+                                self.empty[r2] = true;
+                                empty_q.push(r2);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        while let Some(j) = dead_strata.pop() {
+            for (ridx, all_s) in self.rule_all_strata[j].iter().enumerate() {
+                if self.rule_dead[j][ridx] {
+                    continue;
+                }
+                for &d in all_s {
+                    self.live_readers[d] = self.live_readers[d].saturating_sub(1);
+                    if self.live_readers[d] == 0 && !self.always_needed[d] && self.needed[d] {
+                        self.needed[d] = false;
+                        dead_strata.push(d);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Each stratum's level, and the order the strata run in: by level when `sort`, the dependency order's otherwise
