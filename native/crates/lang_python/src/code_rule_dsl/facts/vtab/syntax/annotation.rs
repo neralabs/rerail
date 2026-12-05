@@ -86,6 +86,13 @@ pub(super) struct Annotations {
 /// (`Projected::located_of`), as a guest's place names it.
 type ByRange = rustc_hash::FxHashMap<(u32, u32), (i64, i64)>;
 
+/// Cached range/nesting entries of `string_annotations` for one file digest, shared across all stages of a run
+/// (decision 0442: run-local via `profile::shared`, avoiding repeated `ScopeTable::build_in` on the same file).
+type CachedFound = Arc<[(usize, usize, Option<usize>)]>;
+
+#[derive(Default)]
+struct SharedAnnotations(std::sync::RwLock<rustc_hash::FxHashMap<[u8; 32], Result<CachedFound, String>>>);
+
 impl Annotations {
     pub(super) fn new(reads: &BTreeSet<String>) -> Self {
         Self { string_annotation: reads.contains(RELATION), ..Self::default() }
@@ -95,15 +102,16 @@ impl Annotations {
     /// guest's strings wait for `relations`, as its host may be a guest the batch holds after it.
     pub(super) fn document(&mut self, p: &Projected, d: &Document, dialect: Option<&Dialect>, python: bool) -> StoreResult<()> {
         let (true, true, Some(dialect)) = (self.string_annotation, python, dialect) else { return Ok(()) };
-        // The string hosts of the projection, by range.
         let f = p.f();
-        let by_range: ByRange = p
-            .node_ids()
-            .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
-            .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
-            .collect();
+        let build_by_range = || -> ByRange {
+            p.node_ids()
+                .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
+                .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
+                .collect()
+        };
         if let Some(g) = d.guest.as_deref() {
             if g.grammar == GRAMMAR {
+                let by_range = build_by_range();
                 // A tape value (decision 0431) is at each string holding its text.
                 match &g.made {
                     super::Made::Tape { places } => self.guests.extend(places.iter().map(|at| (at.at, by_range.clone()))),
@@ -120,23 +128,44 @@ impl Annotations {
         }
         // A file whose scope table cannot be built (nesting past the build's depth or stack) gives no rows, and the
         // run goes on: one file ended a 30k-file run before. Its strings' names are then read as plain strings.
-        let found = match string_annotations(tape) {
-            Ok(found) => found,
-            Err(e) => {
-                eprintln!("rerail: {}: its string annotations are not read ({e})", d.path);
-                return Ok(());
+        let shared = crate::code_rule_dsl::logic::profile::shared::<SharedAnnotations>();
+        let cached = shared.0.read().unwrap_or_else(|e| e.into_inner()).get(&d.digest).cloned();
+        let found = match cached {
+            Some(Ok(found)) => found,
+            Some(Err(_)) => return Ok(()),
+            None => {
+                let res = string_annotations(tape).map(|v| {
+                    v.into_iter().map(|a| (a.start, a.end, a.outer)).collect::<Vec<_>>().into()
+                });
+                let mut guard = shared.0.write().unwrap_or_else(|e| e.into_inner());
+                let entry = guard.entry(d.digest).or_insert_with(|| res.clone()).clone();
+                drop(guard);
+                match entry {
+                    Ok(found) => found,
+                    Err(e) => {
+                        eprintln!("rerail: {}: its string annotations are not read ({e})", d.path);
+                        return Ok(());
+                    }
+                }
             }
         };
+        if found.is_empty() {
+            return Ok(());
+        }
+        let by_range = build_by_range();
         // Each annotation's nested ones: an outer one comes before its nested ones, so the innermost are placed first.
         let mut nested: Vec<Vec<Nested>> = vec![Vec::new(); found.len()];
         for k in (0..found.len()).rev() {
-            if let Some(o) = found[k].outer {
+            let (start, end, outer) = found[k];
+            if let Some(o) = outer {
                 let inner = std::mem::take(&mut nested[k]);
-                nested[o].push(Nested { start: found[k].start, end: found[k].end, inner });
+                nested[o].push(Nested { start, end, inner });
             }
         }
-        for (k, a) in found.iter().enumerate().filter(|(_, a)| a.outer.is_none()) {
-            if let Some(&(s, at)) = by_range.get(&(a.start as u32, a.end as u32)) {
+        for (k, &(start, end, outer)) in found.iter().enumerate() {
+            if outer.is_none()
+                && let Some(&(s, at)) = by_range.get(&(start as u32, end as u32))
+            {
                 self.hosts.push(s);
                 let inner = std::mem::take(&mut nested[k]);
                 if !inner.is_empty() {
