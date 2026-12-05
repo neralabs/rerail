@@ -10994,6 +10994,19 @@ fn decoded_outputs_within(
 ) -> Result<(BTreeMap<String, std::sync::Arc<output::Rows>>, BTreeMap<String, Vector<usize>>)> {
     let (mut outputs, mut all_nodes) = (BTreeMap::new(), BTreeMap::new());
     let text = |e: &str| if atoms { format!("sym_text({e})") } else { e.to_owned() };
+    // Partition held native non-finding outputs onto a direct zero-alloc columnar path (`output_rows_parts`),
+    // decoding multiple large outputs in parallel across cores.
+    struct NativeOutSpec {
+        rel: String,
+        name: String,
+        held: std::sync::Arc<super::native::component::InRel>,
+        types: Vec<u8>,
+        text_cols: Vec<super::native::component::Shown>,
+        domains: Vec<lower::Domain>,
+        nodes: Vector<usize>,
+    }
+    let mut native_specs: Vec<NativeOutSpec> = Vec::new();
+    let mut native_total_rows = 0usize;
     for &rel in outputs_of.iter().filter(|r| !kept.contains(**r)) {
         // The findings form `finding(key, n)`, `n` a node, is written as `finding_at` (key, path, start); a `finding` of
         // another shape (a data-layer program's `finding(clause, code, n)`, or one placed by a symbol, `n: symbol`, as
@@ -11005,6 +11018,42 @@ fn decoded_outputs_within(
             Some(l) if !findings_form => l.domains.get(rel).cloned().ok_or_else(|| Error::Plan(format!("the output {rel} has no columns' domains")))?,
             _ => Vec::new(),
         };
+        let name = if findings_form { "finding_at".to_owned() } else { rel.to_owned() };
+        let col_types: Vec<u8> = if findings_form {
+            vec![output::col::TEXT, output::col::TEXT, output::col::INT]
+        } else if lowered.is_some() {
+            domains
+                .iter()
+                .map(|d| match d {
+                    lower::Domain::Node => output::col::NODE,
+                    lower::Domain::Name | lower::Domain::Kind | lower::Domain::Field | lower::Domain::Path => output::col::TEXT,
+                    _ => output::col::INT,
+                })
+                .collect()
+        } else {
+            declared
+                .as_ref()
+                .map(|cols| cols.iter().map(|t| match t.as_str() { "node" => output::col::NODE, "number" | "int" | "unsigned" | "node_path" => output::col::INT, _ => output::col::TEXT }).collect())
+                .unwrap_or_default()
+        };
+        let text_cols: Vec<super::native::component::Shown> = domains
+            .iter()
+            .map(|d| match d {
+                lower::Domain::Name => super::native::component::Shown::Text,
+                lower::Domain::Path => super::native::component::Shown::Path,
+                _ => super::native::component::Shown::Int,
+            })
+            .collect();
+        let nodes: Vector<usize> = domains.iter().enumerate().filter(|(_, d)| **d == lower::Domain::Node).map(|(i, _)| i).collect();
+        if native.contains(rel) && !findings_form {
+            if let Some(held) = super::native::component::held(db, rel)
+                && (col_types.is_empty() && held.k == 0 || col_types.len() == held.k)
+            {
+                native_total_rows += held.rows();
+                native_specs.push(NativeOutSpec { rel: rel.to_owned(), name, held, types: col_types, text_cols, domains, nodes });
+                continue;
+            }
+        }
         let sql = if findings_form {
             format!(
                 "SELECT DISTINCT {}, {}, k.start FROM finding x JOIN {facts}node k ON k.n = x.c1 JOIN {facts}doc d ON d.d = k.d",
@@ -11026,7 +11075,6 @@ fn decoded_outputs_within(
         } else {
             format!("SELECT * FROM {}", crate::code_rule_dsl::logic::sql::ident(rel))
         };
-        let name = if findings_form { "finding_at".to_owned() } else { rel.to_owned() };
         let kinds = lowered.map(|l| l.dialect.kinds());
         // A value names its grammar (its tape tag): a guest's kinds are its grammar's (decision 0058 §2).
         let of_tag = |tag: i64| u8::try_from(tag).ok().and_then(crate::code_rule_dsl::language::from_tape_tag).map(|d| d.kinds());
@@ -11042,30 +11090,7 @@ fn decoded_outputs_within(
                 _ => None,
             }
         };
-        // A value as the row holds it: an integer as it is; a kind or a field by its name; NULL as none
-        // (`output::NULL`, shown `None`); a text as it is, in a text column. No integer column holds a text, a real
-        // or a blob: the engine has no such value there.
-        // Each column typed by its domain (a node; a text: a name, a kind, a field; else an integer), or where the run
-        // was not lowered, by its declared type. A table's rows are a set; a row seeded from SQL may also be one the
-        // engine derived: each row is once where it is read (the image).
-        let types: Vec<u8> = if findings_form {
-            vec![output::col::TEXT, output::col::TEXT, output::col::INT]
-        } else if lowered.is_some() {
-            domains
-                .iter()
-                .map(|d| match d {
-                    lower::Domain::Node => output::col::NODE,
-                    lower::Domain::Name | lower::Domain::Kind | lower::Domain::Field | lower::Domain::Path => output::col::TEXT,
-                    _ => output::col::INT,
-                })
-                .collect()
-        } else {
-            declared
-                .as_ref()
-                .map(|cols| cols.iter().map(|t| match t.as_str() { "node" => output::col::NODE, "number" | "int" | "unsigned" | "node_path" => output::col::INT, _ => output::col::TEXT }).collect())
-                .unwrap_or_default()
-        };
-        let text_domain = |i: usize| types.get(i).is_none_or(|&t| t == output::col::TEXT);
+        let text_domain = |i: usize| col_types.get(i).is_none_or(|&t| t == output::col::TEXT);
         let cell = |i: usize, v: SqlValue| -> Result<Shown> {
             Ok(match v {
                 SqlValue::Integer(v) => decode(i, v).map_or(Shown::Int(v), Shown::Text),
@@ -11076,14 +11101,6 @@ fn decoded_outputs_within(
                 other => return Err(Error::Plan(format!("{rel}: {other:?} in integer column {i}"))),
             })
         };
-        let text_cols: Vec<super::native::component::Shown> = domains
-            .iter()
-            .map(|d| match d {
-                lower::Domain::Name => super::native::component::Shown::Text,
-                lower::Domain::Path => super::native::component::Shown::Path,
-                _ => super::native::component::Shown::Int,
-            })
-            .collect();
         let held = if native.contains(rel) && findings_form {
             super::native::component::finding_rows(db)?.map(|rows| rows.into_iter().map(|(c, p, at)| vec![SqlValue::Text(c), SqlValue::Text(p), SqlValue::Integer(at)]).collect())
         } else if native.contains(rel) {
@@ -11094,7 +11111,7 @@ fn decoded_outputs_within(
         } else {
             None
         };
-        let mut rows = output::Rows::new(types.clone());
+        let mut rows = output::Rows::new(col_types.clone());
         let mut row: Vec<Shown> = Vec::new();
         let push = |rows: &mut output::Rows, row: &[Shown]| rows.push(&row.iter().map(Shown::cell).collect::<Vec<_>>());
         match held {
@@ -11120,9 +11137,53 @@ fn decoded_outputs_within(
                 }
             }
         }
-        let nodes = domains.iter().enumerate().filter(|(_, d)| **d == lower::Domain::Node).map(|(i, _)| i).collect();
         all_nodes.insert(name.clone(), nodes);
         outputs.insert(name, std::sync::Arc::new(rows));
+    }
+    if !native_specs.is_empty() {
+        let syms_lock = super::native::component::symbols(db)?;
+        let syms = syms_lock.read().unwrap();
+        let kinds = lowered.map(|l| l.dialect.kinds());
+        let of_tag = |tag: i64| u8::try_from(tag).ok().and_then(crate::code_rule_dsl::language::from_tape_tag).map(|d| d.kinds());
+        let decode_spec = |spec: NativeOutSpec| -> Result<(String, std::sync::Arc<output::Rows>, Vector<usize>)> {
+            rerail_blocks::maps::long(|| {
+                let decode_int = |i: usize, v: i64| -> Option<String> {
+                    let run = kinds?;
+                    match spec.domains.get(i)? {
+                        lower::Domain::Kind => {
+                            let atom = u32::try_from(v).ok()?;
+                            let (tag, code) = (crate::code_rule_dsl::facts::core::kind_tag(atom), crate::code_rule_dsl::facts::core::kind_code(atom));
+                            Some(of_tag(i64::from(tag)).unwrap_or(run).kind_name(code)?.to_owned())
+                        }
+                        lower::Domain::Field => Some(of_tag(v >> 16).unwrap_or(run).field_name((v & 0xffff) as u16)?.to_owned()),
+                        _ => None,
+                    }
+                };
+                let (vals, texts, count) = super::native::component::output_rows_parts(
+                    &spec.held,
+                    &syms,
+                    &spec.rel,
+                    &spec.text_cols,
+                    &spec.types,
+                    output::col::TEXT,
+                    output::NULL,
+                    &decode_int,
+                )?;
+                let rows = output::Rows::of_parts(spec.types, vals, texts, count).map_err(Error::Plan)?;
+                Ok((spec.name, std::sync::Arc::new(rows), spec.nodes))
+            })
+        };
+        let built: Vec<(String, std::sync::Arc<output::Rows>, Vector<usize>)> = if native_specs.len() >= 2 && native_total_rows >= 4096 {
+            use rayon::prelude::*;
+            use rerail_context::carry::CarriedExt;
+            super::profile::on_cores(|| native_specs.into_par_iter().carried().map(decode_spec).collect::<Result<Vec<_>>>())?
+        } else {
+            native_specs.into_iter().map(decode_spec).collect::<Result<Vec<_>>>()?
+        };
+        for (name, rows, nodes) in built {
+            all_nodes.insert(name.clone(), nodes);
+            outputs.insert(name, rows);
+        }
     }
     Ok((outputs, all_nodes))
 }
