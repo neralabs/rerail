@@ -4908,30 +4908,57 @@ impl Model {
                 }
                 t.col(c, b, i, self).fan
             };
-            // The document column a bound node fixes neither leads nor divides (`doc_fixed`, plus any column tied
-            // to a bound node by a positive `docof($n, $d)` atom in the rule body).
-            let fixed_doc = t.doc_fixed(&cols).or_else(|| {
-                cols.iter().copied().find(|&c| {
-                    let TermRef::Var(vd) = args[c] else { return false };
-                    cols.iter().any(|&c2| {
-                        if c2 == c { return false; }
-                        let TermRef::Var(vn) = args[c2] else { return false };
-                        vn != vd && (0..b.len()).any(|j| {
+            // The document column a bound node fixes neither leads nor divides (`doc_fixed`), and symmetrically a
+            // `$node -> $doc` FD (`docof($n, $d)` or `_rr_dk` col 0 alongside any `node`-typed column) has selectivity 1.0.
+            let fixed_doc = t.doc_fixed(&cols);
+            let is_node_col_of = |r: &str, c2: usize| pf.decl(r).and_then(|d| d.cols().nth(c2)).is_some_and(|(_, ty)| pf.v.text(ty) == "node");
+            let docof_cols = |r: &str| -> Option<(usize, usize)> {
+                if let Some(&rerail_section::Tuple2(nc, dc)) = self.docof.get(r) {
+                    Some((nc as usize, dc as usize))
+                } else if r == "docof" {
+                    Some((0, 1))
+                } else {
+                    None
+                }
+            };
+            let fd_determined = |c: usize| -> bool {
+                let TermRef::Var(vd) = args[c] else { return false };
+                cols.iter().any(|&c2| {
+                    if c2 == c { return false; }
+                    let TermRef::Var(vn) = args[c2] else { return false };
+                    if vn == vd { return false; }
+                    if c == 0 && rel.ends_with("_rr_dk") && is_node_col_of(rel, c2) {
+                        return true;
+                    }
+                    // Probing `docof($n, $d)` when both `$n` and `$d` are already tied by a `_rr_dk` atom in `b`.
+                    if docof_cols(rel) == Some((c2, c))
+                        && (0..b.len()).any(|j| {
                             if j == i { return false; }
                             let Some(d) = b.plain_atom(j) else { return false };
-                            if d.neg() { return false; }
-                            let Some((nc, dc)) = self.docof.get(b.rel(d)).map(|&rerail_section::Tuple2(nc, dc)| (nc as usize, dc as usize))
-                                .or_else(|| (b.rel(d) == "docof").then_some((0, 1))) else { return false };
+                            let drel = b.rel(d);
+                            if d.neg() || !drel.ends_with("_rr_dk") { return false; }
                             let dargs = b.args(j);
-                            matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
-                                && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
+                            matches!(dargs.first(), Some(TermRef::Var(y)) if *y == vd)
+                                && dargs.iter().enumerate().skip(1).any(|(k, t)| matches!(t, TermRef::Var(x) if *x == vn) && is_node_col_of(drel, k))
                         })
+                    {
+                        return true;
+                    }
+                    (0..b.len()).any(|j| {
+                        if j == i { return false; }
+                        let Some(d) = b.plain_atom(j) else { return false };
+                        if d.neg() { return false; }
+                        let Some((nc, dc)) = docof_cols(b.rel(d)) else { return false };
+                        let dargs = b.args(j);
+                        matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
+                            && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
                     })
                 })
-            });
-            let keys: Vector<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc).collect();
-            let mut first = keys[0];
-            for &c in &keys[1..] {
+            };
+            let free_cols: Vec<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc && !fd_determined(c)).collect();
+            let eff_cols: &[usize] = if free_cols.is_empty() { &cols } else { &free_cols };
+            let mut first = eff_cols[0];
+            for &c in &eff_cols[1..] {
                 if postings(c) < postings(first) {
                     first = c;
                 }
@@ -4947,7 +4974,7 @@ impl Model {
             // not one of `ndv`. `pv($o, 218, $k)` by `$k`, 644 rows a value, was priced at 92 a binding (`218` one
             // of 7 values) where it holds 43% of the rows: 382 were read, and the plan probed it before `icall`.
             let card = t.card;
-            for &c in &keys {
+            for &c in eff_cols {
                 if c != first {
                     match t.col(c, b, i, self).counted {
                         Some(f) if card > 0.0 => rows *= (f / card).min(1.0),
@@ -4983,8 +5010,8 @@ impl Model {
                 }
                 vars.iter().all(|v| reached.contains(*v) || pinned.contains(*v))
             };
-            if keys.len() >= 2 && cols.len() < args.len() && keys.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
-                let combinations = keys.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
+            if eff_cols.len() >= 2 && cols.len() < args.len() && eff_cols.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
+                let combinations = eff_cols.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
                 rows = rows.max(card / combinations);
             }
             if let Some(most) = doc_rows {
@@ -5001,7 +5028,7 @@ impl Model {
             {
                 let mut hit = 1.0f64;
                 // The document column a bound node fixes hits where the node does (`doc_fixed`).
-                for &c in &keys {
+                for &c in eff_cols {
                     let TermRef::Var(v) = args[c] else { continue };
                     if c == first && misses_counted.get() >> c.min(63) & 1 != 0 { continue }
                     // A column holds no more distinct values than its relation's rows: where its own are not measured,

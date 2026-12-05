@@ -690,12 +690,12 @@ pub struct Run<'a, 'b> {
     keyless: HashSet<String>,
     /// Relations held only by the native set engine (`program`) until `materialize`.
     native_rels: BTreeSet<String>,
-    /// Root input name for each relation held in place as a zero-copy view (`hold_view_in_place`), so chained
-    /// projections (e.g. `rr_h_cover($n) :- docof($n, _)`) can reuse the root input's source and held statistics.
-    view_base: HashMap<String, String>,
     /// The values the run's cross-file cone executors made, by executor and reads (`forms::CrossFormCall::values`),
     /// shared with its strands; held while one is made, so it is made once.
     cone_values: Arc<std::sync::Mutex<Vec<(String, Arc<dyn std::any::Any + Send + Sync>)>>>,
+    /// Root input name for each relation held in place as a zero-copy view (`hold_view_in_place`), so chained
+    /// projections (e.g. `rr_h_cover($n) :- docof($n, _)`) can reuse the root input's source and held statistics.
+    view_base: HashMap<String, String>,
     /// SPIKE: the session's tree where it holds no syntax batch (`spike_strata::Tree::bare`): the relations
     /// `spike_eval` holds for its strata, its strands' too.
     spike_bare: Arc<std::sync::OnceLock<Arc<spike_strata::Tree>>>,
@@ -8781,7 +8781,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, view_base: HashMap::new(), cone_values: Default::default(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), view_base: HashMap::new(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }
