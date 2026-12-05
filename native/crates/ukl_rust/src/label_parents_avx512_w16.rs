@@ -39,25 +39,25 @@ unsafe fn base_on(k: &R<1>, b: u64) -> *const u8 {
 #[inline(always)]
 unsafe fn at(b: u64, i: R<1>, s: u64) -> [u64; 16] {
 	let i = words1(i);
-	core::array::from_fn(|j| b.wrapping_add(i[j] as u64 * s))
+	core::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))
 }
 /// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
 /// back: the registers hold the lanes' low halves, then their high halves.
 #[inline(always)]
 unsafe fn ld64n(b: u64) -> R<2> {
-	r64(core::array::from_fn(|j| ((b + 8 * j as u64) as *const u64).read_unaligned()))
+	r64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))
 }
 #[inline(always)]
 unsafe fn st64n(b: u64, v: R<2>) {
 	let a = l64(v);
 	for j in 0..16 {
-		((b + 8 * j as u64) as *mut u64).write_unaligned(a[j]);
+		(b.wrapping_add(8 * j as u64) as *mut u64).write_unaligned(a[j]);
 	}
 }
 /// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
 #[inline(always)]
 unsafe fn fla(b: u64, s: u64) -> R<2> {
-	r64(core::array::from_fn(|j| b + j as u64 * s))
+	r64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))
 }
 /// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
 #[inline(always)]
@@ -89,7 +89,7 @@ unsafe fn cpyb(t: u64, f: u64, k: &R<1>, n: usize) {
 		let mut b = bits(k);
 		while b != 0 {
 			let j = b.trailing_zeros() as usize;
-			core::ptr::copy((f as usize + j * n) as *const u8, (t as usize + j * n) as *mut u8, n);
+			core::ptr::copy((f as usize).wrapping_add(j.wrapping_mul(n)) as *const u8, (t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, n);
 			b &= b - 1;
 		}
 	}
@@ -103,10 +103,23 @@ unsafe fn zrob(t: u64, k: &R<1>, n: usize) {
 		let mut b = bits(k);
 		while b != 0 {
 			let j = b.trailing_zeros() as usize;
-			core::ptr::write_bytes((t as usize + j * n) as *mut u8, 0, n);
+			core::ptr::write_bytes((t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, 0, n);
 			b &= b - 1;
 		}
 	}
+}
+/// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+unsafe fn scratch(need: usize) -> *mut u8 {
+	thread_local! {
+		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
+	}
+	SCRATCH.with(|s| {
+		let mut s = s.borrow_mut();
+		s.reserve(need);
+		s.as_mut_ptr()
+	})
 }
 
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
@@ -5431,15 +5444,7 @@ pub unsafe fn label_parents_w16(argv: *const *const u8, l: &Launch) {
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1153]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	thread_local! {
-		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
-	}
-	let need = n.div_ceil(16) as usize * 66304 + 65024;
-	let frames: *mut u8 = SCRATCH.with(|s| {
-		let mut s = s.borrow_mut();
-		s.reserve(need);
-		s.as_mut_ptr()
-	});
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 66304 + 65024);
 	let states = frames.add(n.div_ceil(16) as usize * 65024 + 65024);
 	for c in 0..n.div_ceil(16) as usize {
 		let fp = frames.add(c * 65024);
