@@ -1257,6 +1257,9 @@ struct Fb<'a, 't> {
     /// A loop's header (unsealed while its body is built) and the variables (`local`'s) its loop writes: one it does
     /// not is read before the loop, no block parameter (whose value, not yet known, is not `stable`).
     loop_writes: HashMap<u32, std::collections::HashSet<u64>>,
+    /// A loop's header's mask of the lanes running (a block parameter) and the mask before the loop, which holds its
+    /// lanes: lanes only leave a loop (`one_lane`).
+    within_mask: HashMap<V, V>,
     phis: HashMap<V, Phi>,
     /// A value replaced by another (a trivial phi's).
     repl: HashMap<V, V>,
@@ -1411,6 +1414,7 @@ impl<'a, 't> Fb<'a, 't> {
             defs: HashMap::new(),
             incomplete: HashMap::new(),
             loop_writes: HashMap::new(),
+            within_mask: HashMap::new(),
             phis: HashMap::new(),
             repl: HashMap::new(),
             var_m: HashMap::new(),
@@ -1813,6 +1817,7 @@ impl<'a, 't> Fb<'a, 't> {
         match i.op {
             O::NoLanes => true,
             O::Entry => self.one_entry,
+            O::Param => self.within_mask.get(&self.resolve(m)).is_some_and(|&o| self.one_lane_in(o, steps)),
             O::MaskOf => lane_is(&self.insts, self.resolve(i.a)).is_some() || self.lane_cond(i.a, Op::Eq, steps),
             O::MAnd => self.one_lane_in(i.a, steps) || self.one_lane_in(i.b, steps),
             O::MAndNot => self.one_lane_in(i.a, steps) || self.all_but_one(i.a, i.b, steps),
@@ -1944,8 +1949,9 @@ impl<'a, 't> Fb<'a, 't> {
                 asks[i.a as usize] = true;
                 self.distinct_args.get(i.a as usize).copied().unwrap_or(false)
             }
-            O::Lid => {
-                // Of the first dimension: a constant 0, perhaps converted.
+            // Of the first dimension (a constant 0, perhaps converted): a group's local id, or the grid's (its group's
+            // first plus that).
+            O::Lid | O::Gid => {
                 let mut d = self.insts[self.resolve(i.a) as usize];
                 while d.op == O::Cast {
                     d = self.insts[self.resolve(d.a) as usize];
@@ -2947,6 +2953,7 @@ impl<'a, 't> Fb<'a, 't> {
             }
             self.switch_to(first);
             let si = self.cur();
+            self.within_mask.insert(si, sl);
             self.write(CONT, none);
             let step = self.block();
             self.loops.push(Some((si, exit, step)));
@@ -2985,6 +2992,8 @@ impl<'a, 't> Fb<'a, 't> {
         self.jump(if k == Kind::Do { first } else { top });
         // The test: lanes left, then the condition.
         self.switch_to(top);
+        let st = self.cur();
+        self.within_mask.insert(st, sl);
         match self.any_cur() {
             None => {}
             Some(a) => {

@@ -29,6 +29,6 @@ pub unsafe fn delta_batch_out_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia91e9e7bfe5b3831(cx);
+		i0ca0e5f1706ee6ca(cx);
 	}
 }
