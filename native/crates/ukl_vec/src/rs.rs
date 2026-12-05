@@ -37,6 +37,8 @@ pub enum Target {
     Avx512,
     /// WebAssembly's 128-bit SIMD (`simd128`): 4 lanes a register (v128), NEON's shape.
     Wasm,
+    /// AArch64's SVE2 (128-bit `v`/`z` shared register file, predicated memory/gathers, `umulh`, `cnt`, `eor3`).
+    Sve2,
 }
 
 impl Target {
@@ -47,6 +49,7 @@ impl Target {
             Target::Avx2 => 8,
             Target::Avx512 => 16,
             Target::Wasm => 4,
+            Target::Sve2 => 4,
         }
     }
     /// The module whose operations the Rust's are.
@@ -56,6 +59,7 @@ impl Target {
             Target::Avx2 => "rerail_ukl_lanes::x86::avx2::*",
             Target::Avx512 => "rerail_ukl_lanes::x86::avx512::*",
             Target::Wasm => "rerail_ukl_lanes::wasm::simd128::*",
+            Target::Sve2 => "rerail_ukl_lanes::sve2::sve2::*",
         }
     }
     /// The widths whose prelude is the library's (`prelude`): each a whole number of registers.
@@ -65,6 +69,7 @@ impl Target {
             Target::Avx2 => &[8, 16, 32],
             Target::Avx512 => &[16, 32],
             Target::Wasm => &NEON_WIDTHS,
+            Target::Sve2 => &NEON_WIDTHS,
         }
     }
     /// The library's module of the prelude at `w` lanes (`prelude`), which a kernel's module reads, if it has one.
@@ -77,6 +82,7 @@ impl Target {
             Target::Avx2 => format!("rerail_ukl_lanes::x86::avx2_w{w}"),
             Target::Avx512 => format!("rerail_ukl_lanes::x86::avx512_w{w}"),
             Target::Wasm => format!("rerail_ukl_lanes::wasm::w{w}"),
+            Target::Sve2 => format!("rerail_ukl_lanes::sve2::w{w}"),
         })
     }
     /// The module's name in rerail-ukl-lanes (`neon`, `x86::avx2`) and its file's path there.
@@ -86,6 +92,7 @@ impl Target {
             Target::Avx2 => format!("x86/avx2_w{w}.rs"),
             Target::Avx512 => format!("x86/avx512_w{w}.rs"),
             Target::Wasm => format!("wasm/w{w}.rs"),
+            Target::Sve2 => format!("sve2/w{w}.rs"),
         }
     }
     /// The features a function not always inlined is compiled with (`#[target_feature]`): the always-inlined ones,
@@ -96,6 +103,7 @@ impl Target {
             Target::Avx2 => Some("avx2,bmi1,bmi2,lzcnt,popcnt"),
             Target::Avx512 => Some("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt"),
             Target::Wasm => Some("simd128"),
+            Target::Sve2 => Some("sve,sve2"),
         }
     }
     /// The registers' name in the text written (the generator's own, `uint32x4_t`, is NEON's).
@@ -848,6 +856,7 @@ pub fn prelude(t: Target, w: u32) -> String {
         Target::Avx2 => ("AVX2", "crate::x86::avx2::*", for_target(&public, t)),
         Target::Avx512 => ("AVX-512", "crate::x86::avx512::*", for_target(&public, t)),
         Target::Wasm => ("wasm SIMD", "crate::wasm::simd128::*", for_target(&public, t)),
+        Target::Sve2 => ("SVE2", "crate::sve2::sve2::*", for_target(&public, t)),
     };
     format!(
         "//! The prelude of every kernel's Rust at {w} lanes on {name} ({p} registers a value), written by rerail-ukl-vec's Rust\n\
@@ -2415,6 +2424,8 @@ impl Em<'_> {
             (Target::Avx512, _) => "AVX-512 registers",
             (Target::Wasm, 1) => "wasm SIMD register",
             (Target::Wasm, _) => "wasm SIMD registers",
+            (Target::Sve2, 1) => "SVE2 register",
+            (Target::Sve2, _) => "SVE2 registers",
         };
         self.line(format!("//! `{name}` at {w} lanes ({p} {regs}), written by rerail-ukl-vec's Rust (`rs.rs`) from its vector tape: do"));
         self.line("//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.");

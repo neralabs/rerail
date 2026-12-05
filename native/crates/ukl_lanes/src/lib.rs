@@ -1371,10 +1371,20 @@ pub mod cmp_op {
 /// The lanes' operations as vector instructions.
 pub mod vector;
 
+/// Hardware matrix units for UglyKL's 16×16 tile MMA (`ukl/matrix.h`): Apple/ARM SME2
+/// (`FMOPA`/`BFMOPA`/`SMOPA`/`BMOPA` on M4/M5), Apple AMX (`FMA32`/`MAC16` on M1–M3), and
+/// portable fallback.
+pub mod matrix;
+
 /// The UglyKL library's functions, generic over their elements, their arguments' shapes and the lanes (generated).
 pub mod lib_ukl;
 #[cfg(target_arch = "aarch64")]
 pub mod neon;
+/// AArch64's SVE2 operations of the kernels' Rust, NEON's names using SVE/SVE2 instructions
+/// (`umulh`, `smulh`, `cnt`, predicated `ld1w`/`st1w` gathers/scatters/masked loads, `compact`, `eor3`)
+/// on the shared 128-bit `v`/`z` register file, and the kernels' preludes at each width (`w{w}`).
+#[cfg(target_arch = "aarch64")]
+pub mod sve2;
 /// x86-64's operations of the kernels' Rust, NEON's names at AVX2's 8 lanes and AVX-512's 16 (decision 0747), and the
 /// kernels' preludes at each width there (`avx2_w{w}`, `avx512_w{w}`), as `neon`'s.
 #[cfg(target_arch = "x86_64")]
@@ -1383,8 +1393,8 @@ pub mod x86;
 /// and the kernels' preludes at each width there (`w{w}`), as `neon`'s.
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
-/// The operations of a register's lanes one at a time, which `x86` and `wasm` write alike.
-#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+/// The operations of a register's lanes one at a time, which `x86`, `wasm`, and `sve2` tests use.
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32", all(target_arch = "aarch64", test)))]
 mod each;
 
 #[cfg(test)]

@@ -10208,6 +10208,7 @@ dependencies = [
 name = "rerail-ukl-lanes"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "rerail-simd",
 ]
 
