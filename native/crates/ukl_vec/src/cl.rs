@@ -1468,9 +1468,12 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// If mask `x` is `lane == u`'s under every lane (`Func::lane_is`), `u` uniform: `u`.
     fn lane_test(&self, x: V) -> Option<V> {
+        if self.reloaded.contains(&(self.region, x)) {
+            return None;
+        }
         let i = *self.f.inst(x);
         match i.op {
-            O::MaskOf => self.f.lane_is(i.a),
+            O::MaskOf if !self.reloaded.contains(&(self.region, i.a)) => self.f.lane_is(i.a),
             O::MAnd if self.all(i.a) => self.lane_test(i.b),
             O::MAnd if self.all(i.b) => self.lane_test(i.a),
             _ => None,
@@ -2005,6 +2008,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.region = k;
         self.splats.clear();
         self.masks64.clear();
+        self.byte_src.clear();
         for &v in live {
             if self.remade(v) {
                 self.remake(v);
@@ -2068,6 +2072,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.region = k;
         self.splats.clear();
         self.masks64.clear();
+        self.byte_src.clear();
         for (v, rp, st) in self.over[k].clone() {
             let old_st = self.steps.remove(&v);
             let old_raw = self.raw.remove(&v);
@@ -2882,6 +2887,10 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn lin_at(&mut self, x: V, depth: u32) -> Lin {
+        if self.reloaded.contains(&(self.region, x)) {
+            let depth = self.depth[self.block_of[x as usize] as usize];
+            return Lin::leaf(self.u(x), depth);
+        }
         let i = *self.f.inst(x);
         if let Some(&(n, k)) = self.counted.get(&x) {
             return Lin::leaf(n, self.depth[self.block_of[x as usize] as usize]).plus(Lin::konst(k));
@@ -3273,6 +3282,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 Some(self.shifted_parts(a, m, u, per64 * t, false, c))
             }
             (Op::Shl | Op::And, Some(kk)) if bits == 32 && (op == Op::Shl && kk < 32 || op == Op::And && kk == 1) => {
+                if self.reloaded.contains(&(self.region, a)) {
+                    return None;
+                }
                 let ai = *self.f.inst(a);
                 if ai.op != O::Bin || ai.shape != Shape::Lanes || Op::of(u32::from(ai.sub)) != Op::Shr || M(ai.d) != m {
                     return None;
@@ -4834,6 +4846,22 @@ impl<'a, 'b> Cg<'a, 'b> {
                         let held = op == Op::Shr || (!om.signed() && self.bound(x).is_some());
                         return Ok(Rp::U(if held { r } else { norm_u(&mut self.b, om, r) }));
                     }
+                    if matches!(op, Op::Div | Op::Rem) && !om.float() && i.c != NONE && !self.all(i.c) {
+                        let nonzero = matches!(self.b.func.dfg.value_def(b), ir::ValueDef::Result(di, 0)
+                            if matches!(self.b.func.dfg.insts[di], ir::InstructionData::UnaryImm { opcode: ir::Opcode::Iconst, imm } if imm.bits() != 0));
+                        if nonzero {
+                            return Ok(Rp::U(self.u_div(op, om, a, b, false)));
+                        }
+                        let km = self.mask(i.c);
+                        let any = self.any(&km);
+                        let z = self.b.ins().icmp_imm(IntCC::Equal, b, 0);
+                        let z64 = self.b.ins().uextend(I64, z);
+                        let bad = self.b.ins().band(z64, any);
+                        self.fail_if(bad, if op == Op::Div { FAIL_DIV } else { FAIL_REM });
+                        let one = self.b.ins().iconst(I64, 1);
+                        let safe = self.b.ins().select(z, one, b);
+                        return Ok(Rp::U(self.u_div(op, om, a, safe, false)));
+                    }
                     Rp::U(self.u_bin(op, om, a, b))
                 } else {
                     if let Some(st) = self.stepped(op, om, i.a, i.b, x) {
@@ -5611,13 +5639,13 @@ impl<'a, 'b> Cg<'a, 'b> {
                 self.b.ins().jump(self.blocks[to], &ba);
                 Rp::None
             }
-            O::Br if self.count_tests.contains_key(&{
+            O::Br if {
                 let mut c = i.a;
-                while self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
+                while !self.reloaded.contains(&(self.region, c)) && self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
                     c = self.f.inst(c).a;
                 }
-                c
-            }) => {
+                !self.reloaded.contains(&(self.region, c)) && self.count_tests.contains_key(&c)
+            } => {
                 // A counted loop's test: its counter's next value (`k + 1 - N`) not 0.
                 let mut c = i.a;
                 while self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
@@ -5643,7 +5671,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                         // On whether a lane of a mask is on, at 4 lanes or more: a test of its lanes themselves.
                         let any = *self.f.inst(i.a);
                         let group = self.chunked && self.group_dec[self.cur_block];
-                        let c = if any.op == O::Any && self.w >= 4 && !group { self.any_nonzero(any.a) } else { c };
+                        let c = if any.op == O::Any && !self.reloaded.contains(&(self.region, i.a)) && self.w >= 4 && !group { self.any_nonzero(any.a) } else { c };
                         self.b.ins().brif(c, self.blocks[i.b as usize], &[], self.blocks[i.c as usize], &[]);
                     }
                 }
