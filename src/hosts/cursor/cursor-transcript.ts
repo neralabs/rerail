@@ -1,8 +1,9 @@
-import { mkdir, open, readFile, stat, type FileHandle } from "node:fs/promises";
+import { mkdir, open, stat, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
+import { readHeldFile, type HeldFile } from "../../harness/held-file.js";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
 import { recordHookFailure } from "../../harness/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
@@ -55,46 +56,31 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
 }
 
 /**
- * The session's sidecar at `path`, or the transcript's start where there is none. A sidecar that does not parse, as a
- * hand edit or a system crash right after its write can leave it, holds no offset the reader can trust, so the reader
- * starts again from the transcript's first line, as for a session with no sidecar: each line keeps its event id
- * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. Nothing is read
- * from the damaged text: a session that sends its own text (`sendsOwnText`) reads its transcript until its next prompt
- * marks it again, and the prompts and replies its hooks sent are recorded once more under the transcript's ids. The
- * sidecar is named once in the hook failure log, which `rerail status` prints, for the hook `event`, by a fixed reason
- * and never its text (the parser's message quotes the characters around the damage, the agent's last reply among them),
- * and replaced by the start, so no later hook meets it. The caller holds the session's lock.
+ * A sidecar that does not parse, as a hand edit or a system crash right after its write can leave it, holds no offset
+ * the reader can trust, so the reader starts again from the transcript's first line, as for a session with no sidecar:
+ * each line keeps its event id (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones
+ * it never had. Nothing is read from the damaged text: a session that sends its own text (`sendsOwnText`) reads its
+ * transcript until its next prompt marks it again, and the prompts and replies its hooks sent are recorded once more
+ * under the transcript's ids. The sidecar is replaced by the start, so no later hook meets it.
+ */
+const TRANSCRIPT_MARK: HeldFile<CursorTranscriptState> = {
+  where: "where Rerail keeps how far it read this Cursor session's transcript",
+  shape: "what",
+  lost: "Rerail starts it again from the transcript's first line",
+  decode: value => CursorTranscriptStateSchema.safeParse(value).data,
+  replacement: () => ({ ...INITIAL_STATE }),
+};
+
+/**
+ * The session's sidecar at `path` (`readHeldFile`, naming a damaged one for the hook `event`), or the transcript's start
+ * where there is none. The caller holds the session's lock.
  */
 async function readState(path: string, event: string): Promise<CursorTranscriptState> {
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if (isErrno(error, "ENOENT")) return { ...INITIAL_STATE };
-    throw error;
-  }
-  const state = parsedState(text);
-  if (typeof state !== "string") return state;
-  recordHookFailure({ host: "cursor", event, reason: `${path}, where Rerail keeps how far it read this Cursor session's transcript, ${state}: Rerail starts it again from the transcript's first line` });
-  const start = { ...INITIAL_STATE };
-  await writeState(path, start);
-  return start;
-}
-
-/** The sidecar `text` holds, or why it holds none, in fixed words. */
-function parsedState(text: string): CursorTranscriptState | string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    return "is no JSON";
-  }
-  const state = CursorTranscriptStateSchema.safeParse(parsed);
-  return state.success ? state.data : "is not what Rerail writes there";
+  return (await readHeldFile(path, TRANSCRIPT_MARK, event)) ?? { ...INITIAL_STATE };
 }
 
 /** The hook's name for the failure log. */
-function hookName(input: HookInput): string {
+export function hookName(input: HookInput): string {
   return typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
 }
 

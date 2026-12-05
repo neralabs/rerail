@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { codeRuleSchema, defaultRerailDatabasePath, sessionStartNote, type Adapt
 import { CLOUD_PROMPT_NOT_CAPTURED } from "../../../src/hosts/cursor/cursor-cloud-session.js";
 import { markCursorCloud } from "../../../src/hosts/cursor/cursor-cloud.js";
 import { CURSOR_FOLLOWUP_LOOP_LIMIT, handleCursorEvent, runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
-import { withSessionLock, type HookInput, type HookOptions, type HookOutput } from "../../../src/harness/index.js";
+import { HOOK_FAILURES_FILE, pendingPath, withSessionLock, type HookInput, type HookOptions, type HookOutput } from "../../../src/harness/index.js";
 import { answering, scriptedLoop, temporaryDirectories } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -64,6 +64,14 @@ function placeholder(sessionId: string, cwd: string): AdapterEvent {
 }
 
 /** A transcript at `path` holding one prompt as Cursor writes it, which a hook naming it would read. */
+/** The event and reason of each line of this test's hook failure log that names `path`. */
+async function failuresNaming(path: string): Promise<Array<{ event: unknown; reason: unknown }>> {
+  const lines = (await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).split("\n").filter(line => line !== "");
+  return lines.map(line => JSON.parse(line) as Record<string, unknown>)
+    .filter(({ reason }) => typeof reason === "string" && reason.includes(path))
+    .map(({ event, reason }) => ({ event, reason }));
+}
+
 async function transcriptWithPrompt(path: string, prompt: string): Promise<string> {
   const text = `<timestamp>now</timestamp>\n<user_query>\n${prompt}\n</user_query>`;
   await writeFile(path, `${JSON.stringify({ role: "user", message: { content: [{ type: "text", text }] } })}\n`);
@@ -101,6 +109,28 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     expect([...stop.events, ...next.events].map(event => event.kind)).toEqual(["turn-end", "result"]);
     expect(second).toMatchObject({ additional_context: expect.stringContaining("Remove print again.") });
     expect(String(second.additional_context)).not.toContain("Rerail is on in this repo");
+  });
+
+  // The file that says the start was sent says so still when it does not parse: the start goes once, and the note it
+  // owed, which a hand edit or a crash just after its write left unreadable, is not given.
+  it("keeps the start sent past a start file that does not parse, naming the file once, never its text", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("cloud-session", root);
+    await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
+    const start = `${pendingPath(storage, "cursor", "cloud-session")}.cloud-start`;
+    await writeFile(start, (await readFile(start, "utf8")).slice(0, -3));
+
+    const result = daemonLoop();
+    expect(await handleCursorEvent(run.result, result, storage, undefined, true)).toEqual({});
+    await handleCursorEvent(run.nextResult, daemonLoop(), storage, undefined, true);
+    expect(result.events.map(event => event.kind)).toEqual(["result"]);
+    expect(JSON.parse(await readFile(start, "utf8"))).toEqual({});
+    expect(await failuresNaming(start)).toEqual([{
+      event: "postToolUse",
+      reason: `${start}, where Rerail keeps that this Cursor cloud agent's session start was sent and the note it still owes the agent, is no JSON: the start stays sent, and a note it owed is not given`,
+    }]);
+    expect(await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).not.toContain("Rerail is on");
   });
 
   it("sends no start and gives no note on a person's machine, where Cursor's own sessionStart does both", async () => {
@@ -269,6 +299,36 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
       ["t2", true],
       [expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u), true],
     ]);
+  });
+
+  // A calls' file that does not parse costs its calls alone: the failure that came for one takes an id of its own, the
+  // file is named once, never by its text, and the next calls are kept and paired again.
+  it("goes on past a calls' file that does not parse, naming it once, never its text", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const mark = ["Hs3Wp8", "Lx2Qm7"].join("");
+    const calls = `${pendingPath(storage, "cursor", "failing-session")}.calls`;
+    const events: AdapterEvent[] = [];
+    const hook = async (input: HookInput) => {
+      const loop = daemonLoop();
+      await handleCursorEvent(input, loop, storage);
+      events.push(...loop.events);
+    };
+    await hook({ ...read("a.ts"), hook_event_name: "preToolUse", tool_use_id: mark });
+    await writeFile(calls, (await readFile(calls, "utf8")).replace(`"${mark}`, `#${mark}`));
+    await hook(failure("a.ts"));
+    await hook({ ...read("b.ts"), hook_event_name: "preToolUse", tool_use_id: "t2" });
+    await hook(failure("b.ts"));
+
+    expect(events.filter(event => event.kind === "result").map(event => event.kind === "result" && event.toolCallId)).toEqual([
+      expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u),
+      "t2",
+    ]);
+    expect(await failuresNaming(calls)).toEqual([{
+      event: "postToolUseFailure",
+      reason: `${calls}, where Rerail keeps this Cursor session's open tool calls, is no JSON: a failure Cursor sends without its call's id then takes an id of its own, and the call it failed ends with the agent's turn`,
+    }]);
+    expect(await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).not.toContain(mark.slice(0, 6));
   });
 
   it("gives two failures of the same tool and input the ids of both calls, and never the id of a call that ended", async () => {

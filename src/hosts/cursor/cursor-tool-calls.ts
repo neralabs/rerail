@@ -3,8 +3,10 @@ import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
-import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { heldList, readHeldList } from "../../harness/held-file.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
+import { hookName } from "./cursor-transcript.js";
 
 /**
  * The session's open tool calls as their `preToolUse` named them, beside its held steers' file (`<pending>.calls`,
@@ -12,8 +14,14 @@ import type { HookInput } from "../../harness/hook-adapter.js";
  * each call's id under its tool and input. A call leaves it when its result or failure arrives.
  */
 const CALLS_SUFFIX = ".calls";
-const callsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
-type KeptCall = z.infer<typeof callsSchema>[number];
+const keptCallSchema = z.object({ key: z.string(), toolUseId: z.string() }).strict();
+type KeptCall = z.infer<typeof keptCallSchema>;
+
+/** A damaged calls' file costs its calls: a failure that names no call then ends with the turn, as an unmatched one does. */
+const OPEN_CALLS = heldList(
+  "where Rerail keeps this Cursor session's open tool calls",
+  "a failure Cursor sends without its call's id then takes an id of its own, and the call it failed ends with the agent's turn",
+);
 
 /** How many open calls the file keeps: calls whose end never came (interrupted ones) fall out of it. */
 const KEPT_CALLS = 64;
@@ -31,14 +39,10 @@ function callKey(input: HookInput): string | undefined {
   return createHash("sha256").update(tool).update("\0").update(toolInput).digest("hex");
 }
 
-async function readCalls(pending: string): Promise<KeptCall[]> {
-  const text = await readLedgerFile(`${pending}${CALLS_SUFFIX}`, dirname(pending));
-  if (text === undefined) return [];
-  try {
-    return callsSchema.parse(JSON.parse(text));
-  } catch {
-    return [];
-  }
+/** The session's open calls (`readHeldList`), for the hook `input`; an entry that is not one is passed over. */
+async function readCalls(pending: string, input: HookInput): Promise<KeptCall[]> {
+  const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input));
+  return entries.flatMap(entry => keptCallSchema.safeParse(entry).data ?? []);
 }
 
 /**
@@ -53,7 +57,7 @@ async function readCalls(pending: string): Promise<KeptCall[]> {
 export async function withToolUseId(input: HookInput, pending: string): Promise<HookInput> {
   if (!pairsByMatch(input)) return input;
   const key = callKey(input);
-  const call = key === undefined ? undefined : (await readCalls(pending)).findLast(kept => kept.key === key);
+  const call = key === undefined ? undefined : (await readCalls(pending, input)).findLast(kept => kept.key === key);
   return { ...input, tool_use_id: call?.toolUseId ?? unpairedFailureId(input) };
 }
 
@@ -76,7 +80,7 @@ export async function recordToolCall(input: HookInput, pending: string): Promise
   const step = callStep(input);
   if (step === undefined) return;
   const file = `${pending}${CALLS_SUFFIX}`;
-  const calls = await readCalls(pending);
+  const calls = await readCalls(pending, input);
   if (step.opens) {
     const key = callKey(input);
     if (key !== undefined) await writeLedgerFile(file, dirname(pending), JSON.stringify([...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS)));

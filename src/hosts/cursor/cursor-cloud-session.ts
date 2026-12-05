@@ -4,7 +4,8 @@ import {
   answeredFacts, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
 } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { readHeldFile, type HeldFile } from "../../harness/held-file.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
@@ -41,17 +42,20 @@ type CloudStart = z.infer<typeof cloudStartSchema>;
 const CLOUD_START_SUFFIX = ".cloud-start";
 
 /**
- * The session's recorded start, or undefined when none was sent. A file that does not read as one says the start was
- * sent and owes nothing: sending the start again would do no harm, but the note would reach the model twice.
+ * A start file that does not read as one still says the start was sent, so it reads as owing nothing and is written
+ * so: sending the start again would do no harm, but the note would reach the model twice.
  */
-async function readCloudStart(pending: string): Promise<CloudStart | undefined> {
-  const text = await readLedgerFile(`${pending}${CLOUD_START_SUFFIX}`, dirname(pending));
-  if (text === undefined) return undefined;
-  try {
-    return cloudStartSchema.parse(JSON.parse(text));
-  } catch {
-    return {};
-  }
+const RECORDED_START: HeldFile<CloudStart> = {
+  where: "where Rerail keeps that this Cursor cloud agent's session start was sent and the note it still owes the agent",
+  shape: "what",
+  lost: "the start stays sent, and a note it owed is not given",
+  decode: value => cloudStartSchema.safeParse(value).data,
+  replacement: () => ({}),
+};
+
+/** The session's recorded start, or undefined when none was sent (`readHeldFile`), for the hook `hook`. */
+async function readCloudStart(pending: string, hook: string): Promise<CloudStart | undefined> {
+  return await readHeldFile(`${pending}${CLOUD_START_SUFFIX}`, RECORDED_START, hook);
 }
 
 async function writeCloudStart(pending: string, start: CloudStart): Promise<void> {
@@ -81,7 +85,7 @@ async function writeCloudStart(pending: string, start: CloudStart): Promise<void
  */
 export async function cloudSessionStart(hook: string, descriptor: AdapterSession, eventLoop: RerailEventLoop, storageRoot: string): Promise<boolean> {
   const pending = pendingPath(storageRoot, "cursor", descriptor.sessionId);
-  if (await readCloudStart(pending) !== undefined) return false;
+  if (await readCloudStart(pending, hook) !== undefined) return false;
   // One id for every hook's start of the session, so a start two parallel hooks both left is recorded once.
   const start: AdapterEvent = { kind: "session-start", eventId: `${descriptor.sessionId}:session-start`, session: descriptor };
   const started = await heldSteers(eventLoop, start);
@@ -110,7 +114,7 @@ async function heldSteers(eventLoop: RerailEventLoop, event: AdapterEvent): Prom
  */
 export async function recordLeftCloudStart(storageRoot: string, sessionId: string, hook: string): Promise<void> {
   const pending = pendingPath(storageRoot, "cursor", sessionId);
-  if (await readCloudStart(pending) !== undefined) return;
+  if (await readCloudStart(pending, hook) !== undefined) return;
   await recordSendsOwnText(storageRoot, sessionId, hook);
   await writeCloudStart(pending, { owedNote: null });
 }
@@ -121,7 +125,7 @@ export async function recordLeftCloudStart(storageRoot: string, sessionId: strin
  * untaken has no text: the note is built from this hook's answer (`answered`), which reads what the daemon did not say.
  */
 export async function owedCloudNote(pending: string, descriptor: AdapterSession, answered: EventAnswerFacts): Promise<string | undefined> {
-  const start = await readCloudStart(pending);
+  const start = await readCloudStart(pending, "postToolUse");
   if (start?.owedNote === undefined) return undefined;
   const note = start.owedNote ?? await presentedSessionStartNote(descriptor, answered);
   await writeCloudStart(pending, {});

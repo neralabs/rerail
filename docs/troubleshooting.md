@@ -758,6 +758,20 @@ turn`, and the line gives the event as `unknown`. The hook still records its eve
 is written once; the next such call starts a new file. Rerail checks the calls the damaged file held when the agent's
 turn ends, as it checks any call whose result never comes, instead of at the session's next hook.
 
+Cursor's hooks keep two more files there: the session's open tool calls, so that a `postToolUseFailure` Cursor sends
+without its call's id ends the call it failed, and, on a Cursor cloud agent's VM, that the session's start was sent
+and the note it still owes the agent. A damaged calls file gives the reason `<path>, where Rerail keeps this Cursor
+session's open tool calls, is no JSON` (or `is not the list Rerail writes there`) `: a failure Cursor sends without its
+call's id then takes an id of its own, and the call it failed ends with the agent's turn`, and is removed. A damaged
+start file gives `<path>, where Rerail keeps that this Cursor cloud agent's session start was sent and the note it
+still owes the agent, is no JSON` (or `is not what Rerail writes there`) `: the start stays sent, and a note it owed
+is not given`, and is written again as a start that owes nothing, so the start is never sent twice. Each line names
+the hook that met the file and is written once.
+
+A hook that fails on any other text that does not parse gives the reason `SyntaxError: Rerail read a text that does not
+parse; the parser's message is left out, since it quotes that text`: the parser's own message quotes the characters
+around the damage, which can be a prompt's or a file's.
+
 With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
 nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
 Code, Codex, OMP and Pi show the line under the session's start, and Cursor's agent is asked to begin its first reply

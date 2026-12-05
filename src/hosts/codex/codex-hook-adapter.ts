@@ -2,19 +2,18 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { answeredFacts, hookText, type AdapterDelivery, type RerailEventLoop } from "../../engine/adapter-contract.js";
 import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { heldList, readHeldList } from "../../harness/held-file.js";
 import { codexHookEvents, shellPatchCall, shellPatchResults } from "./codex-event-adapter.js";
 import {
   deliveryConflicts,
   deliveryRules,
   holdStopSteers,
   pendingPath,
-  readHeldList,
   routeDeliveries,
   steerHookOutput,
   withSessionLock,
   type EventTable,
   type HeldDelivery,
-  type HeldFile,
   type HookInput,
   type HookOutput,
   type SteerLines,
@@ -70,10 +69,10 @@ export function codexHookOutput(hook: string, deliveries: readonly HeldDelivery[
  * The session's shell patch calls waiting for their result. A call whose result no hook sends ends with the agent's
  * turn, as a call with no result does.
  */
-const WAITING_PATCHES: HeldFile = {
-  holds: "Codex's shell patch calls until a later hook sends their results",
-  lost: "the calls it held end with the agent's turn",
-};
+const WAITING_PATCHES = heldList(
+  "where Rerail holds Codex's shell patch calls until a later hook sends their results",
+  "the calls it held end with the agent's turn",
+);
 
 /**
  * The ids of the shell patch calls waiting in `path` for their result (`shellPatchCall`); a file that does not parse
