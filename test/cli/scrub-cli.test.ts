@@ -1207,6 +1207,39 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     await expectLineRedacted(line);
   });
 
+  it("scrubs a command effect's added files, which only an edit effect uses", async () => {
+    await expectLineRedacted(token => ({
+      type: "policy-call", toolCallId: "c1", toolName: "Bash", paths: [],
+      effect: { kind: "command", command: "pwd", shell: "posix", background: false, files: [`key ${token}`] },
+    }));
+  });
+
+  it("scrubs an owed steer's added source, which only an owed finding uses", async () => {
+    await expectLineRedacted(token => ({
+      type: "owed",
+      steers: [{ delivery: steerWithIds("clean", "kept"), scope: ["a.ts"], digests: {}, source: { kind: "pack", packId: `key ${token}` } }],
+      findings: [],
+    }));
+  });
+
+  it("scrubs an owed steer's added violation identity, which only an owed finding uses", async () => {
+    await expectLineRedacted(token => ({
+      type: "owed",
+      steers: [{ delivery: steerWithIds("clean", "kept"), scope: ["a.ts"], digests: {}, violation: { ruleId: `key ${token}` } }],
+      findings: [],
+    }));
+  });
+
+  it("scrubs an owed finding's added delivery identity, which only an owed steer uses", async () => {
+    await expectLineRedacted(token => ({
+      type: "owed", steers: [],
+      findings: [{
+        violation: { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "steer", message: "clean", path: "a.ts" },
+        source: null, scope: ["a.ts"], digests: {}, delivery: { sessionId: `key ${token}` },
+      }],
+    }));
+  });
+
   // A session opened again checks a call that was open by the files and folder its line names, so they are kept as
   // written; its preimages take their own form, and the rest of its line is walked as any line is.
   it("keeps as written a code-rule call's folder and paths, scrubs a secret in its command and under an added key, and keeps its preimage's text", async () => {
