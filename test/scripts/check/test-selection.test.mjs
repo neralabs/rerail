@@ -1,13 +1,13 @@
 // scripts/check/ci/test-selection.mjs: which unit test files a change can affect, and the shards that run them.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { engineSources, isEngineInput } from "../../../scripts/check/ci/engine-inputs.mjs";
-import { affected, namedPaths, names, outputs, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
+import { affected, namedPaths, names, outputs, SETUP, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
 import { fixturesPath } from "../../support/oracles.ts";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 import { assignShards, platformTimes, runMs } from "../../support/shards/shard-split.ts";
@@ -96,6 +96,84 @@ describe("affected", () => {
     expect(affected(tests, graph, ["tools/bitlex/src/z.rs"], SOURCES)).toEqual(["test/b.test.ts"]);
     expect(affected(tests, graph, ["scripts/helper.mjs"], SOURCES)).toEqual(["test/c.test.ts"]);
     expect(affected(tests, graph, ["docs/readme.md"], SOURCES)).toEqual([]);
+  });
+});
+
+describe("the import closures", () => {
+  /**
+   * test-selection.mjs's `closures` over an empty folder, with esbuild's `build` given and a `stop` that records its
+   * calls. The folder holds no file, so none names a path to bundle next and one round of builds runs: the entries
+   * given and the setup files.
+   */
+  async function withEsbuild(build) {
+    const stop = vi.fn(async () => {});
+    vi.doMock("esbuild", () => ({ build, stop }));
+    vi.resetModules();
+    onTestFinished(() => {
+      vi.doUnmock("esbuild");
+      vi.resetModules();
+    });
+    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
+    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
+    onTestFinished(() => removeFolderSync(root));
+    return { stop, closures: (entries) => closures(root, entries) };
+  }
+
+  // esbuild's service keeps its memory until it ends: left running in a test worker on Windows, it held about 7 GB
+  // beside the next selection's own service.
+  it("stop esbuild's service once their builds end, and once when a build fails", async () => {
+    const output = { entryPoint: "a.test.ts", inputs: { "a.test.ts": {} }, imports: [] };
+    const build = vi.fn(async () => ({ metafile: { inputs: {}, outputs: { "out/a.test.js": output } } }));
+    const built = await withEsbuild(build);
+    await built.closures(["a.test.ts"]);
+    expect(built.stop).toHaveBeenCalledOnce();
+    expect(built.stop.mock.invocationCallOrder[0]).toBeGreaterThan(Math.max(...build.mock.invocationCallOrder));
+    const failed = await withEsbuild(
+      vi.fn(async () => {
+        throw new Error("The service was stopped");
+      }),
+    );
+    await expect(failed.closures(["a.test.ts"])).rejects.toThrow("The service was stopped");
+    expect(failed.stop).toHaveBeenCalledOnce();
+  });
+
+  // A build returns every entry's whole bundle at once: built together, every test file's came to about 480 MB and
+  // the service to about 6 GB.
+  it("bundle at most 50 entries a build, and keep each entry's closure", async () => {
+    const build = vi.fn(async ({ entryPoints }) => ({
+      metafile: { inputs: {}, outputs: Object.fromEntries(entryPoints.map((entry) => [`out/${entry}.js`, { entryPoint: entry, inputs: { [entry]: {}, "src/lib.ts": {} }, imports: [] }])) },
+    }));
+    const { closures } = await withEsbuild(build);
+    const entries = Array.from({ length: 120 }, (_, i) => `test/t${i}.test.ts`);
+    const { closure } = await closures(entries);
+    // Each entry and setup file once, in builds of at most 50 entries, as few builds as that allows.
+    const parts = build.mock.calls.map(([options]) => options.entryPoints);
+    expect(parts.flat().sort()).toEqual([...entries, ...SETUP].sort());
+    expect(Math.max(...parts.map((part) => part.length))).toBeLessThanOrEqual(50);
+    expect(parts).toHaveLength(Math.ceil((entries.length + SETUP.length) / 50));
+    for (const entry of entries) expect(closure.get(entry)).toEqual(new Set([entry, "src/lib.ts", ...SETUP]));
+  });
+
+  // esbuild decides which code is live across all the entries of one build, so a batch could in principle change an
+  // entry's closure: here `x.ts` is reached only through a dynamic import in a function `a` never calls and `b` calls.
+  it("give an entry the same closure built alone and built beside another entry", async () => {
+    const files = {
+      "a.test.ts": 'import { now } from "./lib.ts";\nconsole.log(now());\n',
+      "b.test.ts": 'import { later } from "./lib.ts";\nconsole.log(await later());\n',
+      "lib.ts": 'export const now = () => 1;\nexport const later = () => import("./x.ts");\n',
+      "x.ts": "export const x = 1;\n",
+    };
+    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
+    onTestFinished(() => removeFolderSync(root));
+    for (const path of [...SETUP, ...Object.keys(files)]) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), files[path] ?? "");
+    }
+    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
+    const alone = (await closures(root, ["a.test.ts"])).closure;
+    const beside = (await closures(root, ["a.test.ts", "b.test.ts"])).closure;
+    expect(beside.get("b.test.ts")).toContain("x.ts");
+    expect(beside.get("a.test.ts")).toEqual(alone.get("a.test.ts"));
   });
 });
 

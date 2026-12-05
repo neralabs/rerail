@@ -277,6 +277,18 @@ async function bundle(build, root, pending, imports) {
   for (const file of pending) if (!imports.has(file)) imports.set(file, new Set([file]));
 }
 
+/**
+ * The most entries one build bundles. Each entry's bundle holds its whole closure, and a build returns every bundle at
+ * once: one build of every test file returned about 480 MB of code, and its service peaked near 6 GB. Built 50 at a
+ * time, each closure is the same and the service peaked near 1.3 GB, in as long.
+ */
+const ENTRIES_A_BUILD = 50;
+
+/** Bundles `pending` as `bundle` does, ENTRIES_A_BUILD entries a build. */
+async function bundleInParts(build, root, pending, imports) {
+  for (let at = 0; at < pending.length; at += ENTRIES_A_BUILD) await bundle(build, root, pending.slice(at, at + ENTRIES_A_BUILD), imports);
+}
+
 /** Whether `path` is a code file under `root` that is not bundled yet (not in `imports`). */
 function isUnbundledCode(root, imports, path) {
   return CODE.test(path) && !path.endsWith(".d.ts") && !imports.has(path) && existsSync(resolve(root, path));
@@ -295,12 +307,18 @@ function unbundled(root, imports, nameOf) {
 
 /**
  * Each code file's import closure (file -> Set): bundles `entries`, then every code file they name by path that is
- * not bundled yet, until none is left.
+ * not bundled yet, until none is left. esbuild's service is a process of its own that keeps its memory after a build,
+ * and a later build starts it again, so it is stopped once the builds end, also when one fails: on Windows, left
+ * running in a test worker, it held about 7 GB beside the next selection's own service.
  */
 async function importClosures(root, entries, nameOf) {
-  const { build } = await import("esbuild");
+  const { build, stop } = await import("esbuild");
   const imports = new Map();
-  for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
+  try {
+    for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundleInParts(build, root, pending, imports);
+  } finally {
+    await stop();
+  }
   return imports;
 }
 
