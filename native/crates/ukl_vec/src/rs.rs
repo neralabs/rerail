@@ -2879,11 +2879,12 @@ impl Em<'_> {
                 arrays.insert(off);
                 continue;
             }
-            // A thread's structure of other uses (copied into more than once, its address passed): its bytes, a row
-            // a lane, read and written as memory is. (One of a pointer's size or less is one, not a scalar, where it
-            // is accessed past its first byte.)
+            // A thread's structure of other uses (copied into more than once, its address passed, or copied once from
+            // bytes it cannot be read where they lie: `unaliased`, as each lane's choice of two structures): its bytes,
+            // a row a lane, read and written as memory is. (One of a pointer's size or less is one, not a scalar,
+            // where it is accessed past its first byte.)
             let inner = (i..end).any(|j| self.v.kind(j) == Kind::Local && self.vid(j) == off && self.v.w(j, 2) != 0);
-            if (self.v.w(i, 1) > 8 || inner) && !self.aliasable(n, off) {
+            if (self.v.w(i, 1) > 8 || inner) && (!self.aliasable(n, off) || self.unaliased.contains(&(ctx, off))) {
                 let (name, size) = (format!("x{off}"), self.v.w(i, 1));
                 // One copy where every write of it is of one value (`ONE`): its bytes are the same in every lane.
                 if (i..end).all(|j| self.v.kind(j) != Kind::Local || self.vid(j) != off || self.v.one(j)) {
@@ -5611,7 +5612,7 @@ impl Em<'_> {
         let w = self.w;
         Ok(match x {
             V::S(..) | V::None => x.clone(),
-            V::Ref(..) | V::Arr(..) => return err(format!("a thread variable's address at one lane (rs.rs:{})", std::panic::Location::caller().line())),
+            V::Ref(..) | V::Arr(..) => return err(format!("a thread variable's address at one lane, {x:?} (rs.rs:{})", std::panic::Location::caller().line())),
             V::Iota(f, _) => V::S(format!("({f}).wrapping_add(j as u32)"), M::U32),
             V::Lin(f, s) => V::S(format!("({f}).wrapping_add(({s}).wrapping_mul(j as u32))"), M::U32),
             V::At { base, idx, scale } => {

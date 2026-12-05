@@ -1635,6 +1635,18 @@ pub(super) unsafe fn i221f576a7d026711(l: &Launch, lid0: u32, k: R<1>, x0b: *con
 	res
 }
 
+/// `ch_recursive`.
+#[inline]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i2245ea0c6b847062(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32, x3: u32) -> bool {
+	let mut x4: u32 = 0;
+	let mut live = k;
+	let mut res: bool = false;
+	x4 = ie379a9c3103ba1c0(l, lid0, live, x0, x2, x3);
+	res = ia9c9c3aa8c1e0cc8(l, lid0, live, x0, x1, x2, x4, x4);
+	return res;
+}
+
 /// `ix_of`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i224b40db9777a11f(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8) -> [u8; 312] {
@@ -2784,6 +2796,24 @@ pub(super) unsafe fn i237ac2d8a1809d1a(l: &Launch, lid0: u32, k: R<1>, x0b: *con
 	}
 	let t49 = cat_w(lo(x6), Z1);
 	res = i611fd4470fc4c518(l, lid0, live, x1, t49);
+	return res;
+}
+
+/// `ch_round_chain`.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i239d8022a671fe86(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32, x3: u32) -> bool {
+	let mut x4: u32 = 0;
+	let mut x5: u32 = 0;
+	let mut live = k;
+	let mut res: bool = false;
+	if !any(&live) { return res; }
+	x4 = (x0.wrapping_add((x3.wrapping_add(48u32).wrapping_add(4u32) as u64) as usize) as *const u32).read_unaligned();
+	x5 = (x0.wrapping_add((x3.wrapping_add(8u32) as u64) as usize) as *const u32).read_unaligned();
+	let mut t0: bool = x4 == x5;
+	if !t0 {
+		t0 = ia9c9c3aa8c1e0cc8(l, lid0, live, x0, x1, x2, x4, x5);
+	}
+	res = t0;
 	return res;
 }
 

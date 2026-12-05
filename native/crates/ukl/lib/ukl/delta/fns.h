@@ -2177,12 +2177,7 @@ UKL_INLINE void sv_token(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, UKL_PRIVATE con
     } else {
         // `1`, `1.2`: the versions from `lo` up to before `up`.
         bool minor = (h & 2u) != 0u;
-        SvNum lb = z, ub = z, ua = sv_succ(a);
-        if (minor) {
-            lb = b;
-            ub = sv_succ(b);
-            ua = a;
-        }
+        SvNum lb = minor ? b : z, ub = minor ? sv_succ(b) : z, ua = minor ? a : sv_succ(a);
         if (op == SV_EQ) {
             sv_put_low(r, t, SV_GTE, a, lb, z);
             sv_put_up(r, t, SV_LT, ua, ub, z);
