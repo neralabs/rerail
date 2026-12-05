@@ -977,6 +977,7 @@ pub mod unicode;
 pub mod nfkc;
 pub mod printable;
 pub mod semver;
+pub mod rx;
 
 /// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).
 fn in_ranges(r: &[(u32, u32)], c: char) -> bool {

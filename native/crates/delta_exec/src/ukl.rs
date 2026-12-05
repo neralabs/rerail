@@ -82,7 +82,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_regex_case, k0_regex_refused_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
@@ -816,6 +816,25 @@ fn k0_four_case(dir: &mut Directory) -> Case {
 /// Functions' calls (`v = @f(…)`, `w = x * 2`), read as `fn` steps beside a comparison, and one with no argument.
 fn k0_fn_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "h(v, w) :- e(x, y), v = @add(x, \"k\"), w = x * 2, v < w.\nk(t) :- e(t, _), t = @now().\n"])
+}
+
+/// `match` and `match_all` over a text (R13 T7): each named group with a variable of its name an argument past those
+/// written; groups in a class, past an escape, look-behinds and groups no variable is named for are none; a negated one
+/// binds nothing; a pattern of escapes the string reads (`\u{e9}`).
+fn k0_regex_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", K0_REGEX_DOC])
+}
+
+/// `k0_regex_case`'s document of matches (`tests::k0_pass_binds_a_matchs_named_groups` reads it too).
+pub(crate) const K0_REGEX_DOC: &str = r#"pe(i, k, v) :- opt(i, b), match_all("\"(?<k>[a-z_]+)\": (?<v>-?[0-9]+|null)", b).
+h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?<=a)(?P<y>[0-9\\]]+)", s), !match("(?<x>q)", s), match("(?<y>\u{e9})", s).
+m(o, a, b, c) :- t(s), match_all("(?<c>x)", s, o, a, b), !match_all("y", s).
+"#;
+
+/// A match over a node (`match_all("re", n, m)`) in the second document, `match_group` in the third: the first by
+/// document and node order refused, named.
+fn k0_regex_refused_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", "p(m) :- e(n), match(\"(?<m>x)\", n), match_all(\"x\", n, m).\n", "q(g) :- e(n), match_group(\"x\", n, \"g\", g).\n"])
 }
 
 /// A join shape hint that is neither `B after A` nor `B bound x, …`, in a run of documents that are K0: refused, named.
@@ -2883,6 +2902,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_N_EQ", ch_twin::N_EQ),
         ("CH_N_AFTER", ch_twin::N_AFTER),
         ("CH_N_BOUND", ch_twin::N_BOUND),
+        ("CH_N_SHAPE", ch_twin::N_SHAPE),
+        ("CH_N_MATCH", ch_twin::N_MATCH),
+        ("CH_N_MATCH_ALL", ch_twin::N_MATCH_ALL),
+        ("CH_N_MATCH_GROUP", ch_twin::N_MATCH_GROUP),
         ("CH_VIEWS", ch_twin::VIEWS),
         ("CH_VIEW_DOC", ch_twin::VIEW_DOC as usize),
         ("CH_OP_SOURCE", ch_twin::OP_SOURCE as usize),
