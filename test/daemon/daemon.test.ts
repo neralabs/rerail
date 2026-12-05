@@ -1838,7 +1838,11 @@ describe("Rerail daemon", () => {
     expect(repeated, JSON.stringify(holding)).toBeLessThanOrEqual(LISTING_MAX_REPEATED_NODES);
   });
 
-  /** The tools whose answers the answers case reads, each holding code rule documents whole. */
+  /**
+   * The tools whose answers the answers case reads, each holding code rule documents whole. Named here on purpose: each
+   * needs its own call in {@link ruleToolCalls}, which no listing gives, so the answers case holds this list to the
+   * tools the OpenAPI document gives a code rule, and a new one fails it until it is entered here with its call.
+   */
   const RULE_TOOLS = ["library_rules_get", "library_rules_list", "library_rules_upsert", "repository_rules_get", "rerail_rules_list"] as const;
 
   /** The records of a code rule in an answer, each with its rule document. */
@@ -1890,12 +1894,17 @@ describe("Rerail daemon", () => {
     return answers;
   }
 
-  /** A copy of `answer` whose first record of a code rule has its rule's id a number, which no code rule document has. */
-  function withRuleIdBroken(answer: unknown): unknown {
+  /**
+   * A copy of `answer` whose first record of a code rule has its rule's id a number or, with `removed`, no id: no code
+   * rule document has either.
+   */
+  function withRuleIdBroken(answer: unknown, removed: boolean): unknown {
     const copy = structuredClone(answer);
     const [record] = codeRuleRecordsIn(copy);
     if (record === undefined) throw new Error("the answer holds no code rule to break");
-    Reflect.set(record["rule"] as Record<string, unknown>, "id", 42);
+    const rule = record["rule"] as Record<string, unknown>;
+    if (removed) Reflect.deleteProperty(rule, "id");
+    else Reflect.set(rule, "id", 42);
     return copy;
   }
 
@@ -1915,7 +1924,8 @@ describe("Rerail daemon", () => {
   it("answers an error in place of a rule tool's answer that holds a broken code rule", async () => {
     const { client } = await ruleToolsClient();
     // Every read of a stored or installed code rule parses it, so no handler answers a broken one; here each rule tool's
-    // handler stands in for one that does, answering its real answer with one rule's id a number.
+    // handler stands in for one that does, answering its real answer with one rule's id a number or, at every other
+    // call, removed.
     const broken: string[] = [];
     const handlers: Array<{ mockRestore: () => void }> = [];
     try {
@@ -1923,7 +1933,7 @@ describe("Rerail daemon", () => {
         const operation = operations.find(candidate => candidate.id === name)!;
         const real = operation.handler;
         handlers.push(vi.spyOn(operation, "handler").mockImplementation(async (...args) => {
-          const answer = withRuleIdBroken(await real(...args));
+          const answer = withRuleIdBroken(await real(...args), broken.length % 2 === 1);
           broken.push(name);
           return answer;
         }));
@@ -1955,9 +1965,11 @@ describe("Rerail daemon", () => {
       const answers = await ruleToolAnswers(client);
       expect(checked.length, "answers the SDK's client checked").toBe(ruleToolCalls().length);
       // The SDK's client reads the document declared in each tool whose answer holds a code rule, as the OpenAPI
-      // document gives each answer, and in no other.
+      // document gives each answer, and in no other; those are the rule tools this case calls.
       const declaring = [...listed.values()].filter(tool => CODE_RULE in outputDefinitions(tool)).map(tool => tool.name).sort();
-      expect(declaring).toEqual(await codeRuleHolders(daemon));
+      const holders = await codeRuleHolders(daemon);
+      expect(declaring).toEqual(holders);
+      expect(holders).toEqual([...RULE_TOOLS]);
       const own = await sdkOwnListing(RULE_TOOLS);
       const ownCompiler = new AjvJsonSchemaValidator();
       for (const name of RULE_TOOLS) {
