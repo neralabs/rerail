@@ -1,11 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import * as records from "../../../src/runtime/session-records.js";
 
-/** Each store the module defines: every exported value that is a store of one of the three kinds. */
-const defined = Object.values(records).filter((value): value is records.RecordStore => (
-  typeof value === "object" && value !== null && "kind" in value && ["lines", "whole", "fixed"].includes(String(value.kind))
-));
-
 /** Checked by tsc, not run by Vitest. A copy of a listed store cannot stand in for the store itself. */
 function checkStoreTypes(path: string): void {
   // @ts-expect-error: a fresh literal lacks the store's mark.
@@ -20,12 +15,9 @@ function checkStoreTypes(path: string): void {
 }
 void checkStoreTypes;
 
-// `rerail scrub` scrubs the stores the list names, and only the module's own functions write a session's records, so a
-// store the module defines and the list leaves out would be written and never scrubbed.
-describe("the list of a session's record stores", () => {
-  it("names every store the module defines, each file once in its folder", () => {
-    expect(defined.length).toBeGreaterThan(0);
-    expect(new Set(records.SESSION_RECORD_STORES)).toEqual(new Set(defined));
+// The scrub CLI cases check that an existing file at each path gets the right form.
+describe("the paths of a session's record stores", () => {
+  it("does not assign the same file to two stores in one folder", () => {
     const places = records.SESSION_RECORD_STORES.map(store => `${store.folder}:${store.file}`);
     expect(new Set(places).size).toBe(places.length);
   });

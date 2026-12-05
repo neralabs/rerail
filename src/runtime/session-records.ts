@@ -93,19 +93,19 @@ const SECRET_RESULT_KEPT: ReadonlySet<keyof LineOf<"secret-result">> = new Set([
 const CALL_LINE_KEPT: ReadonlySet<keyof LineOf<"policy-call">> = new Set(
   ["toolCallId", "agentId", "paths", "cwd", "effect", "preimages"] satisfies Array<keyof LineOf<"policy-call">>,
 );
-/** What a code-rule call's effect keeps as written: the files an edit wrote, which a session opened again checks. */
-const EFFECT_KEPT: ReadonlySet<keyof EditEffect> = new Set(["files"] satisfies Array<keyof EditEffect>);
+/** The files an edit wrote, which a session opened again checks. Other effects do not name files. */
+const EDIT_EFFECT_KEPT: ReadonlySet<keyof EditEffect> = new Set(["files"] satisfies Array<keyof EditEffect>);
 /** What a preimage keeps as written: its text, which `ledgerPreimage` has judged and a rewind puts back as the file. */
 const PREIMAGE_KEPT: ReadonlySet<keyof Preimage> = new Set(["text"] satisfies Array<keyof Preimage>);
-/** What an owed line keeps out of the walk: its steers and findings, which take their own form (`owedPlaceForDisk`). */
+/** What an owed line keeps out of the walk: each list takes its own disk form. */
 const OWED_LINE_KEPT: ReadonlySet<keyof OwedEntry> = new Set(["steers", "findings"] satisfies Array<keyof OwedEntry>);
-/**
- * What an owed steer or finding keeps out of the walk: the files it speaks of (`scope`), as written, since a session
- * opened again judges it stale by them (`changedFiles`), and what each held (`digests`), its steer (`delivery`), its
- * finding (`violation`) and where its rule comes from (`source`), which take their own forms (`owedPlaceForDisk`).
- */
-const OWED_PLACE_KEPT: ReadonlySet<keyof OwedSteer | keyof OwedFinding> = new Set(
-  ["scope", "digests", "delivery", "violation", "source"] satisfies Array<keyof OwedSteer | keyof OwedFinding>,
+/** Both kinds keep scope and digest paths for the stale-file check. Only a steer has a delivery. */
+const OWED_STEER_KEPT: ReadonlySet<keyof OwedSteer> = new Set(
+  ["scope", "digests", "delivery"] satisfies Array<keyof OwedSteer>,
+);
+/** Only a finding has a violation and a rule source. */
+const OWED_FINDING_KEPT: ReadonlySet<keyof OwedFinding> = new Set(
+  ["scope", "digests", "violation", "source"] satisfies Array<keyof OwedFinding>,
 );
 /** What an owed finding's rule source keeps as written: its pack's id, by which the steer names the pack it is from. */
 const SOURCE_KEPT: ReadonlySet<keyof SteerRuleSource> = new Set(["packId"] satisfies Array<keyof SteerRuleSource>);
@@ -189,14 +189,18 @@ function sampleForDisk(item: unknown): unknown {
 }
 
 /**
- * A code-rule call's line as the ledger keeps it: what `CALL_LINE_KEPT` names as written, its effect with what
- * `EFFECT_KEPT` names as written, and each preimage under its path as written, in its ledger form (`preimageForDisk`);
- * every other string scrubbed.
+ * A code-rule call keeps its identity, an edit effect's files, and each preimage in its ledger form under its path.
+ * Every other string is scrubbed.
  */
 function callLineForDisk(line: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const effect = keptForDisk(line.effect, EFFECT_KEPT);
+  const effect = effectForDisk(line.effect);
   const preimages = valuesForDisk(line.preimages, preimageForDisk);
   return withValues(scrubValueBut(line, CALL_LINE_KEPT), { effect, preimages });
+}
+
+function effectForDisk(effect: unknown): unknown {
+  if (isRecord(effect) && effect.kind === "edit") return scrubValueBut(effect, EDIT_EFFECT_KEPT);
+  return scrubValue(effect);
 }
 
 /**
@@ -212,24 +216,24 @@ function preimageForDisk(preimage: unknown): unknown {
   return withheld === undefined ? scrubValueBut(preimage, PREIMAGE_KEPT) : { withheld };
 }
 
-/** What a closed session owes as the ledger keeps it: each steer and finding in its form (`owedPlaceForDisk`). */
 function owedLineForDisk(line: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const steers = listForDisk(line.steers, owedPlaceForDisk);
-  const findings = listForDisk(line.findings, owedPlaceForDisk);
+  const steers = listForDisk(line.steers, owedSteerForDisk);
+  const findings = listForDisk(line.findings, owedFindingForDisk);
   return withValues(scrubValueBut(line, OWED_LINE_KEPT), { steers, findings });
 }
 
-/**
- * An owed steer or finding as the ledger keeps it: its `scope` as written, what each file held under the file's path
- * as written, and what identifies its finding, as the audit store keeps a violation's (`VIOLATION_IDENTITY`); every
- * other string scrubbed.
- */
-function owedPlaceForDisk(place: unknown): unknown {
-  if (!isRecord(place)) return scrubValue(place);
-  const digests = valuesForDisk(place.digests, scrubValue);
-  const violation = keptForDisk(place.violation, VIOLATION_IDENTITY);
-  const formed = { digests, delivery: deliveryForDisk(place.delivery), violation, source: keptForDisk(place.source, SOURCE_KEPT) };
-  return withValues(scrubValueBut(place, OWED_PLACE_KEPT), formed);
+function owedSteerForDisk(steer: unknown): unknown {
+  if (!isRecord(steer)) return scrubValue(steer);
+  const digests = valuesForDisk(steer.digests, scrubValue);
+  return withValues(scrubValueBut(steer, OWED_STEER_KEPT), { digests, delivery: deliveryForDisk(steer.delivery) });
+}
+
+function owedFindingForDisk(finding: unknown): unknown {
+  if (!isRecord(finding)) return scrubValue(finding);
+  const digests = valuesForDisk(finding.digests, scrubValue);
+  const violation = keptForDisk(finding.violation, VIOLATION_IDENTITY);
+  const source = keptForDisk(finding.source, SOURCE_KEPT);
+  return withValues(scrubValueBut(finding, OWED_FINDING_KEPT), { digests, violation, source });
 }
 
 /** What a watermarks line keeps out of the walk: its assignments, which take their own form (`assignmentForDisk`). */

@@ -2,6 +2,7 @@
 // does not parse costs the session a second read of its transcript, never a hook, and is named once without its text.
 // node:fs/promises is spied on so the test can make the rename fail.
 import { createHash } from "node:crypto";
+import { fstatSync, fsync, fsyncSync, readdirSync, readFileSync, statSync, type BigIntStats } from "node:fs";
 import { mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,34 +12,88 @@ import { handleCursorEvent } from "../../../src/hosts/cursor/cursor-hook.js";
 import { ingestCursorTranscript } from "../../../src/hosts/cursor/cursor-transcript.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
+vi.mock("node:fs", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
+
+const fileId = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
+
+/** Read the bytes submitted to a sync, without assuming the temporary file's name. */
+function syncSnapshot(fd: number, folder: string): readonly [string, string] | undefined {
+  const stats = fstatSync(fd, { bigint: true });
+  if (!stats.isFile()) return undefined;
+  const id = fileId(stats);
+  for (const name of readdirSync(folder)) {
+    const path = join(folder, name);
+    if (fileId(statSync(path, { bigint: true })) === id) return [id, readFileSync(path, "utf8")];
+  }
+  return undefined;
+}
+
+/** A file counts as synced only after the sync completes, and only for the bytes submitted to it. */
+async function watchSyncs(probe: string, folder: string): Promise<ReadonlyMap<string, string>> {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const synced = new Map<string, string>();
+  const remember = (snapshot: ReturnType<typeof syncSnapshot>) => {
+    if (snapshot !== undefined) synced.set(...snapshot);
+  };
+  vi.mocked(fsync).mockImplementation((fd, done) => {
+    const snapshot = syncSnapshot(fd, folder);
+    actual.fsync(fd, error => {
+      if (!error) remember(snapshot);
+      done(error);
+    });
+  });
+  vi.mocked(fsyncSync).mockImplementation(fd => {
+    const snapshot = syncSnapshot(fd, folder);
+    actual.fsyncSync(fd);
+    remember(snapshot);
+  });
+  const handle = await open(probe, "w");
+  // Node does not export the FileHandle constructor.
+  const prototype = Object.getPrototypeOf(handle) as Pick<typeof handle, "sync">;
+  const sync = prototype.sync;
+  vi.spyOn(prototype, "sync").mockImplementation(async function (this: typeof handle) {
+    const snapshot = syncSnapshot(this.fd, folder);
+    await sync.call(this);
+    remember(snapshot);
+  });
+  await handle.close();
+  return synced;
+}
 
 const roots: string[] = [];
 afterEach(async () => {
   vi.mocked(rename).mockReset();
+  vi.mocked(fsync).mockReset();
+  vi.mocked(fsyncSync).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
 describe("Cursor's transcript state", () => {
-  it("syncs the transcript mark before putting it in place", async () => {
+  it("publishes the complete transcript mark only after those bytes have been synced", async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), "rerail-cursor-state-"));
     roots.push(storageRoot);
-    // FileHandle is not exported. Use the prototype of an open file, as the file replacement cases do.
-    const probe = await open(join(storageRoot, "probe"), "w");
-    const sync = vi.spyOn(Object.getPrototypeOf(probe) as Pick<typeof probe, "sync">, "sync");
-    await probe.close();
-    const steps: string[] = [];
-    sync.mockImplementation(async () => { steps.push("sync"); });
+    const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
+    const folder = join(storageRoot, "cursor-pending");
+    const mark = join(folder, `${createHash("sha256").update(session.sessionId).digest("hex")}.json.transcript`);
+    const synced = await watchSyncs(join(storageRoot, "probe"), folder);
     const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    vi.mocked(rename).mockImplementationOnce(async (from, to) => {
-      steps.push("rename");
+    let published: string | undefined;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (to === mark) {
+        const id = fileId(statSync(from, { bigint: true }));
+        published = readFileSync(from, "utf8");
+        expect(synced.get(id), "bytes synced before publishing the transcript mark").toBe(published);
+      }
       await fs.rename(from, to);
     });
-    const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
     await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
-    expect(steps).toEqual(["sync", "rename"]);
+    expect(published).toBeDefined();
+    const installed = await readFile(mark, "utf8");
+    expect(installed).toBe(published);
+    expect(JSON.parse(installed)).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });
 
   it("leaves no temporary file behind a rename that failed", async () => {

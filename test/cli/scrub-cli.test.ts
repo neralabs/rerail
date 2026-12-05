@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
 import { openRerailDatabase, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
-import { type RecordStore, SESSION_RECORD_STORES } from "../../src/runtime/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -1348,26 +1347,33 @@ describe("rerail scrub under a key the record's writer does not use", () => {
   });
 });
 
-/** Where `rerail scrub` finds the file of `store` of session `s1` in the checkout's records folder `sessions`. */
-function storeFile(sessions: string, store: RecordStore): string {
-  const digest = createHash("sha256").update("s1").digest("hex");
-  if (store.folder === "records") return join(sessions, store.file);
-  return store.folder === "session" ? join(sessions, digest, store.file) : join(sessions, "codex-pending", `${digest}${store.file}`);
-}
+// Existing installations already use these paths. A fixture taken from scrub's registry would move with a bad lookup.
+const sessionDigest = createHash("sha256").update("s1").digest("hex");
+const legacyRecords = {
+  ledger: join(sessionDigest, "events.jsonl"),
+  watermarks: join(sessionDigest, "watermarks.jsonl"),
+  steers: join("claude-code-pending", `${sessionDigest}.json`),
+  cloudStart: join("cursor-pending", `${sessionDigest}.json.cloud-start`),
+  patchCalls: join("codex-pending", `${sessionDigest}.patches`),
+  toolCalls: join("cursor-pending", `${sessionDigest}.json.calls`),
+  transcript: join("cursor-pending", `${sessionDigest}.json.transcript`),
+  background: join("claude-code-pending", `${sessionDigest}.json.background`),
+  ignore: ".gitignore",
+};
 
-/** The store of the list `noun` names. */
-const storeNamed = (noun: string): RecordStore => SESSION_RECORD_STORES.find(store => store.noun === noun)!;
-
-// The scrub reads the list of a session's stores its writers write through, each with its own form, so a store added
-// to the list is scrubbed with no change to the scrub; a writer that goes round the list fails `npm run check`.
 describe("rerail scrub over each store of a session's records", () => {
   const added = `note-${randomUUID().slice(0, 8)}`;
-  const formed = SESSION_RECORD_STORES.filter(store => store.kind !== "fixed").map(store => [store.noun, store] as const);
+  const records = [
+    [legacyRecords.ledger, /Scrubbed 1 line in 1 session ledger\b/u],
+    [legacyRecords.watermarks, /Scrubbed 1 line in 1 session ledger\b/u],
+    ...[legacyRecords.steers, legacyRecords.cloudStart, legacyRecords.patchCalls, legacyRecords.toolCalls, legacyRecords.transcript]
+      .map(file => [file, /\b1 held steer file\b/u] as const),
+  ] as const;
 
-  it.each(formed)("scrubs a secret under an added key in a %s, and a second run changes nothing", async (_noun, store) => {
+  it.each(records)("scrubs a secret under an added key in %s, and a second run changes nothing", async (relative, summary) => {
     const { sessions, token, live, printed } = await scrubFixture();
     try {
-      const file = storeFile(sessions, store);
+      const file = join(sessions, relative);
       mkdirSync(join(file, ".."), { recursive: true });
       const written = JSON.stringify({ [added]: `key ${token}` });
       writeFileSync(file, `${written}\n`);
@@ -1376,7 +1382,7 @@ describe("rerail scrub over each store of a session's records", () => {
 
       const after = readFileSync(file, "utf8");
       expect(JSON.parse(after)).toEqual(JSON.parse(redacted(written, token)));
-      expect(printed()).toMatch(store.kind === "lines" ? /Scrubbed 1 line in 1 session ledger\b/u : /\b1 held steer file\b/u);
+      expect(printed()).toMatch(summary);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(after);
     } finally {
@@ -1394,15 +1400,15 @@ describe("rerail scrub over each store of a session's records", () => {
       const kept = ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
       const watermark = { namespace: `ns-${kept}`, key: `k-${kept}`, value: `key ${token}`, owner: `o-${kept}`, visibility: "private", createdAt: 1, provenance: `from ${token}`, [added]: `key ${token}` };
       const values = new Map<string, unknown>([
-        ["held steer file", [{ ...steerWithIds(token, kept), late: true, [added]: `key ${token}` }]],
-        ["watermarks file", { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
-        ["Codex patch call file", [`call-${kept}`, { [added]: `key ${token}` }]],
-        ["Cursor tool call file", [{ key: "0".repeat(64), toolUseId: `tool-${kept}`, [added]: `key ${token}` }]],
+        [legacyRecords.steers, [{ ...steerWithIds(token, kept), late: true, [added]: `key ${token}` }]],
+        [legacyRecords.watermarks, { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
+        [legacyRecords.patchCalls, [`call-${kept}`, { [added]: `key ${token}` }]],
+        [legacyRecords.toolCalls, [{ key: "0".repeat(64), toolUseId: `tool-${kept}`, [added]: `key ${token}` }]],
         // The last reply is kept as Cursor keeps it in its own transcript, for the rules that check the turn's end.
-        ["Cursor transcript mark", { path: `/work/${kept}.jsonl`, offset: 10, latestAssistantText: `here is ${kept}`, nativeTextMode: false, [added]: `key ${token}` }],
-        ["Cursor cloud start file", { owedNote: `note ${token}` }],
+        [legacyRecords.transcript, { path: `/work/${kept}.jsonl`, offset: 10, latestAssistantText: `here is ${kept}`, nativeTextMode: false, [added]: `key ${token}` }],
+        [legacyRecords.cloudStart, { owedNote: `note ${token}` }],
       ]);
-      const files = new Map([...values].map(([noun, value]) => [storeFile(sessions, storeNamed(noun)), JSON.stringify(value)]));
+      const files = new Map([...values].map(([relative, value]) => [join(sessions, relative), JSON.stringify(value)]));
       for (const [file, text] of files) {
         mkdirSync(join(file, ".."), { recursive: true });
         writeFileSync(file, `${text}\n`);
@@ -1423,16 +1429,17 @@ describe("rerail scrub over each store of a session's records", () => {
   it("leaves as it is the file of each store that holds Rerail's own text alone", async () => {
     const { sessions, live } = await scrubFixture();
     try {
-      const fixed = SESSION_RECORD_STORES.flatMap(store => (store.kind === "fixed" ? [store] : []));
-      expect(fixed.length).toBeGreaterThan(0);
-      for (const store of fixed) {
-        mkdirSync(join(storeFile(sessions, store), ".."), { recursive: true });
-        writeFileSync(storeFile(sessions, store), store.text);
-      }
+      const background = join(sessions, legacyRecords.background);
+      const ignore = join(sessions, legacyRecords.ignore);
+      const ignored = "# Created by Rerail: session records stay out of Git.\n*\n";
+      mkdirSync(join(background, ".."), { recursive: true });
+      writeFileSync(background, "");
+      writeFileSync(ignore, ignored);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
-      expect(fixed.map(store => readFileSync(storeFile(sessions, store), "utf8"))).toEqual(fixed.map(store => store.text));
+      expect(readFileSync(background, "utf8")).toBe("");
+      expect(readFileSync(ignore, "utf8")).toBe(ignored);
     } finally {
       live.$client.close();
     }
@@ -1485,7 +1492,8 @@ describe("rerail scrub over a held-steers file that is no list", () => {
 
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
-      expect(printed()).toContain(`Left ${file} `);
+      const warning = printed().split("\n").find(line => line.startsWith(`Left ${file} `));
+      expect(warning).toMatch(/delete it to remove what it holds/u);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
       live.$client.close();

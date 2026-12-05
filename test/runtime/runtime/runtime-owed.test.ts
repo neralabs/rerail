@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CodeRuleBridge, RepositoryWorktreeWalks, renderSteer, SqliteAuditControlStore, type CodeRuleViolation, type RuleSteerDelivery, type SteerRuleSource,
+  CodeRuleBridge, RepositoryWorktreeWalks, renderSteer, SqliteAuditControlStore, type CodeRuleAuditor, type CodeRuleViolation, type RuleSteerDelivery, type SteerRuleSource,
 } from "../../../src/engine/index.js";
 import type { FileDigests } from "../../../src/runtime/owed-ledger.js";
 import { RerailRuntime, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
@@ -121,6 +121,7 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
   await writeFile(join(root, "a.ts"), "export const a = 1;\n");
   let delivery: RuleSteerDelivery | undefined;
   const checked: string[] = [];
+  const audited: Array<Parameters<CodeRuleAuditor["auditGeneratedEdits"]>[1]["edits"][number]> = [];
   /** Each edit a rule check read, with the mode it read it in: Log for another writer's change. */
   const reads: { path: string; mode: string; bad: boolean }[] = [];
   let evaluators = 0;
@@ -156,6 +157,7 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
             });
           }
           // Once the steer is placed, so a test that waits for the check finds it pending.
+          audited.push(...batch.edits);
           checked.push(...batch.edits.map(edit => edit.path));
           reads.push(...batch.edits.map(edit => ({ path: edit.path, mode: batch.mode ?? "session", bad: edit.generatedText?.includes("bad") === true })));
           return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
@@ -170,7 +172,7 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
   await runtime.codeRulesOpened(session.sessionId);
   const ledger = join(root, "sessions", createHash("sha256").update(session.sessionId).digest("hex"), "events.jsonl");
   return {
-    root, session, ledger, checked, reads,
+    root, session, ledger, checked, audited, reads,
     get runtime() {
       return runtime;
     },
@@ -466,32 +468,25 @@ describe("what a session owes its agent while it is closed", () => {
     }
   });
 
-  // The session opened again begins a call its ledger held open with the files, folder and preimages the call named, and
-  // checks its edit against them once its result comes.
-  it("begins a call left open across a restart with the file, folder and preimage it named, each holding a token, as written", async () => {
+  it("checks an edit after a restart against the original text of the file whose name looks like a token", async () => {
     const owing = await owingSession();
     const { session } = owing;
-    const begin = vi.spyOn(CodeRuleBridge.prototype, "begin");
     try {
       const name = `${SECRET}.ts`;
       const file = join(owing.root, name);
-      const cwd = join(owing.root, SECRET);
-      await writeFile(file, "export const b = 1;\n");
-      await mkdir(cwd);
+      const original = "export const b = 1;\n";
+      await writeFile(file, original);
       await owing.runtime.ingest({
-        kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", cwd,
+        kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write",
         input: { file_path: file, content: BAD }, effect: { kind: "edit", files: [file] },
       });
       await owing.reopen();
       await writeFile(file, BAD);
-      await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });
-      // What `begin` was given for the call, whatever the position, an options object's values among them.
-      const given = (args: readonly unknown[]): unknown[] => args.flatMap(arg => (typeof arg === "object" && arg !== null ? [arg, ...Object.values(arg)] : [arg]));
-      const restored = () => begin.mock.calls.map(given).filter(values => values.includes("t1") && values.some(value => typeof value === "object" && value !== null && name in value));
-      await waitForCheck(owing, () => expect(restored()).not.toEqual([]));
-      expect(restored()[0]).toEqual(expect.arrayContaining([{ kind: "edit", files: [file] }, { [name]: { text: "export const b = 1;\n" } }, cwd]));
+      const result = await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });
+      await waitForCheck(owing, () => expect(owing.checked).toContain(name));
+      expect(owing.audited.filter(edit => edit.path === name)).toMatchObject([{ path: name, previousText: original, generatedText: BAD }]);
+      expect([...result, ...await owing.prompt("next")].map(delivery => delivery.content)).toEqual([STEER]);
     } finally {
-      begin.mockRestore();
       await owing.runtime.dispose();
     }
   });
