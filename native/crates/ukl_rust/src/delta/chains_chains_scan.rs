@@ -27,6 +27,6 @@ pub unsafe fn chains_scan_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(21).read_unaligned(), fp.add(5888 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i15403fbde8cc45fc(cx);
+		i5465f80d6e84bbf7(cx);
 	}
 }

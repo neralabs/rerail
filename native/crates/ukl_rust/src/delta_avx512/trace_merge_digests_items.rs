@@ -29,6 +29,6 @@ pub unsafe fn merge_digests_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ie9bf9d1c2d689a36(cx);
+		i674285948e3967b4(cx);
 	}
 }

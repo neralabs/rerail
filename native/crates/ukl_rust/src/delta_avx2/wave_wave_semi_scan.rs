@@ -29,6 +29,6 @@ pub unsafe fn wave_semi_scan_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i40455a3317d3f065(cx);
+		i435831da236a25cb(cx);
 	}
 }

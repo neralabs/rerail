@@ -1079,6 +1079,7 @@ pub fn build_with(
             }
         }
         let name = if k == 0 { names(u32::MAX) } else { names(v.w(f, 1)) };
+        let lost_wants = std::cell::RefCell::new(Vec::new());
         let one_build = |ones: &HashSet<(u32, u32)>, refuted: &HashSet<usize>| {
             let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
             b.ver = at;
@@ -1093,6 +1094,7 @@ pub fn build_with(
             b.region = region;
             b.ones = ones.clone();
             b.refuted = refuted.clone();
+            b.lost_wants = Some(&lost_wants);
             b.promote(root, &args);
             b.function(at as u32, name.clone(), region, FnSig { args: &args, uni: &uni, ret }, root)
         };
@@ -1105,7 +1107,8 @@ pub fn build_with(
         let (mut refuted_none, mut refuted) = (HashSet::new(), HashSet::new());
         let mut tries = 0;
         let mut fallback = None;
-        let func = loop {
+        // The wants of the calls of builds refuted (`Fb::built_uni`): kept with the build kept.
+        let mut func = loop {
             let func = match one_build(&ones, if tries == 0 { &refuted_none } else { &refuted }) {
                 Err(e) if e.0.starts_with(NOT_AGREED) => {
                     // Its conditions found to differ in lanes: built again with them so.
@@ -1152,6 +1155,11 @@ pub fn build_with(
             }
             ones = ones.intersection(&can).copied().collect();
         };
+        for w in lost_wants.take() {
+            if !func.wants.contains(&w) {
+                func.wants.push(w);
+            }
+        }
         if func.insts.len() > MAX_VALUES {
             return Err(Error(format!("{}: {} values, over {MAX_VALUES}: too large to compile", func.name, func.insts.len())));
         }
@@ -1208,6 +1216,14 @@ pub fn build_with(
                 stack.extend(calls[k].iter().copied());
             }
             continue;
+        }
+        // A call's version only ever takes more arguments uniform than the round before's: a refuted build's calls
+        // want what the build kept does not (`Fb::lost_wants`), and rounds between them would undo each other's
+        // (each assumption still checked where the call's version is built, `assumed`).
+        if let Some(old) = sites.get(&key).and_then(|v| site_uni.get(v)) {
+            for (w, &o) in want[..n].iter_mut().zip(old.iter()) {
+                *w |= o;
+            }
         }
         if !want[n..].iter().any(|&w| w) && funcs[base].args.iter().zip(&want).all(|(a, &w)| !w || a.1 == Shape::Uniform) {
             continue;
@@ -1362,11 +1378,17 @@ fn unwritten(funcs: &[Func], aliased: &std::collections::BTreeSet<u32>) -> bool 
 /// variable whole.
 type Copies = HashMap<(u32, u32), Vec<Option<(u32, u32)>>>;
 
+/// Calls' wants (`Func::wants`): node, version called, each argument's.
+type Wants = Vec<(u32, u32, Vec<bool>)>;
+
 /// A structure kept as a value per field (`Fb::split`): its fields (offset in it, type), and whether its bytes are
 /// read whole (copied from, or passed by value), so that its fields' writes are its frame bytes' too.
 #[derive(Clone, Default)]
 struct Fields {
     at: std::collections::BTreeMap<u32, M>,
+    /// Its fields that are structures (offset in it, size): copied into or read whole, their bytes in the frame
+    /// (each field of them read and written there, not kept per field).
+    regions: std::collections::BTreeMap<u32, u32>,
     read_whole: bool,
     /// Copied into whole (its bytes past its named fields another's), and returned.
     copied_in: bool,
@@ -1383,6 +1405,8 @@ enum Use {
     Whole,
     /// The function's result (`Kind::Return`'s value): stored at its slot field by field.
     Ret,
+    /// A field that is a structure (offset, size), copied into or read whole.
+    Region(u32, u32),
     Other,
 }
 
@@ -1500,6 +1524,11 @@ struct Fb<'a, 't> {
     one_of: Option<&'a HashMap<usize, usize>>,
     /// Each call also whether at most one lane makes it (`one_lane`): it calls the callee's version of one lane.
     calls: Vec<(V, usize, usize, bool)>,
+    /// Each call's arguments whether uniform as the call was built (`calls`' order): where a build is refuted
+    /// (`NOT_AGREED`), the wants of its calls by them (`lost_wants`), which the build kept would not make (a loop taken
+    /// as running its lanes together makes uniform what the build in lanes does not).
+    built_uni: Vec<Vec<bool>>,
+    lost_wants: Option<&'a std::cell::RefCell<Wants>>,
     /// Whether this version is the one for calls that at most one lane makes (`one_lane` of its entry).
     one_entry: bool,
     /// Its arguments each lane's own in every call of this version (`distinct`): a kernel's body's lane index.
@@ -1627,6 +1656,8 @@ impl<'a, 't> Fb<'a, 't> {
             versions: &[],
             one_of: None,
             calls: Vec::new(),
+            built_uni: Vec::new(),
+            lost_wants: None,
             one_entry: false,
             distinct_args: Vec::new(),
             asks: std::cell::RefCell::new(Vec::new()),
@@ -1704,11 +1735,14 @@ impl<'a, 't> Fb<'a, 't> {
             if f.copied_in && f.returned {
                 f.read_whole = true;
             }
+            // A field inside a structure field is read and written in the frame, as the structure's bytes.
+            let regions = f.regions.clone();
+            f.at.retain(|&o, m| !regions.iter().any(|(&r, &n)| o < r + n && r < o + m.bytes()));
         }
         self.split = fields
             .into_iter()
             .filter_map(|(k, f)| f.map(|f| (k, f)))
-            .filter(|(k, f)| !params.contains(k) && !self.aliasable.contains(k) && !self.promoted.contains(k) && !f.at.is_empty() && Self::fields_apart(k.1, &f.at))
+            .filter(|(k, f)| !params.contains(k) && !self.aliasable.contains(k) && !self.promoted.contains(k) && !f.at.is_empty() && Self::fields_apart(k.1, &f.at) && Self::regions_apart(k.1, &f.regions))
             .collect();
     }
 
@@ -1720,6 +1754,18 @@ impl<'a, 't> Fb<'a, 't> {
                 return false;
             }
             end = o + m.bytes();
+        }
+        true
+    }
+
+    /// Whether structure fields `regions` lie apart in a structure of `size` bytes.
+    fn regions_apart(size: u32, regions: &std::collections::BTreeMap<u32, u32>) -> bool {
+        let mut end = 0;
+        for (&o, &n) in regions {
+            if o < end || o + n > size {
+                return false;
+            }
+            end = o + n;
         }
         true
     }
@@ -1762,6 +1808,12 @@ impl<'a, 't> Fb<'a, 't> {
                 Use::CopyIn => f.copied_in = true,
                 Use::Ret => f.returned = true,
                 Use::Whole => f.read_whole = true,
+                Use::Region(o, n) => match f.regions.get(&o) {
+                    Some(&x) if x != n => *e = None,
+                    _ => {
+                        f.regions.insert(o, n);
+                    }
+                },
                 Use::Other => *e = None,
             }
         }
@@ -1787,7 +1839,7 @@ impl<'a, 't> Fb<'a, 't> {
                         return Use::Field(inner, m);
                     }
                     if inner != 0 {
-                        return Use::Other;
+                        return Use::Region(inner, m.bytes());
                     }
                     let ret = (0..par).rev().find(|&j| j + v.size(j) > par).is_some_and(|r| v.kind(r) == Kind::Return && v.w(r, 0) != 0 && v.w(r, 2) != NO_SLOT);
                     return if ret { Use::Ret } else { Use::Whole };
@@ -1801,13 +1853,29 @@ impl<'a, 't> Fb<'a, 't> {
                     let m = M(v.w(par, 1));
                     return if m.is_agg() { Use::Other } else { Use::Field(inner, m) };
                 }
-                Kind::Copy if first => return if inner == 0 && v.w(par, 0) == size { Use::CopyIn } else { Use::Other },
-                Kind::Copy if v.child(par, 1) == t => return if inner == 0 { Use::Whole } else { Use::Other },
+                Kind::Copy if first => {
+                    let n = v.w(par, 0);
+                    return if inner == 0 && n == size { Use::CopyIn } else { Use::Region(inner, n) };
+                }
+                Kind::Copy if v.child(par, 1) == t => {
+                    let n = v.w(par, 0);
+                    return if inner == 0 && n == size { Use::Whole } else { Use::Region(inner, n) };
+                }
                 Kind::Call => {
-                    let (body, _) = self.bodies[&v.w(par, 3)];
+                    let (body, k) = self.bodies[&v.w(par, 3)];
                     let bp = v.p(body);
                     let Some(a) = v.children(par).position(|c| c == t) else { return Use::Other };
-                    return if inner == 0 && (a as u32) < bp[6] && M(bp[8 + 2 * a]).is_agg() { Use::Whole } else { Use::Other };
+                    if (a as u32) >= bp[6] {
+                        return Use::Other;
+                    }
+                    let pm = M(bp[8 + 2 * a]);
+                    if pm.is_agg() {
+                        return if inner == 0 && pm.bytes() == size { Use::Whole } else { Use::Region(inner, pm.bytes()) };
+                    }
+                    // Its address to a called function that never writes through it (`Func::arg_written`): its
+                    // bytes read.
+                    let reads = pm == M::PTR && inner == 0 && k != INLINE && self.built.get(k).and_then(|f| f.as_ref()).is_some_and(|f| !f.arg_written.get(a).copied().unwrap_or(true));
+                    return if reads { Use::Whole } else { Use::Other };
                 }
                 _ => return Use::Other,
             }
@@ -2967,6 +3035,15 @@ impl<'a, 't> Fb<'a, 't> {
                     let split = self.direct(a).filter(|&(_, sz, inner)| inner == 0 && sz == m.bytes()).and_then(|(o, sz, _)| self.split.get(&(o, sz)).cloned().map(|f| (o, f)));
                     if let Some((o, f)) = split.filter(|(_, f)| !f.copied_in) {
                         let to = self.frame_var(self.base + slot, 0, m.bytes());
+                        if !f.regions.is_empty() {
+                            let from = self.local_addr(o, m.bytes(), 0);
+                            for (&i, &n) in &f.regions {
+                                let k = self.konst(M::PTR, u64::from(i));
+                                let (di, si) = (self.bin(Op::Add, M::PTR, to, k), self.bin(Op::Add, M::PTR, from, k));
+                                let c = self.cur();
+                                self.ins(O::Copy, M(n), di, si, c, 0);
+                            }
+                        }
                         for (&i, &fm) in &f.at {
                             let x = self.read_var(field_var(o + i, fm.bytes()), fm);
                             let k = self.konst(M::PTR, u64::from(i));
@@ -3867,14 +3944,23 @@ impl<'a, 't> Fb<'a, 't> {
                 }
                 // Into a structure kept per field (`split`): each field's value from the source's bytes (or its own
                 // field's variable, the source kept per field too), and the bytes where it is read whole.
-                let into = self.direct(dst).filter(|&(_, _, inner)| inner == 0).and_then(|(o, sz, _)| self.split.get(&(o, sz)).cloned().map(|f| (o, f)));
+                let into = self.direct(dst).filter(|&(_, sz, inner)| inner == 0 && p[0] == sz).and_then(|(o, sz, _)| self.split.get(&(o, sz)).cloned().map(|f| (o, f)));
                 if let Some((o, f)) = into {
-                    let d = if f.read_whole { self.value(kids[0])? } else { NONE };
-                    let from = self.direct(kids[1]).filter(|&(_, _, inner)| inner == 0).and_then(|(so, ssz, _)| self.split.get(&(so, ssz)).filter(|sf| sf.at == f.at).map(|_| so));
-                    let s = if from.is_some() && !f.read_whole { NONE } else { self.value(kids[1])? };
+                    let bytes = f.read_whole || !f.regions.is_empty();
+                    let d = if bytes { self.value(kids[0])? } else { NONE };
+                    let from = self.direct(kids[1]).filter(|&(_, ssz, inner)| inner == 0 && ssz == p[0]).and_then(|(so, ssz, _)| self.split.get(&(so, ssz)).filter(|sf| sf.at == f.at && sf.regions == f.regions).map(|_| so));
+                    let s = if from.is_some() && !bytes { NONE } else { self.value(kids[1])? };
                     if f.read_whole {
                         let c = self.cur();
                         self.ins(O::Copy, M(p[0]), d, s, c, 0);
+                    } else {
+                        // Its structure fields' bytes.
+                        for (&i, &n) in &f.regions {
+                            let k = self.konst(M::PTR, u64::from(i));
+                            let (di, si) = (self.bin(Op::Add, M::PTR, d, k), self.bin(Op::Add, M::PTR, s, k));
+                            let c = self.cur();
+                            self.ins(O::Copy, M(n), di, si, c, 0);
+                        }
                     }
                     let mut vals = Vec::with_capacity(f.at.len());
                     for (&i, &m) in &f.at {
@@ -4406,6 +4492,8 @@ impl<'a, 't> Fb<'a, 't> {
         let r = self.ins(O::Call, rm, f as u32, at, vals.len() as u32, c);
         self.shaped(r, rs);
         self.calls.push((r, self.site, base_f, one));
+        let uni: Vec<bool> = xs.iter().map(|&x| self.is_uniform(x)).collect();
+        self.built_uni.push(uni);
         r
     }
 
@@ -4682,6 +4770,26 @@ impl<'a, 't> Fb<'a, 't> {
             }
         }
         if !refuted.is_empty() {
+            if let Some(lost) = self.lost_wants {
+                let mut lost = lost.borrow_mut();
+                for (&(x, node, base, one), uni) in self.calls.iter().zip(&self.built_uni) {
+                    let i = self.insts[x as usize];
+                    let callee = self.built[i.a as usize].as_ref().expect("a callee built");
+                    if one {
+                        continue;
+                    }
+                    let mut want: Vec<bool> = callee.args.iter().zip(uni).map(|(&(m, s), &u)| s == Shape::Uniform || (!m.is_agg() && u)).collect();
+                    if self.uniform.contains_key(&(i.a as usize)) && self.inside.contains(&(i.a as usize)) && !want.iter().all(|&w| w) {
+                        continue;
+                    }
+                    if !want.iter().zip(&callee.args).any(|(&w, a)| w && a.1 != Shape::Uniform) {
+                        continue;
+                    }
+                    let n = want.len();
+                    want.extend(std::iter::repeat_n(false, n + 1));
+                    lost.push((node as u32, base as u32, want));
+                }
+            }
             refuted.sort_unstable();
             refuted.dedup();
             let list: Vec<String> = refuted.iter().map(|n| n.to_string()).collect();
@@ -4692,15 +4800,15 @@ impl<'a, 't> Fb<'a, 't> {
         let mut wants = Vec::new();
         for &(x, node, base, one) in &self.calls {
             let i = self.insts[x as usize];
-            // A version in lanes that tests whether they are one itself (`function`) keeps its test, but where one lane
-            // calls it.
-            if !one && self.uniform.contains_key(&(i.a as usize)) && self.inside.contains(&(i.a as usize)) {
-                continue;
-            }
             let callee = self.built[i.a as usize].as_ref().expect("a callee built");
             let args = &self.extra[i.b as usize..][..i.c as usize];
             // Where one lane calls, each argument its value (`call_to`).
             let mut want: Vec<bool> = callee.args.iter().zip(args).map(|(&(m, s), &y)| one || s == Shape::Uniform || (!m.is_agg() && self.insts[self.resolve(y) as usize].shape == Shape::Uniform)).collect();
+            // A version in lanes that tests whether they are one itself (`function`) keeps its test, but where one lane
+            // calls it, or where every argument is uniform (one version of it for all such calls: its result one).
+            if !one && self.uniform.contains_key(&(i.a as usize)) && self.inside.contains(&(i.a as usize)) && !want.iter().all(|&w| w) {
+                continue;
+            }
             let lanes_wanted = want.iter().zip(&callee.args).any(|(&w, a)| w && a.1 != Shape::Uniform);
             want.push(one);
             // Each argument whether it is each lane's own (`distinct`), as a kernel's lane index in the group is, or a

@@ -27,6 +27,6 @@ pub unsafe fn semi_change_header_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ic1a211575581e86b(cx);
+		i446fd3ddc72c1dd5(cx);
 	}
 }
