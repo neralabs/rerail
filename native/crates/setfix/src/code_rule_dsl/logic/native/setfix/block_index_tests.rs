@@ -163,6 +163,22 @@ fn a_frozen_relations_known_sorted_ranges_are_in_its_block() {
     assert_eq!(rel.sorted.within(&cols, 100, 200), vec![(100, 200)], "read from the block");
 }
 
+/// Rows loaded in order, their record stated into their block (`stated_sorted`), then noted sorted whole (as
+/// `holds_sorted` notes a result): each range is recorded once, and a reader of the record or the block finds one run.
+#[test]
+fn rows_noted_again_as_their_block_records_them_are_recorded_once() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 64;
+    let flat: Vector<i64> = (0..n as i64).flat_map(|id| [id / 8, id]).collect();
+    let mut rel = InRel::of_cells(flat, n, b"ii".to_vec());
+    let r = std::sync::Arc::get_mut(&mut rel).expect("a new relation");
+    assert!(r.sorted.in_block(), "stated into its block");
+    let cols: Vector<usize> = (0..2).collect();
+    r.sorted.note(&r.rows, 2, &cols, 0, n as u32);
+    assert_eq!(rel.runs(), vec![(0, n as u32, vec![0, 1])]);
+    assert!(rel.sorted.in_block(), "nothing of its own");
+}
+
 /// Decision 0478 step 5d: a frozen relation's dead rows are its block relation's (`own_dead`), read there by the CPU,
 /// and its kills delta, the device's dead rows, reads the same words: none copied.
 #[test]

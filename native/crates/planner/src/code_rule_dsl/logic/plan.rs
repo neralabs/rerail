@@ -163,9 +163,12 @@ impl Fx<'_> {
     /// The planner's spec goes to the engine as values in process. Over text symbols the SQL functions are T's
     /// extension's own engine (`native/extension`, a copy with its own components), which reads the spec's text.
     fn open(&self, spec: &super::native::component::spec::Spec) -> Result<()> {
+        self.open_planned(spec, None)
+    }
+    fn open_planned(&self, spec: &super::native::component::spec::Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<()> {
         let _span = super::profile::span(|| "engine open (load inputs, build indexes)".into());
         if self.direct {
-            super::native::component::open_spec(self.db, spec)?;
+            super::native::component::open_spec_planned(self.db, spec, planned)?;
         } else {
             self.db.query_row("SELECT set_fixpoint_open(?1)", [super::native::component::spec::spec_text(spec)], |_| Ok(()))?;
         }
@@ -293,6 +296,87 @@ enum Driven {
     Asking(Box<Driving>, Vector<u64>),
 }
 
+/// Cached atom arena on `ConnData` for setfix-free pre-ask planning (`PlannerCtx`, S4d6b).
+#[derive(Default)]
+struct RunAtoms(parking_lot::Mutex<Option<Arc<crate::content_store::atoms::Atoms>>>);
+
+/// Planning context (`rerail_exec::plan_at::held::RunCtx`) over the run's atoms and device caps, with no setfix code.
+struct PlannerCtx {
+    atoms: Arc<crate::content_store::atoms::Atoms>,
+    switches: rerail_exec::plan_at::Switches,
+}
+
+impl rerail_exec::plan_at::held::RunCtx for PlannerCtx {
+    fn atom(&mut self, x: &str) -> i64 {
+        self.atoms.intern(x).map(i64::from).unwrap_or(-1)
+    }
+    fn text(&self, c: i64) -> String {
+        u32::try_from(c).ok().and_then(|id| self.atoms.value(id).ok().flatten()).unwrap_or_default()
+    }
+    fn is_text(&self, c: i64, x: &str) -> bool {
+        u32::try_from(c).ok().and_then(|id| self.atoms.with_str(id, |s| s == x)).unwrap_or(false)
+    }
+    fn device_fn(&self, name: &str) -> Option<rerail_exec::rule::DeviceFn> {
+        use crate::code_rule_dsl::logic::device::caps::{self, Arith, DeviceFn, TextFn};
+        Some(match caps::device_fn(name)? {
+            DeviceFn::Arith(op) => rerail_exec::rule::DeviceFn::Arith(match op {
+                Arith::Add => 0,
+                Arith::Sub => 1,
+                Arith::Mul => 2,
+                Arith::Div => 3,
+                Arith::Mod => 4,
+                Arith::Max => 5,
+                Arith::Min => 6,
+            }),
+            DeviceFn::Text { f: TextFn::StrBetween | TextFn::Replace | TextFn::ToString | TextFn::ZeroPad, texts, nums } => {
+                rerail_exec::rule::DeviceFn::Made { texts, nums }
+            }
+            DeviceFn::RegexReplace => rerail_exec::rule::DeviceFn::RegexReplace,
+            _ => rerail_exec::rule::DeviceFn::Other,
+        })
+    }
+    fn device_text(&self, name: &str) -> bool {
+        use crate::code_rule_dsl::logic::device::caps;
+        matches!(caps::device_fn(name), Some(caps::DeviceFn::Text { texts: 1.., .. } | caps::DeviceFn::RegexReplace))
+    }
+    fn switches(&self) -> rerail_exec::plan_at::Switches {
+        self.switches
+    }
+}
+
+impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
+    fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
+        let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
+        let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+        held.bind(Some(self.db), s, &mut |x| atoms.intern(x).map(i64::from).unwrap_or(-1))
+    }
+    fn atom(&mut self, x: &str) -> i64 {
+        self.run_atoms().and_then(|a| a.intern(x).ok()).map(i64::from).unwrap_or(-1)
+    }
+    fn text(&self, c: i64) -> String {
+        let Some(atoms) = self.run_atoms() else { return String::new() };
+        u32::try_from(c).ok().and_then(|id| atoms.value(id).ok().flatten()).unwrap_or_default()
+    }
+    fn publish_exit(&mut self, _head: usize, rel: rerail_exec::plan_at::held::HeldRel) -> anyhow::Result<()> {
+        let Some(name) = rel.name.clone() else {
+            return Err(anyhow::anyhow!("class executor exit relation has no name"));
+        };
+        let rec = Arc::new(rel);
+        let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+        held.publish_derived(&name, Arc::clone(&rec));
+        // Expose zero-copy to any downstream setfix fallback stratum.
+        super::native::component::hold_held(self.db, &name, rec);
+        self.native_rels.insert(name);
+        Ok(())
+    }
+    fn observe(&mut self, read: rerail_exec::ReadSeen) {
+        rerail_exec::orders::note(read.rel, read.k, read.cols, read.probes, read.found, read.test, read.class, read.rows);
+    }
+    fn count(&self) -> Arc<rerail_exec::Counts> {
+        crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>()
+    }
+}
+
 /// Setfix behind the executors' interface (the Class Executor plan, S2), asked of one stratum: its components and
 /// rules. It plans the stratum's orders in its run (`native_stratum_`), so it prepares every stratum, and declines
 /// one in its run (`Ran::Declined`).
@@ -386,6 +470,8 @@ struct Specd {
     whole_lines: Wholes,
     due_lines: HashMap<usize, usize>,
     profiling: bool,
+    /// Pre-ask component plan built over `RunFacts` before `ask_executors` (S4d6b).
+    planned: Option<rerail_exec::plan_at::PlannedComp>,
 }
 
 /// A native stratum between its component's open and its close: what its driver (`Run::drive`) needs to run the
@@ -4209,8 +4295,11 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
+                let planned = self.plan_before_ask(&s.spec);
+                s.planned = planned;
+                let has_plan = s.planned.is_some();
                 self.specd = Some(s);
-                let out = self.ask_executors(scc, rules, &joins);
+                let out = self.ask_executors(scc, rules, &joins, has_plan);
                 self.specd = None;
                 out
             }
@@ -4253,19 +4342,142 @@ impl<'a> Run<'a, '_> {
         out
     }
 
-    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a): setfix alone. The
-    /// first that prepares the stratum runs it; one that declines in its run passes it on. The plan holds its joins;
-    /// its orders are setfix's open's still (S3).
-    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin]) -> Result<Native<Self>> {
+    /// Cached atom arena on this connection (`RunAtoms`), resolved once with no setfix code.
+    fn run_atoms(&self) -> Option<Arc<crate::content_store::atoms::Atoms>> {
+        let slot = self.db.data().get::<RunAtoms>();
+        let mut g = slot.0.lock();
+        if let Some(a) = g.as_ref() {
+            return Some(Arc::clone(a));
+        }
+        let sql = self.db.sql().ok()?;
+        let a = crate::content_store::atoms::Atoms::for_connection(sql);
+        let _ = a.read_stored();
+        *g = Some(Arc::clone(&a));
+        Some(a)
+    }
+
+    /// Plans component `spec` before asking executors (S4d6b), over `Held` and `Atoms` with no setfix code.
+    fn plan_before_ask(&self, spec: &super::native::component::spec::Spec) -> Option<rerail_exec::plan_at::PlannedComp> {
+        if !self.fx().direct {
+            return None;
+        }
+        let atoms = self.run_atoms()?;
+        let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
+        let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+        let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
+        rerail_exec::plan_at::plan_component(spec, &mut facts, rerail_class_exec::CLASS_LIMITS).ok()
+    }
+
+    /// Attempts to fuse and execute a multi-stratum convex `cone` as a single `ClassExecutor` cone
+    /// (`RERAIL_CONE_EXEC=on`), returning `Ok(true)` if the entire cone ran and published its exits, or `Ok(false)` to
+    /// fall back cleanly to per-stratum execution.
+    fn try_run_fused_cone(
+        &mut self,
+        sccs: &Arc<super::front::Components>,
+        by_stratum: &[Vec<RuleKey>],
+        cone: &rerail_exec::cones::FusedCone,
+    ) -> Result<bool> {
+        if !self.fx().direct {
+            return Ok(false);
+        }
+        // Temporarily mark cone-internal relations as `native_rels` so downstream strata emit `Source::Native(rel)`
+        // which `fuse_archived_specs` rewrites into intra-cone `Source::Full(head_idx)`.
+        let mut temp_added = Vec::new();
+        for rel in &cone.internals {
+            if self.native_rels.insert(rel.clone()) {
+                temp_added.push(rel.clone());
+            }
+        }
+        let mut specs = Vec::with_capacity(cone.strata.len());
+        let mut ok = true;
+        for &m in &cone.strata {
+            let scc = super::front::CompAt::of(sccs, m);
+            let rules = &by_stratum[m];
+            match self.setfix_spec(&scc, rules)? {
+                Specced::Made(specd) => specs.push(specd.spec),
+                Specced::Ended(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        for rel in &temp_added {
+            self.native_rels.remove(rel);
+        }
+        if !ok || specs.len() != cone.strata.len() {
+            return Ok(false);
+        }
+
+        let spec_refs: Vec<&rerail_exec::spec::Spec> = specs.iter().collect();
+        let exits_set: BTreeSet<String> = cone.exits.iter().cloned().collect();
+        let cone_name = cone.exits.first().map_or("cone", String::as_str);
+        let Ok(fused) = rerail_exec::cones::fuse_archived_specs(cone_name, &spec_refs, &exits_set) else {
+            return Ok(false);
+        };
+        let encoded = fused.spec.encode();
+        let Some(atoms) = self.run_atoms() else {
+            return Ok(false);
+        };
+        let planned = {
+            let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
+            let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+            let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
+            match rerail_exec::plan_at::plan_component_with_roles(&encoded, &mut facts, rerail_class_exec::CLASS_LIMITS, Some(&fused.roles)) {
+                Ok(p) => p,
+                Err(_) => return Ok(false),
+            }
+        };
+        let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
+        ce.allow_requests = false;
+        let Ok(mut prep) = rerail_exec::Executor::<Self>::prepare(&ce, &planned.as_comp_plan()) else {
+            return Ok(false);
+        };
+        match prep.run(self) {
+            Ok(rerail_exec::Ran::Done) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(e) => Err(Error::Plan(format!("fused cone {cone_name}: {e:#}"))),
+        }
+    }
+
+    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2–S8):
+    /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
+    /// signatures & unfit/unbuilt counts), then setfix.
+    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
+        let exec_on = matches!(
+            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").as_deref(),
+            Ok("on" | "1" | "true")
+        );
+        let class_exec = if exec_on {
+            let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
+            // `add_answers` in planner currently delivers request answers into setfix's component map; keep
+            // request-bearing strata on setfix until `add_answers` writes to `Held`.
+            ce.allow_requests = false;
+            ce
+        } else {
+            rerail_class_exec::ClassExecutor::declining()
+        };
         let setfix = Setfix { scc, rules };
-        let executors: [&dyn rerail_exec::Executor<Self>; 1] = [&setfix];
-        let orders = rerail_exec::OrderPlan::default();
-        let plan = rerail_exec::CompPlan { rules: joins, recursive: &[], orders: &orders, lattice: &[], gates: &[], requests: &[] };
+        let executors: [&dyn rerail_exec::Executor<Self>; 2] = [&class_exec, &setfix];
+        let empty_orders = rerail_exec::OrderPlan::default();
         let mut out = Ok(Native::Declined);
         for x in executors {
             // An executor that does not prepare it: counted with the rule and what it met (`class unfit`, `class
             // unbuilt`, the run's executor counts), and the next asked. Setfix prepares every stratum.
-            let p = match x.prepare(&plan) {
+            let prepared = {
+                let plan = if has_plan {
+                    self.specd.as_ref().and_then(|s| s.planned.as_ref()).map(|p| p.as_comp_plan())
+                } else {
+                    None
+                };
+                match plan {
+                    Some(p) => x.prepare(&p),
+                    None => {
+                        let fallback = rerail_exec::CompPlan { rules: joins, heads: &[], planned: &[], recursive: &[], orders: &empty_orders, lattice: &[], gates: &[], requests: &[] };
+                        x.prepare(&fallback)
+                    }
+                }
+            };
+            let p = match prepared {
                 Ok(p) => p,
                 Err(why) => {
                     crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>().unfit(&why);
@@ -5069,12 +5281,13 @@ impl<'a> Run<'a, '_> {
             whole_lines,
             due_lines,
             profiling,
+            planned: None,
         })))
     }
 
     /// Setfix's open of a stratum whose spec `native_spec` made, and its drive: the rest of T's `native_stratum_`.
     fn setfix_open(&mut self, s: Box<Specd>, native_rels: &BTreeSet<String>) -> Result<Driven> {
-        let Specd { scc, name, spec, joins: _, rels, ri, views, mut sql_probe, orders, mut probes, mut order_rules, nseeds, seeds, ngates, mut explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling } = *s;
+        let Specd { scc, name, spec, joins: _, rels, ri, views, mut sql_probe, orders, mut probes, mut order_rules, nseeds, seeds, ngates, mut explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling, planned } = *s;
         let scc = &scc;
         let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
         let vs = Arc::clone(&self.versions);
@@ -5087,7 +5300,7 @@ impl<'a> Run<'a, '_> {
                 format!("{what} #{no} {}, {} literals", b.rel(b.head()), b.len())
             })
         };
-        self.fx().open(&spec)?;
+        self.fx().open_planned(&spec, planned.as_ref())?;
         whole_lines.due = vec![false; probes.len()];
         if !due_lines.is_empty() {
             let at: Vec<usize> = due_lines.keys().map(|k| nseeds + k).collect();
@@ -8670,7 +8883,58 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Under kept strata (a session's cross part), only the strata that certainly run are issued (`load_early`). Not
     // in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
-    let mut board = (issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    let cone_exec_on = matches!(
+        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_EXEC").as_deref(),
+        Ok("on" | "1" | "true")
+    );
+    let mut board = (!cone_exec_on && issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): fuses 2+ eligible strata into one
+    // `ClassExecutor` cone with `Streamed` / `Local` / `Exit` head roles.
+    let mut cone_deferred: HashSet<usize> = HashSet::new();
+    let mut cone_at_exit: HashMap<usize, rerail_exec::cones::FusedCone> = HashMap::new();
+    let mut pinned = pinned;
+    if cone_exec_on && maintaining.is_none() && strata_kept.is_none() && native.contains("program") && run.fx().direct {
+        let nodes: Vec<rerail_exec::cones::StratumNode> = sccs
+            .iter()
+            .enumerate()
+            .map(|(i, scc)| {
+                let rules = &by_stratum[i];
+                let reads = stratum_reads(f0, &run_vs, scc, rules);
+                let fusable = !scc.is_empty()
+                    && !rules.is_empty()
+                    && scc.iter().all(|r| {
+                        !run.views.contains(r)
+                            && !f0.produced(r)
+                            && !f0.request(r)
+                            && !f0.has_facts(r)
+                            && f0.native(r).is_none()
+                            && !f0.gate(r)
+                    });
+                rerail_exec::cones::StratumNode {
+                    id: i,
+                    heads: scc.iter().map(str::to_owned).collect(),
+                    reads: reads.into_iter().collect(),
+                    fusable,
+                }
+            })
+            .collect();
+        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
+        for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
+            if let Some(&exit_at) = cone.strata.last() {
+                for &m in &cone.strata {
+                    if m != exit_at {
+                        cone_deferred.insert(m);
+                    }
+                    for r in &nodes[m].reads {
+                        if !cone.internals.contains(r) {
+                            pinned.insert(r.clone());
+                        }
+                    }
+                }
+                cone_at_exit.insert(exit_at, cone);
+            }
+        }
+    }
     // A timeline (dev, `RERAIL_TIMELINE`): whether the run's strata go to the scoreboard, and what kept them off it.
     if super::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
         super::profile::timeline_mark(&format!(
@@ -8754,6 +9018,38 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             b.advance(at, &waiting.iter().map(|w| w.0).chain(asked.iter().map(|a| a.at)).collect::<Vec<_>>());
         } else {
             loop_open = Some((at, strata_t0.elapsed().as_secs_f64()));
+        }
+        if cone_deferred.contains(&at) {
+            continue;
+        }
+        if let Some(cone) = cone_at_exit.remove(&at) {
+            if run.try_run_fused_cone(&sccs, &by_stratum, &cone)? {
+                for &m in &cone.strata {
+                    outcome.native.insert(stratum_key(&sccs[m]));
+                }
+                continue;
+            }
+            // Fallback: run each deferred stratum of the cone individually, then let `at` run normally below.
+            for &m in &cone.strata {
+                if m == at {
+                    continue;
+                }
+                let m_rules = &by_stratum[m];
+                let m_key = stratum_key(&sccs[m]);
+                match run.native_stratum(&super::front::CompAt::of(&sccs, m), m_rules)? {
+                    Native::Ran => {
+                        outcome.native.insert(m_key);
+                    }
+                    other => {
+                        return Err(Error::Plan(format!("cone fallback stratum {m_key} returned unexpected state: {}", match other {
+                            Native::Waiting(_) => "waiting",
+                            Native::Asking(..) => "asking",
+                            Native::Declined => "declined",
+                            Native::Ran => "ran",
+                        })));
+                    }
+                }
+            }
         }
         super::lanes::prof::level(Some(level_of[at]));
         if let Some(ks) = strata_kept.as_deref_mut() {

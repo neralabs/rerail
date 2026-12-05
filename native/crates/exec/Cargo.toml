@@ -20,5 +20,7 @@ rerail-prof = { path = "../prof" }
 serde_json = "1.0"
 # A run's errors, as the planner's (`Prepared::run`, `RunAt::done`).
 anyhow = "1"
+# A binding's loads by SQL and the attached schema's tables (`plan_at::held`), as logic_core reads them.
+rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 # The planner's records keyed by name (`Frozen`, `Shapes`).
 rustc-hash = "=2.1.3"

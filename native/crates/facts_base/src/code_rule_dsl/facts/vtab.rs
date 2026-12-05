@@ -470,6 +470,10 @@ pub trait Source: Send + Sync {
     fn text_column(&self, _column: usize) -> bool { false }
     /// The source as itself, for a caller that reads a kind's own parts (a derived relation's rows).
     fn as_any(&self) -> Option<&dyn std::any::Any> { None }
+    /// The record of the held relation whose every row it reads in place (exec's `plan_at::held::HeldRel`), which a
+    /// binder takes as its own type, as `syntax_batch`'s: an input bound whole over it is that relation (the Class
+    /// Executor plan, S4d6a2). None for any other source.
+    fn held(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> { None }
     fn columns(&self) -> Vec<String>;
     fn len(&self) -> usize;
     /// Whether it has no row: `len() == 0` by default; a source that counts its rows by a walk (an axis) stops at the

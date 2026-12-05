@@ -19,16 +19,7 @@ use crate::code_rule_dsl::logic::access::{self, Access, Kind, Use};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-/// What a run's membership steps did, by the index they would read (decision 0706 §7): summed over its chunks, read
-/// by each level's build ahead. The run's own (decision 0442).
-#[derive(Default)]
-pub(super) struct Observed(Mutex<BTreeMap<Access, Use>>);
-impl Observed {
-    /// What the run's readers of `a` have done so far.
-    pub(super) fn use_of(&self, a: &Access) -> Option<Use> {
-        self.0.lock().unwrap().get(a).copied()
-    }
-}
+pub(super) use crate::code_rule_dsl::logic::access::Observed;
 
 /// What the build batches made in the run: indexes built, by kind (node bits, filters), the rows they read,
 /// views' value indexes, and orders (E5).
@@ -203,19 +194,6 @@ pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
         }
     });
     out
-}
-
-/// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).
-#[derive(Default)]
-struct Walked(Mutex<std::collections::HashSet<(Access, usize)>>);
-
-/// Decision 0706 E4: a scan of view `of` walked its source's column `col` (no index of it): a walk, and a chunk the
-/// first time this source is walked.
-pub(super) fn observe_walk(of: &str, col: usize, src: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) {
-    let a = Access { rel: of.to_owned(), kind: Kind::Value(col as u16) };
-    let new = crate::code_rule_dsl::logic::run::local::<Walked>().0.lock().unwrap().insert((a.clone(), Arc::as_ptr(src) as *const u8 as usize));
-    let o = crate::code_rule_dsl::logic::run::local::<Observed>();
-    o.0.lock().unwrap().entry(a).or_default().add(Use { tests: 1, found: u64::from(new) });
 }
 
 /// The level's build ahead (decision 0706 §4, §5), as items (decision 0730): of the indexes its strata's membership

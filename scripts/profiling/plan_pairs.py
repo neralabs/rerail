@@ -34,6 +34,9 @@ PROBES = re.compile(r"^order-probes (\S+) (.*)$")
 # A record's own facts (`InRel::read_facts`): its key's distinct values, as its statistics gave them when the open read
 # them, whether its rows lie in an order the key leads, and whether a producer wrote it.
 DISTINCT = re.compile(r" distinct \S+")
+# Whether its block hash index was built when the plan was made (`plan_at::block_hash_found`, the read it plans
+# first): another component's first probe may build it at any time, a fact of the run's timing.
+BUILT = re.compile(r" built \w+")
 BY_VALUE = re.compile(r"^order-byvalue (\S+) (w\d+ s\d+) .* cols (\[[^]]*\]) .*decided (\w+) ")
 
 
@@ -132,14 +135,21 @@ def main(argv):
                     continue
                 if rx != ry:
                     # Its key's distinct values (`distinct`, its statistics') or the rest of its record.
-                    seen = lambda r: [(at, DISTINCT.sub("", t)) for at, t in r]
-                    counts["facts differ: a key's distinct values (its statistics)" if seen(rx) == seen(ry) else "facts differ: the earlier chunks' record of a read"] += 1
+                    unbuilt = lambda r: [(at, BUILT.sub("", t)) for at, t in r]
+                    seen = lambda r: [(at, DISTINCT.sub("", t)) for at, t in unbuilt(r)]
+                    if unbuilt(rx) == unbuilt(ry):
+                        counts["facts differ: a block hash index built (another component's probe)"] += 1
+                    elif seen(rx) == seen(ry):
+                        counts["facts differ: a key's distinct values (its statistics)"] += 1
+                    else:
+                        counts["facts differ: the earlier chunks' record of a read"] += 1
                     continue
                 counts["FACTS EQUAL, PLANS DIFFER"] += 1
                 failed.append((stratum, x, y))
     for what in ("paired", "equal", "facts differ: how an input lies", "facts differ: a constant in an input's name",
                  "facts differ: a by-value index (its symbol ids' spread)", "facts differ: the earlier chunks' record of a read",
                  "facts differ: a key's distinct values (its statistics)",
+                 "facts differ: a block hash index built (another component's probe)",
                  "facts differ: the component's probes (which lines are joins)",
                  "not paired (a stratum named or opened otherwise)", "a line cut by another process's output",
                  "FACTS EQUAL, PLANS DIFFER"):

@@ -4686,6 +4686,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-class-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rerail-blocks",
+ "rerail-exec",
+ "rerail-join-chunk",
+ "rerail-join-classes",
+ "rerail-join-forms",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+]
+
+[[package]]
 name = "rerail-class-lab"
 version = "0.1.0"
 dependencies = [
@@ -5448,6 +5464,7 @@ dependencies = [
  "rerail-logic-core",
  "rerail-prof",
  "rerail-section",
+ "rusqlite",
  "rustc-hash 2.1.3",
  "serde_json",
 ]
@@ -7274,6 +7291,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-class-exec",
  "rerail-context",
  "rerail-exec",
  "rerail-facts",

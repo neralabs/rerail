@@ -5332,3 +5332,152 @@ fn a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing() {
     assert_eq!(indexes(by_other) - indexes(alone), 1, "a reader of another key: one index built");
     assert_eq!(indexes(twice) - indexes(alone), 1, "two readers of another key in two strata: one index built, kept");
 }
+
+/// End-to-end planner benchmark comparing Setfix baseline vs `RERAIL_CLASS_EXEC=on` (per-stratum ClassExecutor + AOT
+/// BUILT) vs `RERAIL_CLASS_EXEC=on RERAIL_CONE_EXEC=on` (automatic multi-stratum ConeGraph discovery + `Streamed`/
+/// `Local` fusion + AOT BUILT) on two multi-stratum `.rerail` programs, asserting exact output parity.
+#[test]
+#[ignore]
+fn bench_setfix_vs_class_exec_vs_fused_cone() {
+    use std::time::Instant;
+
+    fn median_ms(mut samples: Vec<f64>) -> f64 {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        samples[samples.len() / 2]
+    }
+
+    // Program A: 5-stratum chain + anti-join + filter over 4,000 facts (parsed & lowered once before timing).
+    let mut prog_a = String::from(
+        r#"
+.decl p0(x: number, y: number)
+.decl p1(y: number, z: number)
+.decl p2(z: number, w: number)
+.decl bad(x: number)
+"#,
+    );
+    for i in 0..4_000i64 {
+        prog_a.push_str(&format!("p0({}, {}).\n", i, i % 1_000));
+        if i % 3 == 0 {
+            prog_a.push_str(&format!("bad({}).\n", i));
+        }
+    }
+    for i in 0..1_000i64 {
+        prog_a.push_str(&format!("p1({}, {}).\n", i, (i * 7) % 2_000));
+    }
+    for i in 0..1_000i64 {
+        prog_a.push_str(&format!("p2({}, {}).\n", i * 2, i));
+    }
+    prog_a.push_str(
+        r#"
+.decl m1(x: number, y: number)
+m1(x, y) :- p0(x, y), x < 3600.
+
+.decl m2(x: number, z: number)
+m2(x, z) :- m1(x, y), p1(y, z).
+
+.decl m3(x: number, z: number)
+m3(x, z) :- m2(x, z), !bad(x).
+
+.decl m4(x: number, z: number)
+m4(x, z) :- m3(x, z), p2(z, _).
+
+.decl out(x: number, z: number)
+out(x, z) :- m4(x, z), z < 1800.
+.output out
+"#,
+    );
+
+    // Program B: 4-stratum mixed acyclic + recursive transitive closure + post-filter (~2,100 edges).
+    let mut prog_b = String::from(
+        r#"
+.decl seed_in(x: number)
+.decl edge(x: number, y: number)
+.decl skip(x: number)
+"#,
+    );
+    for g in 0..300i64 {
+        let base = g * 10;
+        prog_b.push_str(&format!("seed_in({}).\n", base));
+        for k in 0..6i64 {
+            prog_b.push_str(&format!("edge({}, {}).\n", base + k, base + k + 1));
+        }
+        prog_b.push_str(&format!("edge({}, {}).\n", base + 1, base + 4));
+        if g % 5 == 0 {
+            prog_b.push_str(&format!("skip({}).\n", base + 3));
+        }
+    }
+    prog_b.push_str(
+        r#"
+.decl start_n(x: number)
+start_n(x) :- seed_in(x), !skip(x).
+
+.decl reach(x: number, y: number)
+reach(x, y) :- start_n(x), edge(x, y).
+reach(x, z) :- reach(x, y), edge(y, z).
+
+.decl filtered(x: number, y: number)
+filtered(x, y) :- reach(x, y), !skip(y).
+
+.decl out(x: number, y: number)
+out(x, y) :- filtered(x, y), x < y.
+.output out
+"#,
+    );
+
+    let python = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
+    let modes_list: &[(&str, &str, &str)] = &[
+        ("setfix", "off", "off"),
+        ("class_exec", "on", "off"),
+        ("fused_cone", "on", "on"),
+    ];
+
+    for (label, src) in [
+        ("ProgA_5stratum_chain_4k", prog_a.as_str()),
+        ("ProgB_4stratum_rec_closure", prog_b.as_str()),
+    ] {
+        let p = parse_version(src).unwrap();
+        let mut ref_out: Option<Vec<Vec<String>>> = None;
+        let mut results: Vec<(&str, f64, usize)> = Vec::new();
+        for &(mname, ce, cone) in modes_list {
+            let _sw = super::corpus::switches::set(&[
+                ("RERAIL_CLASS_EXEC", ce),
+                ("RERAIL_CONE_EXEC", cone),
+            ]);
+            let mut times = Vec::new();
+            let mut nrows = 0usize;
+            for iter in 0..4 {
+                let _one = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+                let path = crate::code_rule_dsl::fixtures::temp();
+                let store = ContentStore::open(&path).unwrap();
+                let lowered = lower::lowered(p.clone(), python, &mut |s| store.intern_atoms(s).map_err(|e| Error::Plan(e.to_string()))).unwrap();
+                let db = Connection::open(&path).unwrap();
+                super::super::native::register(&db).unwrap();
+                super::super::native::register_symbols(&db).unwrap();
+                let stats = Stats::empty_of_lowered(&lowered).unwrap();
+                let t0 = Instant::now();
+                let out = run_atoms_native_over(&lowered, &db, "main", stats, BTreeSet::new(), "program").unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let mut rows = out.shown()["out"].clone();
+                rows.sort();
+                nrows = rows.len();
+                if let Some(ref want) = ref_out {
+                    assert_eq!(&rows, want, "{label} parity mismatch on mode {mname}");
+                } else {
+                    ref_out = Some(rows);
+                }
+                drop(db);
+                drop(store);
+                let _ = std::fs::remove_file(&path);
+                if iter > 0 {
+                    times.push(ms);
+                }
+            }
+            results.push((mname, median_ms(times), nrows));
+        }
+        let base_ms = results[0].1;
+        eprintln!("=== {label} (rows={}, 100% parity verified) ===", results[0].2);
+        for (mname, ms, _) in &results {
+            eprintln!("  {mname:<12}: {ms:7.2} ms  ({:.2}x vs setfix)", base_ms / ms);
+        }
+    }
+}

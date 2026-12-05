@@ -44,6 +44,7 @@ pub enum Refused<E> {
 }
 
 /// A spec's plain steps (`compile`).
+#[derive(Clone)]
 pub struct Compiled {
     pub steps: Vec<Step>,
     pub out: Vec<Term>,

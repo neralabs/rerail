@@ -404,6 +404,21 @@ pub fn ordered(steps: &[Step], ranges: &[Option<Ranged>], f: &impl PlanFacts) ->
     }).collect()
 }
 
+/// The design's S5, as setfix's `back_at_extreme`: step `i` is a least or a most of column `c` over a group, bound to
+/// slot `out` (bounded, or with no bag), and step `i + 1` joins the same relation (`same`) back at it: positive,
+/// keyed by the group's keys and `c` at `out`, its rows tested by all of the group's tests. That step's rows are then
+/// the group's rows at the extreme, which step `i` read already.
+pub fn back_at_extreme(steps: &[Step], i: usize, same: &dyn Fn(&Src, &Src) -> bool) -> bool {
+    let (Some(Step::Scalar { src, keys, tests, col: Some(c), kind, out, bag, bound, .. }), Some(Step::Atom { src: s2, neg: false, keys: k2, tests: t2, .. })) = (steps.get(i), steps.get(i + 1)) else { return false };
+    if !matches!(kind, ScalarKind::Max | ScalarKind::Min) || (bound.is_none() && *bag) {
+        return false;
+    }
+    same(src, s2)
+        && k2.iter().any(|(kc, k)| kc == c && *k == Key::Slot(*out))
+        && keys.iter().all(|(kc, k)| k2.iter().any(|(c2, k2)| c2 == kc && k == k2))
+        && tests.iter().all(|t| t2.contains(t))
+}
+
 /// Read by `probes`: a text looked up only (`PROBE_OUT`; a split's parts, `PROBE_A`, `PROBE_B`).
 pub const PROBE_OUT: u8 = 1;
 pub const PROBE_A: u8 = 2;
