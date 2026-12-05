@@ -88,7 +88,7 @@ UKL_INLINE void gate_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b
 /// The headers a grammar's printed tier 2 includes after its tables and parameters (JSON's, `rerail-json-aot`'s
 /// `tier2.uglykl`: its step table, its walk's functions, its writer's widths), each refusing to be included without
 /// them. Their gate is the tier's, in `rerail-gpu`: `json_tier2_is_opencl_c_1_2`, and each device's compile of the tier.
-const TIER2_TEMPLATES: &[&str] = &["ukl/part1.h", "ukl/part1_run.h", "ukl/part2.h", "ukl/part2_run.h", "ukl/part2_walk.h", "ukl/part2_struct.h", "ukl/finish_run.h", "ukl/writer_mid.h"];
+const TIER2_TEMPLATES: &[&str] = &["ukl/part1.h", "ukl/part1_run.h", "ukl/part2.h", "ukl/part2_run.h", "ukl/part2_walk.h", "ukl/part2_struct.h", "ukl/part2_chunk.h", "ukl/finish_run.h", "ukl/writer_mid.h"];
 
 /// The OpenCL gate (decision 0440 §3.5): each library header that stands alone, preprocessed for OpenCL, is OpenCL C
 /// 1.2 that clang's front end accepts: with the SIMD group emulated (width 32), and at widths 8 and 1.
