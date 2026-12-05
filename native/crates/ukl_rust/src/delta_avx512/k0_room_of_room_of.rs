@@ -32,6 +32,6 @@ pub unsafe fn room_of_room_of_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(8).read_unaligned(), fp.add(2560 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ie5b0d3aaff1d8ffa(cx);
+		i0b652b3936824e36(cx);
 	}
 }

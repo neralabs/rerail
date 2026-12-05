@@ -32,6 +32,6 @@ pub unsafe fn drop_parts_drop_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(4).read_unaligned(), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(5).read_unaligned(), fp.add(1792 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(6).read_unaligned(), fp.add(2048 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(9).read_unaligned(), fp.add(2816 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(24).read_unaligned(), fp.add(6656 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i87b3a7a59a03dee9(cx);
+		if56f4433d0f548a2(cx);
 	}
 }

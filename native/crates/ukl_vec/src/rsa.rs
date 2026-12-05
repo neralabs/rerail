@@ -167,7 +167,9 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
         for b in v.children(0).skip(1) {
             own.push((key(prog, v.w(b, 1)), (0, 0), calls_in(b)));
         }
-        let same: Vec<((String, usize), Vec<u8>)> = ssa.funcs.iter().flat_map(|f| f.same_calls.iter().map(|(c, m)| (key_of(&ssa.funcs[*c as usize]), m.clone()))).collect();
+        // Of the versions the kernel reaches (a function's in lanes that every call passes by is no call's).
+        let reach = reached(&ssa);
+        let same: Vec<((String, usize), Vec<u8>)> = ssa.funcs.iter().enumerate().filter(|&(id, _)| id == 0 || reach[id]).map(|(_, f)| f).flat_map(|f| f.same_calls.iter().map(|(c, m)| (key_of(&ssa.funcs[*c as usize]), m.clone()))).collect();
         Ok::<_, Error>((ssa.funcs[0].made, calls_in(v.children(0).next().expect("the kernel's body")), own, same))
     });
     // Each function's own values (and the values its build made) and calls, its largest version's, and every call of
@@ -520,16 +522,7 @@ impl<'a> Mo<'a> {
         // Each function printed again while a value it folded into its use needs a variable after all (`Fp::n`).
         // Only those its versions reach: a version a round of the build made that no call chose in the end, or one only
         // its function's test of whether its lanes' pointers are one called, which no longer makes it, is not printed.
-        let mut reached = vec![false; ssa.funcs.len()];
-        let mut todo: Vec<&Func> = vec![&ssa.funcs[0], &ssa.full];
-        while let Some(f) = todo.pop() {
-            for i in &f.insts {
-                if i.op == O::Call && !reached[i.a as usize] {
-                    reached[i.a as usize] = true;
-                    todo.push(&ssa.funcs[i.a as usize]);
-                }
-            }
-        }
+        let reached = reached(ssa);
         for id in (1..ssa.funcs.len()).filter(|&id| reached[id]) {
             let mut keep = HashSet::new();
             let text = loop {
@@ -2852,4 +2845,20 @@ impl<'m, 'a> Fp<'m, 'a> {
         }
         Ok(())
     }
+}
+
+/// Each of `ssa`'s functions, whether its kernel's versions (each chunk's, every lane's) call it, or a function they
+/// call does.
+fn reached(ssa: &crate::ssa::Ssa) -> Vec<bool> {
+    let mut reached = vec![false; ssa.funcs.len()];
+    let mut todo: Vec<&Func> = vec![&ssa.funcs[0], &ssa.full];
+    while let Some(f) = todo.pop() {
+        for i in &f.insts {
+            if i.op == O::Call && !reached[i.a as usize] {
+                reached[i.a as usize] = true;
+                todo.push(&ssa.funcs[i.a as usize]);
+            }
+        }
+    }
+    reached
 }
