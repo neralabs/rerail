@@ -1321,8 +1321,8 @@ describe("rerail scrub over each store of a session's records", () => {
       const watermark = { namespace: `ns-${kept}`, key: `k-${kept}`, value: `key ${token}`, owner: `o ${token}`, visibility: "private", createdAt: 1, provenance: `from ${token}`, [added]: `key ${token}` };
       const values = new Map<string, unknown>([
         ["watermarks file", { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
-        ["Codex patch call file", [`call_${kept}`, { [added]: `key ${token}` }]],
-        ["Cursor tool call file", [{ key: "0".repeat(64), toolUseId: `tool_${kept}`, [added]: `key ${token}` }]],
+        ["Codex patch call file", [`call-${kept}`, { [added]: `key ${token}` }]],
+        ["Cursor tool call file", [{ key: "0".repeat(64), toolUseId: `tool-${kept}`, [added]: `key ${token}` }]],
         // The last reply is kept as Cursor keeps it in its own transcript, for the rules that check the turn's end.
         ["Cursor transcript mark", { path: `/work/${kept}.jsonl`, offset: 10, latestAssistantText: `here is ${kept}`, nativeTextMode: false, [added]: `key ${token}` }],
         ["Cursor cloud start file", { owedNote: `note ${token}` }],

@@ -698,6 +698,14 @@ async function appendLedgerEntry(path: string, entry: LedgerEntry, state: JsonlA
 }
 
 /**
+ * Appends a snapshot of the session's watermarks, `value`, to `watermarks.jsonl` at `path`, in its store's disk form
+ * (`WATERMARKS`).
+ */
+async function appendJsonLine(path: string, value: unknown, state: JsonlAppendState): Promise<void> {
+  await appendRecordLine(WATERMARKS, path, value, state);
+}
+
+/**
  * A session's samples, as its semantic workspace reads them. One that does not keep them (a hook host's session,
  * `keepsSamples`) holds none: the session's ledger records every sample.
  */
@@ -773,8 +781,7 @@ class JsonlWatermarkStore implements WatermarkStore {
     }
     if (changed.length > 0) {
       this.#revision += 1;
-      await appendRecordLine(
-        WATERMARKS,
+      await appendJsonLine(
         this.#path,
         { revision: this.#revision, assignments: [...this.#assignments.values()] },
         this.#appendState,
