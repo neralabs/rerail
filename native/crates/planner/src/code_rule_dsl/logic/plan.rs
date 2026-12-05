@@ -4352,6 +4352,77 @@ impl<'a> Run<'a, '_> {
         rerail_exec::plan_at::plan_component(spec, &mut facts, rerail_class_exec::CLASS_LIMITS).ok()
     }
 
+    /// Attempts to fuse and execute a multi-stratum convex `cone` as a single `ClassExecutor` cone
+    /// (`RERAIL_CONE_EXEC=on`), returning `Ok(true)` if the entire cone ran and published its exits, or `Ok(false)` to
+    /// fall back cleanly to per-stratum execution.
+    fn try_run_fused_cone(
+        &mut self,
+        sccs: &Arc<super::front::Components>,
+        by_stratum: &[Vec<RuleKey>],
+        cone: &rerail_exec::cones::FusedCone,
+    ) -> Result<bool> {
+        if !self.fx().direct {
+            return Ok(false);
+        }
+        // Temporarily mark cone-internal relations as `native_rels` so downstream strata emit `Source::Native(rel)`
+        // which `fuse_archived_specs` rewrites into intra-cone `Source::Full(head_idx)`.
+        let mut temp_added = Vec::new();
+        for rel in &cone.internals {
+            if self.native_rels.insert(rel.clone()) {
+                temp_added.push(rel.clone());
+            }
+        }
+        let mut specs = Vec::with_capacity(cone.strata.len());
+        let mut ok = true;
+        for &m in &cone.strata {
+            let scc = super::front::CompAt::of(sccs, m);
+            let rules = &by_stratum[m];
+            match self.setfix_spec(&scc, rules)? {
+                Specced::Made(specd) => specs.push(specd.spec),
+                Specced::Ended(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        for rel in &temp_added {
+            self.native_rels.remove(rel);
+        }
+        if !ok || specs.len() != cone.strata.len() {
+            return Ok(false);
+        }
+
+        let spec_refs: Vec<&rerail_exec::spec::Spec> = specs.iter().collect();
+        let exits_set: BTreeSet<String> = cone.exits.iter().cloned().collect();
+        let cone_name = cone.exits.first().map_or("cone", String::as_str);
+        let Ok(fused) = rerail_exec::cones::fuse_archived_specs(cone_name, &spec_refs, &exits_set) else {
+            return Ok(false);
+        };
+        let encoded = fused.spec.encode();
+        let Some(atoms) = self.run_atoms() else {
+            return Ok(false);
+        };
+        let planned = {
+            let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
+            let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+            let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
+            match rerail_exec::plan_at::plan_component_with_roles(&encoded, &mut facts, rerail_class_exec::CLASS_LIMITS, Some(&fused.roles)) {
+                Ok(p) => p,
+                Err(_) => return Ok(false),
+            }
+        };
+        let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
+        ce.allow_requests = false;
+        let Ok(mut prep) = rerail_exec::Executor::<Self>::prepare(&ce, &planned.as_comp_plan()) else {
+            return Ok(false);
+        };
+        match prep.run(self) {
+            Ok(rerail_exec::Ran::Done) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(e) => Err(Error::Plan(format!("fused cone {cone_name}: {e:#}"))),
+        }
+    }
+
     /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2–S8):
     /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
     /// signatures & unfit/unbuilt counts), then setfix.
@@ -8795,7 +8866,57 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Under kept strata (a session's cross part), only the strata that certainly run are issued (`load_early`). Not
     // in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
-    let mut board = (issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    let cone_exec_on = rerail_prof::code_rule_dsl::logic::profile::setting(|| {
+        matches!(std::env::var("RERAIL_CONE_EXEC").as_deref(), Ok("on" | "1" | "true"))
+    });
+    let mut board = (!cone_exec_on && issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): fuses 2+ eligible strata into one
+    // `ClassExecutor` cone with `Streamed` / `Local` / `Exit` head roles.
+    let mut cone_deferred: HashSet<usize> = HashSet::new();
+    let mut cone_at_exit: HashMap<usize, rerail_exec::cones::FusedCone> = HashMap::new();
+    let mut pinned = pinned;
+    if cone_exec_on && maintaining.is_none() && strata_kept.is_none() && native.contains("program") && run.fx().direct {
+        let nodes: Vec<rerail_exec::cones::StratumNode> = sccs
+            .iter()
+            .enumerate()
+            .map(|(i, scc)| {
+                let rules = &by_stratum[i];
+                let reads = stratum_reads(f0, &run_vs, scc, rules);
+                let fusable = !scc.is_empty()
+                    && !rules.is_empty()
+                    && scc.iter().all(|r| {
+                        !run.views.contains(r)
+                            && !f0.produced(r)
+                            && !f0.request(r)
+                            && !f0.has_facts(r)
+                            && f0.native(r).is_none()
+                            && !f0.gate(r)
+                    });
+                rerail_exec::cones::StratumNode {
+                    id: i,
+                    heads: scc.iter().map(str::to_owned).collect(),
+                    reads: reads.into_iter().collect(),
+                    fusable,
+                }
+            })
+            .collect();
+        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
+        for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
+            if let Some(&exit_at) = cone.strata.last() {
+                for &m in &cone.strata {
+                    if m != exit_at {
+                        cone_deferred.insert(m);
+                    }
+                    for r in &nodes[m].reads {
+                        if !cone.internals.contains(r) {
+                            pinned.insert(r.clone());
+                        }
+                    }
+                }
+                cone_at_exit.insert(exit_at, cone);
+            }
+        }
+    }
     // A timeline (dev, `RERAIL_TIMELINE`): whether the run's strata go to the scoreboard, and what kept them off it.
     if super::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
         super::profile::timeline_mark(&format!(
@@ -8879,6 +9000,38 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             b.advance(at, &waiting.iter().map(|w| w.0).chain(asked.iter().map(|a| a.at)).collect::<Vec<_>>());
         } else {
             loop_open = Some((at, strata_t0.elapsed().as_secs_f64()));
+        }
+        if cone_deferred.contains(&at) {
+            continue;
+        }
+        if let Some(cone) = cone_at_exit.remove(&at) {
+            if run.try_run_fused_cone(&sccs, &by_stratum, &cone)? {
+                for &m in &cone.strata {
+                    outcome.native.insert(stratum_key(&sccs[m]));
+                }
+                continue;
+            }
+            // Fallback: run each deferred stratum of the cone individually, then let `at` run normally below.
+            for &m in &cone.strata {
+                if m == at {
+                    continue;
+                }
+                let m_rules = &by_stratum[m];
+                let m_key = stratum_key(&sccs[m]);
+                match run.native_stratum(&super::front::CompAt::of(&sccs, m), m_rules)? {
+                    Native::Ran => {
+                        outcome.native.insert(m_key);
+                    }
+                    other => {
+                        return Err(Error::Plan(format!("cone fallback stratum {m_key} returned unexpected state: {}", match other {
+                            Native::Waiting(_) => "waiting",
+                            Native::Asking(..) => "asking",
+                            Native::Declined => "declined",
+                            Native::Ran => "ran",
+                        })));
+                    }
+                }
+            }
         }
         super::lanes::prof::level(Some(level_of[at]));
         if let Some(ks) = strata_kept.as_deref_mut() {

@@ -21,6 +21,8 @@ pub mod rule;
 pub mod local;
 /// JIT-compatible chunk pipeline and cone execution IR (`ConePlan`, `PipelinePlan`, `FlatChunk`, `JitRegistry`).
 pub mod pipeline;
+/// Multi-stratum convex cone discovery and spec fusion (`ConeGraph`, `fuse_specs`) for non-specialized cones.
+pub mod cones;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

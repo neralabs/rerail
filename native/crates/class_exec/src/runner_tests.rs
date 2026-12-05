@@ -677,3 +677,201 @@ fn aot_built_fast_path_dispatches_join_anti_and_streamed_cone() {
     }
     assert_eq!(run.exit_rows("out"), want);
 }
+
+/// Multi-stratum non-specialized cone end-to-end: `ConeGraph::discover` -> `fuse_specs` -> `plan_component_with_roles`
+/// -> `ClassExecutor::executing` over a 4-stratum diamond + streamed tail AND a 3-stratum acyclic+recursive+streamed cone.
+#[test]
+fn fused_multi_stratum_cones_discover_stream_recurse_and_match_per_stratum() {
+    use rerail_exec::cones::{ConeGraph, StratumNode, fuse_specs};
+
+    // --- Part A: 4-stratum diamond + streamed tail ---
+    // s0: a(x, y)   :- base(x, y), x < 50.          (read by s1 & s2 -> Local)
+    // s1: b(x, z)   :- a(x, y), edge(y, z).         (read once as lead by s3 -> Streamed!)
+    // s2: c(x)      :- a(x, _), tag(x).             (read by s3 as probe -> Local)
+    // s3: out(x, z) :- b(x, z), c(x).               (Exit!)
+    let mut run = TestRun::new();
+    let mut base_rows = Vec::new();
+    let mut edge_rows = Vec::new();
+    let mut tag_rows = Vec::new();
+    for i in 0..80i64 {
+        base_rows.push(vec![i, i % 10]);
+        edge_rows.push(vec![i % 10, (i % 10) * 10 + (i / 10)]);
+        if i % 3 == 0 {
+            tag_rows.push(vec![i]);
+        }
+    }
+    let br: Vec<&[i64]> = base_rows.iter().map(Vec::as_slice).collect();
+    let er: Vec<&[i64]> = edge_rows.iter().map(Vec::as_slice).collect();
+    let tr: Vec<&[i64]> = tag_rows.iter().map(Vec::as_slice).collect();
+    run.add_rel("base", 2, &br, vec![(0, br.len() as u32, vec![0, 1])], true);
+    run.add_rel("edge", 2, &er, vec![], true);
+    run.add_rel("tag", 1, &tr, vec![(0, tr.len() as u32, vec![0])], true);
+
+    let s0 = ComponentSpec {
+        name: "s0".into(),
+        lines: vec![
+            SLine::Rel { name: "a".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("base".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(50), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![50.0]),
+            },
+        ],
+    };
+    let s1 = ComponentSpec {
+        name: "s1".into(),
+        lines: vec![
+            SLine::Rel { name: "b".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("edge".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![200.0]),
+            },
+        ],
+    };
+    let s2 = ComponentSpec {
+        name: "s2".into(),
+        lines: vec![
+            SLine::Rel { name: "c".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Atom { neg: false, src: Source::Native("tag".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![20.0]),
+            },
+        ],
+    };
+    let s3 = ComponentSpec {
+        name: "s3".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![100.0]),
+            },
+        ],
+    };
+
+    let nodes = vec![
+        StratumNode { id: 0, heads: vec!["a".into()], reads: vec!["base".into()], fusable: true },
+        StratumNode { id: 1, heads: vec!["b".into()], reads: vec!["a".into(), "edge".into()], fusable: true },
+        StratumNode { id: 2, heads: vec!["c".into()], reads: vec!["a".into(), "tag".into()], fusable: true },
+        StratumNode { id: 3, heads: vec!["out".into()], reads: vec!["b".into(), "c".into()], fusable: true },
+    ];
+    let leaving: BTreeSet<String> = ["out".to_owned()].into_iter().collect();
+    let cones = ConeGraph::discover(&nodes, &leaving);
+    assert_eq!(cones.len(), 1);
+    assert_eq!(cones[0].strata, vec![0, 1, 2, 3]);
+
+    let fused = fuse_specs("diamond4", &[&s0, &s1, &s2, &s3], &leaving).expect("fuse");
+    assert_eq!(fused.roles, vec![HeadRole::Local, HeadRole::Streamed, HeadRole::Local, HeadRole::Exit]);
+
+    let planned = plan_component_with_roles(&fused.spec.encode(), &mut run, CLASS_LIMITS, Some(&fused.roles)).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    // Only `out` is published; `a`, `b`, `c` stay internal/streamed!
+    assert!(!run.exits.contains_key("a") && !run.exits.contains_key("b") && !run.exits.contains_key("c"));
+    let mut want: BTreeSet<Vec<i64>> = BTreeSet::new();
+    for x in 0..50i64 {
+        if x % 3 != 0 {
+            continue;
+        }
+        let y = x % 10;
+        for row in &edge_rows {
+            if row[0] == y {
+                want.insert(vec![x, row[1]]);
+            }
+        }
+    }
+    assert_eq!(run.exit_rows("out"), want);
+
+    // --- Part B: 3-stratum mixed acyclic + recursive + streamed post-stage cone ---
+    // r0: seed_n(x) :- tag(x), x < 10.                              (Local)
+    // r1: reach(x) :- seed_n(x). ; reach(y) :- delta(reach)(x), g(x, y). (Recursive, Local)
+    // r2: big(x)   :- reach(x), x >= 3.                             (Exit, post-recursive Acyclic stage!)
+    let mut run2 = TestRun::new();
+    run2.add_rel("tag", 1, &[&[0], &[6], &[15]], vec![(0, 3, vec![0])], true);
+    run2.add_rel("g", 2, &[&[0, 1], &[1, 3], &[3, 5], &[5, 1], &[6, 9]], vec![(0, 5, vec![0, 1])], true);
+
+    let r0 = ComponentSpec {
+        name: "r0".into(),
+        lines: vec![
+            SLine::Rel { name: "seed_n".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("tag".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(10), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![2.0]),
+            },
+        ],
+    };
+    let r1 = ComponentSpec {
+        name: "r1".into(),
+        lines: vec![
+            SLine::Rel { name: "reach".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("seed_n".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![2.0]),
+            },
+            SLine::Join {
+                head: 0,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("g".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![5.0]),
+            },
+        ],
+    };
+    let r2 = ComponentSpec {
+        name: "r2".into(),
+        lines: vec![
+            SLine::Rel { name: "big".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("reach".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Lt { a: Tok::Int(3), b: Tok::Slot(0), or_eq: true },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+    let exits2: BTreeSet<String> = ["big".to_owned()].into_iter().collect();
+    let fused2 = fuse_specs("mixed_rec_cone", &[&r0, &r1, &r2], &exits2).expect("fuse2");
+    let planned2 = plan_component_with_roles(&fused2.spec.encode(), &mut run2, CLASS_LIMITS, Some(&fused2.roles)).expect("plan2");
+    let mut prep2 = exec.prepare(&planned2.as_comp_plan()).expect("prepare2");
+    assert!(matches!(prep2.run(&mut run2).expect("run2"), Ran::Done));
+    assert!(!run2.exits.contains_key("seed_n") && !run2.exits.contains_key("reach"));
+    let want2: BTreeSet<Vec<i64>> = [vec![3], vec![5], vec![6], vec![9]].into_iter().collect();
+    assert_eq!(run2.exit_rows("big"), want2);
+}

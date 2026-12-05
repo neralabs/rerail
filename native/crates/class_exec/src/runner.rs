@@ -1180,7 +1180,7 @@ fn exec_cat<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, chunk: &mut Flat
             let l = base + bit;
             let sa = ctx.at.text(eval_key(chunk, l, a));
             let sb = ctx.at.text(eval_key(chunk, l, b));
-            let joined = if sa.is_empty() { sb } else if sb.is_empty() { sa } else { format!("{sa}.{sb}") };
+            let joined = if sa.is_empty() { sb } else { format!("{sa}.{sb}") };
             let id = ctx.at.atom(&joined);
             if bind {
                 chunk.set(out, l, id);
@@ -1219,13 +1219,15 @@ fn exec_split<R: RunAt + ?Sized>(
             let l = base + bit;
             let w = ctx.at.text(eval_key(chunk, l, whole));
             let splits: Vec<Option<usize>> = if last {
-                vec![w.rfind('.')]
-            } else {
-                let mut ps: Vec<Option<usize>> = w.match_indices('.').map(|(i, _)| Some(i)).collect();
-                if ps.is_empty() {
-                    ps.push(None);
+                match w.rfind('.') {
+                    None => vec![None],
+                    Some(0) => Vec::new(),
+                    Some(p) => vec![Some(p)],
                 }
-                ps
+            } else {
+                std::iter::once(None)
+                    .chain(w.match_indices('.').filter(|(i, _)| *i > 0).map(|(i, _)| Some(i)))
+                    .collect()
             };
             for p in splits {
                 let (sa, sb) = match p {
@@ -1450,6 +1452,7 @@ fn exec_str_join<R: RunAt + ?Sized>(
                 }
                 let sort_k: Vec<SortKey> = by
                     .iter()
+                    .chain(std::iter::once(&x))
                     .map(|&(c, is_text)| {
                         let v = read_src_val(ctx, src, id, c);
                         if is_text { SortKey::Text(ctx.at.text(v)) } else { SortKey::Num(v) }
@@ -1459,7 +1462,8 @@ fn exec_str_join<R: RunAt + ?Sized>(
                 let s = if x.1 { ctx.at.text(v) } else { v.to_string() };
                 items.push((sort_k, s));
             }
-            items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            items.sort();
+            items.dedup();
             let joined: String = items.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join(&sep_s);
             let atom = ctx.at.atom(&joined);
             if bind {
@@ -1564,7 +1568,7 @@ fn eval_term<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, chunk: &FlatChu
         TermPlan::Cat(a, b) => {
             let sa = ctx.at.text(chunk.get(a, lane));
             let sb = ctx.at.text(chunk.get(b, lane));
-            let s = if sa.is_empty() { sb } else if sb.is_empty() { sa } else { format!("{sa}.{sb}") };
+            let s = if sa.is_empty() { sb } else { format!("{sa}.{sb}") };
             ctx.at.atom(&s)
         }
     }

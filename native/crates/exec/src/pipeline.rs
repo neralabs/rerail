@@ -734,6 +734,75 @@ impl ConePlan {
             }
         }
 
+        // Helper: collect all head indices read along a root pipeline's `SinkPlan::Stream` chain, and its final head.
+        let chain_deps_and_head = |root: usize| -> (Vec<usize>, usize) {
+            let mut deps = Vec::new();
+            let mut cur = root;
+            let mut guard = 0usize;
+            loop {
+                let p = &pipelines[cur];
+                for op in &p.ops {
+                    match op {
+                        OpPlan::Scan { src: ScanSrc::HeadFull(h) | ScanSrc::HeadDelta(h), .. } => deps.push(*h),
+                        OpPlan::Probe { src: ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h), .. }
+                        | OpPlan::Agg { src: ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h), .. }
+                        | OpPlan::StrJoin { src: ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h), .. } => deps.push(*h),
+                        _ => {}
+                    }
+                }
+                match p.sink {
+                    SinkPlan::Stream { consumer, .. } if guard < pipelines.len() => {
+                        cur = consumer;
+                        guard += 1;
+                    }
+                    SinkPlan::Head { head, .. } => return (deps, head),
+                    _ => return (deps, p.head),
+                }
+            }
+        };
+
+        // Topologically orders a list of acyclic root pipelines so any producer of a materialized head runs before any
+        // root whose own ops OR downstream `SinkPlan::Stream` chain reads that head.
+        let topo_order_roots = |roots: Vec<usize>| -> Vec<usize> {
+            if roots.len() <= 1 {
+                return roots;
+            }
+            let n = roots.len();
+            let info: Vec<(Vec<usize>, usize)> = roots.iter().map(|&r| chain_deps_and_head(r)).collect();
+            let mut indeg = vec![0usize; n];
+            let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for i in 0..n {
+                let produced = info[i].1;
+                for j in 0..n {
+                    if i != j && info[j].0.contains(&produced) {
+                        adj[i].push(j);
+                        indeg[j] += 1;
+                    }
+                }
+            }
+            let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> =
+                (0..n).filter(|&i| indeg[i] == 0).map(std::cmp::Reverse).collect();
+            let mut ordered = Vec::with_capacity(n);
+            while let Some(std::cmp::Reverse(u)) = ready.pop() {
+                ordered.push(roots[u]);
+                for &v in &adj[u] {
+                    indeg[v] -= 1;
+                    if indeg[v] == 0 {
+                        ready.push(std::cmp::Reverse(v));
+                    }
+                }
+            }
+            if ordered.len() < n {
+                // Fallback if a cycle slipped into acyclic list: preserve remaining in original order.
+                for r in roots {
+                    if !ordered.contains(&r) {
+                        ordered.push(r);
+                    }
+                }
+            }
+            ordered
+        };
+
         // Partition pipelines into `Acyclic` vs `Recursive` stages. Components with gates or requests also run in the
         // multi-wave recursive driver so gates fire when `quiet` converges and requests can suspend/resume.
         let mut rec_heads: Vec<usize> = (0..heads.len()).filter(|&h| cp.recursive.get(h).copied().unwrap_or(false)).collect();
@@ -744,37 +813,60 @@ impl ConePlan {
         let mut stages: Vec<ConeStage> = Vec::new();
         if rec_heads.is_empty() {
             let roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
+            let roots = topo_order_roots(roots);
             if !roots.is_empty() {
                 stages.push(ConeStage::Acyclic { roots });
             }
         } else {
-            // Non-recursive root pipelines feeding recursive or non-recursive heads first.
-            let mut pre_roots = Vec::new();
+            // Split non-recursive pipelines into:
+            // - `pre_roots`: run BEFORE the recursive SCC (do not depend on `rec_heads` or downstream post heads)
+            // - `Recursive { heads, seeds, steps }`
+            // - `post_roots`: run AFTER the recursive SCC (depend directly or transitively on `rec_heads`)
             let mut seeds = Vec::new();
             let mut steps = Vec::new();
+            let mut non_rec = Vec::new();
             for (i, p) in pipelines.iter().enumerate() {
                 if streamed_consumers[i] {
                     continue;
                 }
-                let gated_after = cp.gates.iter().any(|g| g.after.contains(&p.head));
+                let (_, terminal_head) = chain_deps_and_head(i);
+                let gated_after = cp.gates.iter().any(|g| g.after.contains(&p.head) || g.after.contains(&terminal_head));
                 if gated_after {
                     steps.push(i);
-                } else if rec_heads.contains(&p.head) {
+                } else if rec_heads.contains(&terminal_head) {
                     if p.delta.is_some() {
                         steps.push(i);
                     } else {
                         seeds.push(i);
                     }
                 } else if p.delta.is_none() {
-                    pre_roots.push(i);
+                    non_rec.push(i);
                 } else {
                     steps.push(i);
+                }
+            }
+            let non_rec = topo_order_roots(non_rec);
+            let mut post_heads: Vec<usize> = rec_heads.clone();
+            let mut pre_roots = Vec::new();
+            let mut post_roots = Vec::new();
+            for r in non_rec {
+                let (deps, terminal_head) = chain_deps_and_head(r);
+                if deps.iter().any(|h| post_heads.contains(h)) {
+                    post_roots.push(r);
+                    if !post_heads.contains(&terminal_head) {
+                        post_heads.push(terminal_head);
+                    }
+                } else {
+                    pre_roots.push(r);
                 }
             }
             if !pre_roots.is_empty() {
                 stages.push(ConeStage::Acyclic { roots: pre_roots });
             }
             stages.push(ConeStage::Recursive { heads: rec_heads, seeds, steps });
+            if !post_roots.is_empty() {
+                stages.push(ConeStage::Acyclic { roots: post_roots });
+            }
         }
 
         let mut h = DefaultHasher::new();
