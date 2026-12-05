@@ -312,6 +312,10 @@ pub const F_VALS: usize = F_MEMO + 1;
 /// symbol).
 pub const F_TEXTS: usize = F_VALS + 1;
 pub const F_ATOMS: usize = F_TEXTS + 1;
+/// A `map`'s regex rooms (R13 T10): the program's regex programs (read-write: `prepare` compiles a pattern it has none
+/// for, `PG_*`), and the VM's scratch (read-write: `rx_at`).
+pub const F_PROGS: usize = F_ATOMS + 1;
+pub const F_RXSC: usize = F_PROGS + 1;
 /// The value room, `head`'s after its map (read).
 pub const H_VALS: usize = H_MAP + 1;
 
@@ -385,6 +389,7 @@ pub const fn kernel_of(op: u32) -> u32 {
         ch::OP_ANTI => K_SEMI,
         ch::OP_GIVEN => K_SOURCE,
         ch::OP_CHECK => K_HEAD,
+        ch::OP_ROWS => K_MAP,
         _ => op,
     }
 }
@@ -794,7 +799,7 @@ pub fn value_at(chb: &[u8], d: &Doc<'_>, cols: &[u32], l: u32) -> i64 {
         return d.module;
     }
     if src == SRC_VALUE {
-        return vl_value(d.vals, cols[f as usize] as usize);
+        return vl_value(d.vals, cols[f as usize] as usize + c as usize);
     }
     assert!(src < ch::VIEWS as u32, "a single-file location in a view");
     let n = if src == VIEW_DOC || f == FCOL_NONE { 0 } else { cols[f as usize] as usize };
@@ -816,7 +821,7 @@ fn known(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step, i: usize) -> Option<i
 pub fn xvalue_at(env: &Env<'_>, t: &[u32], l: u32) -> i64 {
     let (f, c) = (ch::loc_fcol(l), ch::loc_col(l) as usize);
     if ch::loc_src(l) == SRC_VALUE {
-        return vl_value(env.vals, t[T_COLS + f as usize] as usize);
+        return vl_value(env.vals, t[T_COLS + f as usize] as usize + c);
     }
     let st = adder(env.chb, t[T_CHAIN], f);
     let e = rel_find(env.rels, st.rel).expect("a relation the run binds");
@@ -1599,13 +1604,8 @@ fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn F
         f(cols, 1);
         return;
     }
-    // A function's call: the tuple, where it holds (its value's index in the room the column it adds, `scan`'s).
-    if k == K_MAP {
-        if fn_holds(env, t, &st).is_some() {
-            f(cols, 1);
-        }
-        return;
-    }
+    // A map's step (a function's call, a match) is the map kernel's own count and write, never this.
+    assert!(k != K_MAP, "the map kernel counts and writes its own");
     if wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
         return xoutputs(env, cands, t, cols, &st, p, f);
     }
@@ -1808,8 +1808,8 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 total += (g & TAG_MASK) as usize;
                 owned += 1;
             }
-            if let Some((_, len)) = room_entry(chb, fin, i, w.p) {
-                room = (room.0 + 1, room.1 + if len == NONE32 { 0 } else { len as usize });
+            if let Some((_, k, len)) = room_entry(chb, fin, i, w.p) {
+                room = (room.0 + k as usize, room.1 + if len == NONE32 { 0 } else { len as usize });
             }
         }
         (n, total, ends, owned, room)
@@ -1819,7 +1819,8 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     if !c.reach(F_OUT, frame_bytes(stride, base + total)) || !c.reach(F_ENDS, frame_bytes(stride, ebase + ends)) {
         return;
     }
-    // A map's values: an entry in the room each tuple that binds one, a text's bytes in the texts block after it.
+    // A map's values: an entry in the room each tuple that binds one (a match's, an entry each value of each row), a
+    // text's bytes in the texts block after it.
     let (vbase, tbase) = if K == K_MAP {
         (word::<u32>(c.read(F_VALS), VL_N_AT) as usize, word::<u32>(c.read(F_TEXTS), VT_N_AT) as usize)
     } else {
@@ -1849,12 +1850,14 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let ([chb], [fin, vals, texts]) = c.views([F_CHAIN], [F_IN, F_VALS, F_TEXTS]);
         let (mut x, mut at) = (vbase as u32, tbase as u32);
         for i in 0..n {
-            let Some((col, len)) = room_entry(chb, fin, i, w.p) else { continue };
+            // A map's entry its text's place and length; a match's first entry its texts' first place (`write` places
+            // each).
+            let Some((col, k, len)) = room_entry(chb, fin, i, w.p) else { continue };
             let e = vl_at(x as usize);
             set_word::<u32>(vals, e + 8, if len == NONE32 { NONE32 } else { at });
             set_word::<u32>(vals, e + 12, if len == NONE32 { 0 } else { len });
             set_tuple_word(fin, i, T_COLS + col, x);
-            x += 1;
+            x += k;
             at += if len == NONE32 { 0 } else { len };
         }
         set_word::<u32>(vals, VL_N_AT, x);
@@ -1973,7 +1976,14 @@ frame_phases!(SOURCE_PHASES, K_SOURCE);
 frame_phases!(JOIN_PHASES, K_JOIN);
 frame_phases!(SEMI_PHASES, K_SEMI);
 frame_phases!(FILTER_PHASES, K_FILTER);
-frame_phases!(MAP_PHASES, K_MAP);
+/// `map` (R13): `prepare` (one item: each regex step's program found or compiled, the VM's scratch placed), then a frame
+/// operator's phases.
+pub const MAP_PHASES: &[TwinPhase] = &[
+    TwinPhase { name: "prepare", items: |_| 1, run: map_prepare, again: None },
+    TwinPhase { name: "count", items: frame_items, run: op_count::<K_MAP>, again: None },
+    TwinPhase { name: "scan", items: |_| 1, run: op_scan::<K_MAP>, again: None },
+    TwinPhase { name: "write", items: frame_items, run: op_write::<K_MAP>, again: None },
+];
 
 // ---- map (R13) ------------------------------------------------------------------------------------------------------
 
@@ -1987,10 +1997,19 @@ fn atom_text(atoms: &[u8], v: i64) -> Option<&[u8]> {
     u32::try_from(v).ok().and_then(|id| rerail_blocks::atoms::name_in(atoms, id)).map(str::as_bytes)
 }
 
+/// A tuple's regex reads (R13 T10): the programs block, its VM scratch (`F_RXSC`'s, at its offset; empty at a step
+/// with no pattern), and the VM's steps.
+pub struct RxIn<'a> {
+    pub progs: &'a [u8],
+    pub sc: &'a mut [u32],
+    pub work: &'a core::cell::Cell<u64>,
+}
+
 /// Map step `st`'s call, its located values read by `at`: its function of its arguments (each entry but its last, of
 /// the function's kinds: a text argument a symbol, read in the atoms), its value, a text's put into `out`; `None` where
-/// an argument is of the other kind or the function has no value for them.
-fn fn_call(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64, out: &mut Out<'_>) -> Option<Value> {
+/// an argument is of the other kind or the function has no value for them. A regex function's program is its
+/// pattern's in `rx`'s programs block (`prepare` compiled it).
+fn fn_call(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64, out: &mut Out<'_>, rx: &mut RxIn<'_>) -> Option<Value> {
     let f = fn_of_step(st);
     let kinds = f.sig().args;
     let mut args = [fns::Arg::Number(0); 3];
@@ -2005,13 +2024,24 @@ fn fn_call(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64, out: &m
             _ => return None,
         };
     }
-    fns::call(f, &args[..kinds.len()], out)
+    let Some((e, _)) = rx_of(st) else { return fns::call(f, &args[..kinds.len()], out) };
+    let prog = pattern_prog(rx.progs, atoms, st, located(chb, st, e, at));
+    fns::call_rx(f, &args[..kinds.len()], &mut fns::Rx { prog, sc: rx.sc, work: rx.work }, out)
+}
+
+/// Step `st`'s entry `e`'s value, read by `at` (a constant's own; 0: none).
+fn located(chb: &[u8], st: &Step, e: usize, at: &dyn Fn(u32) -> i64) -> i64 {
+    match st.col(chb, e) {
+        (ch::TAG_READ, l, _) => at(l),
+        (ch::TAG_SYM | ch::TAG_NUM, _, v) => v,
+        _ => 0,
+    }
 }
 
 /// Whether map step `st`'s call holds, its located values read by `at`, and its text's length where it binds a text
 /// (`NONE32`: a number, or no value bound): its result bound by it (a value), tested (the value bound: a number equal,
 /// a text the same as the symbol's), or `_` (a value).
-fn fn_holds_at(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64) -> Option<u32> {
+fn fn_holds_at(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64, rx: &mut RxIn<'_>) -> Option<u32> {
     let ret = fn_of_step(st).sig().ret;
     let (tag, l, v) = st.col(chb, st.arity - 1);
     let want = match tag {
@@ -2024,23 +2054,18 @@ fn fn_holds_at(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64) -> 
     match (want, ret) {
         (None, _) => {
             let mut o = Out::count();
-            match fn_call(atoms, chb, st, at, &mut o)? {
+            match fn_call(atoms, chb, st, at, &mut o, rx)? {
                 Value::Text if tag == ch::TAG_BIND => Some(o.len() as u32),
                 _ => Some(NONE32),
             }
         }
-        (Some(w), fns::Kind::Number) => (fn_call(atoms, chb, st, at, &mut Out::count())? == Value::Number(w)).then_some(NONE32),
+        (Some(w), fns::Kind::Number) => (fn_call(atoms, chb, st, at, &mut Out::count(), rx)? == Value::Number(w)).then_some(NONE32),
         (Some(w), fns::Kind::Text) => {
             let mut o = Out::compare(atom_text(atoms, w)?);
-            fn_call(atoms, chb, st, at, &mut o)?;
+            fn_call(atoms, chb, st, at, &mut o, rx)?;
             o.matches().then_some(NONE32)
         }
     }
-}
-
-/// `fn_holds_at` for tuple `t`, its values located in its document (single-file) or its rows (cross-file).
-fn fn_holds(env: &Env<'_>, t: &[u32], st: &Step) -> Option<u32> {
-    fn_with(env, t, &mut |at| fn_holds_at(env.atoms, env.chb, st, at))
 }
 
 /// A reader of a step's located values: a column's value by its location.
@@ -2057,37 +2082,387 @@ fn fn_with<R>(env: &Env<'_>, t: &[u32], f: &mut dyn FnMut(Located<'_>) -> R) -> 
     }
 }
 
-/// Tuple `i` of `fin` at position `p`'s room entry, when its map step binds a value and holds (its count 1): the frame
-/// column the step adds, and its text's length (`NONE32`: a number). Its count's, in `count`'s scratch: the column
-/// `count` left the text's length in (`scan` writes the entry's index there).
-fn room_entry(chb: &[u8], fin: &[u8], i: usize, p: u32) -> Option<(usize, u32)> {
+// ---- regex steps (R13 T10) ------------------------------------------------------------------------------------------
+
+/// The programs block (the program's, kept across its runs: a pattern's atom is never given out again, so its program
+/// never goes stale): each regex pattern's program by its atom and how it is compiled (`rx_compile::C_*`), compiled
+/// once by `prepare`. Its words: its entries; its table's capacity (a power of two, kept at most half full); the arena's
+/// words used; the most scratch words a program it holds asks (`rx::scratch_words`); and the next compile's room in
+/// words (doubled each time a compile is short). Then the table, an entry `PG_ENTRY` bytes: the atom (0: empty), `how`,
+/// its program's first word in the arena (`NONE32`: regex refuses the pattern) and its words. The arena after it.
+pub const PG_N_AT: usize = BODY_AT;
+pub const PG_CAP_AT: usize = BODY_AT + 4;
+pub const PG_USED_AT: usize = BODY_AT + 8;
+pub const PG_SCRATCH_AT: usize = BODY_AT + 12;
+pub const PG_ASK_AT: usize = BODY_AT + 16;
+pub const PG_TABLE_AT: usize = BODY_AT + 64;
+pub const PG_ENTRY: usize = 16;
+pub const PG_FIRST_CAP: u32 = 64;
+pub const PG_FIRST_ASK: u32 = 1024;
+
+/// The arena's first byte in a programs block of table capacity `cap`.
+pub const fn pg_arena_at(cap: usize) -> usize {
+    PG_TABLE_AT + PG_ENTRY * cap
+}
+
+/// The bytes of an empty programs block (`progs_init`'s).
+pub const PROGS_BYTES: usize = pg_arena_at(PG_FIRST_CAP as usize);
+
+/// An empty programs block laid out in `b` (`PROGS_BYTES` at least): no entry, every slot empty.
+pub fn progs_init(b: &mut [u8]) {
+    for (at, v) in [(PG_N_AT, 0), (PG_CAP_AT, PG_FIRST_CAP), (PG_USED_AT, 0), (PG_SCRATCH_AT, 0), (PG_ASK_AT, PG_FIRST_ASK)] {
+        set_word::<u32>(b, at, v);
+    }
+    for h in 0..PG_FIRST_CAP as usize {
+        set_word::<u32>(b, PG_TABLE_AT + PG_ENTRY * h, 0);
+    }
+}
+
+/// The table slot of `(atom, how)` in a table of capacity `cap` (a power of two, an empty slot in it): its own, or the
+/// empty one it would take; whether it holds it.
+fn pg_slot(progs: &[u8], cap: usize, atom: u32, how: u32) -> (usize, bool) {
+    let mut h = (atom.wrapping_mul(0x9E37_79B1) ^ how.wrapping_mul(0x85EB_CA6B)) as usize & (cap - 1);
+    loop {
+        let e = PG_TABLE_AT + PG_ENTRY * h;
+        match word::<u32>(progs, e) {
+            0 => return (h, false),
+            k if k == atom && word::<u32>(progs, e + 4) == how => return (h, true),
+            _ => h = (h + 1) & (cap - 1),
+        }
+    }
+}
+
+/// The program of pattern `v` (an atom) compiled as `how`: `None` when not compiled yet; `Some(None)` when regex refuses
+/// it, or `v` is no atom.
+pub fn prog_of(progs: &[u8], v: i64, how: u32) -> Option<Option<&[u8]>> {
+    let Some(atom) = u32::try_from(v).ok().filter(|&a| a != 0) else { return Some(None) };
+    let cap = word::<u32>(progs, PG_CAP_AT) as usize;
+    let (h, found) = pg_slot(progs, cap, atom, how);
+    if !found {
+        return None;
+    }
+    let e = PG_TABLE_AT + PG_ENTRY * h;
+    let (at, n) = (word::<u32>(progs, e + 8), word::<u32>(progs, e + 12) as usize);
+    let a = pg_arena_at(cap) + 4 * at as usize;
+    Some((at != NONE32).then(|| &progs[a..a + 4 * n]))
+}
+
+/// The program step `st` runs with pattern value `v` (`rx_of`): `None` where `v` names no text (a number: no
+/// program, which matches nothing) or regex refuses the pattern; else its program, which `prepare` compiled.
+fn pattern_prog<'p>(progs: &'p [u8], atoms: &[u8], st: &Step, v: i64) -> Option<&'p [u8]> {
+    let (_, how) = rx_of(st)?;
+    atom_text(atoms, v)?;
+    prog_of(progs, v, how).expect("a pattern's program, compiled by `prepare`")
+}
+
+/// Entry `(atom, how)` put into slot `h`: its program at arena word `at` (`NONE32`: refused), `n` words.
+fn pg_put(progs: &mut [u8], h: usize, atom: u32, how: u32, at: u32, n: u32) {
+    let e = PG_TABLE_AT + PG_ENTRY * h;
+    for (x, v) in [atom, how, at, n].into_iter().enumerate() {
+        set_word::<u32>(progs, e + 4 * x, v);
+    }
+}
+
+/// The programs block's table doubled, within `room` bytes: its entries copied past the arena's new end, the arena
+/// moved past the new table, every slot emptied, each entry put back. `Err`: the bytes it needs.
+fn pg_grow(progs: &mut [u8], room: usize) -> Result<(), usize> {
+    let (cap, used) = (word::<u32>(progs, PG_CAP_AT) as usize, word::<u32>(progs, PG_USED_AT) as usize);
+    let (old, new) = (pg_arena_at(cap), pg_arena_at(2 * cap));
+    let temp = new + 4 * used;
+    if temp + PG_ENTRY * cap > room {
+        return Err(temp + PG_ENTRY * cap);
+    }
+    progs.copy_within(PG_TABLE_AT..old, temp);
+    progs.copy_within(old..old + 4 * used, new);
+    for h in 0..2 * cap {
+        set_word::<u32>(progs, PG_TABLE_AT + PG_ENTRY * h, 0);
+    }
+    for x in 0..cap {
+        let e = temp + PG_ENTRY * x;
+        let atom = word::<u32>(progs, e);
+        if atom != 0 {
+            let how = word::<u32>(progs, e + 4);
+            let (h, _) = pg_slot(progs, 2 * cap, atom, how);
+            let (at, n) = (word::<u32>(progs, e + 8), word::<u32>(progs, e + 12));
+            pg_put(progs, h, atom, how, at, n);
+        }
+    }
+    set_word::<u32>(progs, PG_CAP_AT, 2 * cap as u32);
+    Ok(())
+}
+
+/// Pattern `pat` (atom `atom`) compiled as `how` into the programs block, within `room` bytes: its entry put (a
+/// refusal's too), the table grown first when it would pass half full. A short compile asks twice the room and runs
+/// again (the ask kept in the block for the next). `Err`: the bytes it needs.
+fn pg_compile(progs: &mut [u8], room: usize, pat: &[u8], atom: u32, how: u32) -> Result<(), usize> {
+    use fns::rx_compile::{Fail, compile, scratch_floor};
+    if 2 * (word::<u32>(progs, PG_N_AT) as usize + 1) > word::<u32>(progs, PG_CAP_AT) as usize {
+        pg_grow(progs, room)?;
+    }
+    let (cap, used) = (word::<u32>(progs, PG_CAP_AT) as usize, word::<u32>(progs, PG_USED_AT) as usize);
+    let out_at = pg_arena_at(cap) + 4 * used;
+    let (at, n) = loop {
+        let ask = word::<u32>(progs, PG_ASK_AT) as usize;
+        let need = out_at + 4 * ask + 4 * (scratch_floor(pat.len()) + ask);
+        if need > room {
+            return Err(need);
+        }
+        let (out, sc) = progs[out_at..need].split_at_mut(4 * ask);
+        match compile(pat, how, rerail_blocks::gens::words_mut::<u32>(out, 0, ask), rerail_blocks::gens::words_mut::<u32>(sc, 0, sc.len() / 4)) {
+            Ok(n) => break (used as u32, n as u32),
+            Err(Fail::Refused) => break (NONE32, 0),
+            Err(Fail::Short) => set_word::<u32>(progs, PG_ASK_AT, 2 * ask as u32),
+        }
+    };
+    if at != NONE32 {
+        let words = fns::rx::scratch_words(&progs[out_at..out_at + 4 * n as usize]) as u32;
+        set_word::<u32>(progs, PG_USED_AT, (used + n as usize) as u32);
+        set_word::<u32>(progs, PG_SCRATCH_AT, word::<u32>(progs, PG_SCRATCH_AT).max(words));
+    }
+    let (h, _) = pg_slot(progs, cap, atom, how);
+    pg_put(progs, h, atom, how, at, n);
+    set_word::<u32>(progs, PG_N_AT, word::<u32>(progs, PG_N_AT) + 1);
+    Ok(())
+}
+
+/// A programs block's facts: its header (entries, capacity, arena words, scratch words, the next ask), then each entry
+/// by its atom and `how`: its place, its words and its program's words.
+#[cfg(any(test, feature = "facts"))]
+pub fn progs_facts(progs: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
+    let cap = word::<u32>(progs, PG_CAP_AT) as usize;
+    let mut out = alloc::vec![[PG_N_AT, PG_CAP_AT, PG_USED_AT, PG_SCRATCH_AT, PG_ASK_AT].iter().map(|&at| i64::from(word::<u32>(progs, at))).collect::<alloc::vec::Vec<i64>>()];
+    let mut rows: alloc::vec::Vec<alloc::vec::Vec<i64>> = (0..cap)
+        .map(|h| PG_TABLE_AT + PG_ENTRY * h)
+        .filter(|&e| word::<u32>(progs, e) != 0)
+        .map(|e| {
+            let w = |x: usize| word::<u32>(progs, e + 4 * x);
+            let mut row: alloc::vec::Vec<i64> = (0..4).map(|x| i64::from(w(x))).collect();
+            if w(2) != NONE32 {
+                let a = pg_arena_at(cap) + 4 * w(2) as usize;
+                row.extend((0..w(3) as usize).map(|k| i64::from(word::<u32>(progs, a + 4 * k))));
+            }
+            row
+        })
+        .collect();
+    rows.sort();
+    out.extend(rows);
+    out
+}
+
+/// The VM's scratch room (`F_RXSC`): each tuple's offset in words, a word a tuple of the frame from `BODY_AT` (written
+/// for a tuple at a regex step only), then each such tuple's scratch from `rx_at`.
+pub fn rx_at(n: usize) -> usize {
+    (BODY_AT + 4 * n).next_multiple_of(64)
+}
+
+/// Where step `st` reads a pattern (R13 T10): a match's (its entry 0, `match`'s compiled whole) or a regex function's,
+/// and how it is compiled (`rx_compile::C_*`); `None`: no regex step.
+pub fn rx_of(st: &Step) -> Option<(usize, u32)> {
+    match st.op {
+        ch::OP_ROWS => Some((0, if st.wh & ch::WH_ALL != 0 { 0 } else { fns::rx_compile::C_WHOLE })),
+        ch::OP_MAP => {
+            let f = fn_of_step(st);
+            Some((f.pattern()?, f.how()))
+        }
+        _ => None,
+    }
+}
+
+/// `map`'s `prepare` (one item): each tuple at a regex step (`rx_of`), its pattern's program found in the programs block
+/// or compiled into it (`pg_compile`; the block grown and the phase run again when short), and its VM scratch placed
+/// after those before it (its program's `rx::scratch_words`, none for a refused one); the scratch room grown to them.
+/// O(the frame's tuples), and a compile's O(|p| + its program's words) once a pattern over the program's runs.
+fn map_prepare(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let w = wave_p(c);
+    let (p, table) = (w.p, c.table);
+    let n = frame_len(c.read(F_IN));
+    if !c.reach(F_RXSC, rx_at(n)) {
+        return;
+    }
+    let room = c.capacity(F_PROGS);
+    let (mut need, mut running) = (0usize, 0usize);
+    {
+        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, vals, atoms, fin], [progs, rxsc]) = c.views(MAP_READS, [F_PROGS, F_RXSC]);
+        let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals) };
+        for i in 0..n {
+            let t = tuple(fin, i);
+            let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K_MAP && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
+            let Some((e, how)) = rx_of(&st) else { continue };
+            let v = fn_with(&env, &t, &mut |at| located(chb, &st, e, at));
+            let Some(pat) = atom_text(atoms, v) else { continue };
+            if prog_of(progs, v, how).is_none()
+                && let Err(b) = pg_compile(progs, room, pat, v as u32, how)
+            {
+                need = b;
+                break;
+            }
+            set_word::<u32>(rxsc, BODY_AT + 4 * i, running as u32);
+            running += prog_of(progs, v, how).flatten().map_or(0, fns::rx::scratch_words);
+        }
+    }
+    if need > 0 {
+        c.reach(F_PROGS, need);
+        return;
+    }
+    c.reach(F_RXSC, rx_at(n) + 4 * running);
+}
+
+/// Tuple `i`'s VM scratch at step `st` with pattern value `pattern` (`prepare`'s; empty at a step with no program).
+fn rx_scratch<'a>(rxsc: &'a mut [u8], progs: &[u8], atoms: &[u8], n: usize, i: usize, st: &Step, pattern: i64) -> &'a mut [u32] {
+    let words = pattern_prog(progs, atoms, st, pattern).map_or(0, fns::rx::scratch_words);
+    let at = rx_at(n) + 4 * word::<u32>(rxsc, BODY_AT + 4 * i) as usize;
+    if words == 0 { &mut [] } else { rerail_blocks::gens::words_mut::<u32>(rxsc, at, words) }
+}
+
+/// A match's value in a row: a number (its ordinal, start or end), or a group's text (its bytes' span in the text).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RowVal {
+    Num(i64),
+    Text(usize, usize),
+}
+
+/// Whether a match of match step `st` (its spans in the VM's scratch `sc`, `pos` its ordinal, start and end) holds
+/// over text `x`: each entry past the text not `_` present (`match_all`'s places, a group the match took part in), and
+/// equal to the value it reads or repeats or the constant it holds. The values it binds, in order, into `vals`.
+#[allow(clippy::too_many_arguments)]
+fn row_holds(atoms: &[u8], chb: &[u8], st: &Step, at: Located<'_>, p: &[u8], sc: &[u32], x: &[u8], pos: [i64; 3], vals: &mut [RowVal; ch::MAX_ARITY]) -> bool {
+    let base = crate::k0::groups_at(st.wh & ch::WH_ALL != 0, 2) as usize;
+    let same = |v: RowVal, w: i64| match v {
+        RowVal::Num(n) => n == w,
+        RowVal::Text(a, b) => atom_text(atoms, w) == Some(&x[a..b]),
+    };
+    let mut j = 0;
+    for c in 2..st.arity {
+        let (tag, l, k) = st.col(chb, c);
+        if tag == ch::TAG_WILD {
+            continue;
+        }
+        let v = if c < base {
+            RowVal::Num(pos[c - 2])
+        } else {
+            let Some((a, b)) = fns::rx::named(p, (c - base) as u32).and_then(|g| fns::rx::group_span(p, sc, g)) else { return false };
+            RowVal::Text(a, b)
+        };
+        let holds = match tag {
+            ch::TAG_BIND => {
+                vals[j] = v;
+                j += 1;
+                true
+            }
+            ch::TAG_READ => same(v, at(l)),
+            ch::TAG_SAME => vals[ch::loc_col(l) as usize] == v,
+            ch::TAG_SYM => matches!(v, RowVal::Text(..)) && same(v, k),
+            ch::TAG_NUM => v == RowVal::Num(k),
+            _ => false,
+        };
+        if !holds {
+            return false;
+        }
+    }
+    true
+}
+
+/// Match step `st`'s rows for a tuple, its located values read by `at`, its program `prog` (`None`: regex refuses the
+/// pattern, which matches nothing) and the VM's scratch `rx`: `match`'s one whole match (its program compiled whole,
+/// searched from the text's start) or each of `match_all`'s, in order (regex's iteration, `rx::next_match`), each that
+/// holds (`row_holds`) given to `each` with the text and the values it binds; with `first`, the first alone. How many
+/// held. A text that is none (a number) matches nothing.
+#[allow(clippy::too_many_arguments)]
+fn rows_walk(atoms: &[u8], chb: &[u8], st: &Step, at: Located<'_>, prog: Option<&[u8]>, rx: &mut RxIn<'_>, first: bool, each: &mut dyn FnMut(&[u8], &[RowVal])) -> u32 {
+    let (Some(p), Some(x)) = (prog, atom_text(atoms, located(chb, st, 1, at)).filter(|_| matches!(st.col(chb, 1).0, ch::TAG_READ | ch::TAG_SYM))) else { return 0 };
+    let all = st.wh & ch::WH_ALL != 0;
+    let binds = (2..st.arity).filter(|&c| st.col(chb, c).0 == ch::TAG_BIND).count();
+    let mut vals = [RowVal::Num(0); ch::MAX_ARITY];
+    let (mut walk, mut held, mut ordinal, mut byte, mut chars) = (fns::rx::Walk::NEW, 0u32, 0i64, 0usize, 0i64);
+    loop {
+        let hit = if all { fns::rx::next_match(p, x, &mut walk, rx.sc, rx.work) } else { fns::rx::search(p, x, 0, true, rx.sc, rx.work) };
+        if !hit {
+            break;
+        }
+        let (a, b) = fns::rx::group_span(p, rx.sc, 0).expect("a match's span");
+        let start = chars + i64::from(fns::rx::scalars(x, byte, a));
+        let end = start + i64::from(fns::rx::scalars(x, a, b));
+        (byte, chars) = (b, end);
+        if row_holds(atoms, chb, st, at, p, rx.sc, x, [ordinal, start, end], &mut vals) {
+            held += 1;
+            each(x, &vals[..binds]);
+            if first {
+                break;
+            }
+        }
+        ordinal += 1;
+        if !all {
+            break;
+        }
+    }
+    held
+}
+
+/// Match step `st`'s count for a tuple (`rows_walk`), and its rows' texts' bytes: a positive one that binds, its rows;
+/// one that binds nothing, whether one holds; a negated one, whether none does.
+fn rows_count(atoms: &[u8], chb: &[u8], st: &Step, at: Located<'_>, prog: Option<&[u8]>, rx: &mut RxIn<'_>) -> (u32, u32) {
+    let mut bytes = 0u32;
+    let test = st.neg() || st.adds == NONE32;
+    let held = rows_walk(atoms, chb, st, at, prog, rx, test, &mut |_, vals| {
+        for v in vals {
+            if let RowVal::Text(a, b) = *v {
+                bytes += (b - a) as u32;
+            }
+        }
+    });
+    if st.neg() { (u32::from(held == 0), 0) } else if test { (held.min(1), 0) } else { (held, bytes) }
+}
+
+/// Match step `st`'s bound entries: each row's values in the room.
+fn rows_binds(chb: &[u8], st: &Step) -> u32 {
+    (2..st.arity).filter(|&c| st.col(chb, c).0 == ch::TAG_BIND).count() as u32
+}
+
+/// Tuple `i` of `fin` at position `p`'s room entries, when its step binds values and holds (its count past none): the
+/// frame column the step adds, its entries (a map's one; a match's, its rows' bound entries), and its texts' bytes
+/// (`NONE32`: a map's number). Its count's, in `count`'s scratch: the column `count` left the bytes in (`scan` writes
+/// the first entry's index there).
+fn room_entry(chb: &[u8], fin: &[u8], i: usize, p: u32) -> Option<(usize, u32, u32)> {
     let g = tag(fin, i);
     if g >> TAG_SHIFT != K_MAP || g & TAG_MASK == 0 {
         return None;
     }
     let t = tuple(fin, i);
-    let st = step_of(chb, t[T_CHAIN], p).filter(|st| st.op == ch::OP_MAP && st.adds != NONE32)?;
-    Some((st.adds as usize, t[T_COLS + st.adds as usize]))
+    let st = step_of(chb, t[T_CHAIN], p).filter(|st| matches!(st.op, ch::OP_MAP | ch::OP_ROWS) && st.adds != NONE32 && !st.neg())?;
+    let k = if st.op == ch::OP_ROWS { (g & TAG_MASK) * rows_binds(chb, &st) } else { 1 };
+    Some((st.adds as usize, k, t[T_COLS + st.adds as usize]))
 }
 
 /// A `map` launch's reads: a frame operator's, then the atoms and the frame in.
 const MAP_READS: [usize; 8 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7, F_MAP, F_VALS, F_ATOMS, F_IN];
 
 /// `map`'s `count`: a lane a tuple: whether its call holds (its count, one or none), and where it binds a value, its
-/// text's length (`NONE32`: a number) in the column it adds (scratch: no step has read it yet).
+/// text's length (`NONE32`: a number) in the column it adds (scratch: no step has read it yet); a match's rows
+/// (`rows_count`), their texts' bytes in its column.
 fn map_count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let (p, table) = (w.p, c.table);
-    let mut reads = [F_IN; 7 + OUTS];
-    reads.copy_from_slice(&MAP_READS[..7 + OUTS]);
-    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, vals, atoms], [fin]) = c.views(reads, [F_IN]);
+    let n = frame_len(c.read(F_IN));
+    let mut reads = [F_IN; 7 + OUTS + 1];
+    reads[..7 + OUTS].copy_from_slice(&MAP_READS[..7 + OUTS]);
+    reads[7 + OUTS] = F_PROGS;
+    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, vals, atoms, progs], [fin, rxsc]) = c.views(reads, [F_IN, F_RXSC]);
     let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals) };
+    let work = core::cell::Cell::new(0);
     for i in tile.items() {
         let t = tuple(fin, i);
         let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K_MAP && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
-        let held = fn_holds(&env, &t, &st);
-        set_tuple_word(fin, i, T_TAG, K_MAP << TAG_SHIFT | u32::from(held.is_some()));
-        if let (Some(len), true) = (held, st.adds != NONE32) {
+        let pattern = rx_of(&st).map_or(0, |(e, _)| fn_with(&env, &t, &mut |at| located(chb, &st, e, at)));
+        let mut rx = RxIn { progs, sc: rx_scratch(rxsc, progs, atoms, n, i, &st, pattern), work: &work };
+        let (k, len) = if st.op == ch::OP_ROWS {
+            let prog = pattern_prog(progs, atoms, &st, pattern);
+            fn_with(&env, &t, &mut |at| rows_count(atoms, chb, &st, at, prog, &mut rx))
+        } else {
+            let held = fn_with(&env, &t, &mut |at| fn_holds_at(atoms, chb, &st, at, &mut rx));
+            (u32::from(held.is_some()), held.unwrap_or(NONE32))
+        };
+        set_tuple_word(fin, i, T_TAG, K_MAP << TAG_SHIFT | k);
+        if k > 0 && st.adds != NONE32 && !st.neg() {
             set_tuple_word(fin, i, T_COLS + st.adds as usize, len);
         }
     }
@@ -2095,46 +2470,98 @@ fn map_count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 
 /// `map`'s `write`: a lane a tuple it owns: where its call holds, the tuple at its place in the next frame, and where
 /// it binds a value, the value written into its room entry (a text's bytes at its place in the texts block, its
-/// atom `intern_made`'s: `VL_NEW` until then). The run's work: a row a tuple it keeps.
+/// atom `intern_made`'s: `VL_NEW` until then); a match's rows (`rows_walk` again), each its tuple with the column it
+/// adds its first room entry, its values in its entries, a text's bytes from the first entry's place (`scan`'s). A
+/// tuple's reads lie before its entries (an earlier position's), so the room is read below them and written from them.
+/// The run's work: a row a tuple it keeps.
 fn map_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let (p, table) = (w.p, c.table);
-    let mut reads = [F_IN; 7 + OUTS];
+    let n = frame_len(c.read(F_IN));
+    let mut reads = [F_IN; 7 + OUTS + 1];
     reads[..5 + OUTS].copy_from_slice(&MAP_READS[..5 + OUTS]);
     reads[5 + OUTS] = F_ATOMS;
+    reads[6 + OUTS] = F_IN;
+    reads[7 + OUTS] = F_PROGS;
     let mut read = 0u64;
     {
-        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, atoms, fin], [out, vals, texts]) = c.views(reads, [F_OUT, F_VALS, F_TEXTS]);
+        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, atoms, fin, progs], [out, vals, texts, rxsc]) = c.views(reads, [F_OUT, F_VALS, F_TEXTS, F_RXSC]);
         let stride = frame_stride(out);
+        let work = core::cell::Cell::new(0);
         for i in tile.items() {
             let t = tuple(fin, i);
             if t[T_TAG] >> TAG_SHIFT != K_MAP {
                 continue;
             }
             let st = step_of(chb, t[T_CHAIN], p).expect("a tuple's map step");
-            let room = (st.adds != NONE32).then(|| t[T_COLS + st.adds as usize] as usize);
-            // Its call again (its count's): a text written where `scan` placed it.
-            let value = {
-                let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), &*vals) };
-                if fn_holds(&env, &t, &st).is_none() {
-                    continue;
+            let room = (st.adds != NONE32 && !st.neg()).then(|| t[T_COLS + st.adds as usize] as usize);
+            let place = (t[T_TAG] & TAG_MASK) as usize;
+            let put = |out: &mut [u8], at: usize, col: Option<usize>| {
+                let o = FR_TUPLES_AT + 4 * stride * at;
+                for (w, v) in [t[T_CHAIN], t[T_DOC], t[T_SIGN], 0].into_iter().chain(t[T_COLS..stride].iter().copied()).enumerate() {
+                    set_word::<u32>(out, o + 4 * w, v);
                 }
-                room.map(|x| {
-                    let (tp, tl) = (word::<u32>(env.vals, vl_at(x) + 8) as usize, word::<u32>(env.vals, vl_at(x) + 12) as usize);
-                    let mut o = if tp == NONE32 as usize { Out::count() } else { Out::into(&mut texts[VT_AT + tp..VT_AT + tp + tl]) };
-                    match fn_with(&env, &t, &mut |at| fn_call(atoms, chb, &st, at, &mut o)) {
-                        Some(Value::Number(v)) => v as u64,
-                        _ => VL_NEW,
-                    }
-                })
+                if let Some(x) = col {
+                    set_word::<u32>(out, o + 4 * (T_COLS + st.adds as usize), x as u32);
+                }
             };
+            let split = if st.op == ch::OP_ROWS { room.map_or(vals.len(), vl_at) } else { vals.len() };
+            let (lo, hi) = vals.split_at_mut(split);
+            let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), &*lo) };
+            let pattern = rx_of(&st).map_or(0, |(e, _)| fn_with(&env, &t, &mut |at| located(chb, &st, e, at)));
+            let mut rx = RxIn { progs, sc: rx_scratch(rxsc, progs, atoms, n, i, &st, pattern), work: &work };
+            if st.op == ch::OP_ROWS {
+                let prog = pattern_prog(progs, atoms, &st, pattern);
+                let Some(x0) = room else {
+                    // A test: the tuple as it came, where it holds.
+                    if fn_with(&env, &t, &mut |at| rows_count(atoms, chb, &st, at, prog, &mut rx)).0 > 0 {
+                        put(out, place, None);
+                        read += 1;
+                    }
+                    continue;
+                };
+                // Each row: its tuple, its values in its entries from the room's first, its texts from the first's place.
+                let (mut r, mut e, mut cursor) = (0usize, 0usize, word::<u32>(hi, 8) as usize);
+                fn_with(&env, &t, &mut |at| {
+                    rows_walk(atoms, chb, &st, at, prog, &mut rx, false, &mut |x, row| {
+                        put(out, place + r, Some(x0 + e));
+                        for v in row {
+                            let o = 4 * VL_WORDS * e;
+                            let (value, at, len) = match *v {
+                                RowVal::Num(k) => (k as u64, NONE32, 0),
+                                RowVal::Text(a, b) => {
+                                    texts[VT_AT + cursor..VT_AT + cursor + (b - a)].copy_from_slice(&x[a..b]);
+                                    cursor += b - a;
+                                    (VL_NEW, (cursor - (b - a)) as u32, (b - a) as u32)
+                                }
+                            };
+                            set_word::<u64>(hi, o, value);
+                            set_word::<u32>(hi, o + 8, at);
+                            set_word::<u32>(hi, o + 12, len);
+                            e += 1;
+                        }
+                        r += 1;
+                    })
+                });
+                read += r as u64;
+                continue;
+            }
+            // Its call again (its count's): a text written where `scan` placed it.
+            if fn_with(&env, &t, &mut |at| fn_holds_at(atoms, chb, &st, at, &mut rx)).is_none() {
+                continue;
+            }
+            let value = room.map(|x| {
+                let (tp, tl) = (word::<u32>(env.vals, vl_at(x) + 8) as usize, word::<u32>(env.vals, vl_at(x) + 12) as usize);
+                let mut o = if tp == NONE32 as usize { Out::count() } else { Out::into(&mut texts[VT_AT + tp..VT_AT + tp + tl]) };
+                match fn_with(&env, &t, &mut |at| fn_call(atoms, chb, &st, at, &mut o, &mut rx)) {
+                    Some(Value::Number(v)) => v as u64,
+                    _ => VL_NEW,
+                }
+            });
             if let (Some(x), Some(v)) = (room, value) {
-                set_word::<u64>(vals, vl_at(x), v);
+                set_word::<u64>(lo, vl_at(x), v);
             }
-            let o = FR_TUPLES_AT + 4 * stride * (t[T_TAG] & TAG_MASK) as usize;
-            for (w, v) in [t[T_CHAIN], t[T_DOC], t[T_SIGN], 0].into_iter().chain(t[T_COLS..stride].iter().copied()).enumerate() {
-                set_word::<u32>(out, o + 4 * w, v);
-            }
+            put(out, place, None);
             read += 1;
         }
     }

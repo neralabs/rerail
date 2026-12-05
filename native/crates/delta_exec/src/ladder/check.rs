@@ -675,7 +675,7 @@ pub const R12_PROGRAM: &str = "q(x, z) :- e(x, y), f(y, z).\np(y) :- e(_, y).\nr
 /// R13's named cases (the *Incremental Primitives* page, §9), each a program, its chain and its edits
 /// (`draw::chain_text`'s form): a made text interned by two documents; a text gone and back keeps its atom; an
 /// arithmetic filter flipped by a rewrite; a concatenation run backwards.
-pub const R13_CASES: [(&str, &str, &str); 4] = [
+pub const R13_CASES: [(&str, &str, &str); 8] = [
     ("q(d, t) :- e(d, a), t = @str_concat(a, \"z\").\n", "+e(1, \"a\") +e(2, \"a\") +e(2, \"b\"); -e(1, \"a\"); -e(2, \"a\"); +e(1, \"a\")", "+e(3, \"a\"); -e(2, \"b\"); +e(2, \"b\") -e(3, \"a\")"),
     ("q(d, u) :- e(d, a), u = @sql_upper(a).\n", "+e(1, \"xa\") +e(1, \"b\"); -e(1, \"xa\"); +e(1, \"xa\")", "+e(2, \"xa\"); -e(1, \"b\"); -e(2, \"xa\")"),
     (
@@ -687,6 +687,31 @@ pub const R13_CASES: [(&str, &str, &str); 4] = [
         "q(x, s) :- e(x, t), t = @str_concat(s, \"b\").\n",
         "+e(1, \"ab\") +e(2, \"xb\") +e(3, \"ba\"); -e(3, \"ba\") +e(3, \"bab\"); -e(1, \"ab\") +e(1, \"abb\"); -e(2, \"xb\") +e(2, \"XB\")",
         "+e(5, \"cb\"); -e(1, \"abb\"); +e(1, \"bb\")",
+    ),
+    // T10: `match`, its whole text, binding a group, reading one bound before it, and negated.
+    (
+        "q(d, a) :- e(d, s), match(\"(?P<a>a+)b+\", s).\np(d) :- e(d, s), !match(\"a.*\", s).\nr(d, a) :- f(d, a), e(d, s), match(\"(?P<a>a+)b+\", s).\n",
+        "+e(1, \"ab\") +e(2, \"bab\") +e(3, \"aab\") +f(1, \"a\") +f(3, \"a\"); -e(1, \"ab\") +e(1, \"abb\") +f(3, \"aa\"); -e(3, \"aab\"); +e(3, \"abab\") +e(2, \"ab\")",
+        "+e(4, \"aab\"); -e(2, \"bab\"); +e(2, \"bb\") -e(4, \"aab\")",
+    ),
+    // T10: `match_all`'s rows: each match its ordinal and a group, or its start.
+    (
+        "s(d, k, b) :- e(d, x), match_all(\"(?P<b>[ab])b\", x, k, _, _).\nr(d, t) :- e(d, x), match_all(\"b+\", x, _, t, _).\n",
+        "+e(1, \"abab\") +e(2, \"bab\"); +e(3, \"bb\") -e(2, \"bab\"); -e(1, \"abab\") +e(1, \"abb\")",
+        "+e(4, \"bab\"); -e(3, \"bb\"); +e(3, \"abab\") -e(4, \"bab\")",
+    ),
+    // T10: the regex functions: a replacement's `$1`, a folded test, a pattern regex refuses (`rx` 0), a count, a group
+    // by its number.
+    (
+        "q(d, y) :- e(d, x), y = @rx_replace(x, \"a(b?)\", \"[$1]\").\np(d) :- e(d, x), 1 = @irx(x, \"^ab\"), 0 = @rx(x, \"(\").\nr(d, n) :- e(d, x), n = @count_matches(\"a\", x).\ns(d, x, y) :- e(d, x), y = @rx_extract(x, \"(a)(b)\", 2).\n",
+        "+e(1, \"AB\") +e(2, \"bab\") +e(3, \"aB\"); -e(2, \"bab\") +e(2, \"abab\"); -e(1, \"AB\") +e(1, \"xa\")",
+        "+e(4, \"ab\"); -e(3, \"aB\"); +e(3, \"AB\") -e(4, \"ab\")",
+    ),
+    // T10: a group by its name, a replacement, and patterns from data (each compiled when a wave first reads it).
+    (
+        "q(d, y) :- e(d, x), y = @rx_group(x, \"(?P<g>b+)a\", \"g\").\nr(d, y) :- e(d, x), y = @replace_all(x, \"b\", \"x\").\np(d) :- f(d, re), e(d, x), match(re, x).\ns(d, re, n) :- f(d, re), e(d, x), n = @count_matches(re, x).\n",
+        "+e(1, \"bab\") +e(2, \"aba\") +f(1, \"b\") +f(2, \"aba\"); +f(1, \"ab\"); -e(2, \"aba\") +e(2, \"ab\"); -f(1, \"b\")",
+        "+f(2, \"ab\"); +e(1, \"abab\"); -f(2, \"aba\") -e(1, \"bab\")",
     ),
 ];
 

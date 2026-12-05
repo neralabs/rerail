@@ -90,4 +90,5 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/delta/rx.h", include_str!("../lib/ukl/delta/rx.h")),
     ("ukl/delta/rx_tables.h", include_str!("../lib/ukl/delta/rx_tables.h")),
     ("ukl/delta/rx_compile.h", include_str!("../lib/ukl/delta/rx_compile.h")),
+    ("ukl/delta/rx_fns.h", include_str!("../lib/ukl/delta/rx_fns.h")),
 ];

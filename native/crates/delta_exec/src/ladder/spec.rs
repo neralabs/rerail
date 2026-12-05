@@ -21,7 +21,9 @@ pub enum Term {
 
 /// A function a call applies (R13), as the engine's table means it: checked arithmetic (no value past `i64`), a text's
 /// length in characters, its ASCII letters upper-cased, two texts joined. `+`, `-` and `@str_concat` read backwards too:
-/// with the result and one operand bound, the other (as the engine's inverses).
+/// with the result and one operand bound, the other (as the engine's inverses). The regex functions (T10) as the main
+/// engine's `strings::functions` means them, by regex 1.13.1: no value where the pattern does not compile (but `rx`'s
+/// and `irx`'s, 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fun {
     Add,
@@ -30,10 +32,20 @@ pub enum Fun {
     Concat,
     Strlen,
     Upper,
+    Rx,
+    Irx,
+    RxGroup,
+    RxExtract,
+    RxReplace,
+    ReplaceAll,
+    CountMatches,
 }
 
 impl Fun {
+    /// The functions R13's grid draws.
     pub const ALL: [Fun; 6] = [Fun::Add, Fun::Sub, Fun::Mul, Fun::Concat, Fun::Strlen, Fun::Upper];
+    /// The regex functions (T10): named cases' alone.
+    pub const REGEX: [Fun; 7] = [Fun::Rx, Fun::Irx, Fun::RxGroup, Fun::RxExtract, Fun::RxReplace, Fun::ReplaceAll, Fun::CountMatches];
 
     /// Its arguments' count and kinds (a text: true), and whether its result is a text.
     pub fn sig(self) -> (&'static [bool], bool) {
@@ -42,6 +54,10 @@ impl Fun {
             Fun::Concat => (&[true, true], true),
             Fun::Strlen => (&[true], false),
             Fun::Upper => (&[true], true),
+            Fun::Rx | Fun::Irx => (&[true, true], false),
+            Fun::RxGroup | Fun::RxReplace | Fun::ReplaceAll => (&[true, true, true], true),
+            Fun::RxExtract => (&[true, true, false], true),
+            Fun::CountMatches => (&[true, true], false),
         }
     }
 
@@ -58,6 +74,13 @@ impl Fun {
             Fun::Concat => "str_concat",
             Fun::Strlen => "strlen",
             Fun::Upper => "sql_upper",
+            Fun::Rx => "rx",
+            Fun::Irx => "irx",
+            Fun::RxGroup => "rx_group",
+            Fun::RxExtract => "rx_extract",
+            Fun::RxReplace => "rx_replace",
+            Fun::ReplaceAll => "replace_all",
+            Fun::CountMatches => "count_matches",
         }
     }
 }
@@ -126,7 +149,38 @@ pub fn apply(f: Fun, args: &[Val]) -> Option<Val> {
         Fun::Concat => Val::Text(format!("{}{}", t(0)?, t(1)?)),
         Fun::Strlen => Val::Num(t(0)?.chars().count() as i64),
         Fun::Upper => Val::Text(t(0)?.to_ascii_uppercase()),
+        Fun::Rx | Fun::Irx => {
+            let x = t(0)?;
+            Val::Num(regex::RegexBuilder::new(t(1)?).case_insensitive(f == Fun::Irx).build().map_or(0, |re| i64::from(re.is_match(x))))
+        }
+        Fun::RxGroup => Val::Text(regex::Regex::new(t(1)?).ok()?.captures(t(0)?)?.name(t(2)?)?.as_str().to_string()),
+        Fun::RxExtract => Val::Text(regex::Regex::new(t(1)?).ok()?.captures(t(0)?)?.get(usize::try_from(n(2)?).ok()?)?.as_str().to_string()),
+        Fun::RxReplace | Fun::ReplaceAll => Val::Text(regex::Regex::new(t(1)?).ok()?.replace_all(t(0)?, t(2)?).into_owned()),
+        Fun::CountMatches => Val::Num(regex::Regex::new(t(0)?).ok()?.find_iter(t(1)?).count() as i64),
     })
+}
+
+/// A match's row (`match_rows`): its ordinal, start and end (in scalars), and each named group's text (`None`: it took
+/// no part).
+pub type MatchRow = ([i64; 3], BTreeMap<String, Option<String>>);
+
+/// A match's rows (T10, the R13 page §7): `match`'s whole match of `text` (`^(?:re)$`), or each of `match_all`'s, in
+/// order, each its ordinal, start and end (in Unicode scalars) and each named group's text (`None`: it took no part).
+/// None where the pattern does not compile.
+pub fn match_rows(all: bool, pat: &str, text: &str) -> Vec<MatchRow> {
+    let Ok(re) = regex::Regex::new(&if all { pat.to_string() } else { format!("^(?:{pat})$") }) else { return Vec::new() };
+    let names: Vec<&str> = re.capture_names().flatten().collect();
+    let chars = |b: usize| text[..b].chars().count() as i64;
+    let row = |k: usize, c: regex::Captures<'_>| {
+        let m = c.get(0).expect("a match");
+        ([k as i64, chars(m.start()), chars(m.end())], names.iter().map(|g| (g.to_string(), c.name(g).map(|x| x.as_str().to_string()))).collect())
+    };
+    if all { re.captures_iter(text).enumerate().map(|(k, c)| row(k, c)).collect() } else { re.captures(text).map(|c| row(0, c)).into_iter().collect() }
+}
+
+/// A match's pattern's named groups (a pattern regex refuses: none).
+pub fn group_names(pat: &str) -> Vec<String> {
+    regex::Regex::new(pat).map(|re| re.capture_names().flatten().map(String::from).collect()).unwrap_or_default()
 }
 
 /// The operand `i` of `f` whose result is `out` and whose other operand is `other` (`inverse`'s reading).
@@ -178,13 +232,16 @@ impl Op {
     }
 }
 
-/// A body's literal: an atom (negated or not), a comparison, or a call (R13): `out = f(args)`, binding `out` (or a
-/// backwards one's operand) or testing it.
+/// A body's literal: an atom (negated or not), a comparison, a call (R13): `out = f(args)`, binding `out` (or a
+/// backwards one's operand) or testing it; or a match (T10): `match("re", s)` or `match_all("re", s, ordinal, start,
+/// end)` (its three places, or none), negated or not. A positive match binds or tests its places and each
+/// named group of its pattern that names a variable of the rule; a negated one, nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lit {
     Atom { rel: String, args: Vec<Term>, neg: bool },
     Cmp { a: Term, op: Op, b: Term },
     Call { f: Fun, args: Vec<Term>, out: Term },
+    Match { all: bool, pat: Term, text: Term, places: Vec<Term>, neg: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +252,33 @@ pub struct Rule {
     /// Its join shape hints (decision 0137), each a `.shape` line's text after the word: `c bound y`, `c after b`.
     /// They narrow the engine's search for an order and change no answer: the oracle reads none.
     pub shapes: Vec<String>,
+}
+
+impl Rule {
+    /// Its variables: its head's and its body's.
+    pub fn vars(&self) -> BTreeSet<String> {
+        let mut terms: Vec<&Term> = self.args.iter().collect();
+        for l in &self.body {
+            match l {
+                Lit::Atom { args, .. } => terms.extend(args),
+                Lit::Cmp { a, b, .. } => terms.extend([a, b]),
+                Lit::Call { args, out, .. } => terms.extend(args.iter().chain([out])),
+                Lit::Match { pat, text, places, .. } => terms.extend([pat, text].into_iter().chain(places)),
+            }
+        }
+        terms.into_iter().filter_map(|t| if let Term::Var(v) = t { Some(v.clone()) } else { None }).collect()
+    }
+}
+
+/// The variables positive match `l` binds or tests (none for any other literal): its places', and each named group of
+/// its pattern (a text) that names one of the rule's variables `vars`, as K0 reads it.
+pub fn match_vars(l: &Lit, vars: &BTreeSet<String>) -> Vec<String> {
+    let Lit::Match { pat, places, neg: false, .. } = l else { return Vec::new() };
+    let mut out: Vec<String> = places.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.clone()) } else { None }).collect();
+    if let Term::Str(p) = pat {
+        out.extend(group_names(p).into_iter().filter(|g| vars.contains(g)));
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -232,6 +316,10 @@ impl fmt::Display for Program {
                     Lit::Call { f: g @ (Fun::Add | Fun::Sub | Fun::Mul), args, out } => format!("{out} = {} {} {}", args[0], g.name(), args[1]),
                     Lit::Call { f: g, args, out } => {
                         format!("{out} = @{}({})", g.name(), args_text(args))
+                    }
+                    Lit::Match { all, pat, text, places, neg } => {
+                        let args: Vec<Term> = [pat.clone(), text.clone()].into_iter().chain(places.iter().cloned()).collect();
+                        format!("{}{}({})", if *neg { "!" } else { "" }, if *all { "match_all" } else { "match" }, args_text(&args))
                     }
                 })
                 .collect();
@@ -272,7 +360,20 @@ pub fn parse(text: &str) -> Result<Program, String> {
                     Some(p) => (true, p.trim()),
                     None => (false, part),
                 };
-                let (rel, args) = atom(p)?;
+                let (rel, mut args) = atom(p)?;
+                if rel == "match" || rel == "match_all" {
+                    let all = rel == "match_all";
+                    // Over a text (R13 T10): `match_all`'s places all three or none (three arguments is a span's
+                    // form, R15's).
+                    if !(args.len() == 2 || all && args.len() == 5) {
+                        return Err(format!("{part:?}: a match's pattern and text, and match_all's three places or none"));
+                    }
+                    let places = args.split_off(2);
+                    let text = args.pop().expect("two");
+                    let pat = args.pop().expect("two");
+                    lits.push(Lit::Match { all, pat, text, places, neg });
+                    continue;
+                }
                 lits.push(Lit::Atom { rel, args, neg });
             }
         }
@@ -289,7 +390,7 @@ fn call(part: &str) -> Result<Option<Lit>, String> {
     let rhs = rhs.trim();
     if let Some(at) = rhs.strip_prefix('@') {
         let (name, args) = atom(at)?;
-        let f = Fun::ALL.into_iter().find(|f| f.name() == name).ok_or_else(|| format!("{part:?}: no function {name}"))?;
+        let f = Fun::ALL.into_iter().chain(Fun::REGEX).find(|f| f.name() == name).ok_or_else(|| format!("{part:?}: no function {name}"))?;
         return Ok(Some(Lit::Call { f, args, out: term(out.trim())? }));
     }
     for f in [Fun::Add, Fun::Sub, Fun::Mul] {
@@ -381,7 +482,15 @@ impl Program {
     pub fn counted(&self, rel: &str) -> bool {
         !self.recursive(rel) && self.rules.iter().filter(|r| r.head == rel).any(|r| {
             let read: BTreeSet<&str> = r.args.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.as_str()) } else { None }).collect();
-            r.body.iter().any(|l| matches!(l, Lit::Atom { args, neg: false, .. } if args.iter().any(|t| matches!(t, Term::Wild) || matches!(t, Term::Var(v) if !read.contains(v.as_str())))))
+            // A match (T10) as the chains read one: a value it binds that the head does not read, or a `match_all`
+            // that binds, its ordinal asked for nothing (two matches may give one row).
+            let vars = r.vars();
+            let projects = |l: &Lit| {
+                let bound = match_vars(l, &vars);
+                let unasked = matches!(l, Lit::Match { all: true, places, .. } if places.first().is_none_or(|t| matches!(t, Term::Wild)));
+                bound.iter().any(|v| !read.contains(v.as_str())) || (unasked && !bound.is_empty())
+            };
+            r.body.iter().any(|l| matches!(l, Lit::Atom { args, neg: false, .. } if args.iter().any(|t| matches!(t, Term::Wild) || matches!(t, Term::Var(v) if !read.contains(v.as_str())))) || projects(l))
         })
     }
 
@@ -414,6 +523,15 @@ impl Program {
                             bound.extend(vars(std::slice::from_ref(out)));
                         } else if let ([t], true) = (free.as_slice(), f.inverse() && is(out, &bound)) {
                             bound.extend(vars(std::slice::from_ref(*t)));
+                        }
+                    }
+                    // A match (T10) binds its values once its pattern and text are bound.
+                    for l in &r.body {
+                        if let Lit::Match { pat, text, .. } = l
+                            && is(pat, &bound)
+                            && is(text, &bound)
+                        {
+                            bound.extend(match_vars(l, &r.vars()));
                         }
                     }
                     let Some(at) = left.iter().position(|args| args.iter().any(|t| matches!(t, Term::Num(_) | Term::Str(_)) || matches!(t, Term::Var(v) if bound.contains(v)))) else {
@@ -561,69 +679,105 @@ pub fn derivations(r: &Rule, db: &Db, texts: &dyn Texts) -> Vec<Derivation> {
     out
 }
 
-/// The calls of body `body` over `env`, in turn until each has run: each binds its result (or a backwards one's
-/// operand), or tests it. False where one has no value, fails its test, or never has its operands bound.
-fn calls(body: &[Lit], env: &mut BTreeMap<String, i64>, texts: &dyn Texts) -> bool {
-    let mut left: Vec<(Fun, &Vec<Term>, &Term)> = body.iter().filter_map(|l| if let Lit::Call { f, args, out } = l { Some((*f, args, out)) } else { None }).collect();
-    while !left.is_empty() {
-        let before = left.len();
-        let mut failed = false;
-        left.retain(|&(f, args, out)| {
-            let (kinds, text) = f.sig();
-            let read = |t: &Term, as_text: bool, env: &BTreeMap<String, i64>| -> Option<Option<Val>> {
-                let v = match t {
-                    Term::Var(v) => *env.get(v)?,
-                    Term::Num(n) => *n,
-                    Term::Str(s) if as_text => return Some(Some(Val::Text(s.clone()))),
-                    Term::Str(_) => return Some(None),
-                    Term::Wild => return None,
-                };
-                Some(if as_text { texts.text(v).map(Val::Text) } else { Some(Val::Num(v)) })
-            };
-            let vals: Vec<Option<Option<Val>>> = args.iter().zip(kinds).map(|(t, &k)| read(t, k, env)).collect();
-            let got = read(out, text, env);
-            let bind = |t: &Term, v: Val, env: &mut BTreeMap<String, i64>| match (t, v) {
-                (Term::Var(x), Val::Num(n)) => {
-                    env.insert(x.clone(), n);
-                }
-                (Term::Var(x), Val::Text(s)) => {
-                    env.insert(x.clone(), texts.id(&s));
-                }
-                _ => {}
-            };
-            if vals.iter().all(Option::is_some) {
-                // Forwards: its operands' values (a value of the other kind, or no atom's, has none).
-                let ops: Option<Vec<Val>> = vals.into_iter().map(|v| v.expect("bound")).collect();
-                match (ops.and_then(|o| apply(f, &o)), got) {
-                    (None, _) | (_, Some(None)) => failed = true,
-                    (Some(v), Some(Some(w))) => failed |= v != w,
-                    (Some(v), None) => bind(out, v, env),
-                }
-                return false;
-            }
-            let unbound: Vec<usize> = (0..args.len()).filter(|&i| vals[i].is_none()).collect();
-            if let (true, [i], Some(got)) = (f.inverse(), unbound.as_slice(), got) {
-                // Backwards: the result and the other operand bound.
-                let other = vals[1 - i].clone().expect("bound");
-                match (got, other) {
-                    (Some(g), Some(o)) => match solve(f, *i, &g, &o) {
-                        Some(v) => bind(&args[*i], v, env),
-                        None => failed = true,
-                    },
-                    _ => failed = true,
-                }
-                return false;
-            }
-            true
-        });
-        if failed {
-            return false;
-        }
-        if left.len() == before {
-            return false;
-        }
+/// What a call or a match does over `env`: not yet (an operand unbound), nothing holds, or it holds once a way, each
+/// way the variables it binds.
+enum Settle {
+    NotYet,
+    Ways(Vec<Vec<(String, i64)>>),
+}
+
+/// Call `out = f(args)` over `env`: it binds its result (or a backwards one's operand), or tests it; no way where it has
+/// no value or fails its test.
+fn call_one(f: Fun, args: &[Term], out: &Term, env: &BTreeMap<String, i64>, texts: &dyn Texts) -> Settle {
+    let (kinds, text) = f.sig();
+    let read = |t: &Term, as_text: bool| -> Option<Option<Val>> {
+        let v = match t {
+            Term::Var(v) => *env.get(v)?,
+            Term::Num(n) => *n,
+            Term::Str(s) if as_text => return Some(Some(Val::Text(s.clone()))),
+            Term::Str(_) => return Some(None),
+            Term::Wild => return None,
+        };
+        Some(if as_text { texts.text(v).map(Val::Text) } else { Some(Val::Num(v)) })
+    };
+    let vals: Vec<Option<Option<Val>>> = args.iter().zip(kinds).map(|(t, &k)| read(t, k)).collect();
+    let got = read(out, text);
+    let bind = |t: &Term, v: Val| match (t, v) {
+        (Term::Var(x), Val::Num(n)) => vec![(x.clone(), n)],
+        (Term::Var(x), Val::Text(s)) => vec![(x.clone(), texts.id(&s))],
+        _ => Vec::new(),
+    };
+    let none = Settle::Ways(Vec::new());
+    if vals.iter().all(Option::is_some) {
+        // Forwards: its operands' values (a value of the other kind, or no atom's, has none).
+        let ops: Option<Vec<Val>> = vals.into_iter().map(|v| v.expect("bound")).collect();
+        return match (ops.and_then(|o| apply(f, &o)), got) {
+            (None, _) | (_, Some(None)) => none,
+            (Some(v), Some(Some(w))) if v != w => none,
+            (Some(_), Some(Some(_))) => Settle::Ways(vec![Vec::new()]),
+            (Some(v), None) => Settle::Ways(vec![bind(out, v)]),
+        };
     }
-    true
+    let unbound: Vec<usize> = (0..args.len()).filter(|&i| vals[i].is_none()).collect();
+    if let (true, [i], Some(got)) = (f.inverse(), unbound.as_slice(), got) {
+        // Backwards: the result and the other operand bound.
+        return match (got, vals[1 - i].clone().expect("bound")) {
+            (Some(g), Some(o)) => solve(f, *i, &g, &o).map_or(none, |v| Settle::Ways(vec![bind(&args[*i], v)])),
+            _ => none,
+        };
+    }
+    Settle::NotYet
+}
+
+/// Match `l` (positive or negated) over `env`, the rule's variables `vars`: not yet until its pattern and text are
+/// bound; else each row that holds (its places and groups agreeing with what is bound, a group it binds or tests
+/// taking part), the variables it binds. One that binds nothing is a test: one way, where a row holds. A text or
+/// pattern that names no text matches nothing.
+fn match_one(l: &Lit, env: &BTreeMap<String, i64>, vars: &BTreeSet<String>, texts: &dyn Texts) -> Settle {
+    let Lit::Match { all, pat, text, places, .. } = l else { unreachable!("a match") };
+    let read = |t: &Term| -> Option<Option<String>> {
+        match t {
+            Term::Var(v) => Some(texts.text(*env.get(v)?)),
+            Term::Str(s) => Some(Some(s.clone())),
+            Term::Num(n) => Some(texts.text(*n)),
+            Term::Wild => None,
+        }
+    };
+    let (Some(p), Some(x)) = (read(pat), read(text)) else { return Settle::NotYet };
+    let (Some(p), Some(x)) = (p, x) else { return Settle::Ways(Vec::new()) };
+    let groups = match_vars(l, vars).split_off(places.iter().filter(|t| matches!(t, Term::Var(_))).count());
+    let mut ways: Vec<Vec<(String, i64)>> = Vec::new();
+    'rows: for (pos, caps) in match_rows(*all, &p, &x) {
+        let mut binds: Vec<(String, i64)> = Vec::new();
+        let agree = |t: &Term, v: i64, binds: &mut Vec<(String, i64)>| match t {
+            Term::Var(x) => match env.get(x).copied().or_else(|| binds.iter().find(|(y, _)| y == x).map(|b| b.1)) {
+                Some(w) => w == v,
+                None => {
+                    binds.push((x.clone(), v));
+                    true
+                }
+            },
+            Term::Num(n) => *n == v,
+            Term::Str(_) => false,
+            Term::Wild => true,
+        };
+        for (t, &v) in places.iter().zip(&pos) {
+            if !agree(t, v, &mut binds) {
+                continue 'rows;
+            }
+        }
+        for g in &groups {
+            let Some(Some(m)) = caps.get(g) else { continue 'rows };
+            if !agree(&Term::Var(g.clone()), texts.id(m), &mut binds) {
+                continue 'rows;
+            }
+        }
+        ways.push(binds);
+    }
+    if ways.iter().all(Vec::is_empty) {
+        ways.truncate(1);
+    }
+    Settle::Ways(ways)
 }
 
 /// A rule's walk over its positive atoms' rows (`derivations`).
@@ -636,32 +790,56 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    /// The calls and positive matches `left` over `env`, the first that can run in turn (each way it holds a branch),
+    /// then the negations, comparisons and negated matches tested: each way the head's row, a derivation. None where
+    /// one never has its operands bound.
+    fn settle(&self, left: &[&Lit], env: &mut BTreeMap<String, i64>, reads: &[(String, Vec<i64>)], out: &mut Vec<Derivation>) {
+        let (r, db, empty, texts) = (self.r, self.db, self.empty, self.texts);
+        let vars = r.vars();
+        for (k, l) in left.iter().enumerate() {
+            let ways = match l {
+                Lit::Call { f, args, out: o } => call_one(*f, args, o, env, texts),
+                _ => match_one(l, env, &vars, texts),
+            };
+            let Settle::Ways(ways) = ways else { continue };
+            let rest: Vec<&Lit> = left[..k].iter().chain(&left[k + 1..]).copied().collect();
+            for binds in ways {
+                let mut env = env.clone();
+                env.extend(binds);
+                self.settle(&rest, &mut env, reads, out);
+            }
+            return;
+        }
+        if !left.is_empty() {
+            return;
+        }
+        let env = &*env;
+        let value = |t: &Term, env: &BTreeMap<String, i64>| match t {
+            Term::Var(v) => env.get(v).copied(),
+            Term::Num(n) => Some(*n),
+            Term::Str(s) => Some(texts.id(s)),
+            Term::Wild => None,
+        };
+        let holds = r.body.iter().all(|l| match l {
+            Lit::Atom { neg: false, .. } | Lit::Call { .. } | Lit::Match { neg: false, .. } => true,
+            Lit::Atom { rel, args, neg: true } => !db.get(rel).unwrap_or(empty).iter().any(|row| matches(args, row, env, texts)),
+            Lit::Cmp { a, op, b } => match (value(a, env), value(b, env)) {
+                (Some(a), Some(b)) => op.holds(a, b),
+                _ => false,
+            },
+            Lit::Match { neg: true, .. } => matches!(match_one(l, env, &vars, texts), Settle::Ways(w) if w.is_empty()),
+        });
+        if holds {
+            let row: Option<Vec<i64>> = r.args.iter().map(|t| value(t, env)).collect();
+            out.push((row.expect("a head of bound variables and numbers"), reads.to_vec()));
+        }
+    }
+
     fn walk(&self, i: usize, env: &mut BTreeMap<String, i64>, reads: &mut Vec<(String, Vec<i64>)>, out: &mut Vec<Derivation>) {
         let (r, db, atoms, empty, texts) = (self.r, self.db, self.atoms, self.empty, self.texts);
         if i == atoms.len() {
-            let mut env = env.clone();
-            if !calls(&r.body, &mut env, texts) {
-                return;
-            }
-            let env = &env;
-            let value = |t: &Term, env: &BTreeMap<String, i64>| match t {
-                Term::Var(v) => env.get(v).copied(),
-                Term::Num(n) => Some(*n),
-                Term::Str(s) => Some(texts.id(s)),
-                Term::Wild => None,
-            };
-            let holds = r.body.iter().all(|l| match l {
-                Lit::Atom { neg: false, .. } | Lit::Call { .. } => true,
-                Lit::Atom { rel, args, neg: true } => !db.get(rel).unwrap_or(empty).iter().any(|row| matches(args, row, env, texts)),
-                Lit::Cmp { a, op, b } => match (value(a, env), value(b, env)) {
-                    (Some(a), Some(b)) => op.holds(a, b),
-                    _ => false,
-                },
-            });
-            if holds {
-                let row: Option<Vec<i64>> = r.args.iter().map(|t| value(t, env)).collect();
-                out.push((row.expect("a head of bound variables and numbers"), reads.clone()));
-            }
+            let left: Vec<&Lit> = r.body.iter().filter(|l| matches!(l, Lit::Call { .. } | Lit::Match { neg: false, .. })).collect();
+            self.settle(&left, &mut env.clone(), reads, out);
             return;
         }
         let (rel, args) = atoms[i];

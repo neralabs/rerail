@@ -369,7 +369,8 @@ fn k0_pass_reads_a_functions_call() {
 }
 
 /// `match` and `match_all` over a text (R13 T7): atoms of those relations, each named group of the pattern with a
-/// variable of its name in the clause one more argument past those written, at its place among the named groups, the
+/// variable of its name in the clause one more argument past those written (`match_all`'s past its five places), at its
+/// place among the named groups, the
 /// clause's first variable of that name its term (`(?P<y>` as `(?<y>`; a group in a class or past an escape is none).
 /// A negated match binds nothing; a group no variable is named for is no argument.
 #[test]
@@ -391,11 +392,11 @@ h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?P<y>[0-9]+)", s), 
     };
     let all = args("match_all", "atom");
     assert_eq!(all.len(), 1);
-    assert_eq!(all[0].keys().copied().collect::<Vec<_>>(), vec![0, 1, 2, 3], "{all:?}");
-    assert_eq!((var(all[0][&1]), var(all[0][&2]), var(all[0][&3])), (Some(s("b")), Some(s("k")), Some(s("v"))));
+    assert_eq!(all[0].keys().copied().collect::<Vec<_>>(), vec![0, 1, 5, 6], "groups past match_all's five places: {all:?}");
+    assert_eq!((var(all[0][&1]), var(all[0][&5]), var(all[0][&6])), (Some(s("b")), Some(s("k")), Some(s("v"))));
     // The head's `k` and `v`: the clause's first variables of their names.
     let head: BTreeSet<i64> = rows[2].iter().filter(|a| a[2] == -1).map(|a| a[5]).collect();
-    assert!(head.contains(&all[0][&2]) && head.contains(&all[0][&3]), "{head:?} {all:?}");
+    assert!(head.contains(&all[0][&5]) && head.contains(&all[0][&6]), "{head:?} {all:?}");
     let one = args("match", "atom");
     assert_eq!(one.len(), 1);
     // The named groups: x 0, u 1, y 2 (z is in a class, and `\(` an escaped parenthesis); u names no variable.
@@ -411,7 +412,7 @@ h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?P<y>[0-9]+)", s), 
     let keys = |st: &Vec<i64>| -> BTreeSet<i64> { rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| a[4]).collect() };
     let mut alls: Vec<BTreeSet<i64>> = rows[1].iter().filter(|r| r[4] == atom && r[5] == mall).map(|r| keys(&r.to_vec())).collect();
     alls.sort();
-    assert_eq!(alls, [(0..=3).collect(), (0..=5).collect()], "match_all's two steps: k and v past 2 arguments, c past 5");
+    assert_eq!(alls, [(0..=5).collect(), [0, 1, 5, 6].into()], "match_all's two steps: k and v past its 5 places, 2 written; c past 5");
 }
 
 /// A match over a node or span is a read of the document's tape (R15's): `match_all("re", n, m)` and `match_group`

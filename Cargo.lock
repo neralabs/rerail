@@ -5001,6 +5001,7 @@ dependencies = [
 name = "rerail-delta-exec"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "rerail-accel",
  "rerail-blocks",
  "rerail-context",
