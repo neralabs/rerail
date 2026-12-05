@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { bindSteerReceipt, hostShell, withSessionLock, type HookInput, type Hook
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
+import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
@@ -293,6 +295,25 @@ describe("Codex one-shot hook", () => {
     await handleCodexEvent({ ...common, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" }, tool_response: "b" }, later, storageRoot);
     await handleCodexEvent({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, later, storageRoot);
     expect(later.events.map(event => event.kind)).toEqual(["result", "assistant-message", "turn-end"]);
+  });
+
+  // `rerail scrub` writes the waiting calls in their store's form: a call's id stays as written, whatever it holds.
+  it("finishes a waiting shell patch whose id holds a token after rerail scrub wrote its file", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const id = `patch-${["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("")}`;
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command: patch } }, scriptedLoop({}), storageRoot);
+    const file = join(storageRoot, "codex-pending", `${createHash("sha256").update("codex-session").digest("hex")}.patches`);
+
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    await rewrittenAsScrubbed(file, token);
+
+    expect(await readFile(file, "utf8")).not.toContain(token);
+    const next = scriptedLoop({});
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" } }, next, storageRoot);
+    expect(next.events[0]).toMatchObject({ kind: "result", toolCallId: id, toolName: "apply_patch" });
   });
 
   // A hook whose events cannot go out leaves the patch waiting for the next, and a hook that leaves its events for a
