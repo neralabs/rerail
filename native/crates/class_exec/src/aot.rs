@@ -359,6 +359,9 @@ fn plan_probe<R: RunAt + ?Sized>(
                 }
                 oi
             };
+            if loc.orders[ord_idx].upto > limit {
+                return Ok(None);
+            }
             Ok(Some((
                 ProbePlanKind::LocalOrder { head: h, ord_idx },
                 if want_ranged { "Ranged" } else { "Search<KeyLed>" },
@@ -394,6 +397,9 @@ fn plan_probe<R: RunAt + ?Sized>(
                 }
                 oi
             };
+            if loc.orders[ord_idx].upto > limit {
+                return Ok(None);
+            }
             Ok(Some((
                 ProbePlanKind::LocalOrder { head: h, ord_idx },
                 if want_ranged { "Ranged" } else { "Search<KeyLed>" },

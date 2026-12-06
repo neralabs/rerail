@@ -229,6 +229,9 @@ pub(super) struct Board<'a> {
     built: Arc<Built>,
     /// The issued strata's seed joins, each batch a job of the stream (`wave_job`), until it ends: its error the run's.
     waves: Vec<Handle<std::result::Result<usize, String>>>,
+    /// Strata belonging to discovered fused cones (`RERAIL_CONE_EXEC=on`): never issued individually by the board so
+    /// each cone executes intact at its exit stratum while all non-cone strata still run in parallel on the board.
+    cone_members: std::collections::HashSet<usize>,
 }
 
 struct Trace {
@@ -353,7 +356,12 @@ impl<'a> Board<'a> {
             prep: (0..sccs.len()).map(|_| None).collect(),
             built: Arc::default(),
             waves: Vec::new(),
+            cone_members: std::collections::HashSet::new(),
         }
+    }
+
+    pub(super) fn set_cone_members(&mut self, members: std::collections::HashSet<usize>) {
+        self.cone_members = members;
     }
 
     /// Each stratum's start and end, in seconds since the run's, and where it ran (0 the loop's thread, 1 a job, 2 a
@@ -771,6 +779,12 @@ impl<'a> Board<'a> {
     /// relations its strand holds (`Run::strand_reads_with`).
     #[allow(clippy::too_many_arguments)]
     fn eligible(&mut self, j: usize, run: &Run<'a, '_>, sccs: &crate::code_rule_dsl::logic::front::Components, rules_of: &dyn Fn(usize) -> Vec<RuleKey>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>, held: &BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
+        if self.cone_members.contains(&j) {
+            if let Some(t) = &self.trace {
+                t.why.borrow_mut()[j] = "member of a fused cone";
+            }
+            return Ok(None);
+        }
         if sccs[j].iter().all(|r| run.views.contains(r)) {
             if let Some(t) = &self.trace {
                 t.why.borrow_mut()[j] = "views only";

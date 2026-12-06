@@ -131,7 +131,7 @@ pub fn is_jit_cone_eligible(plan: &ConePlan) -> bool {
 #[cfg(not(target_family = "wasm"))]
 mod native {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, RwLock};
 
     use cranelift_codegen::ir::condcodes::IntCC;
     use cranelift_codegen::ir::{
@@ -153,21 +153,27 @@ mod native {
         })
     }
 
-    struct JitInner {
+    const DEFAULT_SHARED_MIN_ROWS: usize = 4096;
+
+    struct JitCompiler {
         module: JITModule,
-        step_cache: HashMap<u64, StepJitFn>,
-        cone_cache: HashMap<u64, ConeJitFn>,
         read_ids: Option<rerail_clif::inline::ReadIds>,
         seq: u64,
     }
 
-    // SAFETY: `JITModule` is only accessed while holding `Mutex<JitInner>`, and finalized code pointers live for the
-    // lifetime of `CraneliftJit` (`Arc<CraneliftJit>`).
-    unsafe impl Send for JitInner {}
+    // SAFETY: `JITModule` is only accessed while holding `Mutex<JitCompiler>`, and finalized code pointers live for
+    // the lifetime of `CraneliftJit` (`Arc<CraneliftJit>`).
+    unsafe impl Send for JitCompiler {}
 
     /// Cranelift JIT kernel compiler and cache behind `rerail_exec::pipeline::JitRegistry`.
+    ///
+    /// Cache lookups use read-mostly `RwLock`s separate from the compiler `Mutex` so multi-threaded cache hits never
+    /// contend with another thread compiling a new kernel.
     pub struct CraneliftJit {
-        inner: Mutex<JitInner>,
+        step_cache: RwLock<HashMap<u64, StepJitFn>>,
+        cone_cache: RwLock<HashMap<u64, ConeJitFn>>,
+        compiler: Mutex<JitCompiler>,
+        min_rows: usize,
         step_compiles: AtomicU64,
         step_hits: AtomicU64,
         cone_compiles: AtomicU64,
@@ -175,8 +181,14 @@ mod native {
     }
 
     impl CraneliftJit {
-        /// Creates a fresh Cranelift JIT instance with its own code arena and cache.
+        /// Creates a fresh Cranelift JIT instance (`min_rows = 0`, compiling on every cache miss).
         pub fn new() -> anyhow::Result<Self> {
+            Self::with_min_rows(0)
+        }
+
+        /// Creates a fresh Cranelift JIT instance that only triggers fresh compiles when estimated scanned rows
+        /// reach `min_rows` (already-cached kernels are always reused regardless of row count).
+        pub fn with_min_rows(min_rows: usize) -> anyhow::Result<Self> {
             let mut flags = vec![("opt_level", "speed"), ("enable_multi_ret_implicit_sret", "true")];
             if cfg!(target_arch = "x86_64") {
                 flags.push(("preserve_frame_pointers", "true"));
@@ -188,13 +200,10 @@ mod native {
             builder.memory_provider(Box::new(arena));
             let module = JITModule::new(builder);
             Ok(CraneliftJit {
-                inner: Mutex::new(JitInner {
-                    module,
-                    step_cache: HashMap::new(),
-                    cone_cache: HashMap::new(),
-                    read_ids: None,
-                    seq: 0,
-                }),
+                step_cache: RwLock::new(HashMap::new()),
+                cone_cache: RwLock::new(HashMap::new()),
+                compiler: Mutex::new(JitCompiler { module, read_ids: None, seq: 0 }),
+                min_rows,
                 step_compiles: AtomicU64::new(0),
                 step_hits: AtomicU64::new(0),
                 cone_compiles: AtomicU64::new(0),
@@ -202,10 +211,18 @@ mod native {
             })
         }
 
-        /// Returns a process-wide shared `Arc<CraneliftJit>` so compiled step/cone kernels persist across strata and runs.
+        /// Returns a process-wide shared `Arc<CraneliftJit>` gated by `RERAIL_CLASS_JIT_MIN_ROWS` (default 4096) so
+        /// tiny/incremental strata skip Cranelift compilation while hot strata compile once and hit the lock-free-read
+        /// cache across worker threads.
         pub fn shared() -> Arc<Self> {
             static SHARED: OnceLock<Arc<CraneliftJit>> = OnceLock::new();
-            Arc::clone(SHARED.get_or_init(|| Arc::new(CraneliftJit::new().expect("init CraneliftJit"))))
+            Arc::clone(SHARED.get_or_init(|| {
+                let min_rows = std::env::var("RERAIL_CLASS_JIT_MIN_ROWS")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(DEFAULT_SHARED_MIN_ROWS);
+                Arc::new(CraneliftJit::with_min_rows(min_rows).expect("init CraneliftJit"))
+            }))
         }
 
         pub fn compiled_steps(&self) -> u64 {
@@ -224,13 +241,38 @@ mod native {
             self.cone_hits.load(Ordering::Relaxed)
         }
 
+        fn lookup_step(&self, ops: &[OpPlan]) -> Option<StepJitFn> {
+            if ops.is_empty() || !ops.iter().all(is_jit_step_op) {
+                return None;
+            }
+            let key = step_run_digest(ops);
+            let f = self.step_cache.read().ok()?.get(&key).copied()?;
+            self.step_hits.fetch_add(1, Ordering::Relaxed);
+            Some(f)
+        }
+
+        fn lookup_cone(&self, plan: &ConePlan) -> Option<ConeJitFn> {
+            let key = plan.digest;
+            let f = self.cone_cache.read().ok()?.get(&key).copied()?;
+            self.cone_hits.fetch_add(1, Ordering::Relaxed);
+            Some(f)
+        }
+
         fn compile_step_inner(&self, ops: &[OpPlan]) -> Option<StepJitFn> {
             if ops.is_empty() || !ops.iter().all(is_jit_step_op) {
                 return None;
             }
             let key = step_run_digest(ops);
-            let mut g = self.inner.lock().ok()?;
-            if let Some(&f) = g.step_cache.get(&key) {
+            if let Ok(cache) = self.step_cache.read()
+                && let Some(&f) = cache.get(&key)
+            {
+                self.step_hits.fetch_add(1, Ordering::Relaxed);
+                return Some(f);
+            }
+            let mut g = self.compiler.lock().ok()?;
+            if let Ok(cache) = self.step_cache.read()
+                && let Some(&f) = cache.get(&key)
+            {
                 self.step_hits.fetch_add(1, Ordering::Relaxed);
                 return Some(f);
             }
@@ -268,7 +310,9 @@ mod native {
             let code_ptr = g.module.get_finalized_function(func_id);
             // SAFETY: `sig` matches `unsafe extern "C" fn(*mut u8, *mut FlatChunk) -> u32`.
             let func: StepJitFn = unsafe { std::mem::transmute(code_ptr) };
-            g.step_cache.insert(key, func);
+            if let Ok(mut cache) = self.step_cache.write() {
+                cache.insert(key, func);
+            }
             self.step_compiles.fetch_add(1, Ordering::Relaxed);
             Some(func)
         }
@@ -278,8 +322,16 @@ mod native {
                 return None;
             }
             let key = plan.digest;
-            let mut g = self.inner.lock().ok()?;
-            if let Some(&f) = g.cone_cache.get(&key) {
+            if let Ok(cache) = self.cone_cache.read()
+                && let Some(&f) = cache.get(&key)
+            {
+                self.cone_hits.fetch_add(1, Ordering::Relaxed);
+                return Some(f);
+            }
+            let mut g = self.compiler.lock().ok()?;
+            if let Ok(cache) = self.cone_cache.read()
+                && let Some(&f) = cache.get(&key)
+            {
                 self.cone_hits.fetch_add(1, Ordering::Relaxed);
                 return Some(f);
             }
@@ -306,7 +358,7 @@ mod native {
             // `Probe`'s `(pi, op_idx + 1)` continuation across the root and any `SinkPlan::Stream` consumers).
             let mut entries: Vec<(usize, usize)> = Vec::new();
             let mut entry_ids: HashMap<(usize, usize), FuncId> = HashMap::new();
-            let mut add_entry = |g: &mut JitInner, pi: usize, start_op: usize| -> Option<FuncId> {
+            let mut add_entry = |g: &mut JitCompiler, pi: usize, start_op: usize| -> Option<FuncId> {
                 if let Some(&id) = entry_ids.get(&(pi, start_op)) {
                     return Some(id);
                 }
@@ -495,7 +547,9 @@ mod native {
             let code_ptr = g.module.get_finalized_function(func_id);
             // SAFETY: `sig` matches `unsafe extern "C" fn(*mut u8) -> i32`.
             let func: ConeJitFn = unsafe { std::mem::transmute(code_ptr) };
-            g.cone_cache.insert(key, func);
+            if let Ok(mut cache) = self.cone_cache.write() {
+                cache.insert(key, func);
+            }
             self.cone_compiles.fetch_add(1, Ordering::Relaxed);
             Some(func)
         }
@@ -949,8 +1003,20 @@ mod native {
             self.compile_step_inner(ops).map(|f| (f, std::ptr::null_mut()))
         }
 
+        fn cached_step_run(&self, ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
+            self.lookup_step(ops).map(|f| (f, std::ptr::null_mut()))
+        }
+
         fn compile_cone(&self, plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
             self.compile_cone_inner(plan).map(|f| (f, std::ptr::null_mut()))
+        }
+
+        fn cached_cone(&self, plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
+            self.lookup_cone(plan).map(|f| (f, std::ptr::null_mut()))
+        }
+
+        fn min_rows(&self) -> usize {
+            self.min_rows
         }
     }
 
@@ -2139,6 +2205,9 @@ pub struct CraneliftJit;
 #[cfg(target_family = "wasm")]
 impl CraneliftJit {
     pub fn new() -> anyhow::Result<Self> {
+        Ok(CraneliftJit)
+    }
+    pub fn with_min_rows(_min_rows: usize) -> anyhow::Result<Self> {
         Ok(CraneliftJit)
     }
     pub fn shared() -> Arc<Self> {
