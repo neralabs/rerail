@@ -569,7 +569,7 @@ impl<'a> P<'a> {
 
     /// Like [`Self::specifiers`], also reporting whether any modifier appeared before or after the
     /// type specifier.
-    fn specifiers_ex(&mut self, _parent: K) -> R<Option<(usize, bool)>> {
+    fn specifiers_ex(&mut self, parent: K) -> R<Option<(usize, bool)>> {
         let mut ty = None;
         let mut has_mods = false;
         loop {
@@ -596,6 +596,9 @@ impl<'a> P<'a> {
                 has_mods = true;
                 self.leaf(K::Tvirtual, f::NONE, C_NONE)?;
             } else if self.cpp && c == w::EXPLICIT {
+                if parent == K::FieldDeclaration {
+                    return self.refuse();
+                }
                 has_mods = true;
                 let n = self.open(K::ExplicitFunctionSpecifier, f::NONE, C_NONE);
                 self.kw(K::ExplicitFunctionSpecifier, w::EXPLICIT)?;

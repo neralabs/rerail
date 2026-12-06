@@ -591,6 +591,9 @@ impl<'a> P<'a> {
                     let n = self.open(K::FullyOpenRange);
                     self.tk(K::TDotDotDot)?;
                     self.close(n);
+                    if self.peek() == T::Dot {
+                        return self.refuse();
+                    }
                     return Ok(());
                 }
                 let n = self.open(K::OpenStartRangeExpression);

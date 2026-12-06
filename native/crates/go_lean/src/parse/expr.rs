@@ -116,7 +116,7 @@ impl<'a> P<'a> {
         self.deeper()?;
         let o = self.unary(slot(f::OPERAND, Ctx::Expr))?;
         self.depth -= 1;
-        if o.ty {
+        if o.ty || (op == K::TStar && o.n.kind == K::TypeConversionExpression) {
             return self.refuse();
         }
         self.close(n);

@@ -1029,7 +1029,12 @@ impl<'s> Lexer<'s> {
                             _ => return zero,
                         };
                         if comment {
-                            lost.push((i as u32, k as u32));
+                            // `tree-sitter-kotlin`'s `scanner.c` only collapses the comment span
+                            // to zero-width `(k, k)` when `while (iswspace) skip(lexer)` actually
+                            // executes (`k > end`); when `k == end` (e.g. `*//*`), the full span stays.
+                            if k > end {
+                                lost.push((i as u32, k as u32));
+                            }
                             from = k;
                             continue 'call;
                         }

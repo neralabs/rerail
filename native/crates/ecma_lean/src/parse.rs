@@ -1057,11 +1057,6 @@ impl<'a> P<'a> {
             }
             let mut s = false;
             if self.scan_asi(x.end as usize, v, &mut s) {
-                // At EOF (no following token), trailing comments before the zero-width ASI
-                // stay outside the closed statement as siblings in tree-sitter.
-                if t.kind == T::Eof && x.end as usize >= self.src.len() {
-                    return Some(self.last_end);
-                }
                 return Some(x.end);
             }
             k += 1;
@@ -4003,9 +3998,9 @@ impl<'a> P<'a> {
                     run = end;
                     continue;
                 }
-                // A reference tried and failed (`&` then a letter, a digit or `#`): the `&` is a
+                // A reference tried and failed (`&` then a letter or `#`): the `&` is a
                 // fragment of its own (`x&y`: `x`, `&`, `y`). A `&` no reference starts at is text.
-                if self.at(i + 1).is_ascii_alphanumeric() || self.at(i + 1) == b'#' {
+                if self.at(i + 1).is_ascii_alphabetic() || self.at(i + 1) == b'#' {
                     if run < i {
                         self.leaf_span(K::StringFragment, f::NONE, run as u32, i as u32);
                     }
