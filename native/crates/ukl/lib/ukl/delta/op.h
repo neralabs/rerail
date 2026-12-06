@@ -201,13 +201,22 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
 // arguments each lane's, every pointer read from them each lane's 64 bits).
 #define DELTA_LANES(name) DELTA_ARGS(name, TGID0, uint32_t, lg_, , LID0, uint32_t, ll_, )
 #define DELTA_ITEM(k)                                                                                               \
+    DELTA_INSTANCE(k);                                                                                              \
+    DELTA_ITEM_OF(k)
+// `DELTA_ITEM` in two: the instance's part, alike in every lane of the group (its table `t`, the arguments moved to
+// it, or a return once its launch is over), then each lane's item `k`, or its return past the phase's items. What a
+// kernel builds of its instance alone between the two (a context, `Fx`) is built under every lane, one value for all,
+// not each lane's copy under the lanes that have an item.
+#define DELTA_INSTANCE(k)                                                                                           \
     DELTA_TAB;                                                                                                      \
     uint32_t k##_of = delta_instance(meter, ph, lg_);                                                               \
     if (k##_of == NONE) return;                                                                                     \
     uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
     DELTA_MOVE_TO(k##_of);                                                                                          \
+    if (DELTA_STOPPED) return
+#define DELTA_ITEM_OF(k)                                                                                            \
     uint32_t k = (lg_ - k##_first) * DELTA_TG + ll_;                                                                \
-    if (k >= DELTA_N || DELTA_STOPPED) return
+    if (k >= DELTA_N) return
 // `DELTA_ITEM` of a phase of one item (`DELTA_ONE`'s, or one whose count is at most 1): the item 0, said so the
 // compiler sees one lane run past it (each lane's `k` its own), and compiles what follows for it alone.
 #define DELTA_ONE_ITEM(k)                                                                                           \
