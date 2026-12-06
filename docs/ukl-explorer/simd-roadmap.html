@@ -80,6 +80,7 @@
   <div class="filters" id="filters">
     <span>Filter:</span>
     <button class="fbtn active" data-filter="all">All</button>
+    <button class="fbtn" data-filter="phase-9">Phase 9 · Wide JIT &amp; Sweep (4)</button>
     <button class="fbtn" data-filter="phase-8">Phase 8 · Rerail SIMD Rules (2)</button>
     <button class="fbtn" data-filter="phase-7">Phase 7 · E2E Hotspots (4)</button>
     <button class="fbtn" data-filter="phase-6">Phase 6 · Columns &amp; Varints (2)</button>
@@ -100,6 +101,24 @@
     <button class="fbtn" data-filter="x86">AVX2/AVX-512</button>
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
+
+  <section style="margin-top:12px" id="sec-phase9">
+    <h2>Phase 9 · Comprehensive Generic-SIMD Sweep, Multi-ISA label_leaves &amp; Vendored Cranelift AVX-512 / SME2 / AMX JIT (4 / 4 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Cranelift JIT Backend &amp; Generic SIMD Generalization</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Coverage &amp; Hardware Verification (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p9"></tbody>
+    </table>
+  </section>
 
   <section style="margin-top:12px" id="sec-phase8">
     <h2>Phase 8 · Rerail Policies Enforcing Generic SIMD Shapes (Zero Raw NEON / 128-bit Overspecialization — 2 / 2 Complete)</h2>
@@ -258,14 +277,14 @@
 
 <script>
 const ROADMAP = {
-  updated: "2026-12-06 (Phases 1–7 complete — 38 / 38 verified across 5 silicon targets + end-to-end engine)",
+  updated: "2026-12-06 (Phases 1–9 complete — 44 / 44 verified across 5 silicon targets + Cranelift AVX-512/SME2/AMX JIT)",
   branch: "jeremybarnes/uglykl-CPU-SIMD-parallelization",
   hardware: [
-    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1 SME2/NEON (29/29 ukl_lanes) + Phase 2 A1-A7: newlines SME2 42.80 GB/s (1.65×) & CRLF NEON 35.88 GB/s (1.75×), UKL exec 40–121×, ukl_label insns/node gates" },
-    { name: "Apple M3 Max & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8) (9/9 matrix+wide_ops)" },
-    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1 SVE2 (28/28) + Phase 2 A2-A6: label_parents_sve2_w8 +30% over NEON (1.03–4.85× vs host), UKL exec SVE2 HISTCNT & scan 17–100×, simd8 SVE2 MATCH" },
-    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified AVX-512 wide_ops (EPYC 9R45), Phase 2 A1 rerail-simd (12/12 AVX2) & A2/A5 AVX2/AVX-512 compile (9/9 x86+wide_ops)" },
-    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests (incl. A7 relaxed_madd + relaxed_laneselect + relaxed_min/max), 20/20 wgsl_tests, wasm32-wasip1 check, 10/10 Explorer auto-detect bundle" }
+    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1–8 + Phase 9 live Cranelift SME2 JIT (rdsvl, streaming Z ALU, FMOPA 16×16 matmul, 4/4 accel_jit_tests), portable ukl_aot::hand (17/17), ukl_rust (9/9), and 0/0 steer rules" },
+    { name: "Apple M3 Max & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8), and Phase 9 live Cranelift AMX JIT (FMA32 16×16 outer product, 4/4 accel_jit_tests on M1 Max)" },
+    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1–6 SVE2 + Phase 9 live label_leaves_sve2_w8 execution & portable ukl_aot::hand (17/17 ukl_aot, 9/9 ukl_rust)" },
+    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & Core Ultra 7 AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified Phase 1–8 AVX-512/AVX2 + Phase 9 Cranelift 512-bit EVEX ZMM codegen (10/10 wide_tests), widened 256-bit AVX2 ukl_vec JIT (144/144), portable ukl_aot::hand (7/7), and label_leaves_avx2/avx512 (9/9)" },
+    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 zero-warning check (rerail-simd/simd8/reads/ukl-lanes/ukl-rust), 10/10 Explorer bundle" }
   ],
   items: [
     {
@@ -531,6 +550,53 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 8 (R1–R2) — Rerail Steer Policies Eliminating All Raw NEON / ISA SIMD & 128-bit Lane Overspecialization",
       summary: "Authored two .rerail policies with embedded .test fixtures (and zero comment opt-outs) in docs/rule-syntax/packs/rerail-engine/ and ran them over the entire checkout with rerail-engine: engine-no-raw-neon-or-arch-simd caught 421 raw NEON/SSE/AVX/CPUID sites across 9 files, and engine-no-128bit-simd-lanes caught 40 hardcoded 128-bit lane sites across 5 files. Promoted prefix_xor_u64, first_byte_eq_or_ne, and unpack_bits_i64 into rerail_ukl_lanes::wide_ops and added vectorized 64-lane Mask::from_bitmask, lookup_table16, and wide aliases (i8x64, u16x16) to rerail_simd. Migrated every flagged crate (delta_core, program_image, node_space, compiler/block, compiler/strata + python_aot/tier1, json_lean, reads, tape_format, tape_lab) to generic SIMD shapes, driving both rules to 0 findings, promoted both to .mode steer, and verified on ARM64 M5 Max, x86-64 Linux, and wasm32-wasip1."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 9 (R3–R6) — Comprehensive Generic-SIMD Sweep, Vendored Cranelift AVX-512 / SME2 / AMX JIT, Widened JIT Callers & Multi-ISA label_leaves",
+      summary: "Completed the full secondary sweep and end-to-end wide/accelerator JIT path: (R3) generalized rerail-simd8 (slice/mask/lib) to 64B chunks, rerail-reads::bytes to lane-generic Bytes<N>, and rerail-simd::chunks::x86::cast to generic widths, narrowed .rerail exclusions to simd8/src/lib.rs only, and added engine-no-128bit-clif-vectors (798803b5d6); (R4) extended vendored cranelift-0.125.4 with full 512-bit EVEX L512 ZMM support (wide512.rs, wide_vectors_512, 64B spills/moves/callee-saves, split_wide_512 with AVX-512 sub-feature awareness) plus 22 AArch64 SME2 & Apple AMX CLIF opcodes/encodings/lowerings, verified live on Apple M5 Max SME2 (4/4 accel_jit_tests), Apple M1 Max AMX (4/4 accel_jit_tests), and x86-64 Linux (10/10 wide_tests incl. EVEX L512 codegen) (9e9ef30fc8); (R5) widened ukl_vec::cl and ukl_vec::jit (JitVec, 48→5 CLIF 128-bit findings) to 128/256/512 bits and generalized compiler::native_cpu_block::bitmask by lane_count() (144/144 ukl_vec PASS on x86-64 AVX2) (7b8e41d53c); (R6) rewrote ukl_aot::hand with portable rerail-simd (0 raw NEON intrinsics, unlocked for ARM64/x86-64/WASM), generated & wired multi-ISA label_leaves (sve2_w8, avx2_w8, avx512_w16, wasm_w8), tightened steer rules to enforce ukl_aot/src/hand.rs (0/0 findings), and verified across M5 Max (17/17 + 9/9), x86-64 Linux AVX2 (7/7 + 9/9), Cortex-X925 SVE2 (17/17 + 9/9), and wasm32-wasip1 (1b312b3be7)."
+    }
+  ],
+  phase9: [
+    {
+      id: "R3", tier: 1, status: "done", archs: ["rust", "x86", "web"],
+      title: "Deep sweep Bucket 1: generalize rerail-simd8, rerail-reads::bytes & rerail-simd::chunks::x86::cast + add CLIF 128-bit log rule",
+      desc: "Replaced hardcoded 16B assumptions across rerail-simd8 (slice/mask), rerail-reads::bytes, and rerail-simd::chunks::x86::cast with generic lane-count / 64-byte SIMD shapes; tightened both steer rules to exclude only simd8/src/lib.rs instead of all of simd8/**; and added engine-no-128bit-clif-vectors (.mode log) to track hardcoded 128-bit Cranelift IR vector types across JIT emitters.",
+      targets: ["rerail-simd8", "rerail-reads", "rerail-simd", "docs/rule-syntax"],
+      before: "Entire simd8/** excluded from steer rules; reads::bytes & chunks::x86::cast hardcoded 128-bit lanes; no CLIF vector-width tracking",
+      after: "Only simd8/src/lib.rs excluded; 0/0 steer findings; engine-no-128bit-clif-vectors tracking JIT emitters",
+      speedup: "35/35 SIMD/reads tests on M5 Max & x86-64 Linux + wasm32-wasip1 clean",
+      tests: "rerail-simd (12/12) + rerail-simd8 (17/17) + rerail-reads (6/6) + check_engine_rules.py", commit: "798803b5d6"
+    },
+    {
+      id: "R4", tier: 1, status: "done", archs: ["sme2", "amx", "x86"],
+      title: "Vendored Cranelift AVX-512 (512-bit EVEX ZMM), AArch64 SME2 & Apple AMX opcodes with live hardware JIT verification",
+      desc: "Added full 512-bit ZMM EVEX L512 codegen (wide512.rs, wide_vectors_512, 64B spills/reloads/moves/callee-saves, ty_vec512, priority-50 x64 lower.isle rules, split_wide_512 with AVX-512 DQ/BITALG/VPOPCNTDQ awareness) and 22 AArch64 SME2 & Apple AMX CLIF opcodes (smstart/smstop clobbering v0..v31, zero_za, rdsvl, ptrue/whilelt, ld1w/st1w, fmopa/smopa/bmopa, za32 read/write, streaming Z ALU, AMX set/clr with 3 architectural NOPs + amx_op, sysctl FEAT_SME2 host detection).",
+      targets: ["vendor/cranelift-codegen", "vendor/cranelift-assembler-x64", "vendor/cranelift-native", "ukl_vec::jit"],
+      before: "Cranelift JIT topped out at 256-bit AVX2 on x86-64 and 128-bit NEON on AArch64 (no 512-bit ZMM, SME2, or AMX path)",
+      after: "Live SME2 JIT on Apple M5 Max (rdsvl, Z ALU, FMOPA 16×16 matmul), live AMX JIT on Apple M1 Max (FMA32 16×16), 512-bit EVEX L512 codegen on x86-64",
+      speedup: "End-to-end JIT viability for AVX-512 ZMM, Apple SME2, and Apple AMX",
+      tests: "4/4 accel_jit_tests on M5 Max (SME2) & M1 Max (AMX) + 10/10 wide_tests on x86-64 Linux", commit: "9e9ef30fc8"
+    },
+    {
+      id: "R5", tier: 1, status: "done", archs: ["x86", "rust"],
+      title: "Widen Cranelift JIT callers (ukl_vec::cl, ukl_vec::jit, compiler::native_cpu_block::bitmask) to 128 / 256 / 512 bits",
+      desc: "Extended ukl_vec::cl::Regs & pressure to 128/256/512 bits (recursive narrow_parts/widen_parts, horizontal reductions, load_lanes, AVX-512 vpsravq shifts), replaced 43 hardcoded 128-bit sites in ukl_vec::jit with width-parameterized JitVec (tag UKLJIT02), and generalized compiler::native_cpu_block::bitmask to derive mask width and offset from lane_count() (16/32/64).",
+      targets: ["ukl_vec::cl", "ukl_vec::jit", "ukl_vec::pressure", "compiler::native_cpu_block"],
+      before: "161 CLIF_128_VEC findings (ukl_vec::jit alone had 48 hardcoded 128-bit sites); compiler bitmask assumed 16B lanes",
+      after: "119 CLIF_128_VEC findings (ukl_vec::jit 48 → 5); JIT emits 128/256/512-bit vectors dynamically by host width",
+      speedup: "−42 hardcoded 128-bit JIT sites · 144/144 ukl_vec PASS running 256-bit AVX2 JIT on x86-64",
+      tests: "144/144 rerail-ukl-vec on x86-64 Linux (AVX2) + 5/5 on M5 Max + compiler check", commit: "7b8e41d53c"
+    },
+    {
+      id: "R6", tier: 1, status: "done", archs: ["rust", "aot", "sve2", "x86", "web"],
+      title: "Portable rerail-simd ukl_aot::hand, multi-ISA label_leaves (SVE2/AVX2/AVX-512/WASM) & tightened steer rules",
+      desc: "Replaced all 90 raw NEON intrinsics in ukl_aot/src/hand.rs with portable rerail-simd (Simd<u32,8>, Simd<u64,8>, Simd<u8,64/32>::swizzle_dyn) and removed its aarch64-only gate; generated & wired label_leaves_sve2_w8, label_leaves_avx2_w8, and label_leaves_avx512_w16 in rerail-ukl-rust (matching label_parents); narrowed both steer rules to exclude only generated ukl_aot/src/*_w{8,32}.rs; fixed wasm32 warning in wide_ops.",
+      targets: ["ukl_aot::hand", "ukl_rust::label_leaves_*", "ukl_vec::tests", "docs/rule-syntax"],
+      before: "ukl_aot::hand was aarch64-only raw NEON (excluded from steer rules); label_leaves lacked SVE2/AVX2/AVX-512 variants",
+      after: "0 raw NEON in hand.rs (enforced by steer rules at 0/0); full multi-ISA label_leaves dispatch across ARM64, x86-64 & WASM",
+      speedup: "Portable hand.rs verified on ARM64, x86-64 AVX2 & SVE2 · live SVE2 label_leaves verified on Cortex-X925",
+      tests: "M5 Max (17/17+9/9), x86-64 Linux (7/7+9/9), Cortex-X925 SVE2 (17/17+9/9), wasm32-wasip1, 0/0 steer rules", commit: "1b312b3be7"
     }
   ],
   phase8: [
@@ -769,11 +835,12 @@ function render(filter = "all") {
   const p6Done = ROADMAP.phase6.filter(x => x.status === "done").length;
   const p7Done = ROADMAP.phase7.filter(x => x.status === "done").length;
   const p8Done = ROADMAP.phase8.filter(x => x.status === "done").length;
+  const p9Done = ROADMAP.phase9.filter(x => x.status === "done").length;
   document.getElementById("kpis").innerHTML = `
+    <div class="kpi"><div class="lbl">Phase 9 · Wide JIT &amp; Sweep</div><div class="val">${p9Done} / ${ROADMAP.phase9.length}</div><div class="hint">Cranelift AVX-512/SME2/AMX · multi-ISA leaves</div></div>
     <div class="kpi"><div class="lbl">Phase 8 · Rerail SIMD Rules</div><div class="val">${p8Done} / ${ROADMAP.phase8.length}</div><div class="hint">421→0 raw arch · 40→0 128b (.mode steer)</div></div>
     <div class="kpi"><div class="lbl">Phase 7 · E2E Hotspots</div><div class="val">${p7Done} / ${ROADMAP.phase7.length}</div><div class="hint">JS 1.35× eval (−9.1% CPU) · Py 1.13× wall</div></div>
-    <div class="kpi"><div class="lbl">Phase 6 · Columns &amp; Varints</div><div class="val">${p6Done} / ${ROADMAP.phase6.length}</div><div class="hint">IntCol 37.5×/19.9× · Varints 5.17×</div></div>
-    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done} / 40</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done + p9Done} / 44</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
   `;
 
   const match = (it, phase) => {
@@ -786,6 +853,7 @@ function render(filter = "all") {
     if (filter === "phase-6") return phase === 6;
     if (filter === "phase-7") return phase === 7;
     if (filter === "phase-8") return phase === 8;
+    if (filter === "phase-9") return phase === 9;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -813,6 +881,7 @@ function render(filter = "all") {
     </tr>
   `).join("");
 
+  const p9Html = renderRows(ROADMAP.phase9, 9);
   const p8Html = renderRows(ROADMAP.phase8, 8);
   const p7Html = renderRows(ROADMAP.phase7, 7);
   const p6Html = renderRows(ROADMAP.phase6, 6);
@@ -821,6 +890,7 @@ function render(filter = "all") {
   const p3Html = renderRows(ROADMAP.phase3, 3);
   const p2Html = renderRows(ROADMAP.phase2, 2);
   const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p9").innerHTML = p9Html;
   document.getElementById("rows-p8").innerHTML = p8Html;
   document.getElementById("rows-p7").innerHTML = p7Html;
   document.getElementById("rows-p6").innerHTML = p6Html;
@@ -829,6 +899,7 @@ function render(filter = "all") {
   document.getElementById("rows-p3").innerHTML = p3Html;
   document.getElementById("rows-p2").innerHTML = p2Html;
   document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase9").style.display = p9Html ? "" : "none";
   document.getElementById("sec-phase8").style.display = p8Html ? "" : "none";
   document.getElementById("sec-phase7").style.display = p7Html ? "" : "none";
   document.getElementById("sec-phase6").style.display = p6Html ? "" : "none";
