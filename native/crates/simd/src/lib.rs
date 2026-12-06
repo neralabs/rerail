@@ -459,8 +459,27 @@ where
         if N.is_multiple_of(16) {
             use core::arch::x86_64::*;
             let mut o = [0u8; N];
-            // SAFETY: `N` bytes, a multiple of 16, and a table of 16; SSSE3 is enabled.
+            // SAFETY: `N` bytes, a multiple of 16, and a table of 16.
             unsafe {
+                #[cfg(all(target_feature = "avx512f", target_feature = "avx512bw"))]
+                if N == 64 {
+                    let t128 = _mm_loadu_si128(table.0.as_ptr().cast());
+                    let t512 = _mm512_broadcast_i32x4(t128);
+                    let ix = _mm512_adds_epu8(_mm512_loadu_si512(self.0.as_ptr().cast()), _mm512_set1_epi8(0x70));
+                    _mm512_storeu_si512(o.as_mut_ptr().cast(), _mm512_shuffle_epi8(t512, ix));
+                    return Simd(o);
+                }
+                #[cfg(target_feature = "avx2")]
+                if N.is_multiple_of(32) {
+                    let t128 = _mm_loadu_si128(table.0.as_ptr().cast());
+                    let t256 = _mm256_broadcastsi128_si256(t128);
+                    let past = _mm256_set1_epi8(0x70);
+                    for j in 0..N / 32 {
+                        let ix = _mm256_adds_epu8(_mm256_loadu_si256(self.0.as_ptr().add(32 * j).cast()), past);
+                        _mm256_storeu_si256(o.as_mut_ptr().add(32 * j).cast(), _mm256_shuffle_epi8(t256, ix));
+                    }
+                    return Simd(o);
+                }
                 let t = _mm_loadu_si128(table.0.as_ptr().cast());
                 let past = _mm_set1_epi8(0x70);
                 for j in 0..N / 16 {
@@ -656,11 +675,29 @@ where
     #[inline(always)]
     pub fn to_bitmask(self) -> u64 {
         let mut b = 0u64;
-        // One-byte lanes, 64 of them: the four registers folded together (NEON).
+        // Folded multi-register NEON mask bitmasks (eliminates 4x–8x `vaddvq` horizontal stalls).
         #[cfg(target_arch = "aarch64")]
-        if core::mem::size_of::<T>() == 1 && N == 64 {
-            // SAFETY: 64 lanes of one byte, each all ones or zero (a mask's).
-            return unsafe { chunks::bits8x64(self.0.as_ptr().cast::<u8>()) };
+        {
+            if core::mem::size_of::<T>() == 1 && N == 64 {
+                // SAFETY: 64 lanes of one byte, each all ones or zero (a mask's).
+                return unsafe { chunks::bits8x64(self.0.as_ptr().cast::<u8>()) };
+            }
+            if core::mem::size_of::<T>() == 4 && N == 32 {
+                // SAFETY: 32 lanes of four bytes, each all ones or zero (a mask's).
+                return unsafe { chunks::bits32x32(self.0.as_ptr().cast::<u32>()) };
+            }
+            if core::mem::size_of::<T>() == 4 && N == 16 {
+                // SAFETY: 16 lanes of four bytes, each all ones or zero (a mask's).
+                return unsafe { chunks::bits32x16(self.0.as_ptr().cast::<u32>()) };
+            }
+            if core::mem::size_of::<T>() == 2 && N == 32 {
+                // SAFETY: 32 lanes of two bytes, each all ones or zero (a mask's).
+                return unsafe { chunks::bits16x32(self.0.as_ptr().cast::<u16>()) };
+            }
+            if core::mem::size_of::<T>() == 2 && N == 16 {
+                // SAFETY: 16 lanes of two bytes, each all ones or zero (a mask's).
+                return unsafe { chunks::bits16x16(self.0.as_ptr().cast::<u16>()) };
+            }
         }
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;

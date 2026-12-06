@@ -1147,7 +1147,10 @@ fn tile_mma_as_wgsl() {
     let k = written("tile_mma");
     assert!(k.wgsl.contains("struct ukl_mma_c_f32"));
     assert!(k.wgsl.contains("fn ukl_mma_f16"));
+    assert!(k.wgsl.contains("unpack2x16float("));
     assert!(k.wgsl.contains("fma("));
+    assert!(!k.wgsl.contains("ukl_f16_to_f32_ref"), "should use native WGSL unpack2x16float");
+    eprintln!("P1 tile_mma.wgsl: {} lines, {} bytes", k.wgsl.lines().count(), k.wgsl.len());
 }
 
 #[test]

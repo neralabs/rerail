@@ -294,6 +294,172 @@ pub unsafe fn compact_u32(val: Reg, mask: Reg) -> (Reg, u32) {
     (out, count as u32)
 }
 
+// ============================================================================
+// P7: Non-streaming SVE2 data ops: HISTCNT, MATCH, LDFF1B, CLASTB
+// ============================================================================
+
+/// SVE2 hardware histogram conflict count (`histcnt z0.s, p0/z, z2.s, z2.s`):
+/// for each active lane `j` (`mask[j] != 0`), returns the number of active lanes `k <= j` with
+/// `idx[k] == idx[j]` (1 for the first occurrence in the vector, 2 for a duplicate, etc.), and
+/// `0` for inactive lanes.
+#[inline(always)]
+pub unsafe fn histcnt_u32(idx: Reg, mask: Reg) -> Reg {
+    let out: Reg;
+    unsafe {
+        asm!(
+            ".arch_extension sve2",
+            "ptrue p1.s, vl4",
+            "cmpne p0.s, p1/z, z1.s, #0",
+            "histcnt z0.s, p0/z, z2.s, z2.s",
+            lateout("v0") out,
+            in("v1") mask,
+            in("v2") idx,
+            out("p0") _,
+            out("p1") _,
+            options(pure, nomem, nostack),
+        );
+    }
+    out
+}
+
+/// SVE2 16-byte × 16-delimiter hardware character match (`match p0.b, p1/z, z0.b, z1.b`):
+/// compares every byte `j in 0..16` of `haystack` against ALL 16 delimiter bytes in `needles`
+/// simultaneously in a single SVE2 instruction, returning a 16-bit mask with bit `j` set iff
+/// `haystack[j]` equals any byte in `needles`.
+#[inline(always)]
+pub unsafe fn match_u8(haystack: a::uint8x16_t, needles: a::uint8x16_t) -> u16 {
+    let flags: a::uint8x16_t;
+    unsafe {
+        asm!(
+            ".arch_extension sve2",
+            "ptrue p1.b, vl16",
+            "match p0.b, p1/z, z0.b, z1.b",
+            "mov z2.b, p0/z, #1",
+            in("v0") haystack,
+            in("v1") needles,
+            lateout("v2") flags,
+            out("p0") _,
+            out("p1") _,
+            options(pure, nomem, nostack),
+        );
+        // Pack 16 0/1 byte flags into a u16 bitmask in 2 NEON ops (lo 8 bits + hi 8 bits).
+        let w = a::vld1q_u8([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+        let weighted = a::vmulq_u8(flags, w);
+        let lo = u16::from(a::vaddv_u8(a::vget_low_u8(weighted)));
+        let hi = u16::from(a::vaddv_u8(a::vget_high_u8(weighted)));
+        lo | (hi << 8)
+    }
+}
+
+/// SVE first-faulting speculative 16-byte load (`setffr` + `ldff1b` + `rdffr` + `cntp`):
+/// safely reads up to 16 bytes from `ptr` stopping before any unmapped page fault, returning
+/// `(bytes, valid_count)` where `valid_count <= 16`.
+#[inline(always)]
+pub unsafe fn load_first_fault_u8(ptr: *const u8) -> (a::uint8x16_t, u32) {
+    let out: a::uint8x16_t;
+    let count: u64;
+    unsafe {
+        asm!(
+            ".arch_extension sve",
+            "setffr",
+            "ptrue p1.b, vl16",
+            "ldff1b {{z0.b}}, p1/z, [{ptr}]",
+            "rdffr p0.b",
+            "cntp {cnt}, p1, p0.b",
+            lateout("v0") out,
+            cnt = lateout(reg) count,
+            ptr = in(reg) ptr,
+            out("p0") _,
+            out("p1") _,
+            options(readonly, nostack),
+        );
+    }
+    (out, count as u32)
+}
+
+/// SVE conditional extract of last active lane (`clastb w, p0, w, z.s`):
+/// returns the value of the highest-numbered active lane (`mask[j] != 0`) in `val`, or
+/// `fallback` unchanged when all lanes of `mask` are zero. Ideal for carry propagation across
+/// masked chunks.
+#[inline(always)]
+pub unsafe fn clastb_u32(mut fallback: u32, val: Reg, mask: Reg) -> u32 {
+    unsafe {
+        asm!(
+            ".arch_extension sve",
+            "ptrue p1.s, vl4",
+            "cmpne p0.s, p1/z, z1.s, #0",
+            "clastb {acc:w}, p0, {acc:w}, z2.s",
+            acc = inout(reg) fallback,
+            in("v1") mask,
+            in("v2") val,
+            out("p0") _,
+            out("p1") _,
+            options(pure, nomem, nostack),
+        );
+    }
+    fallback
+}
+
+/// SVE2 `HISTCNT`-accelerated u32 histogram: increments `bins[k]` for every `k` in `keys`
+/// (all keys must be `< bins.len()`). Processes 4 keys at a time using hardware `histcnt` to
+/// resolve duplicate keys within a vector without losing increments.
+#[inline(always)]
+pub unsafe fn histogram_u32_sve2(bins: &mut [u32], keys: &[u32]) {
+    let n = keys.len();
+    let ptr = bins.as_mut_ptr();
+    let mut i = 0usize;
+    unsafe {
+        let all_on = vdupq_n_u32(u32::MAX);
+        while i + 4 <= n {
+            let k = vld1q_u32(keys.as_ptr().add(i));
+            let cnt = histcnt_u32(k, all_on);
+            let cur = gather_u32(ptr, k, all_on);
+            // Since scatter writes in lane order (0..3), adding the running conflict count `cnt`
+            // (1 for first occurrence, 2 for second, ..., 4 for fourth) guarantees the final
+            // lane written to any repeated bin stores `cur + total_duplicates`!
+            scatter_u32(ptr, k, vaddq_u32(cur, cnt), all_on);
+            i += 4;
+        }
+    }
+    while i < n {
+        bins[keys[i] as usize] = bins[keys[i] as usize].wrapping_add(1);
+        i += 1;
+    }
+}
+
+/// SVE2 `MATCH`-accelerated multi-delimiter scanner: finds all positions in `src` where `src[i]`
+/// matches any of the 16 delimiter bytes in `needles`, writing indices into `out` and returning
+/// the total match count.
+#[inline(always)]
+pub unsafe fn scan_delimiters_u8_sve2(src: &[u8], needles: &[u8; 16], out: &mut [u32]) -> usize {
+    let n = src.len();
+    let mut i = 0usize;
+    let mut written = 0usize;
+    unsafe {
+        let vneedles = a::vld1q_u8(needles.as_ptr());
+        while i + 16 <= n {
+            let chunk = a::vld1q_u8(src.as_ptr().add(i));
+            let mut m = match_u8(chunk, vneedles);
+            while m != 0 {
+                let tz = m.trailing_zeros() as usize;
+                out[written] = (i + tz) as u32;
+                written += 1;
+                m &= m - 1;
+            }
+            i += 16;
+        }
+    }
+    while i < n {
+        let b = src[i];
+        if needles.contains(&b) {
+            out[written] = i as u32;
+            written += 1;
+        }
+        i += 1;
+    }
+    written
+}
+
 /// Each lane's top bit, lane `j` bit `j`.
 #[inline(always)]
 pub unsafe fn vmaskq_u32(x: Reg) -> u32 {
@@ -324,4 +490,67 @@ pub unsafe fn vldw_s8(p: *const u8) -> Reg {
 #[inline(always)]
 pub unsafe fn vstn_u8(p: *mut u8, x: Reg) {
     unsafe { (p as *mut [u8; 4]).write_unaligned(arr(x).map(|v| v as u8)) }
+}
+
+// ============================================================================
+// P9: Native SIMD f32 arithmetic/FMA (bit-packed in u32x4) & intra-reg shuffles
+// ============================================================================
+
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vaddq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vsubq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vmulq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vdivq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(x: Reg, y: Reg, z: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vfmaq_f32(a::vreinterpretq_f32_u32(z), a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vminnmq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vmaxnmq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+/// Swap adjacent pairs of 32-bit lanes (`lane ^ 1`): single `rev64` instruction.
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(x: Reg) -> Reg {
+    unsafe { a::vrev64q_u32(x) }
+}
+/// Swap low and high 64-bit halves (`lane ^ 2`): single `ext` instruction.
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(x: Reg) -> Reg {
+    unsafe { a::vextq_u32::<2>(x, x) }
+}
+/// Shift up by 1 lane across `(prev, cur)`: `[prev[3], cur[0], cur[1], cur[2]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { a::vextq_u32::<3>(prev, cur) }
+}
+/// Shift up by 1 lane in the first register (keeping lane 0): `[cur[0], cur[0], cur[1], cur[2]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { a::vextq_u32::<3>(a::vdupq_laneq_u32::<0>(cur), cur) }
+}
+/// Shift up by 2 lanes across `(prev, cur)`: `[prev[2], prev[3], cur[0], cur[1]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { a::vextq_u32::<2>(prev, cur) }
+}
+/// Shift up by 2 lanes in the first register (keeping lanes 0..2): `[cur[0], cur[1], cur[0], cur[1]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { a::vcombine_u32(a::vget_low_u32(cur), a::vget_low_u32(cur)) }
 }

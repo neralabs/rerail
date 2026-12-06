@@ -106,7 +106,7 @@ pub unsafe fn any(k: &R<1>) -> bool {
     for r in 1..1 {
         x = vorrq_u32(x, k[r]);
     }
-    vmaxvq_u32(x) != 0
+    vanyq_u32(x)
 }
 
 /// Whether every lane of mask `k` is on, the same way.
@@ -116,7 +116,7 @@ pub unsafe fn all(k: &R<1>) -> bool {
     for r in 1..1 {
         x = vandq_u32(x, k[r]);
     }
-    vminvq_u32(x) == u32::MAX
+    vallq_u32(x)
 }
 
 /// Mask `k`'s lanes as bits, lane `j` bit `j`.
@@ -397,6 +397,10 @@ pub unsafe fn ld_i16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u32(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	if s == 4 {
+		let all = vdupq_n_u32(u32::MAX);
+		return R(core::array::from_fn(|r| gather_u32(b as *const u32, ix[r], all)));
+	}
 	let a = words1(ix);
 	let mut g = [0u32; 16];
 	for j in 0..16 {

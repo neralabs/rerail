@@ -27,6 +27,62 @@ pub use lane::{lane16, lane32, lane64};
 pub mod warp;
 pub mod words;
 
+/// Bulk slice-level byte classification & scanning (`A3`): automatically dispatches to 512-bit
+/// Apple SME2 (`svtbl2_u8` / `svcmpeq_n_u8`), Apple AMX (`GENLUT` Mode 13), AVX-512 (`vpermi2b` /
+/// `vpshufb`), ARM64 SVE2 (`MATCH`), or NEON/AVX2 via `rerail_ukl_lanes::wide_ops`.
+pub mod slice {
+    pub use rerail_ukl_lanes::wide_ops::{
+        classify_ascii128 as classify_ascii128_slice,
+        classify_u4 as classify_u4_slice,
+        count_eq_u8 as count_byte_slice,
+        find_crlf_masks_u8,
+        find_eq_masks_u8,
+    };
+
+    /// Scan `src` for any byte in `delims` (`delims.len() <= 16`), writing matched offsets into `out`.
+    /// Automatically dispatches to ARM64 SVE2 hardware `MATCH` when available.
+    pub fn scan_delimiters_slice(src: &[u8], delims: &[u8], out: &mut Vec<u32>) {
+        out.clear();
+        #[cfg(target_arch = "aarch64")]
+        if !delims.is_empty() && delims.len() <= 16 && rerail_ukl_lanes::sve2::available() {
+            let mut pad = [delims[0]; 16];
+            for (i, &d) in delims.iter().enumerate() {
+                pad[i] = d;
+            }
+            let mut tmp = vec![0u32; src.len()];
+            let n = unsafe { rerail_ukl_lanes::sve2::scan_delimiters_u8_sve2(src, &pad, &mut tmp) };
+            tmp.truncate(n);
+            *out = tmp;
+            return;
+        }
+        // Fast 256-entry LUT or wide_ops ASCII-128 scan for non-SVE2 hosts:
+        if delims.iter().all(|&b| b < 128) && src.len() >= 1024 {
+            let mut lut = [0u8; 128];
+            for &d in delims {
+                lut[d as usize] = 1;
+            }
+            let mut flags = vec![0u8; src.len()];
+            classify_ascii128_slice(&mut flags, src, &lut);
+            let mut masks = vec![0u64; flags.len().div_ceil(64)];
+            find_eq_masks_u8(&mut masks, &flags, 1);
+            for (w, &m0) in masks.iter().enumerate() {
+                let mut m = m0;
+                while m != 0 {
+                    let j = m.trailing_zeros();
+                    m &= m - 1;
+                    out.push((w * 64) as u32 + j);
+                }
+            }
+            return;
+        }
+        for (i, &b) in src.iter().enumerate() {
+            if delims.contains(&b) {
+                out.push(i as u32);
+            }
+        }
+    }
+}
+
 /// A backend: the 64-byte vector type and its operations.
 ///
 /// # Safety
@@ -463,5 +519,43 @@ mod tests {
         }
         eprintln!("backends run: {ran:?}, best {:?}", best());
         assert!(ran.contains(&best()));
+    }
+
+    #[test]
+    fn a3_slice_classify_and_scan_delimiters_match_scalar() {
+        let mut src = Vec::with_capacity(65_555);
+        for i in 0..65_555usize {
+            src.push(match i % 37 {
+                0 => b'{',
+                5 => b'}',
+                11 => b'(',
+                17 => b')',
+                23 => b';',
+                29 => b'\n',
+                31 => 0xC3, // non-ASCII UTF-8 lead byte
+                _ => b'a' + (i % 26) as u8,
+            });
+        }
+        let mut lut128 = [0u8; 128];
+        for &b in b"{}();,\n" {
+            lut128[b as usize] = 1;
+        }
+        for b in b'a'..=b'z' {
+            lut128[b as usize] = 2;
+        }
+        let mut got_cls = vec![0u8; src.len()];
+        crate::slice::classify_ascii128_slice(&mut got_cls, &src, &lut128);
+        let want_cls: Vec<u8> = src.iter().map(|&b| if b < 128 { lut128[b as usize] } else { 0 }).collect();
+        assert_eq!(got_cls, want_cls);
+
+        let delims = b"{}();\n";
+        let mut got_pos = Vec::new();
+        crate::slice::scan_delimiters_slice(&src, delims, &mut got_pos);
+        let want_pos: Vec<u32> = src
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| delims.contains(b).then_some(i as u32))
+            .collect();
+        assert_eq!(got_pos, want_pos);
     }
 }

@@ -397,6 +397,10 @@ pub unsafe fn ld_i16(b: *const u8, ix: R<8>, s: usize) -> R<8> {
 #[inline]
 #[target_feature(enable = "sve,sve2")]
 pub unsafe fn ld_u32(b: *const u8, ix: R<8>, s: usize) -> R<8> {
+	if s == 4 {
+		let all = vdupq_n_u32(u32::MAX);
+		return R(core::array::from_fn(|r| gather_u32(b as *const u32, ix[r], all)));
+	}
 	let a = words8(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {

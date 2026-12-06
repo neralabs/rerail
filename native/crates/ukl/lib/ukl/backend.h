@@ -925,6 +925,10 @@ UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
 #define UKL_NATIVE_SG_SCAN 1
 #define ukl_sg_inclusive_sum_native(v) subgroupInclusiveAdd(v)
 #define ukl_sg_exclusive_sum_native(v) subgroupExclusiveAdd(v)
+#define UKL_NATIVE_F16 1
+#define ukl_f16_to_f32_native(h) __wgsl_f16_to_f32(h)
+#define UKL_NATIVE_DOT2_F16 1
+#define ukl_dot2_f16_native(a, b, acc) __wgsl_dot2_f16((a), (b), (acc))
 
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
