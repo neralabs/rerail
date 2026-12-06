@@ -99,7 +99,7 @@ pub struct FuncPressure {
 /// The 32-bit lanes a vector register holds at width `w`: 8 where `cl` uses 256-bit registers (x86-64 with AVX2, 8
 /// lanes or more, decision 0755), else 4.
 pub fn register_lanes(w: u32) -> u32 {
-    if crate::cl::wide_registers(w) { 8 } else { 4 }
+    crate::cl::wide_bits(w) / 32
 }
 
 /// The registers value `x` of `f` takes at width `w`: vector, integer, float.
