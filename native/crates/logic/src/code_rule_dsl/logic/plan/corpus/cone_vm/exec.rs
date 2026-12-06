@@ -1,7 +1,7 @@
 //! Per-document compiled-cone VM executor (`Executor` implementation for `CompiledCone`).
 
 use super::ir::*;
-use super::store::{AggIndexData, RelStore, SmallKey, StoreKind, SymInterner};
+use super::store::{AggIndexData, DynMatcher, RelStore, SmallKey, StoreKind, SymInterner};
 use super::tape::{DocTape, DocTapeBuf, NO_ID, NONE, TapeCodeCache};
 use crate::code_rule_dsl::facts::vtab::syntax::cones::{ExecCall, Executor};
 use crate::code_rule_dsl::facts::vtab::syntax::Batch;
@@ -46,7 +46,9 @@ fn eval_dynamic_str_test(cone: &CompiledCone, op: &str, sid: u32, pid: u32, syms
             Some(opt) => opt,
             None => {
                 let pats: Vec<String> = pat.split(strings::SET_SEP).map(str::to_owned).collect();
-                let m = strings::Matcher::new(op, &pats).ok().map(Arc::new);
+                let m = strings::Matcher::new(op, &pats)
+                    .ok()
+                    .map(|inner| DynMatcher::new(op, pat, Arc::new(inner)));
                 let mut guard = cone.dyn_matchers.write().unwrap();
                 if guard.len() < 4096 {
                     guard.insert((op_tag, pat.to_owned()), m.clone());
@@ -103,6 +105,8 @@ struct ExecScratch {
     syms: SymInterner,
     pending: Vec<i64>,
     regs: Vec<i64>,
+    step_one: Vec<u32>,
+    step_touched: Vec<u32>,
 }
 
 /// Reusable per-worker scratch buffers across documents in a shard (eliminates per-doc Vec/RelStore allocations!).
@@ -170,7 +174,13 @@ impl<'a> WorkerState<'a> {
             stores,
             is_static_rel,
             delta_ranges,
-            scratch: ExecScratch { syms, pending: Vec::with_capacity(1024), regs: vec![0i64; 64] },
+            scratch: ExecScratch {
+                syms,
+                pending: Vec::with_capacity(1024),
+                regs: vec![0i64; 64],
+                step_one: Vec::new(),
+                step_touched: Vec::new(),
+            },
             tape_ns: 0,
             stratum_ns: prof.then(|| vec![0u64; cone.strata.len()]),
             stratum_rows: prof.then(|| vec![0u64; cone.strata.len()]),
@@ -464,41 +474,37 @@ fn run_keyed_walk(
         return;
     }
 
-    // 2. Build O(1) array step table `step_one[from] = to` (plus rare overflow `step_extra` if non-functional).
+    // 2. Build O(1) array step table `step_one[from] = to` reusing `ws.step_one` (zero per-doc heap alloc!).
     let step_st = &stores[kw.step_rel];
     let step_w = step_st.width;
     let step_n = step_st.len();
-    let mut step_one = vec![NONE; tape.n];
+    if ws.step_one.len() < tape.n {
+        ws.step_one.resize(tape.n, NONE);
+    }
+    ws.step_touched.clear();
     let mut step_extra: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     for r in 0..step_n {
         let row = &step_st.rows[r * step_w..(r + 1) * step_w];
         let from = row[kw.step_from_col] as u32;
         let to = row[kw.step_to_col] as u32;
         if (from as usize) < tape.n {
-            if step_one[from as usize] == NONE {
-                step_one[from as usize] = to;
+            if ws.step_one[from as usize] == NONE {
+                ws.step_one[from as usize] = to;
+                ws.step_touched.push(from);
             } else {
                 step_extra.entry(from).or_default().push(to);
             }
         }
     }
 
-    // 3. Snapshot seed rows and chase parent chains in registers with zero semi-naive rounds!
+    // 3. Chase parent chains directly from `walk_st.rows[0..seed_len]` with ZERO `seeds.clone()` allocation!
     let walk_w = stores[kw.walk_rel].width;
-    let seeds: Vec<i64> = if matches!(stores[kw.walk_rel].kind, StoreKind::NodeBits) {
-        stores[kw.walk_rel].node_list.iter().map(|&n| i64::from(n)).collect()
-    } else {
-        stores[kw.walk_rel].rows.clone()
-    };
-    let mut cur_row = vec![0i64; walk_w];
+    let mut cur_stack = [0i64; 16];
+    let mut cur_heap: Vec<i64> = if walk_w > 16 { vec![0i64; walk_w] } else { Vec::new() };
     let mut gbuf = [0i64; 16];
     let mut worklist: Vec<Vec<i64>> = Vec::new();
     let max_depth = tape.n + 1;
 
-    // Collect new rows into `ws.pending` (keeping `stores` immutable for zero-cost guard lookups) and dedup against
-    // `seen` (`stores[kw.walk_rel]` is updated cleanly after the walk loop, or via `split_at_mut` if we want inline
-    // dedup). Even better: temporarily swap out `stores[kw.walk_rel]` into a local `walk_st` so we can mutate
-    // `walk_st` AND read EVERY guard store in `&stores` with ZERO aliasing and ZERO copies!
     let mut walk_st = std::mem::replace(
         &mut stores[kw.walk_rel],
         RelStore::new(0, StoreKind::Table, 0),
@@ -510,6 +516,9 @@ fn run_keyed_walk(
                 if st.is_empty() {
                     return false;
                 }
+                if cols.len() == 2 {
+                    return st.contains_2(row[cols[0]], row[cols[1]]);
+                }
                 for (i, &wc) in cols.iter().enumerate() {
                     gbuf[i] = row[wc];
                 }
@@ -519,6 +528,9 @@ fn run_keyed_walk(
                 if st.is_empty() {
                     return true;
                 }
+                if cols.len() == 2 {
+                    return !st.contains_2(row[cols[0]], row[cols[1]]);
+                }
                 for (i, &wc) in cols.iter().enumerate() {
                     gbuf[i] = row[wc];
                 }
@@ -527,11 +539,21 @@ fn run_keyed_walk(
         })
     };
 
+    let step_one = &ws.step_one;
     for s_idx in 0..seed_len {
-        cur_row.copy_from_slice(&seeds[s_idx * walk_w..(s_idx + 1) * walk_w]);
+        let cur_row: &mut [i64] = if walk_w <= 16 {
+            &mut cur_stack[..walk_w]
+        } else {
+            &mut cur_heap[..]
+        };
+        if matches!(walk_st.kind, StoreKind::NodeBits) {
+            cur_row[0] = i64::from(walk_st.node_list[s_idx]);
+        } else {
+            cur_row.copy_from_slice(&walk_st.rows[s_idx * walk_w..(s_idx + 1) * walk_w]);
+        }
         let mut depth = 0usize;
         loop {
-            if depth >= max_depth || !can_step(&cur_row, stores, &mut gbuf) {
+            if depth >= max_depth || !can_step(cur_row, stores, &mut gbuf) {
                 break;
             }
             depth += 1;
@@ -547,15 +569,29 @@ fn run_keyed_walk(
                 && let Some(extras) = step_extra.get(&cur_s)
             {
                 for &ex in extras {
-                    let mut branch = cur_row.clone();
+                    let mut branch = cur_row.to_vec();
                     branch[kw.state_col] = i64::from(ex);
-                    if walk_st.insert(&branch) {
+                    let ins = if walk_w == 3 {
+                        walk_st.insert_3(branch[0], branch[1], branch[2])
+                    } else if walk_w == 2 {
+                        walk_st.insert_2(branch[0], branch[1])
+                    } else {
+                        walk_st.insert(&branch)
+                    };
+                    if ins {
                         worklist.push(branch);
                     }
                 }
             }
             cur_row[kw.state_col] = i64::from(next_s);
-            if !walk_st.insert(&cur_row) {
+            let ins = if walk_w == 3 {
+                walk_st.insert_3(cur_row[0], cur_row[1], cur_row[2])
+            } else if walk_w == 2 {
+                walk_st.insert_2(cur_row[0], cur_row[1])
+            } else {
+                walk_st.insert(cur_row)
+            };
+            if !ins {
                 break;
             }
         }
@@ -589,6 +625,9 @@ fn run_keyed_walk(
                 }
             }
         }
+    }
+    for &f in &ws.step_touched {
+        ws.step_one[f as usize] = NONE;
     }
     stores[kw.walk_rel] = walk_st;
 
@@ -654,10 +693,14 @@ fn run_rule_ops(
     delta_ranges: &[(usize, usize)],
     ws: &mut ExecScratch,
 ) {
-    // Fast skip: if any positive ScanRel/ProbeRel reads an empty relation, this rule yields 0 rows!
+    // Fast skip: if any positive ScanRel/ProbeRel/ScanKind/CheckInKs/ScanInKs reads an empty set, yield 0 rows!
+    let mut reads_head = false;
     for op in ops {
         match op {
             Op::ScanRel { rel_id, delta_only, .. } | Op::ProbeRel { rel_id, delta_only, .. } => {
+                if *rel_id == rule.head_rel {
+                    reads_head = true;
+                }
                 if *delta_only {
                     let (lo, hi) = delta_ranges[*rel_id];
                     if lo >= hi {
@@ -667,8 +710,28 @@ fn run_rule_ops(
                     return;
                 }
             }
+            Op::AntiRel { rel_id, .. } | Op::AggRel { rel_id, .. } => {
+                if *rel_id == rule.head_rel {
+                    reads_head = true;
+                }
+            }
             Op::ScanKind { kind_id, .. } => {
                 if tape.nodes_of_kind(*kind_id).is_empty() {
+                    return;
+                }
+            }
+            Op::CheckInKs { ks, .. } => {
+                if tape.ks_is_absent(*ks) {
+                    return;
+                }
+            }
+            Op::ScanInKs { kind_ids, .. } => {
+                if kind_ids.iter().all(|&kid| tape.nodes_of_kind(kid).is_empty()) {
+                    return;
+                }
+            }
+            Op::NodeStart { max_doc_lt, require_host, .. } | Op::ScanNodeStart { max_doc_lt, require_host, .. } => {
+                if (*require_host && tape.is_guest) || tape.doc_key >= *max_doc_lt {
                     return;
                 }
             }
@@ -680,19 +743,74 @@ fn run_rule_ops(
     if ws.regs.len() < rule.n_regs {
         ws.regs.resize(rule.n_regs, 0);
     }
-    ws.pending.clear();
 
-    eval_step(cone, ops, 0, &rule.head_args, tape, stores, delta_ranges, &mut ws.regs, &mut ws.syms, &mut ws.pending);
-
-    let head_st = &mut stores[rule.head_rel];
-    let w = head_st.width;
-    if w == 0 {
-        if !ws.pending.is_empty() {
-            head_st.insert(&[]);
-        }
+    let head_fast = rule.head_fast.as_deref();
+    if !reads_head {
+        // Non-recursive rule: swap out `stores[head_rel]` and insert DIRECTLY inside `eval_step`,
+        // eliminating `ws.pending` buffer copies across >200 strata!
+        let mut head_st = std::mem::replace(&mut stores[rule.head_rel], RelStore::new(0, StoreKind::Table, 0));
+        eval_step(
+            cone,
+            ops,
+            0,
+            &rule.head_args,
+            head_fast,
+            tape,
+            stores,
+            delta_ranges,
+            &mut ws.regs,
+            &mut ws.syms,
+            EmitOut::Direct(&mut head_st),
+        );
+        stores[rule.head_rel] = head_st;
     } else {
-        for chunk in ws.pending.chunks_exact(w) {
-            head_st.insert(chunk);
+        ws.pending.clear();
+        eval_step(
+            cone,
+            ops,
+            0,
+            &rule.head_args,
+            head_fast,
+            tape,
+            stores,
+            delta_ranges,
+            &mut ws.regs,
+            &mut ws.syms,
+            EmitOut::Pending(&mut ws.pending),
+        );
+        let head_st = &mut stores[rule.head_rel];
+        let w = head_st.width;
+        if w == 0 {
+            if !ws.pending.is_empty() {
+                head_st.insert(&[]);
+            }
+        } else if w == 2 {
+            for chunk in ws.pending.chunks_exact(2) {
+                head_st.insert_2(chunk[0], chunk[1]);
+            }
+        } else if w == 3 {
+            for chunk in ws.pending.chunks_exact(3) {
+                head_st.insert_3(chunk[0], chunk[1], chunk[2]);
+            }
+        } else {
+            for chunk in ws.pending.chunks_exact(w) {
+                head_st.insert(chunk);
+            }
+        }
+    }
+}
+
+enum EmitOut<'a> {
+    Direct(&'a mut RelStore),
+    Pending(&'a mut Vec<i64>),
+}
+
+impl<'a> EmitOut<'a> {
+    #[inline(always)]
+    fn reborrow(&mut self) -> EmitOut<'_> {
+        match self {
+            EmitOut::Direct(st) => EmitOut::Direct(st),
+            EmitOut::Pending(p) => EmitOut::Pending(p),
         }
     }
 }
@@ -846,47 +964,121 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
     }
 }
 
-/// Recursive nested-loop VM step evaluator.
+/// Emit a head tuple directly into `Direct(&mut RelStore)` (zero-copy fast path for non-recursive rules)
+/// or into `Pending(&mut Vec<i64>)` (for recursive rules).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn emit_head(
+    cone: &CompiledCone,
+    head_args: &[Expr],
+    head_fast: Option<&[RegOrConst]>,
+    tape: &DocTape<'_>,
+    regs: &[i64],
+    syms: &mut SymInterner,
+    out: &mut EmitOut<'_>,
+) {
+    if head_args.is_empty() {
+        match out {
+            EmitOut::Direct(st) => { st.insert(&[]); }
+            EmitOut::Pending(p) => p.push(1),
+        }
+        return;
+    }
+    if let Some(hf) = head_fast {
+        match out {
+            EmitOut::Direct(st) => match hf {
+                [a] => { st.insert(&[read_rc(*a, regs)]); }
+                [a, b] => { st.insert_2(read_rc(*a, regs), read_rc(*b, regs)); }
+                [a, b, c] => { st.insert_3(read_rc(*a, regs), read_rc(*b, regs), read_rc(*c, regs)); }
+                _ => {
+                    let mut buf = [0i64; 16];
+                    if hf.len() <= 16 {
+                        for (i, &rc) in hf.iter().enumerate() {
+                            buf[i] = read_rc(rc, regs);
+                        }
+                        st.insert(&buf[..hf.len()]);
+                    } else {
+                        let v: Vec<i64> = hf.iter().map(|&rc| read_rc(rc, regs)).collect();
+                        st.insert(&v);
+                    }
+                }
+            },
+            EmitOut::Pending(p) => {
+                for &rc in hf {
+                    p.push(read_rc(rc, regs));
+                }
+            }
+        }
+        return;
+    }
+    match out {
+        EmitOut::Direct(st) => {
+            let mut buf = [0i64; 16];
+            if head_args.len() <= 16 {
+                for (i, ha) in head_args.iter().enumerate() {
+                    let Some(v) = eval_expr(cone, ha, tape, regs, syms) else { return };
+                    buf[i] = v;
+                }
+                match head_args.len() {
+                    2 => { st.insert_2(buf[0], buf[1]); }
+                    3 => { st.insert_3(buf[0], buf[1], buf[2]); }
+                    n => { st.insert(&buf[..n]); }
+                }
+            } else {
+                let mut v = Vec::with_capacity(head_args.len());
+                for ha in head_args {
+                    let Some(x) = eval_expr(cone, ha, tape, regs, syms) else { return };
+                    v.push(x);
+                }
+                st.insert(&v);
+            }
+        }
+        EmitOut::Pending(p) => {
+            let start = p.len();
+            for ha in head_args {
+                let Some(v) = eval_expr(cone, ha, tape, regs, syms) else {
+                    p.truncate(start);
+                    return;
+                };
+                p.push(v);
+            }
+        }
+    }
+}
+
+/// Hybrid iterative/recursive nested-loop VM evaluator: linear 1-to-1/filter ops advance `pc += 1; continue;`
+/// in place with zero call overhead; branching scan/probe ops recurse for `pc + 1` and fall through to `return`.
 #[allow(clippy::too_many_arguments)]
 fn eval_step(
     cone: &CompiledCone,
     ops: &[Op],
-    pc: usize,
+    mut pc: usize,
     head_args: &[Expr],
+    head_fast: Option<&[RegOrConst]>,
     tape: &DocTape<'_>,
     stores: &[RelStore],
     delta_ranges: &[(usize, usize)],
     regs: &mut [i64],
     syms: &mut SymInterner,
-    pending: &mut Vec<i64>,
+    mut out: EmitOut<'_>,
 ) {
-    if pc >= ops.len() {
-        // Emit head tuple!
-        if head_args.is_empty() {
-            pending.push(1);
+    loop {
+        if pc >= ops.len() {
+            emit_head(cone, head_args, head_fast, tape, regs, syms, &mut out);
             return;
         }
-        let start = pending.len();
-        for ha in head_args {
-            let Some(v) = eval_expr(cone, ha, tape, regs, syms) else {
-                pending.truncate(start);
-                return;
-            };
-            pending.push(v);
-        }
-        return;
-    }
 
-    match &ops[pc] {
+        match &ops[pc] {
         Op::EvalBind { dst, expr } => {
             let Some(v) = eval_expr(cone, expr, tape, regs, syms) else { return };
             regs[*dst as usize] = v;
-            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            pc += 1;
+            continue;
         }
         Op::BindSymSet { dst, syms: sym_ids } => {
             for &sid in sym_ids {
                 regs[*dst as usize] = i64::from(sid);
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
             }
         }
         Op::Cmp { l, op, r, ty } => {
@@ -913,13 +1105,22 @@ fn eval_step(
                 }
             };
             if ok {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::ScanKind { kind_id, node_reg } => {
             for &n in tape.nodes_of_kind(*kind_id) {
                 regs[*node_reg as usize] = i64::from(n);
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+            }
+        }
+        Op::ScanInKs { kind_ids, node_reg } => {
+            for &kid in kind_ids {
+                for &n in tape.nodes_of_kind(kid) {
+                    regs[*node_reg as usize] = i64::from(n);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                }
             }
         }
         Op::ScanKindVar { kind_reg, node_reg } => {
@@ -928,20 +1129,20 @@ fn eval_step(
                 let kid = cone.const_sym_kind_id[sid];
                 for &n in tape.nodes_of_kind(kid) {
                     regs[*node_reg as usize] = i64::from(n);
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             } else {
                 let target = syms.get(sid as u32).to_owned();
                 if let Some(&kid) = cone.tape_schema.kind_index.get(&target) {
                     for &n in tape.nodes_of_kind(kid) {
                         regs[*node_reg as usize] = i64::from(n);
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                 } else {
                     for l in 0..tape.n {
                         if tape.kind_name[l] == target {
                             regs[*node_reg as usize] = l as i64;
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                         }
                     }
                 }
@@ -966,7 +1167,7 @@ fn eval_step(
                 if apply_col_bind(*parent_bind, i64::from(p), regs)
                     && apply_col_bind(*child_bind, c as i64, regs)
                 {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -979,7 +1180,7 @@ fn eval_step(
                     && apply_col_bind(*parent_bind, i64::from(tape.par[c]), regs)
                     && apply_col_bind(*child_bind, c as i64, regs)
                 {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -989,7 +1190,7 @@ fn eval_step(
             for l in 0..tape.n {
                 if tape.stop[l] - tape.start[l] == tlen && tape.text(l as u32) == target {
                     regs[*node_reg as usize] = l as i64;
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -999,16 +1200,17 @@ fn eval_step(
             }
             let a = regs[*anc_reg as usize] as u32;
             let ai = a as usize;
-            if ai < tape.n {
-                let a_end = tape.end[ai];
-                let near = &tape.near_ks[*ks];
+            if ai < tape.n && tape.in_ks(a, *ks) {
+                let a_end = tape.sub_end[ai] as usize;
                 let mut cur = ai + 1;
-                while cur < tape.n && tape.tid[cur] < a_end {
-                    if near[cur] == a {
-                        regs[*node_reg as usize] = cur as i64;
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                while cur < a_end {
+                    regs[*node_reg as usize] = cur as i64;
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                    if tape.in_ks(cur as u32, *ks) {
+                        cur = tape.sub_end[cur] as usize;
+                    } else {
+                        cur += 1;
                     }
-                    cur += 1;
                 }
             }
         }
@@ -1016,39 +1218,46 @@ fn eval_step(
             if tape.ks_is_absent(*ks) {
                 return;
             }
-            let near = &tape.near_ks[*ks];
-            for (l, &a) in near.iter().enumerate() {
+            for l in 0..tape.n {
+                let a = tape.near_of(*ks, l);
                 if a != NONE {
                     regs[*node_reg as usize] = l as i64;
                     if apply_col_bind(*anc_bind, i64::from(a), regs) {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                 }
             }
         }
         Op::ScanInsideKs { ks, node_reg, anc_bind } => {
-            let near = &tape.near_ks[*ks];
+            if tape.ks_is_absent(*ks) {
+                return;
+            }
             if matches!(anc_bind, ColBind::Wild) {
-                for (l, &a) in near.iter().enumerate() {
-                    if a != NONE {
+                for l in 0..tape.n {
+                    if tape.near_of(*ks, l) != NONE {
                         regs[*node_reg as usize] = l as i64;
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                 }
             } else {
-                for (l, &first_a) in near.iter().enumerate() {
-                    let mut cur = first_a;
+                for l in 0..tape.n {
+                    let mut cur = tape.par[l];
                     while cur != NONE {
-                        regs[*node_reg as usize] = l as i64;
-                        if apply_col_bind(*anc_bind, i64::from(cur), regs) {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        if tape.in_ks(cur, *ks) {
+                            regs[*node_reg as usize] = l as i64;
+                            if apply_col_bind(*anc_bind, i64::from(cur), regs) {
+                                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                            }
                         }
-                        cur = near[cur as usize];
+                        cur = tape.par[cur as usize];
                     }
                 }
             }
         }
         Op::ScanHasKs { ks, node_bind, anc_bind } => {
+            if tape.ks_is_absent(*ks) {
+                return;
+            }
             for l in 0..tape.n {
                 if !tape.in_ks(l as u32, *ks) {
                     continue;
@@ -1059,7 +1268,7 @@ fn eval_step(
                 let mut cur = tape.par[l];
                 while cur != NONE {
                     if apply_col_bind(*anc_bind, i64::from(cur), regs) {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                     cur = tape.par[cur as usize];
                 }
@@ -1071,30 +1280,35 @@ fn eval_step(
             }
             let a = regs[*anc_reg as usize] as u32;
             let ai = a as usize;
-            if ai < tape.n {
-                let a_end = tape.end[ai];
-                let near = &tape.near_ks[*ks];
-                let near_c = &tape.near_child_ks[*ks];
-                let mut cur = ai + 1;
-                while cur < tape.n && tape.tid[cur] < a_end {
-                    if near[cur] == a {
-                        let c = near_c[cur];
-                        if c != NONE && (c as usize) != cur {
-                            let ci = c as usize;
-                            let f_ok = if let Some(fid) = *field_id {
-                                tape.field_id[ci] == fid
-                            } else if matches!(field_bind, ColBind::Wild) {
-                                if !tape.field_name.is_empty() { !tape.field_name[ci].is_empty() } else { tape.field_id[ci] != NO_ID }
-                            } else {
-                                !tape.field_name[ci].is_empty() && apply_sym_bind(*field_bind, tape.field_name[ci], regs, syms)
-                            };
-                            if f_ok && apply_col_bind(*child_bind, i64::from(c), regs) {
-                                regs[*node_reg as usize] = cur as i64;
-                                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
-                            }
+            if ai < tape.n && tape.in_ks(a, *ks) {
+                // Filter direct children `c` of `a` by `field_id` / `field_bind` / `child_bind` ONCE, then scan ONLY
+                // matching child subtrees `(ci + 1)..sub_end[ci]`, skipping nested `ks` subtrees in O(1)!
+                for &c in tape.children(a) {
+                    let ci = c as usize;
+                    if tape.in_ks(c, *ks) {
+                        continue;
+                    }
+                    let f_ok = if let Some(fid) = *field_id {
+                        tape.field_id[ci] == fid
+                    } else if matches!(field_bind, ColBind::Wild) {
+                        if !tape.field_name.is_empty() { !tape.field_name[ci].is_empty() } else { tape.field_id[ci] != NO_ID }
+                    } else {
+                        !tape.field_name[ci].is_empty() && apply_sym_bind(*field_bind, tape.field_name[ci], regs, syms)
+                    };
+                    if !f_ok || !apply_col_bind(*child_bind, i64::from(c), regs) {
+                        continue;
+                    }
+                    let c_end = tape.sub_end[ci] as usize;
+                    let mut cur = ci + 1;
+                    while cur < c_end {
+                        regs[*node_reg as usize] = cur as i64;
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                        if tape.in_ks(cur as u32, *ks) {
+                            cur = tape.sub_end[cur] as usize;
+                        } else {
+                            cur += 1;
                         }
                     }
-                    cur += 1;
                 }
             }
         }
@@ -1102,12 +1316,10 @@ fn eval_step(
             let a = regs[*anc_reg as usize] as u32;
             let ai = a as usize;
             if ai < tape.n && tape.in_ks(a, *ks) {
-                let a_end = tape.end[ai];
-                let mut cur = ai + 1;
-                while cur < tape.n && tape.tid[cur] < a_end {
+                let a_end = tape.sub_end[ai] as usize;
+                for cur in (ai + 1)..a_end {
                     regs[*node_reg as usize] = cur as i64;
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
-                    cur += 1;
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -1128,20 +1340,29 @@ fn eval_step(
                 if !apply_col_bind(*stop_bind, i64::from(tape.stop[l]), regs) {
                     continue;
                 }
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
             }
         }
         Op::CheckKind { node_reg, kind_id, neg } => {
             let n = regs[*node_reg as usize] as usize;
             let hit = n < tape.n && tape.kind_id[n] == *kind_id;
             if hit != *neg {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
+            }
+        }
+        Op::CheckInKs { node_reg, ks } => {
+            let n = regs[*node_reg as usize] as u32;
+            if tape.in_ks(n, *ks) {
+                pc += 1;
+                continue;
             }
         }
         Op::ReadKindSym { node_reg, sym_bind } => {
             let n = regs[*node_reg as usize] as usize;
             if n < tape.n && apply_sym_bind(*sym_bind, tape.kind_name[n], regs, syms) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::ReadNode { node_reg, doc_bind, kind_bind, start_bind, stop_bind } => {
@@ -1152,42 +1373,55 @@ fn eval_step(
                 && apply_col_bind(*start_bind, i64::from(tape.start[n]), regs)
                 && apply_col_bind(*stop_bind, i64::from(tape.stop[n]), regs)
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::NodeOrder { node_reg, ord_bind } => {
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n && apply_col_bind(*ord_bind, tape.node_order(n), regs) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
-        Op::NodeStart { node_reg, start_bind } => {
+        Op::NodeStart { node_reg, start_bind, max_doc_lt, require_host } => {
             let n = regs[*node_reg as usize] as usize;
-            if n < tape.n && apply_col_bind(*start_bind, i64::from(tape.start[n]), regs) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            if (!*require_host || !tape.is_guest)
+                && tape.doc_key < *max_doc_lt
+                && n < tape.n
+                && apply_col_bind(*start_bind, i64::from(tape.start[n]), regs)
+            {
+                pc += 1;
+                continue;
             }
         }
-        Op::ScanNodeStart { node_bind, start_bind } => {
+        Op::ScanNodeStart { node_bind, start_bind, max_doc_lt, require_host } => {
+            if (*require_host && tape.is_guest) || tape.doc_key >= *max_doc_lt {
+                return;
+            }
             for l in 0..tape.n {
                 if apply_col_bind(*node_bind, l as i64, regs) && apply_col_bind(*start_bind, i64::from(tape.start[l]), regs) {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
         Op::DocOfNode { doc_bind } => {
             if apply_col_bind(*doc_bind, tape.file_key, regs) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::CheckNotGuest => {
             if !tape.is_guest {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::TextOfNode { node_reg, sym_bind } => {
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n && apply_sym_bind(*sym_bind, tape.text(n), regs, syms) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiText { node_reg, sym_src } => {
@@ -1198,7 +1432,8 @@ fn eval_step(
                     Some(src) => tape.text(n) == syms.get(read_rc(*src, regs) as u32),
                 };
             if !hit {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::FieldFromParent { parent_reg, field_id, field_bind, child_bind } => {
@@ -1219,7 +1454,7 @@ fn eval_step(
                     }
                 }
                 if apply_col_bind(*child_bind, i64::from(c), regs) {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -1243,7 +1478,8 @@ fn eval_step(
                 }
             }
             if apply_col_bind(*parent_bind, i64::from(p), regs) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiField { parent_reg, child_reg, field_id, field_check } => {
@@ -1281,7 +1517,8 @@ fn eval_step(
                 false
             };
             if !exists {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::ChildFromParent { parent_reg, child_bind, idx_bind } => {
@@ -1297,7 +1534,7 @@ fn eval_step(
                 if apply_col_bind(*idx_bind, i64::from(tape.idx[ci]), regs)
                     && apply_col_bind(*child_bind, i64::from(c), regs)
                 {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -1307,7 +1544,8 @@ fn eval_step(
                 && apply_col_bind(*parent_bind, i64::from(tape.par[c]), regs)
                 && apply_col_bind(*idx_bind, i64::from(tape.idx[c]), regs)
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiChild { parent_reg, child_reg, idx_check } => {
@@ -1330,7 +1568,8 @@ fn eval_step(
                 false
             };
             if !exists {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::Nearest { node_reg, ks, anc_bind, neg } => {
@@ -1343,15 +1582,17 @@ fn eval_step(
                     ColBind::Bind(_) => true,
                 };
                 if !hit {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
             } else if a != NONE && apply_col_bind(*anc_bind, i64::from(a), regs) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::NearChild { node_reg, ks, anc_bind, child_bind, field_id, field_bind, neg } => {
             let n = regs[*node_reg as usize] as usize;
-            let (a, c) = (tape.near_of(*ks, n), tape.near_child_of(*ks, n));
+            let (a, c) = tape.near_and_child_of(*ks, n);
             // `rr_near_child` requires `n` strictly below `c` (so `c != n as u32`) AND `c` has a field!
             let has_row = a != NONE && c != NONE && (c as usize) != n && {
                 let ci = c as usize;
@@ -1384,7 +1625,8 @@ fn eval_step(
                             _ => true,
                         });
                 if !hit {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
             } else if has_row
                 && apply_col_bind(*anc_bind, i64::from(a), regs)
@@ -1393,42 +1635,47 @@ fn eval_step(
                     || matches!(field_bind, ColBind::Wild)
                     || apply_sym_bind(*field_bind, tape.field_name[c as usize], regs, syms))
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::InsideKs { node_reg, ks, anc_bind, neg } => {
             let n = regs[*node_reg as usize] as usize;
             if n >= tape.n || tape.ks_is_absent(*ks) {
                 if *neg {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
                 return;
             }
             if *neg {
-                let mut cur = tape.near_ks[*ks][n];
+                let mut cur = tape.par[n];
                 let mut hit = false;
                 while cur != NONE {
-                    let ok = match *anc_bind {
-                        ColBind::Wild => true,
-                        ColBind::Check(rc) | ColBind::Key(rc) => i64::from(cur) == read_rc(rc, regs),
-                        ColBind::Bind(_) => true,
-                    };
-                    if ok {
-                        hit = true;
-                        break;
+                    if tape.in_ks(cur, *ks) {
+                        let ok = match *anc_bind {
+                            ColBind::Wild => true,
+                            ColBind::Check(rc) | ColBind::Key(rc) => i64::from(cur) == read_rc(rc, regs),
+                            ColBind::Bind(_) => true,
+                        };
+                        if ok {
+                            hit = true;
+                            break;
+                        }
                     }
-                    cur = tape.near_ks[*ks][cur as usize];
+                    cur = tape.par[cur as usize];
                 }
                 if !hit {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
             } else {
-                let mut cur = tape.near_ks[*ks][n];
+                let mut cur = tape.par[n];
                 while cur != NONE {
-                    if apply_col_bind(*anc_bind, i64::from(cur), regs) {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    if tape.in_ks(cur, *ks) && apply_col_bind(*anc_bind, i64::from(cur), regs) {
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
-                    cur = tape.near_ks[*ks][cur as usize];
+                    cur = tape.par[cur as usize];
                 }
             }
         }
@@ -1446,18 +1693,16 @@ fn eval_step(
                     }
                     (None, Some(ar)) => {
                         let a = regs[ar as usize] as usize;
-                        if a >= tape.n {
+                        if a >= tape.n || tape.ks_is_absent(*ks) {
                             false
                         } else {
-                            let a_end = tape.end[a];
-                            let mut cur = a + 1;
+                            let a_end = tape.sub_end[a] as usize;
                             let mut found = false;
-                            while cur < tape.n && tape.tid[cur] < a_end {
+                            for cur in (a + 1)..a_end {
                                 if tape.in_ks(cur as u32, *ks) {
                                     found = true;
                                     break;
                                 }
-                                cur += 1;
                             }
                             found
                         }
@@ -1465,7 +1710,8 @@ fn eval_step(
                     (None, None) => false,
                 };
                 if !hit {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
             } else if let Some(nr) = *node_reg {
                 let n = regs[nr as usize] as u32;
@@ -1473,21 +1719,19 @@ fn eval_step(
                     let mut cur = tape.par[n as usize];
                     while cur != NONE {
                         if apply_col_bind(*other_bind, i64::from(cur), regs) {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                         }
                         cur = tape.par[cur as usize];
                     }
                 }
             } else if let Some(ar) = *anc_reg {
                 let a = regs[ar as usize] as usize;
-                if a < tape.n {
-                    let a_end = tape.end[a];
-                    let mut cur = a + 1;
-                    while cur < tape.n && tape.tid[cur] < a_end {
+                if a < tape.n && !tape.ks_is_absent(*ks) {
+                    let a_end = tape.sub_end[a] as usize;
+                    for cur in (a + 1)..a_end {
                         if tape.in_ks(cur as u32, *ks) && apply_col_bind(*other_bind, cur as i64, regs) {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                         }
-                        cur += 1;
                     }
                 }
             }
@@ -1496,7 +1740,8 @@ fn eval_step(
             let n = regs[*node_reg as usize] as u32;
             let a = regs[*anc_reg as usize] as u32;
             if tape.within(n, a) != *neg {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::WithinAncestors { node_reg, anc_reg } => {
@@ -1505,7 +1750,7 @@ fn eval_step(
                 let mut cur = tape.par[n];
                 while cur != NONE {
                     regs[*anc_reg as usize] = i64::from(cur);
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     cur = tape.par[cur as usize];
                 }
             }
@@ -1513,12 +1758,10 @@ fn eval_step(
         Op::WithinDescendants { anc_reg, node_reg } => {
             let a = regs[*anc_reg as usize] as usize;
             if a < tape.n {
-                let a_end = tape.end[a];
-                let mut cur = a + 1;
-                while cur < tape.n && tape.tid[cur] < a_end {
+                let a_end = tape.sub_end[a] as usize;
+                for cur in (a + 1)..a_end {
                     regs[*node_reg as usize] = cur as i64;
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
-                    cur += 1;
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -1533,7 +1776,8 @@ fn eval_step(
                 && tape.counts_in_place[b]
                 && tape.idx[a] < tape.idx[b];
             if hit != *neg {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::SplitDot { q_bind, m_bind, x_bind, neg } => {
@@ -1549,13 +1793,15 @@ fn eval_step(
                                     || matches!(*x_bind, ColBind::Check(rc) | ColBind::Key(rc) if syms.get(read_rc(rc, regs) as u32) == x))
                         });
                         if !hit {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            pc += 1;
+                            continue;
                         }
                     } else if let Some((m, x)) = split
                         && apply_sym_bind(*m_bind, m, regs, syms)
                         && apply_sym_bind(*x_bind, x, regs, syms)
                     {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        pc += 1;
+                        continue;
                     }
                 }
                 (_, ColBind::Check(mrc) | ColBind::Key(mrc), ColBind::Check(xrc) | ColBind::Key(xrc)) => {
@@ -1569,12 +1815,14 @@ fn eval_step(
                                 || matches!(*q_bind, ColBind::Check(rc) | ColBind::Key(rc) if syms.get(read_rc(rc, regs) as u32) == joined)
                         };
                         if !hit {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            pc += 1;
+                            continue;
                         }
                     } else if valid {
                         let joined = format!("{m_str}.{x_str}");
                         if apply_sym_bind(*q_bind, &joined, regs, syms) {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            pc += 1;
+                            continue;
                         }
                     }
                 }
@@ -1583,17 +1831,15 @@ fn eval_step(
         }
         Op::DotSplit { whole_src, a_bind, b_bind } => {
             let w_str = syms.get(read_rc(*whole_src, regs) as u32).to_owned();
-            // 1. Empty prefix: `("", w_str)`.
             if apply_sym_bind(*a_bind, "", regs, syms) && apply_sym_bind(*b_bind, &w_str, regs, syms) {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
             }
-            // 2. Every `.` with a non-empty prefix before it (`p > 0`).
             for (p, ch) in w_str.bytes().enumerate() {
                 if ch == b'.' && p > 0 {
                     let a = &w_str[..p];
                     let b = &w_str[p + 1..];
                     if apply_sym_bind(*a_bind, a, regs, syms) && apply_sym_bind(*b_bind, b, regs, syms) {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                 }
             }
@@ -1607,11 +1853,12 @@ fn eval_step(
             if st.kind == StoreKind::NodeBits {
                 for &n in &st.node_list[lo..hi] {
                     if apply_col_bind(cols[0], i64::from(n), regs) {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                 }
             } else if st.width == 0 {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             } else {
                 let w = st.width;
                 'rows: for r in lo..hi {
@@ -1626,7 +1873,7 @@ fn eval_step(
                             continue 'rows;
                         }
                     }
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
             }
         }
@@ -1640,7 +1887,8 @@ fn eval_step(
                 if st.kind == StoreKind::NodeBits {
                     let target = read_rc(key_srcs[0], regs) as u32;
                     if st.node_list[lo..hi].contains(&target) {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        pc += 1;
+                        continue;
                     }
                 } else {
                     let w = st.width;
@@ -1656,7 +1904,7 @@ fn eval_step(
                                 continue 'drows;
                             }
                         }
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                 }
                 return;
@@ -1664,13 +1912,21 @@ fn eval_step(
             if st.kind == StoreKind::NodeBits {
                 let target = read_rc(key_srcs[0], regs) as u32;
                 if st.contains_node(target) {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
                 return;
             }
             if key_cols.len() == st.width && eq_checks.is_empty() {
-                let mut buf = [0i64; 16];
-                let hit = if st.width <= 16 {
+                let hit = if st.width == 2 {
+                    let (a, b) = if key_cols[0] == 0 {
+                        (read_rc(key_srcs[0], regs), read_rc(key_srcs[1], regs))
+                    } else {
+                        (read_rc(key_srcs[1], regs), read_rc(key_srcs[0], regs))
+                    };
+                    st.contains_2(a, b)
+                } else if st.width <= 16 {
+                    let mut buf = [0i64; 16];
                     for (i, &rc) in key_srcs.iter().enumerate() {
                         buf[key_cols[i] as usize] = read_rc(rc, regs);
                     }
@@ -1683,7 +1939,8 @@ fn eval_step(
                     st.contains_exact(&v)
                 };
                 if hit {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    pc += 1;
+                    continue;
                 }
                 return;
             }
@@ -1717,7 +1974,7 @@ fn eval_step(
                             }
                         }
                         if ok {
-                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                            eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                         }
                         cur = st.next_row[cur as usize];
                     }
@@ -1744,22 +2001,29 @@ fn eval_step(
                         continue 'mrows;
                     }
                 }
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
             }
         }
         Op::AntiRel { rel_id, key_cols, key_srcs, const_checks, reg_checks, eq_checks } => {
             let st = &stores[*rel_id];
             if st.is_empty() {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
-                return;
+                pc += 1;
+                continue;
             }
             let exists = if key_cols.is_empty() {
                 true
             } else if st.kind == StoreKind::NodeBits {
                 st.contains_node(read_rc(key_srcs[0], regs) as u32)
             } else if key_cols.len() == st.width {
-                let mut buf = [0i64; 16];
-                if st.width <= 16 {
+                if st.width == 2 {
+                    let (a, b) = if key_cols[0] == 0 {
+                        (read_rc(key_srcs[0], regs), read_rc(key_srcs[1], regs))
+                    } else {
+                        (read_rc(key_srcs[1], regs), read_rc(key_srcs[0], regs))
+                    };
+                    st.contains_2(a, b)
+                } else if st.width <= 16 {
+                    let mut buf = [0i64; 16];
                     for (i, &rc) in key_srcs.iter().enumerate() {
                         buf[key_cols[i] as usize] = read_rc(rc, regs);
                     }
@@ -1801,7 +2065,8 @@ fn eval_step(
                 false
             };
             if !exists {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AggRel { rel_id, index_key, group_srcs, bounded, out_reg, bind_out } => {
@@ -1838,9 +2103,11 @@ fn eval_step(
             let Some(val) = result else { return };
             if *bind_out {
                 regs[*out_reg as usize] = val;
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             } else if regs[*out_reg as usize] == val {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AggChildCount { parent_reg, idx_check, out_reg, bind_out } => {
@@ -1859,11 +2126,15 @@ fn eval_step(
             };
             if *bind_out {
                 regs[*out_reg as usize] = cnt;
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             } else if regs[*out_reg as usize] == cnt {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
+        }
+        return;
     }
 }
 

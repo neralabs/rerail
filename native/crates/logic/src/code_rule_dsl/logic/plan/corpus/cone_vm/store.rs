@@ -11,12 +11,42 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
+/// Compiled dynamic matcher with an optional literal prefix fast-reject filter (100% sound for `glob`
+/// patterns like `dir/**/*.py`: rejects non-matching paths in ~2 ns before invoking `Matcher::is_match`).
+#[derive(Clone)]
+pub struct DynMatcher {
+    pub req_prefix: String,
+    pub inner: std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>,
+}
+
+impl DynMatcher {
+    pub fn new(op: &str, pat: &str, inner: std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>) -> Self {
+        let req_prefix = if op == "glob" && !pat.contains(crate::code_rule_dsl::logic::strings::SET_SEP) {
+            let end = pat
+                .find(|c: char| matches!(c, '*' | '?' | '[' | '{' | '\\'))
+                .unwrap_or(pat.len());
+            pat[..end].to_owned()
+        } else {
+            String::new()
+        };
+        DynMatcher { req_prefix, inner }
+    }
+
+    #[inline]
+    pub fn is_match(&self, s: &str) -> bool {
+        if !self.req_prefix.is_empty() && !s.starts_with(self.req_prefix.as_str()) {
+            return false;
+        }
+        self.inner.is_match(s)
+    }
+}
+
 /// Fast per-document string interner backed by `hashbrown::HashTable<u32>` (zero duplicate `String` keys,
 /// zero global `SymbolTable` locking), plus shard-local lock-free cache for dynamic `StrTest` matchers.
 pub struct SymInterner {
     pub syms: Vec<String>,
     of: hashbrown::HashTable<u32>,
-    pub dyn_matchers: FxHashMap<(u8, u32), Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>>>,
+    pub dyn_matchers: FxHashMap<(u8, u32), Option<DynMatcher>>,
 }
 
 impl Default for SymInterner {
@@ -191,7 +221,8 @@ fn hash_slice(row: &[i64]) -> u64 {
 }
 
 const NO_ROW: u32 = u32::MAX;
-/// Per-node chain length threshold above which `NodeIndexed` promotes to a `HashTable<u32>` for O(1) dedup.
+/// Per-node chain length threshold above which `NodeIndexed` promotes to a `HashTable<u32>` for O(1) dedup
+/// and triggers `KeyIndex` hash lookup on multi-column probes (`bound_in(s, x)`, `rf_fn_n(s, x, k)`, etc.).
 const NODE_CHAIN_OVERFLOW: usize = 16;
 
 /// Per-document relation storage inside `DocExec`.
@@ -487,6 +518,114 @@ impl RelStore {
         }
         self.rows.extend_from_slice(row);
         true
+    }
+
+    /// Fast exact-membership check for 2-column relations (`bound_in(s, x)`, etc.) avoiding slice setup.
+    #[inline]
+    pub fn contains_2(&self, a: i64, b: i64) -> bool {
+        if self.kind == StoreKind::NodeIndexed {
+            if self.node_overflow {
+                let mut h = FxBuildHasher.build_hasher();
+                h.write_i64(a);
+                h.write_i64(b);
+                let hash = h.finish();
+                return self.dedup_rows.find(hash, |&id| {
+                    let base = id as usize * 2;
+                    self.rows[base] == a && self.rows[base + 1] == b
+                }).is_some();
+            }
+            let n = a as usize;
+            if n >= self.head_by_node.len() {
+                return false;
+            }
+            let mut cur = self.head_by_node[n];
+            while cur != NO_ROW {
+                if self.rows[cur as usize * 2 + 1] == b {
+                    return true;
+                }
+                cur = self.next_row[cur as usize];
+            }
+            return false;
+        }
+        self.dedup_2.contains(&(a, b))
+    }
+
+    /// Fast specialized 2-column insert (hot path for `nameref`, `wstart_tape`, `wstart`, `def_outside`, etc.).
+    #[inline]
+    pub fn insert_2(&mut self, a: i64, b: i64) -> bool {
+        if self.kind == StoreKind::NodeIndexed {
+            let n = a as usize;
+            if n < self.doc_nodes {
+                if self.head_by_node.len() < self.doc_nodes {
+                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                }
+                if !self.node_overflow {
+                    let mut cur = self.head_by_node[n];
+                    let mut steps = 0usize;
+                    while cur != NO_ROW {
+                        if self.rows[cur as usize * 2 + 1] == b {
+                            return false;
+                        }
+                        steps += 1;
+                        cur = self.next_row[cur as usize];
+                    }
+                    let row_id = (self.rows.len() / 2) as u32;
+                    self.rows.push(a);
+                    self.rows.push(b);
+                    let prev = self.head_by_node[n];
+                    if prev == NO_ROW {
+                        self.touched_nodes.push(n as u32);
+                    }
+                    self.next_row.push(prev);
+                    self.head_by_node[n] = row_id;
+                    if steps >= NODE_CHAIN_OVERFLOW {
+                        self.promote_node_dedup();
+                    }
+                    return true;
+                }
+            }
+        }
+        self.insert(&[a, b])
+    }
+
+    /// Fast specialized 3-column insert (hot path for `walk`, `look`, `rf_bind`, etc.).
+    #[inline]
+    pub fn insert_3(&mut self, a: i64, b: i64, c: i64) -> bool {
+        if self.kind == StoreKind::NodeIndexed {
+            let n = a as usize;
+            if n < self.doc_nodes {
+                if self.head_by_node.len() < self.doc_nodes {
+                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                }
+                if !self.node_overflow {
+                    let mut cur = self.head_by_node[n];
+                    let mut steps = 0usize;
+                    while cur != NO_ROW {
+                        let base = cur as usize * 3;
+                        if self.rows[base + 1] == b && self.rows[base + 2] == c {
+                            return false;
+                        }
+                        steps += 1;
+                        cur = self.next_row[cur as usize];
+                    }
+                    let row_id = (self.rows.len() / 3) as u32;
+                    self.rows.push(a);
+                    self.rows.push(b);
+                    self.rows.push(c);
+                    let prev = self.head_by_node[n];
+                    if prev == NO_ROW {
+                        self.touched_nodes.push(n as u32);
+                    }
+                    self.next_row.push(prev);
+                    self.head_by_node[n] = row_id;
+                    if steps >= NODE_CHAIN_OVERFLOW {
+                        self.promote_node_dedup();
+                    }
+                    return true;
+                }
+            }
+        }
+        self.insert(&[a, b, c])
     }
 
     #[inline]
