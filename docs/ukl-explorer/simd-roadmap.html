@@ -80,6 +80,7 @@
   <div class="filters" id="filters">
     <span>Filter:</span>
     <button class="fbtn active" data-filter="all">All</button>
+    <button class="fbtn" data-filter="phase-4">Phase 4 · Join, SVE2 &amp; Stage-1 (4)</button>
     <button class="fbtn" data-filter="phase-3">Phase 3 · Overall Perf (4)</button>
     <button class="fbtn" data-filter="phase-2">Phase 2 · Auto-Wiring (7)</button>
     <button class="fbtn" data-filter="phase-1">Phase 1 · Primitives (12)</button>
@@ -95,6 +96,24 @@
     <button class="fbtn" data-filter="x86">AVX2/AVX-512</button>
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
+
+  <section style="margin-top:12px" id="sec-phase4">
+    <h2>Phase 4 · Join Probing/Merging, ARM64 SVE2 Delta-Executor, Batched Stage-1 Lexing, Format-16/17 Writer &amp; Live AVX-512 Silicon Tuning (4 / 4 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Overall Hot Path &amp; Live-Silicon Integration</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Real-Silicon Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p4"></tbody>
+    </table>
+  </section>
 
   <section style="margin-top:12px" id="sec-phase3">
     <h2>Phase 3 · End-to-End Overall Performance Wiring (Lexers, Format-16/17 Querying, Datalog Join Builds &amp; All 383 CPU Delta-Executor Kernels — 4 / 4 Complete)</h2>
@@ -410,7 +429,54 @@ const ROADMAP = {
     {
       date: "2026-12-06",
       item: "Phase 3 (E1–E4) — End-to-End Overall Performance Wiring (Lexers, Format-16/17 Scanning, Setfix Join Builds & All 383 Delta-Executor Kernels)",
-      summary: "Wired accelerations directly into Rerail's end-to-end hot paths: (E1) rerail-simd8 NEON vtstq_u8 + Simd::lookup16 + runtime AVX-512BW Simd8x64 across all 17 language lexers (full 71.2 MB Rust parse+tape 112.8 → 116.8 MB/s on M5 Max); (E2) 512-bit SME2 svtbl2_u8 + AVX-512VBMI ByteSet scanning with 64 KB contiguous PART coalescing in f16/g17::match_groups_in (17.64 → 54.46 GB/s = 3.09× for <128 codes, 17.99 → 35.13 GB/s = 1.95× for 256 codes; 47/47 f16 tests); (E3) fused-histogram 11-bit u64 / 8-bit u128 LSD radix sort in setfix::runs::sort_keyed + SME2 512-bit svmin_u64/svmax_u64 + ZA 64-bit Batcher sort in keysort::sort_lanes (1.3M-row 64-wave hash_led_order_costs: 0.52 s → 0.22 s = 2.36× wall, led runs written 51 → 30 ns/row = 1.70×; sort_keyed_costs small [0] 35 → 19 cyc/row = 1.84×, shuffled [0,1] 120 → 78 cyc/row = 1.54×; keysort Batcher+ZA 16.14 GB/s; 23/23 setfix tests); (E4) regenerated all 383 CPU delta-executor kernels (+265 AVX-512 & +243 AVX2 hardware SIMD calls across 254 files, 0 64-bit lane fallbacks). Commits 156baf4520 & 0e47c4c308."
+      summary: "Wired accelerations directly into Rerail's end-to-end hot paths: (E1) rerail-simd8 NEON vtstq_u8 + Simd::lookup16 + runtime AVX-512BW Simd8x64 across all 17 language lexers (full 71.2 MB Rust parse+tape 112.8 → 116.8 MB/s on M5 Max); (E2) 512-bit SME2 svtbl2_u8 + AVX-512VBMI ByteSet scanning with 64 KB contiguous PART coalescing in f16/g17::match_groups_in (M5 Max: 17.64 → 54.46 GB/s = 3.09× for <128 codes, 17.99 → 35.13 GB/s = 1.95× for 256 codes; AMD EPYC 9R45 AVX-512: 52.69 → 139.00 GB/s = 2.64× for <128 codes, 52.66 → 100.35 GB/s = 1.91× for 256 codes; 47/47 f16 tests); (E3) fused-histogram 11-bit u64 / 8-bit u128 LSD radix sort in setfix::runs::sort_keyed + SME2 512-bit svmin_u64/svmax_u64 + ZA 64-bit Batcher sort in keysort::sort_lanes (1.3M-row 64-wave hash_led_order_costs: 0.52 s → 0.22 s = 2.36× wall, led runs written 51 → 30 ns/row = 1.70×; sort_keyed_costs small [0] 35 → 19 cyc/row = 1.84×, shuffled [0,1] 120 → 78 cyc/row = 1.54×; keysort Batcher+ZA 16.14 GB/s on M5 Max, 6.61 GB/s on EPYC 9R45 AVX-512F; 23/23 setfix tests); (E4) regenerated all 383 CPU delta-executor kernels (+265 AVX-512 & +243 AVX2 hardware SIMD calls across 254 files, 0 64-bit lane fallbacks). Commits 156baf4520 & 0e47c4c308."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 4 (E5–E8) — Live AVX-512 Silicon Validation & Tuning, Setfix Join Probing/Merging, 383 ARM64 SVE2 Delta Kernels, Batched Stage-1 Lexing & Writer16/G17",
+      summary: "Validated Phase 3 on live AMD EPYC 9R45 AVX-512 silicon (17/17 rerail-simd8 selecting Avx512, 139.00 GB/s = 2.64× on 64 KB f16::code_groups AVX-512VBMI, 6.25–6.61 GB/s AVX-512F keysort) and fixed real-silicon Zen 4/5 microcode bottlenecks: replaced microcoded vpgatherdd/vpscatterdd in ukl_lanes::x86::{avx512,avx2} with active-lane vptestmd/vmovmskps loops and routed x86_64 LABEL_PASSES_16 to label_parents_avx2_w8 first (~3.0× faster than w16 on EPYC 9R45: 165.1 vs 55.5 Mnodes/s). Delivered all 4 Phase 4 wins: (E5) branchless lower_bound_i64/upper_bound_i64/gallop_i64 + SIMD first_print in delta_core::order and inline Entry{lead,idx} ping-pong merge in setfix::runs::merged_keyed (M5 Max 1.3M-row hash_led_order_costs: led 51/29/90 → 31/23/66 ns, hashed 46/82/259 → 30/38/165 ns = 2.16× merge / 1.57× probe / 0.52 s → 0.21 s = 2.48× total wall; EPYC 9R45: led 28/46/121 ns, hashed 34/66/165 ns in 0.30 s); (E6) generated & wired all 383 ARM64 Linux SVE2 delta-executor kernels (delta_sve2, +265 SVE2 SIMD calls, 0 64-bit fallbacks; verified byte-exact checked-in test + 3/3 live Cortex-X925 SVE2 delta_device boot/r1/r2 execution tests); (E7) batched ASCII-128 Stage-1 lexing (AVX-512VBMI vpermi2b 33.85 GB/s on EPYC 9R45; NEON vqtbl4q_u8 5.32 GB/s on M5 Max, 2.05× faster than SME2 multi-mask) wired into rust_lean, ecma_lean, python_lean, and c_lean (all 4 suites pass on M5 Max + EPYC 9R45); (E8) hoisted writer16/g17 line cursor into registers + sparse presence zero-skip (47/47 f16 tests 2.41 s → 1.80 s; full 71.4 MB rust_costs 112.8 → 117–123 MB/s). Commits e442d371bc & fc792c6869."
+    }
+  ],
+  phase4: [
+    {
+      id: "E5", tier: 1, status: "done", archs: ["rust", "x86"],
+      title: "Datalog join probing & merging: branchless gallop/fence search + SIMD first_print in delta_core::order & inline ping-pong merge in setfix::runs",
+      desc: "Added NEON 16B vceqq_u8/vshrn_n_u16 & AVX2 32B _mm256_cmpeq_epi8 SIMD first_print, branchless lower_bound_i64/upper_bound_i64/gallop_i64 with 1-compare fence fast-exit in delta_core::order & Run::find_at (preserving probe_reads accounting), and replaced Vec<Vec<u32>> indirect key pointer chasing in setfix::runs::merged_keyed with contiguous inline Entry{lead,idx} ping-pong merges.",
+      targets: ["delta_core::order", "setfix::runs", "NEON", "AVX2/AVX-512"],
+      before: "M5 Max 1.3M-row 64-wave hash_led_order_costs: led 51/29/90 ns (write/merge/probe), hashed 46/82/259 ns (0.52 s wall)",
+      after: "M5 Max: led 31/23/66 ns, hashed 30/38/165 ns (0.21 s wall); AMD EPYC 9R45 AVX-512: led 28/46/121 ns, hashed 34/66/165 ns (0.30 s)",
+      speedup: "2.48× total wall · 2.16× hashed merge · 1.57× hashed probe (M5 Max)",
+      tests: "21/21 setfix runs + delta_core::order + hash_led_order_costs (M5 Max & EPYC 9R45)", commit: "e442d371bc"
+    },
+    {
+      id: "E6", tier: 1, status: "done", archs: ["aot", "sve2", "x86"],
+      title: "ARM64 SVE2 delta-executor (all 383 kernels) + live Zen 4/5 AVX-512 gather/scatter & label_parents dispatch tuning",
+      desc: "Wired Target::Sve2 into ukl-delta-rust, delta_exec::ukl, delta_device, and ukl_rust (Linux aarch64 gated for zero macOS build cost, runtime-dispatched via sve2::available()), generating all 383 delta_sve2 kernels (+265 SVE2 SIMD calls, 0 64-bit fallbacks). On live AMD EPYC 9R45 AVX-512, replaced microcoded vpgatherdd/vpscatterdd with active-lane vptestmd/vmovmskps loops and routed x86_64 LABEL_PASSES_16 to label_parents_avx2_w8 first.",
+      targets: ["ukl_rust::delta_sve2", "delta_device", "ukl_lanes::x86", "Cortex-X925 SVE2", "EPYC 9R45 AVX-512"],
+      before: "ARM64 Linux SVE2 servers fell back to 4-lane NEON delta kernels; EPYC 9R45 label_parents AVX-512 w16 ran 55.5/46.9/43.6 Mnodes/s",
+      after: "All 383 delta_sve2 kernels live & verified on Cortex-X925 SVE2; EPYC 9R45 label_parents AVX2 w8 runs 165.1/135.6/131.3 Mnodes/s",
+      speedup: "All 383 delta kernels on native SVE2 · ~3.0× label_parents recovery on Zen 4/5 AVX-512",
+      tests: "Cortex-X925 SVE2 cargo check + checked_in_one + 3/3 delta_device boot/r1/r2; EPYC 9R45 ukl-label", commit: "fc792c6869"
+    },
+    {
+      id: "E7", tier: 1, status: "done", archs: ["rust", "x86"],
+      title: "Batched ASCII-128 Stage-1 lexing (AVX-512VBMI vpermi2b + NEON vqtbl4q_u8) wired into rust_lean, ecma_lean, python_lean & c_lean",
+      desc: "Added try_stage1_ascii128_masks<const M: usize> in ukl_lanes::wide_ops and re-exported via rerail_simd8::slice: single-pass 64B _mm512_maskz_permutex2var_epi8 + _mm512_test_epi8_mask on AVX-512VBMI and two-table NEON vqtbl4q_u8 + vtstq_u8 + vpaddq_u8 on aarch64 (chosen after measuring 2.05× higher throughput than multi-mask SME2). Wired into 4 major lean lexers (3–7 class masks + NUL scan).",
+      targets: ["ukl_lanes::wide_ops", "rerail-simd8", "rust/ecma/python/c_lean", "AVX-512VBMI", "NEON"],
+      before: "Multi-mask Stage-1 ran repeated per-class byte compares/shuffles; SME2 multi-mask prototype hit 2.60 GB/s on M5 Max",
+      after: "AMD EPYC 9R45 AVX-512VBMI: 33.85 GB/s (64 KB 7-mask+NUL ecma_lean); M5 Max NEON vqtbl4q_u8: 5.32 GB/s (2.05× over SME2)",
+      speedup: "33.85 GB/s Stage-1 on AVX-512VBMI · 2.05× faster ARM64 multi-mask path (all ARM64 CPUs)",
+      tests: "All 4 lean lexer suites (35/35 tests) on both M5 Max & EPYC 9R45 AVX-512 + wide_ops parity", commit: "e442d371bc"
+    },
+    {
+      id: "E8", tier: 2, status: "done", archs: ["rust"],
+      title: "Format-16/17 tape writing: hoisted line cursor registers & sparse presence zero-mask skip in writer16/g17",
+      desc: "Hoisted (line_at, line_from, next_line, prev_line) and cached (lg, lk) line-group/kind indices into registers across the run17 step 2c node loop (eliminating per-node Vars copies, prev_line memory traffic, and line_group divides), and skipped empty 64-bit presence words in present_run17::flush.",
+      targets: ["tape_format::writer16::g17", "rust_lean", "All 17 language parsers"],
+      before: "M5 Max 47/47 tape_format::f16:: tests: 2.41 s; full 71.4 MB rust_costs end-to-end lex+parse+tape: 0.63 s user (112.8 MB/s)",
+      after: "M5 Max 47/47 f16 tests: 1.80 s; full 71.4 MB rust_costs lex+parse+tape: 0.58–0.61 s user (117–123 MB/s)",
+      speedup: "+4–9% full end-to-end Rust lex+parse+tape throughput · 1.34× faster f16 test suite",
+      tests: "47/47 tape_format::f16:: + rust_lean rust_costs (71.4 MB real Rust corpus)", commit: "e442d371bc"
     }
   ],
   phase3: [
@@ -429,9 +495,9 @@ const ROADMAP = {
       title: "Format-16/17 structural code scanning: 512-bit SME2 svtbl2_u8 + AVX-512VBMI with 64 KB PART coalescing in g17::match_groups_in",
       desc: "Added ukl_sme2_match_byteset256_masks_u8 (512-bit svtbl2_u8 + svdot_u32 + svuzp1 packing 512 code bytes → 8 u64 masks in one Z reg) and AVX-512VBMI _mm512_permutex2var_epi8 in wide_ops; coalesced contiguous accepted PART blocks (up to 64 KB) in f16/g17::match_groups_in to amortize streaming entry across whole documents.",
       targets: ["tape_format::f16", "tape_format::g17", "Apple SME2", "AVX-512VBMI"],
-      before: "M5 Max 64 KB format-17 code block (per-PART NEON Simd8x64): 17.64 GB/s (has_hi=false) · 17.99 GB/s (has_hi=true)",
-      after: "M5 Max 64 KB coalesced SME2: 54.46 GB/s (has_hi=false, <128 common codes) · 35.13 GB/s (has_hi=true, full 256-code set)",
-      speedup: "3.09× (<128 codes) · 1.95× (256 codes) real format-17 query scan speedup",
+      before: "M5 Max 64 KB format-17 code block (per-PART NEON Simd8x64): 17.64 / 17.99 GB/s; EPYC 9R45 AVX-512BW Simd8x64: 52.69 / 52.66 GB/s",
+      after: "M5 Max SME2: 54.46 / 35.13 GB/s; EPYC 9R45 AVX-512VBMI: 139.00 GB/s (<128 codes) · 100.35 GB/s (256 codes)",
+      speedup: "M5 Max 3.09× / 1.95× · AMD EPYC 9R45 AVX-512VBMI 2.64× (139 GB/s) / 1.91× (100 GB/s)",
       tests: "47/47 tape_format::f16:: tests (incl. phase3_bulk_code_groups_parity_and_bench)", commit: "156baf4520"
     },
     {
@@ -464,11 +530,12 @@ function render(filter = "all") {
   const p1Done = ROADMAP.items.filter(x => x.status === "done").length;
   const p2Done = ROADMAP.phase2.filter(x => x.status === "done").length;
   const p3Done = ROADMAP.phase3.filter(x => x.status === "done").length;
+  const p4Done = ROADMAP.phase4.filter(x => x.status === "done").length;
   document.getElementById("kpis").innerHTML = `
-    <div class="kpi"><div class="lbl">Phase 3 · Overall Perf</div><div class="val">${p3Done} / ${ROADMAP.phase3.length}</div><div class="hint">Lexers · f16 3.09× · Joins 2.36× · 383 Delta</div></div>
+    <div class="kpi"><div class="lbl">Phase 4 · Join, SVE2 &amp; Stage-1</div><div class="val">${p4Done} / ${ROADMAP.phase4.length}</div><div class="hint">Joins 2.48× · 383 SVE2 · 33.9 GB/s Stage-1</div></div>
+    <div class="kpi"><div class="lbl">Phase 3 · Overall Perf</div><div class="val">${p3Done} / ${ROADMAP.phase3.length}</div><div class="hint">Lexers · f16 139 GB/s · 383 Delta</div></div>
     <div class="kpi"><div class="lbl">Phase 2 · Auto-Wiring</div><div class="val">${p2Done} / ${ROADMAP.phase2.length}</div><div class="hint">All 7 auto-wired (Rust + AOT + UKL)</div></div>
-    <div class="kpi"><div class="lbl">Phase 1 · Primitives</div><div class="val">${p1Done} / ${ROADMAP.items.length}</div><div class="hint">All 12 core items verified</div></div>
-    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done} / 23</div><div class="hint">5 silicon targets · 0 Explorer refusals</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done} / 27</div><div class="hint">5 silicon targets · 0 Explorer refusals</div></div>
   `;
 
   const match = (it, phase) => {
@@ -476,6 +543,7 @@ function render(filter = "all") {
     if (filter === "phase-1") return phase === 1;
     if (filter === "phase-2") return phase === 2;
     if (filter === "phase-3") return phase === 3;
+    if (filter === "phase-4") return phase === 4;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -503,12 +571,15 @@ function render(filter = "all") {
     </tr>
   `).join("");
 
+  const p4Html = renderRows(ROADMAP.phase4, 4);
   const p3Html = renderRows(ROADMAP.phase3, 3);
   const p2Html = renderRows(ROADMAP.phase2, 2);
   const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p4").innerHTML = p4Html;
   document.getElementById("rows-p3").innerHTML = p3Html;
   document.getElementById("rows-p2").innerHTML = p2Html;
   document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase4").style.display = p4Html ? "" : "none";
   document.getElementById("sec-phase3").style.display = p3Html ? "" : "none";
   document.getElementById("sec-phase2").style.display = p2Html ? "" : "none";
   document.getElementById("sec-phase1").style.display = p1Html ? "" : "none";
