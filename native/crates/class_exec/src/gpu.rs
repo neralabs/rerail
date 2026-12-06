@@ -2308,11 +2308,11 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     honor_work_floor: bool,
     cache: Option<&crate::ukl_cone::UklConeCache>,
 ) -> anyhow::Result<GpuExecutionReport> {
-    const MIN_GPU_ROWS: u64 = 4_096;
-    const MIN_GPU_WORK: u64 = 25_000;
-    const REC_COLD_UKL_ROWS: u64 = 16_384;
-    const COLD_UKL_ROWS: u64 = 32_768;
-    const COLD_UKL_WORK: u64 = 150_000;
+    const MIN_GPU_ROWS: u64 = 16_384;
+    const MIN_GPU_WORK: u64 = 100_000;
+    const REC_COLD_UKL_ROWS: u64 = 131_072;
+    const COLD_UKL_ROWS: u64 = 262_144;
+    const COLD_UKL_WORK: u64 = 1_500_000;
 
     let t0 = Instant::now();
     let shared_cache;
@@ -2400,7 +2400,34 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             }
         }
     }
-    // Multi-root single-stage acyclic cones: batch all roots into ONE GPU wave (`UklConeWave`)!
+    // Multi-root acyclic non-lattice cones: prefer pre-compiled `BUILT` hash-indexed `GpuConeWave` (`join_classes::device`,
+    // ~0 ms compile latency) BEFORE dynamically lowered `UklConeWave` (`wave-ukl`, which compiles via `MTLCompilerService`
+    // and uses binary search over `LocalOrderBlock`s), matching the `rec-built` -> `rec-ukl` and single-root `Built` -> `GeneralUkl` order.
+    if plan.stages.len() == 1
+        && plan.gates.is_empty()
+        && plan.requests.is_empty()
+        && want_gpu
+        && !force_general_ukl
+        && let ConeStage::Acyclic { roots } = &plan.stages[0]
+        && roots.len() > 1
+        && let Some(rep) = run_multi_root_wave(
+            plan,
+            roots,
+            at,
+            jit,
+            gpu_fraction_override,
+            model,
+            honor_work_floor,
+            active_cache,
+            MIN_GPU_ROWS,
+            MIN_GPU_WORK,
+            t0,
+        )?
+    {
+        trace_gpu("multi-wave", &rep);
+        return Ok(rep);
+    }
+    // Multi-root single-stage acyclic cones unsupported by `BUILT`: batch all roots into ONE GPU wave (`UklConeWave`)!
     // Check scan-row floor BEFORE calling `gpu_available()` so small strata never pay ~140ms Metal cold init!
     if let [ConeStage::Acyclic { roots }] = plan.stages.as_slice()
         && roots.len() > 1
@@ -2433,32 +2460,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
                 return Ok(rep);
             }
         }
-    }
-    // Multi-root acyclic non-lattice cones: batch all GPU-eligible roots into ONE `GpuConeWave` (`Pass`) with
-    // wave-amortized `PlacementModel`, running any CPU-assigned roots concurrently via `std::thread::scope`.
-    if plan.stages.len() == 1
-        && plan.gates.is_empty()
-        && plan.requests.is_empty()
-        && want_gpu
-        && !force_general_ukl
-        && let ConeStage::Acyclic { roots } = &plan.stages[0]
-        && roots.len() > 1
-        && let Some(rep) = run_multi_root_wave(
-            plan,
-            roots,
-            at,
-            jit,
-            gpu_fraction_override,
-            model,
-            honor_work_floor,
-            active_cache,
-            MIN_GPU_ROWS,
-            MIN_GPU_WORK,
-            t0,
-        )?
-    {
-        trace_gpu("multi-wave", &rep);
-        return Ok(rep);
     }
 
     // Single-stage single-root acyclic non-lattice cones (including multi-stage `SinkPlan::Stream` chains fused into
