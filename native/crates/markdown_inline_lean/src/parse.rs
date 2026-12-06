@@ -1022,6 +1022,13 @@ impl<'a> P<'a> {
                 if matches!(self.src.get(e), Some(b'(' | b'[')) {
                     *Self::top(&mut w) = F::After { image };
                     out.push(w);
+                } else if image && !any {
+                    // `_image_description_non_empty` uses `_inline`, which can absorb a leading `]`.
+                    let mut keep = Self::next(v, t);
+                    self.elem(&mut keep, s);
+                    self.leaf(&mut keep, K::TRBracket, s, e);
+                    keep.last = x::LTP;
+                    out.push(keep);
                 }
             }
             T::P(b']')

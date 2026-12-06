@@ -518,7 +518,7 @@ impl<'s> Lexer<'s> {
                 }
                 if self.at(j) == b'\n' {
                     j += 1;
-                } else if j < src.len() {
+                } else {
                     return Err(self.refuse(i));
                 }
                 // Swallowed where a string starts next (the string scanner's blanks).

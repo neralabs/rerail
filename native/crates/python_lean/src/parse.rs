@@ -2035,7 +2035,26 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
-            T::Name if self.is_soft(0, soft::AWAIT) && matches!(self.peek_at(1), T::Name | T::Int | T::Float | T::StrStart | T::LParen | T::LBracket | T::LBrace | T::True | T::False | T::None | T::Ellipsis) => {
+            T::Name
+                if self.is_soft(0, soft::AWAIT)
+                    && matches!(
+                        self.peek_at(1),
+                        T::Name
+                            | T::Int
+                            | T::Float
+                            | T::StrStart
+                            | T::LParen
+                            | T::LBracket
+                            | T::LBrace
+                            | T::True
+                            | T::False
+                            | T::None
+                            | T::Ellipsis
+                            | T::Plus
+                            | T::Minus
+                            | T::Tilde
+                    ) =>
+            {
                 let n = self.open_in(K::Await, s);
                 self.bump();
                 self.binary(slot(f::NONE, Ctx::Primary), 21)?;

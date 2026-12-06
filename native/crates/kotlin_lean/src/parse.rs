@@ -906,7 +906,7 @@ impl<'a> P<'a> {
             if depth == 0 && k > 0 && t.nl && self.stmt {
                 // A line end at the statement's level: the scanner's semicolon, unless the line
                 // continues.
-                if !matches!(t.kind, T::Dot | T::QuestionDot | T::LBracket | T::LParen | T::LBrace | T::ColonColon | T::Lt | T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                if !matches!(t.kind, T::Dot | T::QuestionDot | T::LBracket | T::LParen | T::LBrace | T::ColonColon | T::Lt | T::Eq | T::StarEq | T::SlashEq | T::PercentEq) {
                     return None;
                 }
             }

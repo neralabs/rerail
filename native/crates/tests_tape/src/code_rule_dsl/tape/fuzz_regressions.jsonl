@@ -208,3 +208,11 @@
 {"id":"swift-lean-range-dotdotdot-hash","dialect":"swift","issue":"swift_lean parsed '...#gH' as open_start_range_expression instead of refusing (tree-sitter-swift parses macro_invocation)","text":"...#gH"}
 {"id":"ecma-lean-prefix-update-yield","dialect":"javascript","issue":"ecma_lean UpdateExpression parsed '++\\u2028yield\\nr' operand as Identifier instead of YieldExpression","text":"++\u2028yield\nr"}
 {"id":"scala-lean-single-unicode-sm-op","dialect":"scala","issue":"scala_lean lexed single-char U+2A00 outside OP_SINGLE_UNICODE as operator_identifier in 'n\\u2a00f'","text":"n\u2a00f"}
+{"id":"swift-lean-pipepipe-operator-arg-table-error","dialect":"swift","issue":"swift_lean emitted (TPipePipe, f::VALUE) = key 0xb937 absent from format 16 table on 'clni%?it?(||)...'","text":"clni%?it?(||)&*s.mat?()&.mat?()&*t\n"}
+{"id":"rust-lean-lifetime-param-type-table-error","dialect":"rust","issue":"rust_lean type_atom() accepted bare lifetime in parameter type, emitting (Lifetime, f::TYPE) = key 0x383b absent from format 16 table","text":"unsafe extern \"C\" fn v(n: i64, mut args: 'a , _) -> &'a str;\nstatic S: Option<&str> = None;\n"}
+{"id":"rust-lean-four-plus-slashes-comment","dialect":"rust","issue":"rust_lean emitted 0 children for '//////' line_comment where tree-sitter-rust emits unnamed '//' child","text":"//////"}
+{"id":"python-lean-bare-backslash-eof","dialect":"python","issue":"python_lean emitted line_continuation for bare trailing backslash at EOF ('   \\\\') instead of refusing","text":"   \\"}
+{"id":"python-lean-ident-bare-backslash-eof","dialect":"python","issue":"python_lean emitted line_continuation for bare trailing backslash at EOF ('dedef \\\\') instead of refusing","text":"dedef \\"}
+{"id":"python-lean-await-unary-operand","dialect":"python","issue":"python_lean parsed 'x &await + 2\\n' as binary_operator instead of await(unary_operator(+, 2))","text":"x &await + 2\n"}
+{"id":"kotlin-lean-cr-before-minus-eq","dialect":"kotlin","issue":"kotlin_lean assignment_ahead() treated '-=' after bare CR as continuing line instead of ASI boundary on 'k\\r-=2'","text":"k\r-=2"}
+{"id":"markdown-inline-lean-image-leading-rbracket","dialect":"markdown-inline","issue":"markdown_inline_lean did not allow leading ']' inside image_description on '![]0[x`]'","text":"![]0[x`]"}

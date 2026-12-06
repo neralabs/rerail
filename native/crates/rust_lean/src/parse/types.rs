@@ -9,7 +9,11 @@ impl<'a> P<'a> {
     /// the type's (tree-sitter's `bounded_type` is at precedence -1).
     pub(super) fn ty(&mut self, s: Slot, plus: bool) -> R<N> {
         self.deeper()?;
-        let mut n = self.type_atom(s)?;
+        let mut n = if plus && self.peek() == T::Lifetime && self.peek_at(1).kind == T::Plus {
+            self.bounds_type(s)?
+        } else {
+            self.type_atom(s)?
+        };
         while plus && self.peek() == T::Plus {
             n = self.wrap(n, K::BoundedType, s, TYPE);
             self.tk(K::BoundedType, K::TPlus, f::NONE)?;
@@ -161,7 +165,6 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
-            T::Lifetime => self.lifetime_node(s),
             T::Metavariable => self.leaf_in(K::Metavariable, s),
             T::Lt | T::LtLt | T::ColonColon => self.type_path(s),
             T::Name => match t.word {

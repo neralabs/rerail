@@ -956,10 +956,10 @@ impl<'a> P<'a> {
             self.value_argument_label(f::NAME)?;
             self.tk(K::TColon)?;
         }
-        // An operator as a value (`reduce(0, +)`).
+        // An operator as a value (`reduce(0, +)`). `&&` and `||` are not operator values in tree-sitter-swift.
         let t = self.tok();
         if matches!(self.kind_at(1), T::Comma | T::RParen)
-            && matches!(t.kind, T::Plus | T::Minus | T::Star | T::Slash | T::Percent | T::Lt | T::Gt | T::EqEq | T::AmpAmp | T::PipePipe | T::Amp | T::Pipe | T::Caret)
+            && matches!(t.kind, T::Plus | T::Minus | T::Star | T::Slash | T::Percent | T::Lt | T::Gt | T::EqEq | T::Amp | T::Pipe | T::Caret)
         {
             self.tkf(super::punct(t.kind).expect("an operator"), f::VALUE)?;
             self.close(n);
