@@ -321,19 +321,21 @@ pub fn lanes_per_row(num_rows: usize, num_trees: usize) -> u32 {
     1 << (usize::BITS - 1 - want.leading_zeros())
 }
 
-/// `(lanes_per_row, threads_per_group)` for prediction on the active device: on CPU, matches the SIMD group width
-/// (`8` on NEON/AVX2, `16` on AVX-512) so 1-lane batches use zero barriers and tiny batches split trees across the
-/// single SIMD group; on GPU, uses the full 128-thread workgroup.
+/// `(lanes_per_row, threads_per_group)` for prediction on the active device: on CPU, uses `lanes_per_row = 1`
+/// (each scalar `w = 1` thread walks all trees of one row with zero SIMD divergence, zero shuffles, and zero
+/// barriers, sizing groups so small batches run inline and large batches balance evenly across CPU cores);
+/// on GPU, uses the full 128-thread workgroup with tree-level lane splitting for small batches.
 fn predict_shape(items: usize, num_trees: usize) -> (u32, u32) {
     let is_cpu = crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device));
     if is_cpu {
-        let w = rerail_gpu::vec::cpu_group();
-        if items >= w as usize {
+        if std::env::var("RERAIL_CPU_RUST").is_ok_and(|v| v == "0") {
+            let w = rerail_gpu::vec::cpu_group();
             (1, w)
+        } else if items <= 16 {
+            (1, 1)
         } else {
-            let slots = items.max(1).next_power_of_two() as u32;
-            let lanes = (w / slots).clamp(1, (num_trees.max(1).next_power_of_two() as u32).min(w));
-            (lanes, w)
+            let tpg = (items / 64).clamp(1, 64) as u32;
+            (1, tpg)
         }
     } else {
         (lanes_per_row(items, num_trees), predict_group_threads())

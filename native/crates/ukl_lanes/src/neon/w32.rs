@@ -237,6 +237,10 @@ pub unsafe fn vfdivq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 	vreinterpretq_u32_f32(vdivq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vsqrtq_f32(vreinterpretq_f32_u32(a)))
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
 	vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
 }

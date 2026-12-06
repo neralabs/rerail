@@ -299,6 +299,10 @@ pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
     unsafe { _mm256_castps_si256(_mm256_div_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_sqrt_ps(_mm256_castsi256_ps(a))) }
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
     unsafe {
         let (fa, fb, fc) = (_mm256_castsi256_ps(a), _mm256_castsi256_ps(b), _mm256_castsi256_ps(c));

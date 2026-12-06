@@ -2229,52 +2229,127 @@ mod tests {
             RandomForestProcedureConfig { feature_vector_samplings: 8, feature_samplings: 5, categorical_subsets: true, ..CostConfig::default().forest },
         );
 
-        // D) Prediction breakdown: rowBucketsKernel + predictForestKernel vs register-cached compute
-        eprintln!("\n--- PREDICT BREAKDOWN (CostModel 2x100 trees, 7 features) ---");
-        let df_cm = DeviceForest::new_many(&[&flat_cm, &flat_cm]).unwrap();
-        let rt_cm = RtDeviceForest::new_many(&[&flat_cm, &flat_cm], true).ok();
+        // D) Prediction breakdown: two distinct CostModel forests (wall + cpu, 2x100 trees, 7 features),
+        // with numerical parity verification against FlatForest::predict_row and apples-to-apples host timings.
+        eprintln!("\n--- PREDICT BREAKDOWN (CostModel 2x100 distinct trees, 7 features) ---");
+        let t12_cpu: Vec<f32> = s12.iter().map(|s| s.cpu.max(1e-9).ln() as f32).collect();
+        let (flat_cm_cpu, _) = train_regression_flat(fs12.clone(), &t12_cpu, None, None, &CostConfig::default().forest).unwrap();
+        let df_cm = DeviceForest::new_many(&[&flat_cm, &flat_cm_cpu]).unwrap();
+        let rt_cm = RtDeviceForest::new_many(&[&flat_cm, &flat_cm_cpu], true).ok();
         let bm = crate::randomforest_predict::DeviceBucketizer::new(&fs12).unwrap();
-        for batch in [256usize, 1024, 4096, 16384, 65536] {
-            let qcols: Vec<Vec<CellValue>> = c12.iter().map(|c| (0..batch).map(|i| c[i % c.len()].clone()).collect()).collect();
-            let t_bkt = std::time::Instant::now();
-            let rb = RowBuckets::from_values(&fs12, &qcols).unwrap();
-            let host_bkt_us = t_bkt.elapsed().as_secs_f64() * 1e6;
-            // Warm
-            let _ = df_cm.predict_timed(&rb).unwrap();
-            if let Some(rt) = &rt_cm {
-                let _ = rt.predict_cached_compute_timed(&rb).unwrap();
+        for batch in [1usize, 16, 256, 1024, 4096, 16384, 65536] {
+            let reps = if batch >= 65536 { 3 } else if batch >= 4096 { 10 } else { 30 };
+            let stride = (c12[0].len().saturating_sub(batch)).max(1);
+            // Build rotating windows for small batches so CPU branch predictor cannot memorize one row.
+            let n_win = if batch >= 4096 { 1 } else { reps.min(16) };
+            let mut rbs = Vec::with_capacity(n_win);
+            let mut num_col_wins = Vec::with_capacity(n_win);
+            let mut host_bkt_us = 0.0;
+            for w in 0..n_win {
+                let off = (w * batch.max(17)) % stride;
+                let qcols: Vec<Vec<CellValue>> = c12.iter().map(|c| (0..batch).map(|i| c[(off + i) % c.len()].clone()).collect()).collect();
+                let t_bkt = std::time::Instant::now();
+                let rb = RowBuckets::from_values(&fs12, &qcols).unwrap();
+                if w == 0 {
+                    host_bkt_us = t_bkt.elapsed().as_secs_f64() * 1e6;
+                }
+                let num_cols: Vec<crate::dataset_feature_space::ColumnData> = qcols
+                    .iter()
+                    .enumerate()
+                    .map(|(ci, vals)| crate::dataset_feature_space::ColumnData::from_values(FEATURES[ci], vals).unwrap())
+                    .collect();
+                rbs.push(rb);
+                num_col_wins.push(num_cols);
             }
-            let reps = if batch >= 65536 { 3 } else { 10 };
-            let (mut ukl_gpu, mut ukl_wall, mut cache_gpu, mut cache_wall) = (0.0, 0.0, 0.0, 0.0);
-            for _ in 0..reps {
+            // Verify numerical parity between FlatForest::predict_row, predict_timed, and predict_values_timed.
+            let ref_ukl = df_cm.predict_timed(&rbs[0]).unwrap().0;
+            let ref_pv = df_cm.predict_values_timed(&bm, &num_col_wins[0]).unwrap().0;
+            assert_eq!(ref_ukl.len(), batch * 2);
+            assert_eq!(ref_pv.len(), batch * 2);
+            let mut row_bkts = vec![0u32; flat_cm.num_features];
+            for r in 0..batch.min(64) {
+                for (fi, col) in rbs[0].columns.iter().enumerate() {
+                    row_bkts[fi] = col.get(r as u32);
+                }
+                let h0 = flat_cm.predict_row(&row_bkts).unwrap();
+                let h1 = flat_cm_cpu.predict_row(&row_bkts).unwrap();
+                for (fi, h) in [h0, h1].into_iter().enumerate() {
+                    let u = ref_ukl[r * 2 + fi];
+                    let p = ref_pv[r * 2 + fi];
+                    assert!((h[0] - u[0]).abs() < 1e-4 && (h[1] - u[1]).abs() < 1e-4, "predict_timed parity mismatch b={batch} r={r} f={fi}: host={h:?} ukl={u:?}");
+                    assert!((h[0] - p[0]).abs() < 1e-4 && (h[1] - p[1]).abs() < 1e-4, "predict_values parity mismatch b={batch} r={r} f={fi}: host={h:?} pv={p:?}");
+                }
+            }
+            // Time FlatForest::predict_row (1-core and multi-core rayon on_cores) on the same pre-bucketed rows.
+            let flat_par_us = {
+                use rayon::prelude::*;
+                let run_flat = |rb: &RowBuckets| -> f32 {
+                    if batch < 64 {
+                        let mut acc = 0.0f32;
+                        let mut b = vec![0u32; flat_cm.num_features];
+                        for r in 0..batch {
+                            for (fi, col) in rb.columns.iter().enumerate() {
+                                b[fi] = col.get(r as u32);
+                            }
+                            acc += flat_cm.predict_row(&b).unwrap()[0] + flat_cm_cpu.predict_row(&b).unwrap()[0];
+                        }
+                        acc
+                    } else {
+                        rerail_context::on_cores(|| {
+                            (0..batch)
+                                .into_par_iter()
+                                .map(|r| {
+                                    let mut b = [0u32; 16];
+                                    for (fi, col) in rb.columns.iter().enumerate() {
+                                        b[fi] = col.get(r as u32);
+                                    }
+                                    flat_cm.predict_row(&b[..flat_cm.num_features]).unwrap()[0]
+                                        + flat_cm_cpu.predict_row(&b[..flat_cm_cpu.num_features]).unwrap()[0]
+                                })
+                                .sum::<f32>()
+                        })
+                    }
+                };
+                let _ = run_flat(&rbs[0]);
                 let tw = std::time::Instant::now();
-                let (_, g) = df_cm.predict_timed(&rb).unwrap();
+                let mut sink = 0.0f32;
+                for rep in 0..reps {
+                    sink += run_flat(&rbs[rep % n_win]);
+                }
+                std::hint::black_box(sink);
+                tw.elapsed().as_secs_f64() / reps as f64 * 1e6
+            };
+            // Warm device paths.
+            let _ = df_cm.predict_timed(&rbs[0]).unwrap();
+            if let Some(rt) = &rt_cm {
+                let _ = rt.predict_cached_compute_timed(&rbs[0]).unwrap();
+            }
+            let (mut ukl_gpu, mut ukl_wall, mut cache_gpu, mut cache_wall) = (0.0, 0.0, 0.0, 0.0);
+            for rep in 0..reps {
+                let rb = &rbs[rep % n_win];
+                let tw = std::time::Instant::now();
+                let (_, g) = df_cm.predict_timed(rb).unwrap();
                 ukl_wall += tw.elapsed().as_secs_f64();
                 ukl_gpu += g;
                 if let Some(rt) = &rt_cm {
                     let tw = std::time::Instant::now();
-                    let (_, g) = rt.predict_cached_compute_timed(&rb).unwrap();
+                    let (_, g) = rt.predict_cached_compute_timed(rb).unwrap();
                     cache_wall += tw.elapsed().as_secs_f64();
                     cache_gpu += g;
                 }
             }
-            // Also time predict_values (device rowBucketsKernel + predictForestKernel)
-            let num_cols: Vec<crate::dataset_feature_space::ColumnData> = qcols
-                .iter()
-                .enumerate()
-                .map(|(ci, vals)| crate::dataset_feature_space::ColumnData::from_values(FEATURES[ci], vals).unwrap())
-                .collect();
-            let _ = df_cm.predict_values_timed(&bm, &num_cols).unwrap();
+            let _ = df_cm.predict_values_timed(&bm, &num_col_wins[0]).unwrap();
             let (mut pv_gpu, mut pv_wall) = (0.0, 0.0);
-            for _ in 0..reps {
+            for rep in 0..reps {
+                let nc = &num_col_wins[rep % n_win];
                 let tw = std::time::Instant::now();
-                let (_, g) = df_cm.predict_values_timed(&bm, &num_cols).unwrap();
+                let (_, g) = df_cm.predict_values_timed(&bm, nc).unwrap();
                 pv_wall += tw.elapsed().as_secs_f64();
                 pv_gpu += g;
             }
             df_cm.release_armed();
             eprintln!(
-                "  batch={batch:6}: host_bkt={host_bkt_us:7.1} us | predictForest(gpu={:7.1} wall={:7.1} us) | cached(gpu={:7.1} wall={:7.1} us) | predict_values(gpu={:7.1} wall={:7.1} us)",
+                "  batch={batch:6}: host_bkt={host_bkt_us:7.1} us | flat_rust={flat_par_us:7.1} us | predictForest(gpu={:7.1} wall={:7.1} us) | cached(gpu={:7.1} wall={:7.1} us) | predict_values(gpu={:7.1} wall={:7.1} us)",
                 ukl_gpu / reps as f64 * 1e6,
                 ukl_wall / reps as f64 * 1e6,
                 cache_gpu / reps as f64 * 1e6,

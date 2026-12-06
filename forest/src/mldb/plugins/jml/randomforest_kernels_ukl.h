@@ -1000,6 +1000,8 @@ UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsBatchKernel,
                   RWBUFFER,    uint32_t,              chunkMask,                  "[curBatch * width * maskWords]",
                   RWBUFFER,    uint32_t,              numNonZeroDirectionIndices, "[curBatch]",
                   GID0,     uint32_t,              gid0,                       ,
+                  TGID0,    uint32_t,              tgid0,                      ,
+                  LID0,     uint32_t,              lid0,                       ,
                   TGID1,    uint32_t,              tgid1,                      ,
                   GSZ1,     uint32_t,              gsz1,                       ,
                   TGID2,    uint32_t,              tgid2,                      ,
@@ -1007,13 +1009,14 @@ UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsBatchKernel,
                   DOMAIN, uint32_t, part,          "[maxPartitions]",
                   DOMAIN, uint32_t, slot,          "[curBatch]",
                   TUNE,   uint32_t, gridBlockSize, 256,
+                  TUNE,   uint32_t, clearThreads,  256,
                   GRID,   uint32_t, groups,        "[ceilDiv(maxNab,gridBlockSize),min(maxPartitions,256),curBatch]",
-                  GRID,   uint32_t, threads,       "[gridBlockSize,1,1]")
+                  GRID,   uint32_t, threads,       "[clearThreads,1,1]")
 {
     clearBucketsBatchImpl(args.curBatch, args.maxNab, args.width, args.maskWords,
                           treeTrainingInfo, treeDepthInfo, continuingParts, treeNumContinuing,
                           buckets, wAll, chunkMask, numNonZeroDirectionIndices,
-                          tgid1, gsz1, gid0, tgid2);
+                          tgid1, gsz1, gid0, tgid0, lid0, tgid2);
 }
 
 typedef struct UpdatePartitionNumbersBatchArgs {

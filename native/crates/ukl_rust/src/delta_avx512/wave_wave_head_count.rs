@@ -29,6 +29,6 @@ pub unsafe fn wave_head_count_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(12, 3584, 8, false), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5965c9fc6fbb58be(cx);
+		ib3a635b29a709617(cx);
 	}
 }

@@ -26,16 +26,16 @@ pub unsafe fn predictForest1LaneKernel_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "predictForest1LaneKernel: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 28160);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 32256);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			i15f5469cfde96223(cx);
+			i7d1fc533798de07d(cx);
 		} else {
-			ib6a9c6d5116133a4(cx, clt_r(iota(lid0), splat(n)));
+			i0e9170d62b28a5a1(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

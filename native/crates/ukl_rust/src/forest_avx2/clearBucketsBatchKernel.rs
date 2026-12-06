@@ -22,28 +22,16 @@ pub unsafe fn clearBucketsBatchKernel_w8(argv: *const *const u8, l: &Launch) {
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 17584 + 16896);
-	let states = frames.add(n.div_ceil(8) as usize * 16896 + 16896);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 17920);
 	for c in 0..n.div_ceil(8) as usize {
-		let fp = frames.add(c * 16896);
+		let lid0 = (c * 8) as u32;
+		let fp = frames;
 		
-		(states.add(c * 688) as *mut u32).write(0);
-	}
-	loop {
-		let mut more = false;
-		for c in 0..n.div_ceil(8) as usize {
-			let lid0 = (c * 8) as u32;
-			let st = states.add(c * 688);
-			if (st as *const u32).read() == 4294967295 {
-				continue;
-			}
-			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 16896), tg, argv };
-			let next = if lid0 + 8 <= n { i46f7d9ba1693f644(cx, st) } else { i2fd3d6ad3619e2a7(cx, clt_r(iota(lid0), splat(n)), st) };
-			(st as *mut u32).write(next);
-			more |= next != 4294967295;
-		}
-		if !more {
-			break;
+		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
+		if lid0 + 8 <= n {
+			ie7f30319d9a42e42(cx);
+		} else {
+			i186c44aac222c74a(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

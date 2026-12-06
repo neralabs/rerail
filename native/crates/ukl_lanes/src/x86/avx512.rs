@@ -368,6 +368,10 @@ pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
     unsafe { _mm512_castps_si512(_mm512_div_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_sqrt_ps(_mm512_castsi512_ps(a))) }
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
     unsafe { _mm512_castps_si512(_mm512_fmadd_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b), _mm512_castsi512_ps(c))) }
 }

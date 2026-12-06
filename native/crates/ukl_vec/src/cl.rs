@@ -5260,6 +5260,15 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::L((0..pa.len()).map(|p| self.b.ins().fma(pa[p], pb[p], pc[p])).collect())
                 }
             }
+            O::LaneOp if Builtin::of(u32::from(i.sub)) == Builtin::Sqrt => {
+                if i.shape == Shape::Uniform {
+                    let a = self.u(i.a);
+                    Rp::U(self.b.ins().sqrt(a))
+                } else {
+                    let pa = self.lanes(i.a, m);
+                    Rp::L((0..pa.len()).map(|p| self.b.ins().sqrt(pa[p])).collect())
+                }
+            }
             O::LaneOp => {
                 let bi = Builtin::of(u32::from(i.sub));
                 let from = M(i.c);

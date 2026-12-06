@@ -22,10 +22,10 @@ pub unsafe fn predictForestKernel_w8(argv: *const *const u8, l: &Launch) {
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 28752 + 28160);
-	let states = frames.add(n.div_ceil(8) as usize * 28160 + 28160);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 29776 + 29184);
+	let states = frames.add(n.div_ceil(8) as usize * 29184 + 29184);
 	for c in 0..n.div_ceil(8) as usize {
-		let fp = frames.add(c * 28160);
+		let fp = frames.add(c * 29184);
 		
 		(states.add(c * 592) as *mut u32).write(0);
 	}
@@ -37,8 +37,8 @@ pub unsafe fn predictForestKernel_w8(argv: *const *const u8, l: &Launch) {
 			if (st as *const u32).read() == 4294967295 {
 				continue;
 			}
-			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 28160), tg, argv };
-			let next = if lid0 + 8 <= n { i158f69cb53f9e4f8(cx, st) } else { i8b77cbea198629cd(cx, clt_r(iota(lid0), splat(n)), st) };
+			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 29184), tg, argv };
+			let next = if lid0 + 8 <= n { ia8944977ae8111fc(cx, st) } else { i4c4a31df09c5d2d1(cx, clt_r(iota(lid0), splat(n)), st) };
 			(st as *mut u32).write(next);
 			more |= next != 4294967295;
 		}

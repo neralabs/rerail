@@ -174,11 +174,17 @@ mod tests {
             "scanFlatTreesKernel",
             "emitFlatTreesBatchKernel",
         ];
+        const SCALAR_PREDICT_KERNELS: &[&str] = &[
+            "predictForest1LaneKernel",
+            "predictValuesForest1LaneKernel",
+        ];
         let write = std::env::var_os("UKL_RS_WRITE").is_some();
-        for (target, module, w) in [
-            (Target::Neon, "forest", 8u32),
-            (Target::Avx2, "forest_avx2", 8u32),
-            (Target::Avx512, "forest_avx512", 16u32),
+        for (target, module, w, kernels) in [
+            (Target::Neon, "forest", 8u32, AOT_KERNELS),
+            (Target::Sve2, "forest_sve2", 8u32, AOT_KERNELS),
+            (Target::Avx2, "forest_avx2", 8u32, AOT_KERNELS),
+            (Target::Avx512, "forest_avx512", 16u32, AOT_KERNELS),
+            (Target::Scalar, "forest_scalar", 1u32, SCALAR_PREDICT_KERNELS),
         ] {
             let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../native/crates/ukl_rust/src")).join(module);
             let text = ukl_cpu_text(w);
@@ -187,7 +193,7 @@ mod tests {
                 rerail_ukl_rust::digest(&text, &[]),
                 "the digest the files name the forest program by is the one its device finds it by"
             );
-            let files = rerail_ukl_vec::forest_files("/<forest>/randomforest_kernels_ukl.h", &text, w, target, AOT_KERNELS)
+            let files = rerail_ukl_vec::forest_files("/<forest>/randomforest_kernels_ukl.h", &text, w, target, kernels)
                 .unwrap_or_else(|e| panic!("{module}: {}", e.0));
             if write {
                 std::fs::create_dir_all(&dir).unwrap();

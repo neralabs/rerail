@@ -2668,6 +2668,10 @@ impl<'a> FnCg<'a> {
                     self.w.get(lc);
                     self.w.op(if m == M::F64 { 0xA0 } else { 0x92 });
                 }
+                Builtin::Sqrt => {
+                    self.w.get(la);
+                    self.w.op(if m == M::F64 { 0x9F } else { 0x91 });
+                }
                 _ => return err(format!("wasm: unsupported uniform lane_op {b:?}")),
             }
             self.w.set(dst[0]);
@@ -2777,6 +2781,11 @@ impl<'a> FnCg<'a> {
                         self.get_lane_reg(i.d, m, r);
                         self.w.simd(if m == M::F64 { 240 } else { 228 });
                     }
+                }
+                Builtin::Sqrt => {
+                    self.get_lane_reg(i.a, m, r);
+                    // f32x4.sqrt (227) / f64x2.sqrt (239).
+                    self.w.simd(if m == M::F64 { 239 } else { 227 });
                 }
                 Builtin::Popcount | Builtin::Clz if wide(from) => {
                     let va = self.s_v128[0];

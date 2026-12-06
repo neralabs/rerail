@@ -27,8 +27,8 @@ pub unsafe fn wave_filter_write_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (7, 2304, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, false), (18, 5120, 8, true), (20, 5632, 8, true), (21, 5888, 8, true), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true)]);
+		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (7, 2304, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, false), (18, 5120, 8, true), (20, 5632, 8, true), (21, 5888, 8, true), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i78be3ec7f59ea861(cx);
+		ibeec1a9b9d5cf12d(cx);
 	}
 }

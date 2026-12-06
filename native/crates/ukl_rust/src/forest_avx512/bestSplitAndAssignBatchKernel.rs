@@ -26,16 +26,16 @@ pub unsafe fn bestSplitAndAssignBatchKernel_w16(argv: *const *const u8, l: &Laun
 	assert!(n == 16, "bestSplitAndAssignBatchKernel: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 5]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 37888);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 38912);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			i14424160236904ae(cx);
+			i2de449d9f8c8ed90(cx);
 		} else {
-			i11b1e950c6892525(cx, clt_r(iota(lid0), splat(n)));
+			i0bd364976936251f(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

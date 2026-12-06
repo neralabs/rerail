@@ -778,7 +778,7 @@ impl<'a> Fun<'a> {
                     if matches!(b, Builtin::Barrier | Builtin::Yield | Builtin::SubGroupBarrier) {
                         return Err("a barrier".into());
                     }
-                    if matches!(b, Builtin::Fma | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs) {
+                    if matches!(b, Builtin::Fma | Builtin::Sqrt | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs) {
                         return Err(format!("{b:?}"));
                     }
                 }

@@ -30,6 +30,6 @@ pub unsafe fn replace_rows_replace_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (21, 5888, 8, false), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i872ad7717574b804(cx);
+		i2d2c2fc9d6c15ef2(cx);
 	}
 }

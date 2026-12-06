@@ -709,6 +709,10 @@ mod tests {
 
     /// Batch prediction on the host and on the device, CPU and wall a call, at each batch size: where the host's
     /// walk stops paying (`CostConfig::host_batch`).
+    ///
+    /// Rotates across distinct unseen windows of `test` on every repetition (preventing branch-predictor memorization
+    /// at small batch sizes), asserts numerical parity between `host` and `device` on every batch size, and measures
+    /// both standalone calls and engine-pool (`rerail_context::on_cores`) steady-state calls.
     #[test]
     #[ignore = "benchmark: --ignored --nocapture"]
     fn host_or_device_by_batch() {
@@ -716,18 +720,53 @@ mod tests {
             return;
         }
         let model = CostModel::train(&samples(12000), &CostConfig::default()).unwrap();
-        let test = samples(12000);
-        for b in [1usize, 4, 16, 64, 256, 1024] {
-            let qs: Vec<CostQuery> = test[..b].iter().map(query).collect();
-            for (what, hb) in [("host", usize::MAX), ("device", 0)] {
-                let m = CostModel { host_batch: hb, ..CostModel::from_bytes(&model.to_bytes()).unwrap() };
-                m.predict(&qs).unwrap();
-                let reps = 50;
-                let (w, c) = (std::time::Instant::now(), crate::process_cpu());
-                for _ in 0..reps {
-                    m.predict(&qs).unwrap();
+        // Distinct held-out test rows (offset by 12000 so queries are not identical to training order).
+        let test = samples(24000).split_off(12000);
+        let bytes = model.to_bytes();
+        eprintln!(
+            "BACKEND={} RERAIL_CPU_RUST={}",
+            crate::device::backend(),
+            std::env::var("RERAIL_CPU_RUST").unwrap_or_else(|_| "1".into()),
+        );
+        for (mode_name, in_pool) in [("standalone", false), ("on_pool", true)] {
+            eprintln!("--- host_or_device_by_batch ({mode_name}, rotating unseen rows) ---");
+            for b in [1usize, 4, 16, 64, 256, 1024, 4096] {
+                let reps = if b >= 4096 { 20 } else { 50 };
+                let stride = (test.len() - b).max(1);
+                let windows: Vec<Vec<CostQuery>> = (0..reps)
+                    .map(|r| {
+                        let off = (r * b.max(17)) % stride;
+                        test[off..off + b].iter().map(query).collect()
+                    })
+                    .collect();
+                let m_host = CostModel { host_batch: usize::MAX, ..CostModel::from_bytes(&bytes).unwrap() };
+                let m_dev = CostModel { host_batch: 0, ..CostModel::from_bytes(&bytes).unwrap() };
+                // Parity check between host and device on the first batch.
+                let ref_host = m_host.predict(&windows[0]).unwrap();
+                let ref_dev = m_dev.predict(&windows[0]).unwrap();
+                assert_eq!(ref_host.len(), ref_dev.len());
+                for (i, (h, d)) in ref_host.iter().zip(&ref_dev).enumerate() {
+                    let (h, d) = (h.as_ref().expect("host prediction"), d.as_ref().expect("device prediction"));
+                    let rel_w = (h.wall - d.wall).abs() / h.wall.abs().max(1e-12);
+                    let rel_c = (h.cpu - d.cpu).abs() / h.cpu.abs().max(1e-12);
+                    assert!(rel_w < 1e-3 && rel_c < 1e-3, "parity mismatch at b={b} row={i}: host={h:?} dev={d:?}");
                 }
-                eprintln!("BATCH {b:5} {what:6}: {:8.1} us wall {:8.1} us CPU a call", w.elapsed().as_secs_f64() / reps as f64 * 1e6, (crate::process_cpu() - c) / reps as f64 * 1e6);
+                for (what, m) in [("host", &m_host), ("device", &m_dev)] {
+                    // Warm up on a window before timing.
+                    let _ = m.predict(&windows[0]).unwrap();
+                    let run = || {
+                        let (w, c) = (std::time::Instant::now(), crate::process_cpu());
+                        let mut sink = 0.0f64;
+                        for win in &windows {
+                            let out = m.predict(win).unwrap();
+                            sink += out[0].as_ref().map_or(0.0, |p| p.wall);
+                        }
+                        std::hint::black_box(sink);
+                        (w.elapsed().as_secs_f64() / reps as f64 * 1e6, (crate::process_cpu() - c) / reps as f64 * 1e6)
+                    };
+                    let (wall_us, cpu_us) = if in_pool { rerail_context::on_cores(run) } else { run() };
+                    eprintln!("BATCH {b:5} {mode_name:10} {what:6}: {wall_us:8.1} us wall {cpu_us:8.1} us CPU a call ({:6.2} us/row)", wall_us / b as f64);
+                }
             }
         }
         eprintln!("{model:?}");

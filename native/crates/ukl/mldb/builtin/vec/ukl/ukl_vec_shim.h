@@ -119,15 +119,7 @@ static inline float fma(float a, float b, float c) { return __ukl_fma(a, b, c); 
 #define INFINITY __ukl_as_float(0x7f800000u)
 #define NAN __ukl_as_float(0x7fc00000u)
 
-static inline float sqrt(float x)
-{
-    if (x <= 0.0f) return 0.0f;
-    float y = __ukl_as_float(0x1fbd1df5u + (__ukl_as_uint32_t(x) >> 1u));
-    y = 0.5f * (y + x / y);
-    y = 0.5f * (y + x / y);
-    y = 0.5f * (y + x / y);
-    return y;
-}
+static inline float sqrt(float x) { return __ukl_sqrt(x); }
 
 // Metal's `extract_bits`: `bits` bits of `val` from `offset` up.
 static inline uint32_t extract_bits(uint32_t val, uint16_t offset, uint32_t bits)

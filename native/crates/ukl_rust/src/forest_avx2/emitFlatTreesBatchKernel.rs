@@ -22,16 +22,16 @@ pub unsafe fn emitFlatTreesBatchKernel_w8(argv: *const *const u8, l: &Launch) {
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 40]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 29696);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 30208);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i1417c5aa4a1585aa(cx);
+			i1938056889c8acc1(cx);
 		} else {
-			i4cffead7f3ff1a1f(cx, clt_r(iota(lid0), splat(n)));
+			i6540c3e238863a27(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

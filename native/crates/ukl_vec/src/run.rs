@@ -524,6 +524,8 @@ impl Cx<'_> {
             // Rounded once, as the compiled code's `fmla`.
             Builtin::Fma if m == M::F32 => f32::from_bits(a as u32).mul_add(f32::from_bits(x as u32), f32::from_bits(y as u32)).to_bits() as u64,
             Builtin::Fma if m == M::F64 => f64::from_bits(a).mul_add(f64::from_bits(x), f64::from_bits(y)).to_bits(),
+            Builtin::Sqrt if m == M::F32 => f32::from_bits(a as u32).sqrt().to_bits() as u64,
+            Builtin::Sqrt if m == M::F64 => f64::from_bits(a).sqrt().to_bits(),
             _ => return Err(self.err(&format!("{b:?} as a lane's own"))),
         })
     }

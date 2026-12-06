@@ -122,6 +122,9 @@ struct L<'a> {
     /// return type.
     at: u32,
     frame: u32,
+    /// Scalar/8-byte frame offset kinds seen so far in this function (`0` int, `1` float, `2` agg), so disjoint
+    /// scopes never share a frame offset across incompatible SSA promotion kinds.
+    slot_kind: HashMap<u32, u8>,
     /// The function's variables numbered so far (a `Local`'s fourth word).
     decls: u32,
     shared: u32,
@@ -149,6 +152,7 @@ pub fn lower(source: &crate::Source, tape: &rerail_c_lean::Tape) -> R<Program> {
         scopes: Vec::new(),
         at: 0,
         frame: 0,
+        slot_kind: HashMap::new(),
         decls: 0,
         shared: 0,
         ret: Ty::Void,
@@ -903,6 +907,7 @@ impl L<'_> {
         let mut words = vec![id, 0, 0, self.m(&ret).0, params.len() as u32];
         self.scopes.push(HashMap::new());
         (self.at, self.frame, self.shared, self.ret, self.decls) = (0, 0, 0, ret, 0);
+        self.slot_kind.clear();
         for (n, t) in &params {
             let at = self.alloc(t);
             words.extend([at, self.m(t).0]);
@@ -938,7 +943,21 @@ impl L<'_> {
     /// A place in the frame for a value of `t`.
     fn alloc(&mut self, t: &Ty) -> u32 {
         let (size, align) = t.layout(&self.structs);
-        let at = self.at.next_multiple_of(align.clamp(8, 16) as u32);
+        let a = align.clamp(8, 16) as u32;
+        let mut at = self.at.next_multiple_of(a);
+        if size <= 8 {
+            let kind = if matches!(t, Ty::Struct(_) | Ty::Array(_, _)) {
+                2u8
+            } else if matches!(t, Ty::Float(_)) {
+                1u8
+            } else {
+                0u8
+            };
+            while self.slot_kind.get(&at).is_some_and(|&prev| prev != kind) {
+                at += a;
+            }
+            self.slot_kind.insert(at, kind);
+        }
         self.at = at + size.max(1) as u32;
         self.frame = self.frame.max(self.at);
         at
@@ -1386,7 +1405,7 @@ impl L<'_> {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t.clone(), vec![arg(0), t])
             }
-            Builtin::Popcount | Builtin::Clz | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
+            Builtin::Popcount | Builtin::Clz | Builtin::Sqrt | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
             Builtin::ClockNs => (U64, vec![]),
             Builtin::MulHi | Builtin::Min | Builtin::Max => {
                 let t = Ty::common(&arg(0), &arg(1));

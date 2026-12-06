@@ -2700,6 +2700,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                 Builtin::Min => format!("{a}.min({b})"),
                 Builtin::Max => format!("{a}.max({b})"),
                 Builtin::Fma => format!("{a}.mul_add({b}, {})", self.n(i.d)),
+                Builtin::Sqrt => format!("{a}.sqrt()"),
                 _ => return err(format!("a lane's {bi:?}")),
             };
             self.def(x, e);
@@ -2716,6 +2717,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             Builtin::Min if from == M::F32 => format!("R(core::array::from_fn::<_, {p}, _>(|r| vfminq_f32_bits({a}.0[r], {}.0[r])))", self.lanes(i.b, from)),
             Builtin::Max if from == M::F32 => format!("R(core::array::from_fn::<_, {p}, _>(|r| vfmaxq_f32_bits({a}.0[r], {}.0[r])))", self.lanes(i.b, from)),
             Builtin::Fma if from == M::F32 => format!("R(core::array::from_fn::<_, {p}, _>(|r| vfmaq_f32_bits({a}.0[r], {}.0[r], {}.0[r])))", self.lanes(i.b, from), self.lanes(i.d, from)),
+            Builtin::Sqrt if from == M::F32 => format!("R(core::array::from_fn::<_, {p}, _>(|r| vsqrtq_f32_bits({a}.0[r])))"),
             Builtin::As if !Self::wide(from) && !Self::wide(m) => a,
             Builtin::As if Self::wide(from) && Self::wide(m) => a,
             _ => {
@@ -2731,6 +2733,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                     Builtin::Min => "x0.min(x1)".to_string(),
                     Builtin::Max => "x0.max(x1)".into(),
                     Builtin::Fma => "x0.mul_add(x1, x2)".into(),
+                    Builtin::Sqrt => "x0.sqrt()".into(),
                     Builtin::As => match (from, m) {
                         (M::F32 | M::F64, _) => format!("x0.to_bits() as {rt}"),
                         (_, M::F32) => "f32::from_bits(x0 as u32)".into(),

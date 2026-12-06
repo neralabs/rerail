@@ -274,6 +274,8 @@ pub enum Builtin {
     Max,
     /// `a * b + c`, rounded once (`__ukl_fma`, and what a floating `a * b + c` contracts to).
     Fma,
+    /// IEEE-754 square root (`__ukl_sqrt`): hardware `vsqrtq_f32` / `_mm256_sqrt_ps` / `_mm512_sqrt_ps` / `f32x4.sqrt`.
+    Sqrt,
     /// A condition most lanes take, or few do (`UKL_LIKELY`, `UKL_UNLIKELY`): the condition, its hint the `if`'s
     /// (`lower`), never a node of a tape.
     Likely,
@@ -343,6 +345,7 @@ impl Builtin {
             "__ukl_min" => Builtin::Min,
             "__ukl_max" => Builtin::Max,
             "__ukl_fma" => Builtin::Fma,
+            "__ukl_sqrt" => Builtin::Sqrt,
             "__ukl_likely" => Builtin::Likely,
             "__ukl_unlikely" => Builtin::Unlikely,
             "__ukl_clock_ns" => Builtin::ClockNs,

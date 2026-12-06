@@ -26,16 +26,16 @@ pub unsafe fn updatePartitionNumbersBatchKernel_w16(argv: *const *const u8, l: &
 	assert!(n == 16, "updatePartitionNumbersBatchKernel: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 4]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 35840);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 30720);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			i510d21e3213f09fb(cx);
+			ic56ab0217e35b2ff(cx);
 		} else {
-			i1094f3291123d601(cx, clt_r(iota(lid0), splat(n)));
+			i7fa24b98e00f216c(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

@@ -475,6 +475,8 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         let simd_w: i64 = if is_cpu { i64::from(rerail_gpu::vec::cpu_group()) } else { 32 };
         let assign_threads: i64 = if is_cpu { simd_w } else { 128 };
         let upn_threads: i64 = if is_cpu { simd_w } else { 256 };
+        let clear_block: i64 = if is_cpu { 1024 } else { 256 };
+        let clear_threads: i64 = if is_cpu { simd_w } else { 256 };
         let upn_blocks: i64 = if is_cpu {
             ((nr as i64 + 255) / 256).clamp(4, 256)
         } else {
@@ -641,6 +643,8 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
             ("assign-threads", assign_threads),
             ("upn-threads", upn_threads),
             ("upn-blocks", upn_blocks),
+            ("clear-block", clear_block),
+            ("clear-threads", clear_threads),
             ("seed-base", seed_base),
             ("keep24", keep24),
             ("sample", sample),

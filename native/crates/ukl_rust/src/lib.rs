@@ -17,6 +17,13 @@ pub mod label_leaves_w8;
 pub mod delta;
 #[cfg(target_arch = "aarch64")]
 pub mod forest;
+/// Hardware SVE2 random-forest kernels (8 lanes), compiled on Linux aarch64 and runtime-dispatched via
+/// `rerail_ukl_lanes::sve2::available()`.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub mod forest_sve2;
+/// Portable 1-lane scalar AOT prediction kernels (`predictForest1LaneKernel`, `predictValuesForest1LaneKernel`),
+/// eliminating SIMD tree-walk divergence on CPU across all architectures.
+pub mod forest_scalar;
 /// Hardware SVE2 delta-executor kernels (8 lanes: predicated `ld1w`/`st1w` gathers/scatters, masked
 /// loads/stores, `cnt z.s`), compiled on Linux aarch64 where non-streaming SVE2 exists (zero macOS
 /// compile cost) and runtime-dispatched via `rerail_ukl_lanes::sve2::available()`.
@@ -150,16 +157,33 @@ fn delta_set() -> Option<DeltaSet> {
     None
 }
 
+fn with_scalar_predict(mut ks: Vec<(&'static str, Kernel)>) -> Vec<(&'static str, Kernel)> {
+    if ks.is_empty() {
+        return ks;
+    }
+    let scalar = forest_scalar::kernels(forest_scalar::DIGEST);
+    for (name, f) in &mut ks {
+        if let Some(&(_, sf)) = scalar.iter().find(|(sn, _)| sn == name) {
+            *f = sf;
+        }
+    }
+    ks
+}
+
 #[cfg(target_arch = "aarch64")]
 fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
-    forest::kernels(d)
+    #[cfg(target_os = "linux")]
+    if rerail_ukl_lanes::sve2::available() {
+        return with_scalar_predict(forest_sve2::kernels(d));
+    }
+    with_scalar_predict(forest::kernels(d))
 }
 #[cfg(target_arch = "x86_64")]
 fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
     if x86::avx512() {
-        forest_avx512::kernels(d)
+        with_scalar_predict(forest_avx512::kernels(d))
     } else if x86::avx2() {
-        forest_avx2::kernels(d)
+        with_scalar_predict(forest_avx2::kernels(d))
     } else {
         Vec::new()
     }

@@ -260,6 +260,10 @@ pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
     f32x4_div(a, b)
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: Reg) -> Reg {
+    f32x4_sqrt(a)
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
     f32x4_add(f32x4_mul(a, b), c)
 }

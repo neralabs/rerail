@@ -513,6 +513,10 @@ pub unsafe fn vfdivq_f32_bits(x: Reg, y: Reg) -> Reg {
     unsafe { a::vreinterpretq_u32_f32(a::vdivq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(x: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vsqrtq_f32(a::vreinterpretq_f32_u32(x))) }
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(x: Reg, y: Reg, z: Reg) -> Reg {
     unsafe { a::vreinterpretq_u32_f32(a::vfmaq_f32(a::vreinterpretq_f32_u32(z), a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
 }
