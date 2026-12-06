@@ -2622,9 +2622,9 @@ pub const DERIVED_BY: [(&str, &str); 5] = [
 /// The library file whose `reference_edge` and `reference_open` are W's Rust graph (`corpus::w_references`).
 pub const REFERENCES_W: &str = "python/references_w.rerail";
 
-/// An include's name as the run reads it: `python/references.rerail` is `REFERENCES_W`, the reference graph made by
-/// W's Rust (user decision, 2026-11-27: on by default again while the rules' graph is made faster), unless
-/// `RERAIL_REFERENCES=rules` or a caller's `set_references_rules` asks for the rules' (decision 0483); else itself.
+/// An include's name as the run reads it: `python/references.rerail` uses the rules' graph by default (decision 0483),
+/// switching to `REFERENCES_W` (W's Rust graph) only when `RERAIL_REFERENCES=rust` or `RERAIL_REFERENCES=w` is set
+/// (kept as an opt-in fallback).
 pub(in crate::code_rule_dsl) fn include_switched(name: &str) -> String {
     if name == "python/references.rerail" && !references_by_rules() {
         return REFERENCES_W.to_owned();
@@ -2636,7 +2636,7 @@ pub(in crate::code_rule_dsl) fn include_switched(name: &str) -> String {
 pub fn references_by_rules() -> bool {
     match rerail_prof::code_rule_dsl::logic::profile::bound::<ReferencesByRules>().0 {
         Some(rules) => rules,
-        None => std::env::var("RERAIL_REFERENCES").is_ok_and(|v| v == "rules"),
+        None => !std::env::var("RERAIL_REFERENCES").is_ok_and(|v| matches!(v.as_str(), "rust" | "w")),
     }
 }
 
