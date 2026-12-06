@@ -1160,7 +1160,7 @@ impl<'a> P<'a> {
                 let n = self.open(K::MacroInvocation);
                 self.tk(K::THash)?;
                 self.simple_identifier()?;
-                if (self.peek() == T::Lt && self.touching()) || (self.peek() == T::LBracket && !self.tok().nl) {
+                if self.peek() == T::Lt || (self.peek() == T::LBracket && !self.tok().nl) {
                     return self.refuse();
                 }
                 if matches!(self.peek(), T::LParen) && self.touching() || self.peek() == T::LBrace && !self.no_lambda {

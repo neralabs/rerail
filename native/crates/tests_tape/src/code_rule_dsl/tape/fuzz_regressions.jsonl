@@ -245,3 +245,7 @@
 {"id":"c-lean-ms-call-modifier-before-type","dialect":"c","issue":"c_lean accepted ms_call_modifier ('__thiscall') before type specifier in declaration_specifiers","text":"__thiscall _thiscall c;c;\n"}
 {"id":"scala-lean-prefix-op-before-newline-rbrace","dialect":"scala","issue":"scala_lean parsed '+' before '\\n}' as operator_identifier instead of refusing","text":"tgT {+\n}\n"}
 {"id":"scala-lean-top-semi-after-auto-semi","dialect":"scala","issue":"scala_lean accepted explicit ';' at top level after automatic semicolon","text":"se/vs*\n\n\n\n;"}
+{"id":"swift-lean-macro-invocation-lt-after-newline","dialect":"swift","issue":"swift_lean only refused touching '<' after #ident instead of any '<' (including after newline '#ak\\n<sc')","text":"#ak\n<sc"}
+{"id":"scala-lean-colon-arg-after-ascription","dialect":"scala","issue":"scala_lean wrapped ascription_expression in call_expression for trailing colon argument on 'ea: 2:\\n\\nd: /'","text":"ea: 2:\n\nd: /"}
+{"id":"scala-lean-constructor-annotation-newline","dialect":"scala","issue":"scala_lean kept '@' in constructor_annotation on 'class A @\\nfalsea' where tree-sitter-scala drops it","text":"class A @\nfalsea"}
+{"id":"scala-lean-def-decl-before-indented-line","dialect":"scala","issue":"scala_lean closed function_declaration before indented next line on 'def \\n<=\\n  ase9'","text":"def \n<=\n  ase9"}

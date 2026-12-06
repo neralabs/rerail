@@ -5211,7 +5211,10 @@ impl<L: Layout> P<'_, L> {
                 break 'b1;
             }
             j += 1;
-            if matches!(self.word_at(j), w::COLON_28 | w::EQ_36 | w::PLUS_EQ_46..=w::PERCENT_EQ_50) {
+            if matches!(self.word_at(j), w::COLON_28 | w::EQ_36 | w::STAR_EQ_48..=w::PERCENT_EQ_50) {
+                return true;
+            }
+            if matches!(self.word_at(j), w::PLUS_EQ_46 | w::MINUS_EQ_47) && !self.bit_at(j, 3) {
                 return true;
             }
             break 'b1;

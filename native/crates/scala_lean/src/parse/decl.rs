@@ -396,6 +396,9 @@ impl P<'_> {
         let a = self.open(K::Annotation);
         // Kept: the annotation's automaton (the plain annotation's) drops it.
         self.stored(K::TAt, f::NONE, true)?;
+        if self.tok().nl {
+            return self.refuse();
+        }
         let t = self.annotation_type()?;
         self.t.refield(t, f::NAME);
         if self.peek() == T::LParen && self.touching() {
@@ -1065,6 +1068,9 @@ impl P<'_> {
             self.t.refield(b, f::BODY);
         } else {
             // A declaration: the node is retyped when it closes.
+            if self.tok().nl && self.layout(v::INDENT)? == Some(Ext::Indent) {
+                return self.refuse();
+            }
             self.retype = Some(K::FunctionDeclaration);
         }
         Ok(())

@@ -638,7 +638,7 @@ mark cref       = tokens simple_identifier "::"
 # A name and `=` (or an assignment's operator): an assignment to it, or a named argument; and a
 # name and `:`, a function type's named parameter (`(url: String) -> Unit`). A `!` after a line break
 # before `in` or `is`: a `when` entry's negated test.
-mark named      = tokens simple_identifier | backtick_name "=" | "+=" | "-=" | "*=" | "/=" | "%=" | ":", before "!" with semi "in" | "is", unless before "package"
+mark named      = tokens simple_identifier | backtick_name "=" | "*=" | "/=" | "%=" | ":", before simple_identifier | backtick_name "+=" | "-=" without semi, before "!" with semi "in" | "is", unless before "package"
 # An enum class's `enum`, a soft word elsewhere.
 mark enum_class = tokens "enum" "class"
 # `fun interface`: a class's, as the lean parser's `declaration_ahead` reads `fun` before

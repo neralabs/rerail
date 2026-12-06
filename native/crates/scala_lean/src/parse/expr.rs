@@ -255,6 +255,9 @@ impl P<'_> {
             }
             if t.kind == T::Op && t.code == op::COLON && !t.nl {
                 if let Some(eol) = self.colon_argument_ahead()? {
+                    if self.t.kind_at(n) == K::AscriptionExpression {
+                        return self.refuse();
+                    }
                     // A colon argument after an infix expression (`"a" -> b:`): the call's
                     // function is the expression so far.
                     self.t.refield(n, f::FUNCTION);
