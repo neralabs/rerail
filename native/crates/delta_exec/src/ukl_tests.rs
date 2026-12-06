@@ -171,11 +171,11 @@ fn a_line_whose_relations_grew_past_a_search_is_due() {
     let src = "p(x, y, z) :- a(x), b(x, y), c(x, z).\n";
     let ins = |b: &Vec<Vec<i64>>| vec![("a", a.clone(), vec![(vec![4], 1)]), ("b", b.clone(), vec![(vec![4, 0], 1)]), ("c", c.clone(), vec![(vec![4, 7], 1)])];
     let x = super::rule_over(&mut dir, src, &ins(&small), 3);
-    let rels = crate::wave::rels_block(&mut dir, &x.binds, &x.shapes, None).unwrap();
+    let rels = crate::wave::rels_block(&mut dir, &x.binds, &x.shapes, crate::wave::Select::ALL).unwrap();
     crate::chains::plan_order(&cpu, &mut dir, &x.chains, rels, 0, false).unwrap();
     // The same chains over `b` grown.
     let grown = super::rule_over(&mut dir, src, &ins(&big), 3);
-    let rels = crate::wave::rels_block(&mut dir, &grown.binds, &grown.shapes, None).unwrap();
+    let rels = crate::wave::rels_block(&mut dir, &grown.binds, &grown.shapes, crate::wave::Select::ALL).unwrap();
     crate::chains::plan_lines(&cpu, &mut dir, &x.chains, rels, false).unwrap();
     let due = |r: &str| memo_word(&dir, &x.chains, term_of(&dir, &x.chains, r), twin::ME_DUE, 4) as u32;
     assert_eq!(due("a"), twin::DUE_GREEDY, "a's term: b grew 300 times");
@@ -196,7 +196,7 @@ fn a_line_whose_relation_doubled_is_priced_again() {
     for (per, want) in [(2, twin::DUE_NONE), (3, twin::DUE_GREEDY)] {
         let mut dir = Directory::default();
         let (x, g) = super::doubled_rule(&mut dir, per);
-        let rels = crate::wave::rels_block(&mut dir, &g.binds, &g.shapes, None).unwrap();
+        let rels = crate::wave::rels_block(&mut dir, &g.binds, &g.shapes, crate::wave::Select::ALL).unwrap();
         crate::chains::plan_lines(&cpu, &mut dir, &x.chains, rels, false).unwrap();
         let due = |r: &str| memo_word(&dir, &x.chains, term_of(&dir, &x.chains, r), twin::ME_DUE, 4) as u32;
         assert_eq!((due("a"), due("c"), due("b")), (want, want, twin::DUE_NONE), "b of {} rows", 3 * per + 1);
@@ -208,7 +208,7 @@ fn a_line_whose_relation_doubled_is_priced_again() {
 fn term_planned(dir: &mut Directory, x: &super::Cross, rel: &str) -> (u32, Vec<String>, u64, u64) {
     use rerail_delta_twins::chains as twin;
     let cpu = Runner::new().unwrap();
-    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).unwrap();
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, crate::wave::Select::ALL).unwrap();
     crate::chains::plan_order(&cpu, dir, &x.chains, rels, 0, false).unwrap();
     let t = term_of(dir, &x.chains, rel);
     let l = dir.read("plan", &[x.chains.block]).unwrap();
@@ -295,7 +295,7 @@ fn a_line_that_ran_past_its_price_is_searched() {
     let b: Vec<Vec<i64>> = (1000..6000).map(|x| vec![x, 0]).chain((0..300).map(|y| vec![4, y])).collect();
     let c: Vec<Vec<i64>> = vec![vec![4, 7]];
     let x = super::rule_over(&mut dir, "p(x, y, z) :- a(x), b(x, y), c(x, z).\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![9999, 1], 1)]), ("c", c, vec![(vec![5, 7], 1)])], 3);
-    let rels = crate::wave::rels_block(&mut dir, &x.binds, &x.shapes, None).unwrap();
+    let rels = crate::wave::rels_block(&mut dir, &x.binds, &x.shapes, crate::wave::Select::ALL).unwrap();
     crate::chains::plan_order(&cpu, &mut dir, &x.chains, rels, 0, false).unwrap();
     let t = term_of(&dir, &x.chains, "a");
     let price = memo_word(&dir, &x.chains, t, twin::ME_PRICE, 8);
@@ -418,7 +418,7 @@ fn a_reordered_lines_pattern_is_built_before_it_runs_and_an_unread_one_dropped()
         (bind.before, bind.after) = (None, Some(head));
     }
     let x2 = super::Cross { binds, ..x };
-    let rels2 = crate::wave::rels_block(&mut dir, &x2.binds, &x2.shapes, None).unwrap();
+    let rels2 = crate::wave::rels_block(&mut dir, &x2.binds, &x2.shapes, crate::wave::Select::ALL).unwrap();
     crate::chains::plan_order(&cpu, &mut dir, &x2.chains, rels2, 0, false).unwrap();
     let l = dir.read("memo", &[x2.chains.memo]).unwrap();
     let n = u32::from_le_bytes(l.block(0)[twin::MH_FOLDS_AT..twin::MH_FOLDS_AT + 4].try_into().unwrap());

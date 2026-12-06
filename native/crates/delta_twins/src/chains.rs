@@ -310,17 +310,20 @@ pub const HEAD_AGG_MASK: u32 = 0x7 << HEAD_AGG_SHIFT;
 
 /// The aggregates' relations (R14, S3): named by the chain block, past every atom (atoms count up from 0, far below
 /// 2^31): `G` (a row a group, the aggregate's value its last column), `M` (`min` and `max`'s values, a group's in
-/// order) and `C` (the context), by the rule's item and the aggregate's place among its rule's.
+/// order), `C` (the context) and `S` (`min` and `max`'s groups' state: the window's, S4), by the rule's item and the
+/// aggregate's place among its rule's, four names a place.
 pub const AGG_REL: u32 = 1 << 31;
 pub const AGG_G: u32 = 0;
 pub const AGG_M: u32 = 1;
 pub const AGG_C: u32 = 2;
+pub const AGG_S: u32 = 3;
+pub const AGG_PARTS: u32 = 4;
 /// The most aggregates a rule holds (each a step and a literal of its body at least), and the most rules a chain block
 /// names aggregates' relations for.
 pub const MAX_AGGS: usize = MAX_STEPS / 2;
 pub const MAX_AGG_ITEMS: usize = 1 << 23;
 pub const fn agg_rel(item: usize, a: usize, part: u32) -> u32 {
-    AGG_REL | (item as u32) << 8 | (3 * a as u32 + part)
+    AGG_REL | (item as u32) << 8 | (AGG_PARTS * a as u32 + part)
 }
 
 pub const WHY_TOO_LONG: u32 = 1;
@@ -1410,7 +1413,8 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         }
         // An aggregate's step probed by all its shared variables reads an empty group as one row of 0 (`count`, `sum`).
         let all = (1u32 << nx) - 1;
-        let wempty = if empty && mask & all == all { WH_EMPTY } else { 0 };
+        // As a term's source, its change walk gives the empty cell's change beside each row (S4).
+        let wempty = if empty && (mask & all == all || side == SIDE_CHANGE) { WH_EMPTY } else { 0 };
         w.set(s + 3, wh | side << 8 | neg << 16 | wempty);
         w.set(s + 7, mask);
         s += STEP_WORDS + COL_WORDS * arity;
@@ -1731,7 +1735,8 @@ pub const WH_RANGE_MASK: u32 = 0x7 << WH_RANGE_SHIFT;
 /// range. The planner reads the mark (`Line::own`), since `reaches` is a one-item phase's.
 pub const WH_OWN: u32 = 1 << 28;
 /// An aggregate's probe of its `G` (R14, S3) for `count` or `sum`: a group with no row reads as one row of 0, where the
-/// probe binds every shared variable.
+/// probe binds every shared variable; and its change as a term's source, whose walk gives the empty cell's change beside
+/// each row (S4).
 pub const WH_EMPTY: u32 = 1 << 29;
 
 /// Whether a comparison's code is one a range reads: `<`, `<=`, `>`, `>=` (`wave::compare`'s 2 to 5).

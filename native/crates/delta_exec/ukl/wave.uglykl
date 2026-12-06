@@ -228,10 +228,21 @@ UKL_INLINE bool wv_holds(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk 
     return a >= b;
 }
 
-// Whether chain `x` is of the run's stratum (`RL_STRATUM_AT`; every chain is when it names none).
-UKL_INLINE bool wv_of_stratum(CBlk ch, CBlk rels, uint32_t x) {
-    uint32_t s = U32(rels, RL_STRATUM_AT);
-    return s == NONE || U32(ch, wv_chain_at(ch, x) + 12u) == s;
+// Chain `x`'s part of its stratum (R14, S4; the twin's `chain_part`): an aggregate's context's, its body's, or its
+// rule's own.
+UKL_INLINE uint32_t wv_chain_part(CBlk ch, uint32_t x) {
+    uint32_t w = wv_wave(ch, x);
+    return w == CH_WAVE_CONTEXT ? CH_PART_CONTEXT : w == CH_WAVE_BODY ? CH_PART_BODY : CH_PART_RULE;
+}
+
+// Whether chain `x` is of the run's (the twin's `of_run`): of its stratum (`RL_STRATUM_AT`; every chain is when it names
+// none) and its part (`RL_PART_AT`, R14 S4), an aggregate's part's chain a cold one in a cold pass, a term in a terms
+// pass (`mode`).
+UKL_INLINE bool wv_of_run(CBlk ch, CBlk rels, uint32_t x, uint32_t mode) {
+    uint32_t s = U32(rels, RL_STRATUM_AT), at = wv_chain_at(ch, x), part = wv_chain_part(ch, x);
+    if (s != NONE && U32(ch, at + 12u) != s) return false;
+    if (part != U32(rels, RL_PART_AT)) return false;
+    return part == CH_PART_RULE || (U32(ch, at + 16u) == NONE) == (mode == MODE_COLD);
 }
 
 // A frame's hole's chain (`wv_hole`): no chain's, no kernel's.
@@ -239,10 +250,10 @@ UKL_INLINE bool wv_of_stratum(CBlk ch, CBlk rels, uint32_t x) {
 
 // Tuple `i`'s step at the launch's position if kernel `k` owns it (NONE: not its; `head` owns no frame operator's; a
 // chain of a stratum other than the run's, nobody's; a hole, nobody's).
-UKL_INLINE uint32_t wv_ours(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t k) {
+UKL_INLINE uint32_t wv_ours(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t k, uint32_t mode) {
     if (FT(fin, i, T_CHAIN) == WV_HOLE) return NONE;
     uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p);
-    if (k == CH_OP_HEAD || wv_owner(ch, s) != k || !wv_of_stratum(ch, rels, FT(fin, i, T_CHAIN))) return NONE;
+    if (k == CH_OP_HEAD || wv_owner(ch, s) != k || !wv_of_run(ch, rels, FT(fin, i, T_CHAIN), mode)) return NONE;
     return s;
 }
 
@@ -575,6 +586,14 @@ UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
     // A row the run added, found by a pattern index: a place in its output's runs.
     uint32_t id = FT(x.fin, x.i, T_COLS + f), mine = fx_rounds_own(x.rels, x.f, e);
     if ((id & RUN_ROW) != 0u && mine != NONE) return wv_run_get(x.t, x.f, mine, id, c);
+    // The empty cell (R14, S4): its value 0; its key, its change's row's, in the state that holds that row (the cell's
+    // change has the row's opposite sign). A key its probe bound is read where it was bound, never here (0 if it were).
+    // One state read either way (an inlined read more is loop exits more: decision 0672).
+    if ((U32(x.ch, s + 12u) & CH_WH_EMPTY) != 0u && (id & EMPTY_ROW) != 0u) {
+        if (c == st_arity(x.ch, s) - 1u || id == EMPTY_NONE) return 0;
+        sign = -sign;
+        id &= EMPTY_ROW - 1u;
+    }
     uint32_t head = wv_rhead(x, e, st_side(x.ch, s), sign);
     return rl_cell(x.t, x.rels, e, head, id, c);
 }
@@ -608,17 +627,18 @@ UKL_INLINE int64_t wv_xv(Xt x, uint32_t s, uint32_t c) {
 
 // Whether row `id` of relation `e`'s state at `h` agrees with step `s`'s known columns and its columns tested against
 // its own row.
-UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) {
+UKL_INLINE bool wv_xfits_but(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id, uint32_t skip) {
     for (uint32_t c = 0u; c < st_arity(x.ch, s); c++) {
         uint32_t en = st_col(s, c);
         if (U32(x.ch, en) == CH_TAG_SAME) {
             if (rl_cell(x.t, x.rels, e, h, id, c) != rl_cell(x.t, x.rels, e, h, id, U32(x.ch, en + 4u) >> 16u & 0xFFu)) return false;
-        } else if (wv_xknown(x, s, c) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xv(x, s, c)) {
+        } else if (c != skip && wv_xknown(x, s, c) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xv(x, s, c)) {
             return false;
         }
     }
     return true;
 }
+UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) { return wv_xfits_but(x, s, e, h, id, NONE); }
 
 // Whether place `id` of runs `r` (a round's source) agrees with step `s`'s known columns and its columns tested against
 // its own row.
@@ -796,13 +816,57 @@ UKL_INLINE void wv_within(Xt x, UKL_PRIVATE Probe* p, uint32_t s, uint32_t e, ui
     probe_within(p, tc, lo, hi);
 }
 
+// ---- an aggregate's empty cell (R14, S4) -------------------------------------------------------------------------
+
+// Column `c` of the key the empty cell's test reads: step `s`'s known column (`kid` NONE: a probe's key), or row `kid`
+// of relation `e`'s state at `kh` (a change row's).
+UKL_INLINE int64_t wv_ekey(Xt x, uint32_t s, uint32_t e, uint32_t kh, uint32_t kid, uint32_t c) {
+    return kid == NONE ? wv_xv(x, s, c) : rl_cell(x.t, x.rels, e, kh, kid, c);
+}
+
+// Whether relation `e`'s state at `h` holds a row of the key (`wv_ekey`: its first arity − 1 columns; the twin's
+// `holds_key`): one probe by its first two columns, the rest compared.
+UKL_LARGE bool wv_holds_key(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t kh, uint32_t kid) {
+    if (h == NONE) return false;
+    uint32_t n = st_arity(x.ch, s) - 1u;
+    Probe p = probe_none(x.t, h);
+    p.n = n < 2u ? n : 2u;
+    p.cols = (uint64_t)rl_col(x.rels, e, 0u) | (uint64_t)(n > 1u ? rl_col(x.rels, e, 1u) : 0u) << 4u;
+    p.v = n > 0u ? wv_ekey(x, s, e, kh, kid, 0u) : 0;
+    p.v1 = n > 1u ? wv_ekey(x, s, e, kh, kid, 1u) : 0;
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        bool all = true;
+        for (uint32_t c = 2u; c < n && all; c++) all = rl_cell(x.t, x.rels, e, h, id, c) == wv_ekey(x, s, e, kh, kid, c);
+        if (all) return true;
+    }
+    return false;
+}
+
+// Whether 0 fits the empty cell's value: the step's value column unknown, or known as 0.
+UKL_INLINE bool wv_ezero(Xt x, uint32_t s) {
+    uint32_t vc = st_arity(x.ch, s) - 1u;
+    return !wv_xknown(x, s, vc) || wv_xv(x, s, vc) == 0;
+}
+
+// A change row `id` of sign `sign` (its state's head `h`) whose key fits (`ev`: an aggregate's probe of its `G`, its
+// value left unknown by the walk): itself where its value fits, and the empty cell's change beside it where the other
+// state holds no row of its key and 0 fits (`id | EMPTY_ROW`, the opposite sign; the twin's `each_ematch`). Without
+// `ev`, the row. The count after them.
+UKL_INLINE uint32_t wv_cemit(Xt x, uint32_t s, uint32_t e, bool ev, uint32_t id, int32_t sign, uint32_t h, Blk out, uint32_t at, uint32_t n) {
+    if (!ev) return wv_xemit(x, s, id, sign, out, at, n);
+    uint32_t vc = st_arity(x.ch, s) - 1u;
+    if (!wv_xknown(x, s, vc) || rl_cell(x.t, x.rels, e, h, id, vc) == wv_xv(x, s, vc)) n = wv_xemit(x, s, id, sign, out, at, n);
+    if (wv_ezero(x, s) && !wv_holds_key(x, s, e, wv_rhead(x, e, CH_SIDE_CHANGE, -sign), h, id)) n = wv_xemit(x, s, id | EMPTY_ROW, -sign, out, at, n);
+    return n;
+}
+
 // Trace step `s`'s matches for the tuple (`first`: the first alone), each counted or written: on its side, a probe of
 // the state by its known columns (a component's kept rows where present); on its change, each row added (+1: the
 // after state's ids past the before state's) then each gone (−1: each id a member above the before state kills, at the
 // lowest that does, or, when the after state's members do not reach the before state's head, the before state's ids
 // walked), an input's in the passes its sign and its chain's head take (`fx_wants`).
-UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
-    uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), n = 0u;
+UKL_INLINE uint32_t wv_rwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at, bool ev) {
+    uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), n = 0u, skip = ev ? st_arity(x.ch, s) - 1u : NONE;
     if (e == NONE) return 0u;
     if (st_side(x.ch, s) != CH_SIDE_CHANGE) {
         uint32_t h = wv_rhead(x, e, st_side(x.ch, s), (int32_t)FT(x.fin, x.i, T_SIGN)), own = fx_rounds_own(x.rels, x.f, e);
@@ -851,9 +915,9 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         if (b == NONE || !goes) return 0u;
         Probe p = probe_none(x.t, b);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
-            if (!wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-            n = wv_xemit(x, s, id, -up, out, at, n);
-            if (first) return n;
+            if (!wv_xfits_but(x, s, e, b, id, skip) || !wv_flips(x, s, e, id, -1)) continue;
+            n = wv_cemit(x, s, e, ev, id, -up, b, out, at, n);
+            if (first && n > 0u) return n;
         }
         return n;
     }
@@ -861,9 +925,9 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
     CLIF_BLOCK_SPACE uint32_t* work = delta_work(x.t);
     for (uint32_t id = bend, end = adds ? state_end(x.t, a) : bend; id < end; id++) {
         delta_walk(work, 1u);
-        if (!state_live(x.t, a, id) || !wv_xfits(x, s, e, a, id) || !wv_flips(x, s, e, id, 1)) continue;
-        n = wv_xemit(x, s, id, up, out, at, n);
-        if (first) return n;
+        if (!state_live(x.t, a, id) || !wv_xfits_but(x, s, e, a, id, skip) || !wv_flips(x, s, e, id, 1)) continue;
+        n = wv_cemit(x, s, e, ev, id, up, a, out, at, n);
+        if (first && n > 0u) return n;
     }
     if (b == NONE || !goes) return n;
     uint32_t k = a;
@@ -874,9 +938,9 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
             for (uint32_t j = 0u, nk = member_kills_n(l); j < nk; j++) {
                 delta_walk(work, 1u);
                 uint32_t id = member_kill(x.t, l, j);
-                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-                n = wv_xemit(x, s, id, -up, out, at, n);
-                if (first) return n;
+                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits_but(x, s, e, b, id, skip) || !wv_flips(x, s, e, id, -1)) continue;
+                n = wv_cemit(x, s, e, ev, id, -up, b, out, at, n);
+                if (first && n > 0u) return n;
             }
             k = l.below;
         }
@@ -884,11 +948,28 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
     }
     for (uint32_t id = 0u; id < bend; id++) {
         delta_walk(work, 1u);
-        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-        n = wv_xemit(x, s, id, -up, out, at, n);
-        if (first) return n;
+        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits_but(x, s, e, b, id, skip) || !wv_flips(x, s, e, id, -1)) continue;
+        n = wv_cemit(x, s, e, ev, id, -up, b, out, at, n);
+        if (first && n > 0u) return n;
     }
     return n;
+}
+
+// Trace step `s`'s matches (`wv_rwalk`), and an aggregate's probe of its `G` with its empty cell (R14, S4: `WH_EMPTY`;
+// the twin's `each_ematch`): on a side, the rows that fit, then the empty cell (`EMPTY_NONE`) when the state holds no row
+// of the key (the kept side: neither state) and 0 fits its value; on the change, each row whose key fits, with its
+// empty cell's change beside it (`wv_cemit`).
+UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
+    if ((U32(x.ch, s + 12u) & CH_WH_EMPTY) == 0u) return wv_rwalk(x, s, first, out, at, false);
+    uint32_t side = st_side(x.ch, s), e = rl_find(x.rels, st_rel(x.ch, s));
+    if (e == NONE) return 0u;
+    if (side == CH_SIDE_CHANGE) return wv_rwalk(x, s, first, out, at, true);
+    uint32_t n = wv_rwalk(x, s, first, out, at, false);
+    if ((first && n > 0u) || !wv_ezero(x, s)) return n;
+    bool empty = side == CH_SIDE_KEPT
+        ? !wv_holds_key(x, s, e, wv_rhead(x, e, CH_SIDE_BEFORE, 1), NONE, NONE) && !wv_holds_key(x, s, e, wv_rhead(x, e, CH_SIDE_AFTER, 1), NONE, NONE)
+        : !wv_holds_key(x, s, e, wv_rhead(x, e, side, (int32_t)FT(x.fin, x.i, T_SIGN)), NONE, NONE);
+    return empty ? wv_xemit(x, s, EMPTY_NONE, 1, out, at, n) : n;
 }
 
 // An upper bound on `wv_xwalk`'s matches for the tuple, from the indexes and the change's extents alone (the twin's
@@ -896,7 +977,7 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
 // row): a component's round's rows; a probe's runs (`probe_bound`) and the component's bucket; the change's new ids
 // and the members' kills or pairs above the before state (or its ids). A candidate the walk turns down is the bound's
 // slack: a hole of the frame.
-UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
+UKL_INLINE uint32_t wv_rbound(Xt x, uint32_t s) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), side = st_side(x.ch, s);
     if (e == NONE) return 0u;
     if (side == CH_SIDE_CHANGE) {
@@ -936,11 +1017,20 @@ UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
     return bound;
 }
 
-// Whether step `s` reads the run's own relation, or a change (a join's group's atom that never proposes, §5a: a row
-// the run added is found by its pattern index, which holds its terms' patterns, not a member's before the group).
+// `wv_rbound`, and an aggregate's probe of its `G` (R14, S4: `WH_EMPTY`; the twin's `xmatch_bound_kv`): one more on a
+// side (its empty cell), twice on the change (each row's empty cell beside it).
+UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
+    uint32_t n = wv_rbound(x, s);
+    if ((U32(x.ch, s + 12u) & CH_WH_EMPTY) == 0u) return n;
+    return st_side(x.ch, s) == CH_SIDE_CHANGE ? 2u * n : n + 1u;
+}
+
+// Whether step `s` reads the run's own relation, or a change, or is an aggregate's probe of its `G` (its empty cell no
+// row a member gives): a join's group's atom that never proposes (§5a: a row the run added is found by its pattern
+// index, which holds its terms' patterns, not a member's before the group).
 UKL_INLINE bool wv_xown(Xt x, uint32_t s) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
-    return e == NONE || st_side(x.ch, s) == CH_SIDE_CHANGE || fx_own(x.rels, x.f, e) != NONE;
+    return e == NONE || st_side(x.ch, s) == CH_SIDE_CHANGE || (U32(x.ch, s + 12u) & CH_WH_EMPTY) != 0u || fx_own(x.rels, x.f, e) != NONE;
 }
 
 // Join `s` and its group (§5a; the twin's `proposer`): the member that proposes for the tuple, of fewest matches by
@@ -1174,9 +1264,11 @@ UKL_INLINE uint32_t wv_seeds(CBlk ch, CBlk docs, CBlk cands, CBlk pick, uint32_t
     uint32_t round = U32(cands, CD_ROUND_AT);
     if (mode != MODE_RECHECK && round != 0u && U32(cands, CD_DONE_AT) != 0u) return 0u;
     if (mode == MODE_SINGLE) return U32(ch, CH_SINGLE_AT) * docs_len(docs);
-    if (mode == MODE_COLD) return U32(ch, CH_COLD_AT);
+    // A cold run's chains, then the aggregates' parts' (R14, S4: `wv_of_run` keeps the run's part's cold ones).
+    if (mode == MODE_COLD) return U32(ch, CH_COLD_AT) + U32(ch, CH_AGGS_AT);
     if (mode == MODE_TERMS && round >= 2u && U32(cands, CD_PHASE_AT) != PH_READD) return U32(ch, CH_ROUNDS_AT) - wv_terms_from(ch, cands);
-    if (mode == MODE_TERMS) return U32(ch, CH_TERMS_AT) - wv_terms_from(ch, cands);
+    // The first round's terms, then the aggregates' parts' (`wv_of_run` keeps the run's part's terms).
+    if (mode == MODE_TERMS) return U32(ch, CH_TERMS_AT) - wv_terms_from(ch, cands) + U32(ch, CH_AGGS_AT);
     if (mode == MODE_LEVEL && U32(cands, CD_PHASE_AT) == PH_ADDS) return 0u;
     if (round != 0u) return U32(ch, CH_RECHECKS_AT) * U32(pick, PK_N_AT);
     return U32(ch, CH_RECHECKS_AT) * cd_n(cands);
@@ -1236,9 +1328,12 @@ DELTA_LANES(wave_seed_seed)
         x = wv_list(ch, CH_SINGLE_AT, i % single);
         doc = i / single;
     } else if (mode == MODE_COLD) {
-        x = wv_list(ch, CH_COLD_AT, i);
+        uint32_t n = U32(ch, CH_COLD_AT);
+        x = i < n ? wv_list(ch, CH_COLD_AT, i) : wv_list(ch, CH_AGGS_AT, i - n);
     } else if (mode == MODE_TERMS) {
-        x = wv_list(ch, CH_TERMS_AT, wv_terms_from(ch, cands) + i);
+        // A round past the first seeds its round chains alone (`wv_seeds`), all below the terms' count.
+        uint32_t from = wv_terms_from(ch, cands), n = U32(ch, CH_TERMS_AT) - from;
+        x = i < n ? wv_list(ch, CH_TERMS_AT, from + i) : wv_list(ch, CH_AGGS_AT, i - n);
     } else {
         uint32_t r = U32(ch, CH_RECHECKS_AT);
         x = wv_list(ch, CH_RECHECKS_AT, i % r);
@@ -1286,7 +1381,7 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         DELTA_ITEM(i);                                                                                                \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         Blk fin = SLOT(F_IN);                                                                                         \
-        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, K);                                           \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, K, PARAMS(WaveP).mode);                                           \
         if (s == NONE) return;                                                                                        \
         Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS)); \
         uint32_t n = wv_bound(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K);         \
@@ -1335,7 +1430,7 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         CBlk fin = SLOT(F_IN);                                                                                        \
         uint32_t g = FT(fin, i, T_TAG), at = PARAMS(WaveP).p;                                                         \
         if (g >> TAG_SHIFT != (K)) return;                                                                            \
-        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K);                                                         \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K, PARAMS(WaveP).mode);                                                         \
         if (s == NONE) return;                                                                                        \
         Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS)); \
         bool end = wv_ends_here(ch, fin, i, at);                                                                      \
@@ -1468,7 +1563,7 @@ DELTA_LANES(wave_map_count)
     DELTA_ITEM(i);
     CBlk ch = SLOT(F_CHAIN);
     Blk fin = SLOT(F_IN);
-    uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, CH_OP_MAP);
+    uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, CH_OP_MAP, PARAMS(WaveP).mode);
     if (s == NONE) return;
     Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS));
     Fw w = wv_fw(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), f, fin, i);

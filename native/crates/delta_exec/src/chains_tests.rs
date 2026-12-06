@@ -47,14 +47,14 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
 /// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
 /// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
-/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M` and `C`, by their rule's
+/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M`, `C` and `S`, by their rule's
 /// item and the aggregate's place (`G3.0`); a probe that reads an empty group as 0 is `empty`; a body's head names its
 /// operator.
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
     let name = |s: u32| {
         if s & AGG_REL != 0 {
-            format!("{}{}.{}", ["G", "M", "C"][(s & 0xFF) as usize % 3], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 3)
+            format!("{}{}.{}", ["G", "M", "C", "S"][(s & 0xFF) as usize % 4], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 4)
         } else {
             fx.atoms.name(&fx.dir, i64::from(s))
         }
@@ -309,7 +309,7 @@ fn aggregates_lower_in_parts() {
         "M2.0 body term 0: source q(x@0.0, y@0.1) change +0 -> M2.0(x, y) min counted",
         "M2.0 body: source q(x@0.0, y@0.1) after +0 -> M2.0(x, y) min counted",
         "c cross term 0: source p(x@0.0) change +0; join G0.0(x, n@1.1) signed empty +1 -> c(x, n)",
-        "c cross term 1: source G0.0(x@0.0, n@0.1) change +0; semi p(x) kept -> c(x, n)",
+        "c cross term 1: source G0.0(x@0.0, n@0.1) change empty +0; semi p(x) kept -> c(x, n)",
         "c cross: source p(x@0.0) after +0; join G0.0(x, n@1.1) after empty +1 -> c(x, n)",
         "c recheck: given c(x@0.0, n@0.1) before +0; semi p(x) after; semi G0.0(x, n) after empty -> check",
         "m cross term 0: source p(x@0.0) change +0; join G2.0(x, v@1.1) signed +1 -> m(x, v)",
@@ -317,11 +317,11 @@ fn aggregates_lower_in_parts() {
         "m cross: source p(x@0.0) after +0; join G2.0(x, v@1.1) after +1 -> m(x, v)",
         "m recheck: given m(x@0.0, v@0.1) before +0; semi p(x) after; semi G2.0(x, v) after -> check",
         "r cross term 0: source k(g@0.0, j@0.1) change +0; join G3.0(g, j, n@1.2) signed empty +1 -> r(g, j, n)",
-        "r cross term 1: source G3.0(g@0.0, j@0.1, n@0.2) change +0; semi k(g, j) kept -> r(g, j, n)",
+        "r cross term 1: source G3.0(g@0.0, j@0.1, n@0.2) change empty +0; semi k(g, j) kept -> r(g, j, n)",
         "r cross: source k(g@0.0, j@0.1) after +0; join G3.0(g, j, n@1.2) after empty +1 -> r(g, j, n)",
         "r recheck: given r(g@0.0, j@0.1, n@0.2) before +0; semi k(g, j) after; semi G3.0(g, j, n) after empty -> check",
         "s cross term 0: source p(x@0.0) change +0; join G1.0(x, t@1.1) signed empty +1 -> s(x, t)",
-        "s cross term 1: source G1.0(x@0.0, t@0.1) change +0; semi p(x) kept -> s(x, t)",
+        "s cross term 1: source G1.0(x@0.0, t@0.1) change empty +0; semi p(x) kept -> s(x, t)",
         "s cross: source p(x@0.0) after +0; join G1.0(x, t@1.1) after empty +1 -> s(x, t)",
         "s recheck: given s(x@0.0, t@0.1) before +0; semi p(x) after; semi G1.0(x, t) after empty -> check",
     ];

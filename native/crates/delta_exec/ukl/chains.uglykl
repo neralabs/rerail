@@ -237,7 +237,7 @@ UKL_INLINE uint64_t ch_ar_steps(CBlk ch, uint32_t r) { return U64(ch, r + CH_AR_
 UKL_INLINE int64_t ch_ar_k(CBlk ch, uint32_t r) { return (int64_t)(int32_t)U32(ch, r + CH_AR_K); }
 
 // An aggregate's relation's name (the twin's `agg_rel`): past every atom, by its rule's item and its place.
-UKL_INLINE uint32_t ch_agg_rel(uint32_t item, uint32_t a, uint32_t part) { return CH_AGG_REL | item << 8u | (3u * a + part); }
+UKL_INLINE uint32_t ch_agg_rel(uint32_t item, uint32_t a, uint32_t part) { return CH_AGG_REL | item << 8u | (CH_AGG_PARTS * a + part); }
 
 // The aggregate whose step is keyed `(kk, -1)` among the `n` records from byte `r0`: its record's byte (NONE: none).
 UKL_INLINE uint32_t ch_record_of(CBlk ch, uint32_t r0, uint32_t n, int64_t kk) {
@@ -1081,7 +1081,7 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         }
         // An aggregate's step probed by all its shared variables reads an empty group as one row of 0 (`count`, `sum`).
         uint32_t all = (1u << nx) - 1u;
-        CW(s + 3u) = wh | side << 8u | neg << 16u | (empty && (mask & all) == all ? CH_WH_EMPTY : 0u);
+        CW(s + 3u) = wh | side << 8u | neg << 16u | (empty && ((mask & all) == all || side == CH_SIDE_CHANGE) ? CH_WH_EMPTY : 0u);
         CW(s + 7u) = mask;
         s += CH_STEP_WORDS + CH_COL_WORDS * arity;
         if (kind != cmp) first = false;

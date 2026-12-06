@@ -339,7 +339,7 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
             let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms, memo };
             // The memo's entries made; then, for a test's drawn orders (`with_drawn_orders`), each line's joins in an
             // order drawn for it, by `plan_order`.
-            let rels = crate::wave::rels_block(dir, &[], &[], None)?;
+            let rels = crate::wave::rels_block(dir, &[], &[], crate::wave::Select::ALL)?;
             let mut ran = plan_lines(ops, dir, &chains, rels, true);
             let seed = order_seed();
             if seed != 0 && ran.is_ok() {

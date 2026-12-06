@@ -342,6 +342,8 @@
 #define CH_AGG_G 0u
 #define CH_AGG_M 1u
 #define CH_AGG_C 2u
+#define CH_AGG_S 3u
+#define CH_AGG_PARTS 4u
 #define CH_MAX_AGGS 32u
 #define CH_AGG_BYTES 168u
 #define CH_AR_K 0u
@@ -539,6 +541,8 @@
 #define PX_BUCKETS 3u
 #define PX_NEXT 4u
 #define RUN_ROW 2147483648u
+#define EMPTY_ROW 1073741824u
+#define EMPTY_NONE 2147483647u
 #define WHY_FIX_PATTERNS 5u
 #define S_CHAIN 0u
 #define S_DOCS 1u
@@ -604,6 +608,7 @@
 #define RL_N_AT 320u
 #define RL_SHAPES_AT 324u
 #define RL_STRATUM_AT 328u
+#define RL_PART_AT 332u
 #define RL_AT 384u
 #define RL_WORDS 8u
 #define RL_SYM 0u
