@@ -800,6 +800,39 @@ pub struct LevelSplitRange {
     pub count: u32,
 }
 
+/// Child partition slots at depth `d + 1` for a split at depth `d` (`-1` if discarded / leaf).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplitChildren {
+    pub left_slot: i16,
+    pub right_slot: i16,
+}
+
+/// Per-tree metadata produced by `buildFlatTreesBatchKernel` on the GPU.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlatTreeMeta {
+    pub node_offset: u32,
+    pub node_count: u32,
+    pub leaf_offset: u32,
+    pub leaf_count: u32,
+    pub subset_offset: u32,
+    pub subset_count: u32,
+    pub root: i32,
+    /// Bit 31 set when built on the GPU; low 31 bits are the tree's max depth.
+    pub depth_flags: u32,
+}
+
+impl FlatTreeMeta {
+    pub const BUILT_BIT: u32 = 0x8000_0000;
+    pub fn built(&self) -> bool {
+        (self.depth_flags & Self::BUILT_BIT) != 0
+    }
+    pub fn depth(&self) -> u32 {
+        self.depth_flags & !Self::BUILT_BIT
+    }
+}
+
 /// Structure giving information about a given row (which partition it's in).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -933,6 +966,8 @@ crate::memory_region::pod_struct!(IndexedPartitionSplit { split, index });
 crate::memory_region::pod_struct!(CompactPartitionSplit { score, feature, value, left, right });
 crate::memory_region::pod_struct!(CompactIndexedSplit { score, feature, value, left, right, index, subset_idx });
 crate::memory_region::pod_struct!(LevelSplitRange { offset, count });
+crate::memory_region::pod_struct!(SplitChildren { left_slot, right_slot });
+crate::memory_region::pod_struct!(FlatTreeMeta { node_offset, node_count, leaf_offset, leaf_count, subset_offset, subset_count, root, depth_flags });
 crate::memory_region::pod_struct!(RowPartitionInfo { partition_ });
 crate::memory_region::pod_struct!(PartitionInfo { left, right });
 crate::memory_region::pod_struct!(UpdateWorkEntry { row, partition, small_side_index, decoded_row });
@@ -1057,6 +1092,8 @@ mod tests {
         assert_eq!(offset_of!(CompactIndexedSplit, index), 32);
         assert_eq!(offset_of!(CompactIndexedSplit, subset_idx), 36);
         assert_eq!(size_of::<LevelSplitRange>(), 8);
+        assert_eq!(size_of::<SplitChildren>(), 4);
+        assert_eq!(size_of::<FlatTreeMeta>(), 32);
     }
 
     #[test]

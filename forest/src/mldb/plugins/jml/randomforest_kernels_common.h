@@ -2702,6 +2702,22 @@ typedef struct LevelSplitRange {
     uint32_t count;
 } LevelSplitRange;
 
+typedef struct SplitChildren {
+    int16_t leftSlot;
+    int16_t rightSlot;
+} SplitChildren;
+
+typedef struct FlatTreeMeta {
+    uint32_t nodeOffset;
+    uint32_t nodeCount;
+    uint32_t leafOffset;
+    uint32_t leafCount;
+    uint32_t subsetOffset;
+    uint32_t subsetCount;
+    int32_t  root;
+    uint32_t depthFlags; // bit 31 = 1 when built on GPU; low 31 bits = max depth
+} FlatTreeMeta;
+
 typedef struct BatchState {
     uint32_t anyActive;      // 1 if any tree in the batch has status == 0 && numActivePartitions > 0
     uint32_t maxActive;      // max numActivePartitions across active trees in the batch
@@ -2791,6 +2807,7 @@ static inline float   rfSimdShuffleDownF32(float v, uint16_t d)    { return rein
 UKL_FUNCTION(v1,void,
 bagRowsBatchImpl) (uint32_t numRows,
                    uint32_t numBags,
+                   uint32_t bagsPerForest,
                    uint32_t seedBase,
                    uint32_t keep24,
                    uint32_t sample,
@@ -2802,8 +2819,10 @@ bagRowsBatchImpl) (uint32_t numRows,
 {
     if (b >= numBags || e >= numRows)
         return;
-    bagRowsImpl(numRows, seedBase + b, keep24, sample, scale,
-                baseRows, decodedRows + b * numRows * 2u, e);
+    uint32_t forestIdx = b / bagsPerForest;
+    uint32_t localBag = b % bagsPerForest;
+    bagRowsImpl(numRows, seedBase + localBag, keep24, sample, scale,
+                baseRows + forestIdx * numRows * 2u, decodedRows + b * numRows * 2u, e);
 }
 
 UKL_FUNCTION(v1,void,
@@ -3357,6 +3376,7 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                               RWBUFFER(PartitionIndex) partitionIndexes,
                               RWBUFFER(CompactIndexedSplit) packedSplits,
                               RWBUFFER(uint32_t) packedSubsets,
+                              RWBUFFER(SplitChildren) splitChildren,
                               RWBUFFER(LevelSplitRange) levelRanges,
                               RWBUFFER(PartitionInfo) partitionInfo,
                               RWBUFFER(uint8_t) smallSideIndexes,
@@ -3477,6 +3497,8 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
             dst->right = bestRight;
             dst->index = bestIndex;
             dst->subsetIdx = subIdx;
+            SplitChildren sc = { -1, -1 };
+            splitChildren[splitBase + p] = sc;
 
             discard = (bestFeature == -1)
                 || ((bestLeft.vals[0] == 0 || bestLeft.vals[1] == 0)
@@ -3623,6 +3645,8 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                 }
                 partIdx[info->left].index = leftChildIndex(splitIndex);
                 partIdx[info->right].index = rightChildIndex(splitIndex);
+                SplitChildren sc = { (int16_t)info->left, (int16_t)info->right };
+                splitChildren[splitBase + p] = sc;
             }
             ukl_threadgroup_barrier();
             if (lane == 0u)
@@ -4078,4 +4102,325 @@ copyContinuationBatchImpl) (uint32_t curBatch,
         wAllOut[slot * width + i] = wAllIn[slot * width + i];
         partitionIndexesOut[slot * width + i] = partitionIndexesIn[slot * width + i];
     }
+}
+
+#if defined(UKL_METAL)
+static inline float rfExactDivF32(float a, float b) { return metal::precise::divide(a, b); }
+#else
+static inline float rfExactDivF32(float a, float b) { return a / b; }
+#endif
+
+UKL_FUNCTION(v1,bool,
+rfIsValidFlatSplit) (CompactIndexedSplit s)
+{
+    if (s.index == 0u || s.feature < 0 || s.value < 0)
+        return false;
+    if (s.left.count + s.right.count == 0)
+        return false;
+    if ((s.left.vals[0] + s.right.vals[0]) == 0 || (s.left.vals[1] + s.right.vals[1]) == 0)
+        return false;
+    return true;
+}
+
+// GPU FlatTree builder Phase 1: 1 threadgroup (1 thread) per tree -> full SM/core parallelism across all trees,
+// zero warp divergence, and the 32-entry preorder stack lives in fast shared memory (zero DRAM stack spill).
+UKL_FUNCTION(v1,void,
+countFlatTreesBatchImpl) (uint32_t totalTrees,
+                          uint32_t levels,
+                          uint32_t treeMaxDepth,
+                          ROBUFFER(uint32_t) flatColsMeta,
+                          ROBUFFER(TreeDepthInfo) allTreeDepthInfo,
+                          ROBUFFER(LevelSplitRange) levelRanges,
+                          ROBUFFER(CompactIndexedSplit) packedSplits,
+                          ROBUFFER(SplitChildren) splitChildren,
+                          RWBUFFER(FlatTreeMeta) flatMeta,
+                          RWLOCAL(uint32_t) sPos,
+                          RWLOCAL(uint8_t) sDepth,
+                          RWLOCAL(uint8_t) sStage,
+                          uint32_t t)
+{
+    if (t >= totalTrees)
+        return;
+    TreeDepthInfo tdi = allTreeDepthInfo[t];
+    FlatTreeMeta m = { 0u, 0u, 0u, 0u, 0u, 0u, 0, 0u };
+    bool needsCont = (tdi.status != 0u) || (tdi.depth < treeMaxDepth && tdi.numActivePartitions > 0u) || (tdi.depth > 31u);
+    if (!needsCont) {
+        ROBUFFER(LevelSplitRange) tRanges = levelRanges + t * levels;
+        uint32_t tDepth = tdi.depth;
+        bool hasRoot = (tDepth > 0u && tRanges[0].count > 0u && rfIsValidFlatSplit(packedSplits[tRanges[0].offset]));
+        if (!hasRoot) {
+            m.leafCount = 1u;
+            m.depthFlags = 0x80000000u;
+        }
+        else {
+            uint32_t sp = 1u;
+            sPos[0] = tRanges[0].offset;
+            sDepth[0] = 0u;
+            sStage[0] = 0u;
+            uint32_t nNodes = 0u;
+            uint32_t nLeaves = 0u;
+            uint32_t nSubsets = 0u;
+            uint32_t maxD = 0u;
+            bool ok = true;
+            while (sp > 0u) {
+                uint32_t top = sp - 1u;
+                uint32_t pos = sPos[top];
+                uint32_t dep = (uint32_t)sDepth[top];
+                uint8_t st = sStage[top];
+                if (st == 0u) {
+                    CompactIndexedSplit s = packedSplits[pos];
+                    uint32_t meta = flatColsMeta[(uint32_t)s.feature];
+                    if ((meta & 0xffffu) == 0xffffu) {
+                        ok = false;
+                        break;
+                    }
+                    nNodes++;
+                    if (((meta >> 24u) & 0xffu) == 2u)
+                        nSubsets++;
+                    sStage[top] = 1u;
+                    SplitChildren ch = splitChildren[pos];
+                    bool pushLeft = false;
+                    uint32_t leftPos = 0u;
+                    if (dep + 1u < tDepth && ch.leftSlot >= 0) {
+                        LevelSplitRange nr = tRanges[dep + 1u];
+                        if ((uint32_t)ch.leftSlot < nr.count) {
+                            leftPos = nr.offset + (uint32_t)ch.leftSlot;
+                            pushLeft = rfIsValidFlatSplit(packedSplits[leftPos]);
+                        }
+                    }
+                    if (pushLeft) {
+                        sPos[sp] = leftPos;
+                        sDepth[sp] = (uint8_t)(dep + 1u);
+                        sStage[sp] = 0u;
+                        sp++;
+                    }
+                    else {
+                        nLeaves++;
+                        if (dep + 1u > maxD) maxD = dep + 1u;
+                    }
+                }
+                else if (st == 1u) {
+                    sStage[top] = 2u;
+                    SplitChildren ch = splitChildren[pos];
+                    bool pushRight = false;
+                    uint32_t rightPos = 0u;
+                    if (dep + 1u < tDepth && ch.rightSlot >= 0) {
+                        LevelSplitRange nr = tRanges[dep + 1u];
+                        if ((uint32_t)ch.rightSlot < nr.count) {
+                            rightPos = nr.offset + (uint32_t)ch.rightSlot;
+                            pushRight = rfIsValidFlatSplit(packedSplits[rightPos]);
+                        }
+                    }
+                    if (pushRight) {
+                        sPos[sp] = rightPos;
+                        sDepth[sp] = (uint8_t)(dep + 1u);
+                        sStage[sp] = 0u;
+                        sp++;
+                    }
+                    else {
+                        nLeaves++;
+                        if (dep + 1u > maxD) maxD = dep + 1u;
+                    }
+                }
+                else {
+                    sp--;
+                }
+            }
+            if (ok) {
+                m.nodeCount = nNodes;
+                m.leafCount = nLeaves;
+                m.subsetCount = nSubsets;
+                m.depthFlags = 0x80000000u | maxD;
+            }
+        }
+    }
+    flatMeta[t] = m;
+}
+
+// GPU FlatTree builder Phase 2: 1-thread exclusive prefix sum across trees (100-200 trees takes ~1 us).
+UKL_FUNCTION(v1,void,
+scanFlatTreesImpl) (uint32_t totalTrees,
+                    RWBUFFER(FlatTreeMeta) flatMeta,
+                    uint32_t gid0)
+{
+    if (gid0 != 0u)
+        return;
+    uint32_t nOff = 0u;
+    uint32_t lOff = 0u;
+    uint32_t sOff = 0u;
+    for (uint32_t t = 0u;  t < totalTrees;  ++t) {
+        flatMeta[t].nodeOffset = nOff;
+        flatMeta[t].leafOffset = lOff;
+        flatMeta[t].subsetOffset = sOff;
+        nOff += flatMeta[t].nodeCount;
+        lOff += flatMeta[t].leafCount;
+        sOff += flatMeta[t].subsetCount;
+    }
+}
+
+// GPU FlatTree builder Phase 3: 1 threadgroup (1 thread) per tree -> emits bit-exact preorder PredictNode[],
+// leaf_preds[], subsets[], and forest-relative roots[] in parallel across all SMs/cores using shared memory stack.
+UKL_FUNCTION(v1,void,
+emitFlatTreesBatchImpl) (uint32_t totalTrees,
+                         uint32_t treesPerForest,
+                         uint32_t levels,
+                         ROBUFFER(uint32_t) flatColsMeta,
+                         ROBUFFER(TreeDepthInfo) allTreeDepthInfo,
+                         ROBUFFER(W) allRootWAll,
+                         ROBUFFER(LevelSplitRange) levelRanges,
+                         ROBUFFER(CompactIndexedSplit) packedSplits,
+                         ROBUFFER(uint32_t) packedSubsets,
+                         ROBUFFER(SplitChildren) splitChildren,
+                         RWBUFFER(FlatTreeMeta) flatMeta,
+                         RWBUFFER(PredictNode) flatNodes,
+                         RWBUFFER(float) flatLeafPreds,
+                         RWBUFFER(uint32_t) flatSubsets,
+                         RWLOCAL(uint32_t) sPos,
+                         RWLOCAL(uint32_t) sNode,
+                         RWLOCAL(uint8_t) sDepth,
+                         RWLOCAL(uint8_t) sStage,
+                         uint32_t t)
+{
+    if (t >= totalTrees)
+        return;
+    FlatTreeMeta m = flatMeta[t];
+    if ((m.depthFlags & 0x80000000u) == 0u)
+        return;
+    const float inv2p30 = 9.31322574615478515625e-10f; // 2^-30
+    uint32_t forestStartTree = (t / treesPerForest) * treesPerForest;
+    uint32_t fNodeBase = flatMeta[forestStartTree].nodeOffset;
+    uint32_t fLeafBase = flatMeta[forestStartTree].leafOffset;
+    uint32_t fSubBase = flatMeta[forestStartTree].subsetOffset;
+
+    uint32_t relNodeBase = m.nodeOffset - fNodeBase;
+    uint32_t relLeafBase = m.leafOffset - fLeafBase;
+    uint32_t relSubBase = m.subsetOffset - fSubBase;
+
+    if (m.nodeCount == 0u) {
+        W rw = allRootWAll[t];
+        float v0 = (float)rw.vals[0] * inv2p30;
+        float v1 = (float)rw.vals[1] * inv2p30;
+        float tot = v0 + v1;
+        flatLeafPreds[m.leafOffset * 2u] = rfExactDivF32(v0, tot);
+        flatLeafPreds[m.leafOffset * 2u + 1u] = rfExactDivF32(v1, tot);
+        flatMeta[t].root = -(int32_t)relLeafBase - 1;
+        return;
+    }
+
+    TreeDepthInfo tdi = allTreeDepthInfo[t];
+    ROBUFFER(LevelSplitRange) tRanges = levelRanges + t * levels;
+    uint32_t tDepth = tdi.depth;
+
+    uint32_t sp = 1u;
+    sPos[0] = tRanges[0].offset;
+    sNode[0] = 0u;
+    sDepth[0] = 0u;
+    sStage[0] = 0u;
+    uint32_t nodeCur = 0u;
+    uint32_t leafCur = 0u;
+    uint32_t subCur = 0u;
+    int32_t treeRoot = 0;
+
+    while (sp > 0u) {
+        uint32_t top = sp - 1u;
+        uint32_t pos = sPos[top];
+        uint32_t dep = (uint32_t)sDepth[top];
+        uint8_t st = sStage[top];
+        if (st == 0u) {
+            CompactIndexedSplit s = packedSplits[pos];
+            uint32_t meta = flatColsMeta[(uint32_t)s.feature];
+            uint16_t col = (uint16_t)(meta & 0xffffu);
+            uint8_t bits = (uint8_t)((meta >> 16u) & 0xffu);
+            uint8_t kind = (uint8_t)((meta >> 24u) & 0xffu);
+            uint32_t splitBucket = (uint32_t)s.value;
+            if (kind == 2u) {
+                splitBucket = relSubBase + subCur;
+                uint32_t dstOff = (m.subsetOffset + subCur) * CATEGORY_SET_WORDS;
+                uint32_t srcOff = s.subsetIdx * CATEGORY_SET_WORDS;
+                for (uint32_t w = 0u;  w < CATEGORY_SET_WORDS;  ++w)
+                    flatSubsets[dstOff + w] = packedSubsets[srcOff + w];
+                subCur++;
+            }
+            uint32_t myLocal = nodeCur++;
+            uint32_t myGlobal = m.nodeOffset + myLocal;
+            int32_t myRel = (int32_t)(relNodeBase + myLocal);
+            PredictNode pn = { col, bits, kind, splitBucket, 0, 0 };
+            flatNodes[myGlobal] = pn;
+            sNode[top] = myGlobal;
+            if (sp == 1u) {
+                treeRoot = myRel;
+            }
+            else {
+                uint32_t pGlobal = sNode[top - 1u];
+                if (sStage[top - 1u] == 1u)
+                    flatNodes[pGlobal].childTrue = myRel;
+                else
+                    flatNodes[pGlobal].childFalse = myRel;
+            }
+            sStage[top] = 1u;
+            SplitChildren ch = splitChildren[pos];
+            bool pushLeft = false;
+            uint32_t leftPos = 0u;
+            if (dep + 1u < tDepth && ch.leftSlot >= 0) {
+                LevelSplitRange nr = tRanges[dep + 1u];
+                if ((uint32_t)ch.leftSlot < nr.count) {
+                    leftPos = nr.offset + (uint32_t)ch.leftSlot;
+                    pushLeft = rfIsValidFlatSplit(packedSplits[leftPos]);
+                }
+            }
+            if (pushLeft) {
+                sPos[sp] = leftPos;
+                sNode[sp] = 0u;
+                sDepth[sp] = (uint8_t)(dep + 1u);
+                sStage[sp] = 0u;
+                sp++;
+            }
+            else {
+                uint32_t lLocal = leafCur++;
+                uint32_t lGlobal = m.leafOffset + lLocal;
+                float v0 = (float)s.left.vals[0] * inv2p30;
+                float v1 = (float)s.left.vals[1] * inv2p30;
+                float tot = v0 + v1;
+                flatLeafPreds[lGlobal * 2u] = rfExactDivF32(v0, tot);
+                flatLeafPreds[lGlobal * 2u + 1u] = rfExactDivF32(v1, tot);
+                flatNodes[myGlobal].childTrue = -(int32_t)(relLeafBase + lLocal) - 1;
+            }
+        }
+        else if (st == 1u) {
+            CompactIndexedSplit s = packedSplits[pos];
+            uint32_t myGlobal = sNode[top];
+            sStage[top] = 2u;
+            SplitChildren ch = splitChildren[pos];
+            bool pushRight = false;
+            uint32_t rightPos = 0u;
+            if (dep + 1u < tDepth && ch.rightSlot >= 0) {
+                LevelSplitRange nr = tRanges[dep + 1u];
+                if ((uint32_t)ch.rightSlot < nr.count) {
+                    rightPos = nr.offset + (uint32_t)ch.rightSlot;
+                    pushRight = rfIsValidFlatSplit(packedSplits[rightPos]);
+                }
+            }
+            if (pushRight) {
+                sPos[sp] = rightPos;
+                sNode[sp] = 0u;
+                sDepth[sp] = (uint8_t)(dep + 1u);
+                sStage[sp] = 0u;
+                sp++;
+            }
+            else {
+                uint32_t lLocal = leafCur++;
+                uint32_t lGlobal = m.leafOffset + lLocal;
+                float v0 = (float)s.right.vals[0] * inv2p30;
+                float v1 = (float)s.right.vals[1] * inv2p30;
+                float tot = v0 + v1;
+                flatLeafPreds[lGlobal * 2u] = rfExactDivF32(v0, tot);
+                flatLeafPreds[lGlobal * 2u + 1u] = rfExactDivF32(v1, tot);
+                flatNodes[myGlobal].childFalse = -(int32_t)(relLeafBase + lLocal) - 1;
+            }
+        }
+        else {
+            sp--;
+        }
+    }
+    flatMeta[t].root = treeRoot;
 }

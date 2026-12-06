@@ -313,11 +313,13 @@ impl CostModel {
         if stop() {
             return Ok(None);
         }
-        let (wall, wall_scale) = train_regression_flat(fs.clone(), &wall_targets, None, None, &config.forest)?;
-        if stop() {
-            return Ok(None);
-        }
-        let (cpu, cpu_scale) = train_regression_flat(fs.clone(), &cpu_targets, None, None, &config.forest)?;
+        let mut trained = crate::randomforest_procedure::train_regression_flat_many(
+            fs.clone(),
+            &[&wall_targets, &cpu_targets],
+            &config.forest,
+        )?;
+        let (cpu, cpu_scale) = trained.pop().ok_or("missing cpu forest")?;
+        let (wall, wall_scale) = trained.pop().ok_or("missing wall forest")?;
         let mut known: HashMap<(String, String), u32> = HashMap::new();
         for s in used.iter().filter(|s| !s.cold) {
             *known.entry((s.lane.clone(), s.forms.clone())).or_default() += 1;

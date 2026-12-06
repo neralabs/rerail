@@ -38,13 +38,13 @@
 ;; All working AND output buffers live as UglyCL `(buffer ...)` declarations so KeptRooms reuses their GPU pages
 ;; across trainings with zero per-call allocation or page-fault overhead.
 (define (train-forest
-          num-bags total-trees batch-size num-batches levels tree-max-depth
+          num-bags bags-per-forest total-trees trees-per-forest batch-size num-batches levels tree-max-depth
           num-rows nf max-naf max-sub-naf max-nab width mask-words active-row-words init-len
-          max-packed-splits max-packed-subsets
+          max-packed-splits max-packed-subsets build-flat
           draw-bags has-subsets continues depth-continues use-dynamic-grid
           seed-base keep24 sample scale
           base-rows decoded-rows
-          bucket-data bucket-data-offsets bucket-entry-bits feature-is-ordinal
+          bucket-data bucket-data-offsets bucket-entry-bits feature-is-ordinal flat-cols-meta
           all-tree-training-info all-bucket-numbers all-active-feature-list all-subset-fidx host-init-w-all)
   (word batch-state BatchState)
   (word forest-cursors ForestCursors)
@@ -68,9 +68,14 @@
   ;; Forest output and continuation buffers (packed contiguously via forest-cursors; persisted in KeptRooms).
   (buffer packed-splits CompactIndexedSplit #:count max-packed-splits)
   (buffer packed-subsets uint32_t #:count (+ 16 (* has-subsets max-packed-subsets 16)))
+  (buffer split-children SplitChildren #:count max-packed-splits)
   (buffer level-ranges LevelSplitRange #:count (* total-trees levels))
   (buffer all-tree-depth-info TreeDepthInfo #:count total-trees)
   (buffer all-root-w-all W32 #:count total-trees)
+  (buffer flat-meta FlatTreeMeta #:count (+ 1 (* build-flat total-trees)))
+  (buffer flat-nodes PredictNode #:count (+ 1 (* build-flat max-packed-splits)))
+  (buffer flat-leaf-preds float #:count (+ 2 (* build-flat (+ max-packed-splits total-trees) 2)))
+  (buffer flat-subsets uint32_t #:count (+ 16 (* build-flat has-subsets max-packed-subsets 16)))
   (buffer cont-partitions RowPartitionInfo #:count (+ 1 (* continues total-trees num-rows)))
   (buffer cont-w-all W32 #:count (+ 1 (* continues total-trees width)))
   (buffer cont-partition-indexes PartitionIndex #:count (+ 1 (* continues total-trees width)))
@@ -78,7 +83,7 @@
   ;; Draw all bags' row weights on the device in one launch (BagDraw::Device).
   (when (> draw-bags 0)
     (bagRowsBatchKernel
-      #:numRows num-rows #:numBags num-bags #:seedBase seed-base
+      #:numRows num-rows #:numBags num-bags #:bagsPerForest bags-per-forest #:seedBase seed-base
       #:keep24 keep24 #:sample sample #:scale scale
       #:baseRows base-rows #:decodedRows decoded-rows))
 
@@ -164,7 +169,8 @@
           #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
           #:featurePartitionSplits feature-partition-splits #:featureSubsets feature-subsets
           #:partitionIndexes partition-indexes
-          #:packedSplits packed-splits #:packedSubsets packed-subsets #:levelRanges level-ranges
+          #:packedSplits packed-splits #:packedSubsets packed-subsets
+          #:splitChildren split-children #:levelRanges level-ranges
           #:partitionInfo partition-info
           #:smallSideIndexes small-side-indexes
           #:smallSideIndexToPartition small-side-index-to-partition
@@ -267,7 +273,8 @@
           #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
           #:featurePartitionSplits feature-partition-splits #:featureSubsets feature-subsets
           #:partitionIndexes partition-indexes
-          #:packedSplits packed-splits #:packedSubsets packed-subsets #:levelRanges level-ranges
+          #:packedSplits packed-splits #:packedSubsets packed-subsets
+          #:splitChildren split-children #:levelRanges level-ranges
           #:partitionInfo partition-info
           #:smallSideIndexes small-side-indexes
           #:smallSideIndexToPartition small-side-index-to-partition
@@ -341,4 +348,23 @@
         #:partitionsIn partitions #:wAllIn w-all #:partitionIndexesIn partition-indexes
         #:partitionsOut (slice cont-partitions (* b batch-size num-rows))
         #:wAllOut (slice cont-w-all (* b batch-size width))
-        #:partitionIndexesOut (slice cont-partition-indexes (* b batch-size width))))))
+        #:partitionIndexesOut (slice cont-partition-indexes (* b batch-size width)))))
+
+  ;; Build exact preorder FlatForest arrays directly on the device (1 group/tree across all SMs/cores, shared stack).
+  (when (> build-flat 0)
+    (countFlatTreesBatchKernel
+      #:totalTrees total-trees #:levels levels #:treeMaxDepth tree-max-depth
+      #:flatColsMeta flat-cols-meta
+      #:allTreeDepthInfo all-tree-depth-info
+      #:levelRanges level-ranges #:packedSplits packed-splits
+      #:splitChildren split-children #:flatMeta flat-meta)
+    (scanFlatTreesKernel
+      #:totalTrees total-trees #:flatMeta flat-meta)
+    (emitFlatTreesBatchKernel
+      #:totalTrees total-trees #:treesPerForest trees-per-forest #:levels levels
+      #:flatColsMeta flat-cols-meta
+      #:allTreeDepthInfo all-tree-depth-info #:allRootWAll all-root-w-all
+      #:levelRanges level-ranges #:packedSplits packed-splits
+      #:packedSubsets packed-subsets #:splitChildren split-children
+      #:flatMeta flat-meta #:flatNodes flat-nodes
+      #:flatLeafPreds flat-leaf-preds #:flatSubsets flat-subsets)))

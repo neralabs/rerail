@@ -580,16 +580,17 @@ UKL_REFLECT_STRUCT(ForestCursors, splitCursor, subsetCursor)
 typedef struct BagRowsBatchArgs {
     uint32_t numRows;
     uint32_t numBags;
+    uint32_t bagsPerForest;
     uint32_t seedBase;
     uint32_t keep24;
     uint32_t sample;
     float scale;
 } BagRowsBatchArgs;
-UKL_REFLECT_STRUCT(BagRowsBatchArgs, numRows, numBags, seedBase, keep24, sample, scale)
+UKL_REFLECT_STRUCT(BagRowsBatchArgs, numRows, numBags, bagsPerForest, seedBase, keep24, sample, scale)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, bagRowsBatchKernel,
                   ARGS,     BagRowsBatchArgs, args,        ,
-                  ROBUFFER, float,            baseRows,    "[numRows * 2]",
+                  ROBUFFER, float,            baseRows,    "[baseRowsLength]",
                   RWBUFFER, float,            decodedRows, "[numBags * numRows * 2]",
                   GID0,     uint32_t,         gid0,        ,
                   GID1,     uint32_t,         gid1,        ,
@@ -599,7 +600,7 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bagRowsBatchKernel,
                   GRID,   uint32_t, groups,          "[ceilDiv(numRows,threadsPerBlock),numBags]",
                   GRID,   uint32_t, threads,         "[threadsPerBlock,1]")
 {
-    bagRowsBatchImpl(args.numRows, args.numBags, args.seedBase, args.keep24, args.sample, args.scale,
+    bagRowsBatchImpl(args.numRows, args.numBags, args.bagsPerForest, args.seedBase, args.keep24, args.sample, args.scale,
                      baseRows, decodedRows, gid0, gid1);
 }
 
@@ -874,6 +875,7 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bestSplitAndAssignBatchKernel,
                   RWBUFFER, PartitionIndex,              partitionIndexes,          "[curBatch * width]",
                   RWBUFFER, CompactIndexedSplit,         packedSplits,              "[packedSplitsLength]",
                   RWBUFFER, uint32_t,                    packedSubsets,             "[packedSubsetsLength]",
+                  RWBUFFER, SplitChildren,               splitChildren,             "[packedSplitsLength]",
                   RWBUFFER, LevelSplitRange,             levelRanges,               "[levelRangesLength]",
                   RWBUFFER, PartitionInfo,               partitionInfo,             "[curBatch * width]",
                   RWBUFFER, uint8_t,                     smallSideIndexes,          "[curBatch * width]",
@@ -897,7 +899,7 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bestSplitAndAssignBatchKernel,
                                 args.maxNaf, args.maxSubNaf, args.width, args.doAssign, args.hasSubsets,
                                 treeTrainingInfo, subsetFeatureFidx, featureIsOrdinal, treeDepthInfo,
                                 featurePartitionSplits, featureSubsets, partitionIndexes,
-                                packedSplits, packedSubsets, levelRanges, partitionInfo,
+                                packedSplits, packedSubsets, splitChildren, levelRanges, partitionInfo,
                                 smallSideIndexes, smallSideIndexToPartition,
                                 continuingParts, continuingParents, treeNumContinuing,
                                 batchState, forestCursors,
@@ -1104,4 +1106,85 @@ UKL_DEFINE_KERNEL(randomforest_kernels, copyContinuationBatchKernel,
     copyContinuationBatchImpl(args.curBatch, args.numRows, args.width, args.treeMaxDepth,
                               treeDepthInfo, partitionsIn, wAllIn, partitionIndexesIn,
                               partitionsOut, wAllOut, partitionIndexesOut, gid0, gid1);
+}
+
+typedef struct CountFlatTreesBatchArgs {
+    uint32_t totalTrees;
+    uint32_t levels;
+    uint32_t treeMaxDepth;
+} CountFlatTreesBatchArgs;
+UKL_REFLECT_STRUCT(CountFlatTreesBatchArgs, totalTrees, levels, treeMaxDepth)
+
+UKL_DEFINE_KERNEL(randomforest_kernels, countFlatTreesBatchKernel,
+                  ARGS,     CountFlatTreesBatchArgs, args,             ,
+                  ROBUFFER, uint32_t,                flatColsMeta,     "[flatColsMetaLength]",
+                  ROBUFFER, TreeDepthInfo,           allTreeDepthInfo, "[totalTrees]",
+                  ROBUFFER, LevelSplitRange,         levelRanges,      "[totalTrees * levels]",
+                  ROBUFFER, CompactIndexedSplit,     packedSplits,     "[packedSplitsLength]",
+                  ROBUFFER, SplitChildren,           splitChildren,    "[packedSplitsLength]",
+                  RWBUFFER, FlatTreeMeta,            flatMeta,         "[totalTrees]",
+                  SHARED,   uint32_t,                sPos,             32,
+                  SHARED,   uint8_t,                 sDepth,           32,
+                  SHARED,   uint8_t,                 sStage,           32,
+                  TGID0,    uint32_t,                tgid0,            ,
+                  DOMAIN, uint32_t, t,       "[totalTrees]",
+                  GRID,   uint32_t, groups,  "[totalTrees]",
+                  GRID,   uint32_t, threads, "[1]")
+{
+    countFlatTreesBatchImpl(args.totalTrees, args.levels, args.treeMaxDepth,
+                            flatColsMeta, allTreeDepthInfo, levelRanges,
+                            packedSplits, splitChildren, flatMeta,
+                            sPos, sDepth, sStage, tgid0);
+}
+
+typedef struct ScanFlatTreesArgs {
+    uint32_t totalTrees;
+} ScanFlatTreesArgs;
+UKL_REFLECT_STRUCT(ScanFlatTreesArgs, totalTrees)
+
+UKL_DEFINE_KERNEL(randomforest_kernels, scanFlatTreesKernel,
+                  ARGS,     ScanFlatTreesArgs, args,     ,
+                  RWBUFFER, FlatTreeMeta,      flatMeta, "[totalTrees]",
+                  GID0,     uint32_t,          gid0,     ,
+                  DOMAIN, uint32_t, t,       "[1]",
+                  GRID,   uint32_t, groups,  "[1]",
+                  GRID,   uint32_t, threads, "[1]")
+{
+    scanFlatTreesImpl(args.totalTrees, flatMeta, gid0);
+}
+
+typedef struct EmitFlatTreesBatchArgs {
+    uint32_t totalTrees;
+    uint32_t treesPerForest;
+    uint32_t levels;
+} EmitFlatTreesBatchArgs;
+UKL_REFLECT_STRUCT(EmitFlatTreesBatchArgs, totalTrees, treesPerForest, levels)
+
+UKL_DEFINE_KERNEL(randomforest_kernels, emitFlatTreesBatchKernel,
+                  ARGS,     EmitFlatTreesBatchArgs, args,             ,
+                  ROBUFFER, uint32_t,               flatColsMeta,     "[flatColsMetaLength]",
+                  ROBUFFER, TreeDepthInfo,          allTreeDepthInfo, "[totalTrees]",
+                  ROBUFFER, W,                      allRootWAll,      "[totalTrees]",
+                  ROBUFFER, LevelSplitRange,        levelRanges,      "[totalTrees * levels]",
+                  ROBUFFER, CompactIndexedSplit,    packedSplits,     "[packedSplitsLength]",
+                  ROBUFFER, uint32_t,               packedSubsets,    "[packedSubsetsLength]",
+                  ROBUFFER, SplitChildren,          splitChildren,    "[packedSplitsLength]",
+                  RWBUFFER, FlatTreeMeta,           flatMeta,         "[totalTrees]",
+                  RWBUFFER, PredictNode,            flatNodes,        "[flatNodesLength]",
+                  RWBUFFER, float,                  flatLeafPreds,    "[flatLeafPredsLength]",
+                  RWBUFFER, uint32_t,               flatSubsets,      "[flatSubsetsLength]",
+                  SHARED,   uint32_t,               sPos,             32,
+                  SHARED,   uint32_t,               sNode,            32,
+                  SHARED,   uint8_t,                sDepth,           32,
+                  SHARED,   uint8_t,                sStage,           32,
+                  TGID0,    uint32_t,               tgid0,            ,
+                  DOMAIN, uint32_t, t,       "[totalTrees]",
+                  GRID,   uint32_t, groups,  "[totalTrees]",
+                  GRID,   uint32_t, threads, "[1]")
+{
+    emitFlatTreesBatchImpl(args.totalTrees, args.treesPerForest, args.levels,
+                           flatColsMeta, allTreeDepthInfo, allRootWAll, levelRanges,
+                           packedSplits, packedSubsets, splitChildren,
+                           flatMeta, flatNodes, flatLeafPreds, flatSubsets,
+                           sPos, sNode, sDepth, sStage, tgid0);
 }

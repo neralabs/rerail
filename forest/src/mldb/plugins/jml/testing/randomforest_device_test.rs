@@ -66,6 +66,9 @@ fn the_forest_training_program_checks_against_the_kernels() {
     check_size("CompactPartitionSplit", std::mem::size_of::<CompactPartitionSplit>());
     check_size("CompactIndexedSplit", std::mem::size_of::<CompactIndexedSplit>());
     check_size("LevelSplitRange", std::mem::size_of::<LevelSplitRange>());
+    check_size("SplitChildren", std::mem::size_of::<SplitChildren>());
+    check_size("FlatTreeMeta", std::mem::size_of::<FlatTreeMeta>());
+    check_size("PredictNode", std::mem::size_of::<crate::randomforest_predict::PredictNode>());
     check_size("ForestCursors", 8);
     let c = crate::randomforest::train_forest_program().unwrap_or_else(|e| panic!("{e}"));
     assert!(c.kinds.iter().all(|k| *k != rerail_uglycl::Kind::Unused), "every parameter of train-forest is used");
