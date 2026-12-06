@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use rerail_exec::cones::{ConeGraph, FusedCone, StratumNode};
 use rerail_exec::gpu_plan::{
-    ATOM_FLAG_NEG, COL_NO_VAR, GPU_PLAN_MAX_ATOMS, JoinAtomDesc, PlanBlock, RelPlanStats, plan_block_cpu,
+    ATOM_FLAG_NEG, COL_NO_VAR, GPU_PLAN_MAX_ATOMS, JoinAtomDesc, LIT_FILTER, LIT_NEG, LIT_POS, NO_VAR,
+    PlanBatchBlock, PlanBlock, PlanColStat, PlanLitDesc, PlanRelStat, RelPlanStats, plan_batch_dp, plan_block_cpu,
 };
 use rerail_exec::pipeline::{JitRegistry, NoJit, PlanOpDesc};
 
@@ -51,6 +52,13 @@ pub(super) fn jit_registry() -> Arc<dyn JitRegistry> {
     }
 }
 
+pub(super) fn cone_hybrid_auto() -> bool {
+    matches!(
+        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_HYBRID").as_deref(),
+        Ok("auto")
+    )
+}
+
 pub(super) fn cone_gpu_fraction() -> f32 {
     if switch_on("RERAIL_CONE_GPU") {
         1.0
@@ -66,6 +74,7 @@ pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassEx
         let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
         ce.allow_requests = allow_requests;
         ce.gpu_fraction = cone_gpu_fraction();
+        ce.auto_hybrid = cone_hybrid_auto();
         ce
     } else {
         rerail_class_exec::ClassExecutor::declining()
@@ -76,6 +85,7 @@ pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {
     let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
     ce.allow_requests = false;
     ce.gpu_fraction = cone_gpu_fraction();
+    ce.auto_hybrid = cone_hybrid_auto();
     ce
 }
 
@@ -368,4 +378,178 @@ pub(super) fn plan_body_gpu(model: &Model, b: &Body<'_>, first: Option<usize>) -
         return None;
     }
     Some(steps)
+}
+
+/// Packs an ENTIRE stratum's candidate rules (`lines: &[(&Body, Option<usize>)]`) into ONE [`PlanBatchBlock`] and
+/// dispatches [`rerail_class_exec::gpu_plan::plan_batch_gpu`] in a single GPU launch (amortizing dispatch latency
+/// across all rules in the stratum; falls back cleanly to CPU [`plan_batch_dp`] if no GPU is available).
+/// Returns a map from `line_index -> Vec<Step>` for every rule eligible for flat GPU batch planning!
+pub(super) fn plan_stratum_gpu(
+    model: &Model,
+    lines: &[(&Body<'_>, Option<usize>)],
+) -> HashMap<usize, Vec<Step>> {
+    let mut out = HashMap::new();
+    if lines.is_empty() {
+        return out;
+    }
+    let mut batch = PlanBatchBlock::new();
+    let mut rel_ids: HashMap<&str, u32> = HashMap::new();
+    let mut encoded: Vec<(usize, Vec<usize>)> = Vec::new();
+
+    for (line_idx, &(b, first)) in lines.iter().enumerate() {
+        if b.len() == 0 || b.len() > rerail_exec::gpu_plan::MAX_EXACT_DP_LITS {
+            continue;
+        }
+        let mut slot_to_var: HashMap<u32, u16> = HashMap::new();
+        let mut lits: Vec<PlanLitDesc> = Vec::with_capacity(b.len());
+        let mut lit_map: Vec<usize> = Vec::with_capacity(b.len());
+        let mut ok = true;
+        let mut anchor_local: Option<u32> = None;
+
+        for i in 0..b.len() {
+            if Some(i) == first {
+                anchor_local = Some(lits.len() as u32);
+            }
+            if let Some(a) = b.plain_atom(i) {
+                let rname = b.rel(a);
+                let args = b.args(i);
+                if args.len() > 8 {
+                    ok = false;
+                    break;
+                }
+                let rid = if let Some(&id) = rel_ids.get(rname) {
+                    id
+                } else {
+                    let card = model.stats.card.get(rname).copied().unwrap_or(100.0).max(1.0) as u64;
+                    let idx_mask = if args.is_empty() { 0u64 } else { (1u64 << args.len().min(63)) - 1 };
+                    let id = batch.push_rel(PlanRelStat {
+                        rel_id: 0,
+                        arity: args.len() as u32,
+                        card,
+                        index_mask: idx_mask,
+                        solving: u32::from(first.is_some()),
+                        is_view: u32::from(model.view_src.contains_key(rname)),
+                    });
+                    for c in 0..args.len().min(8) {
+                        let ndv = model.ndv.at(rname, c).copied().unwrap_or(card as f64).max(1.0) as u64;
+                        batch.push_col(PlanColStat {
+                            rel_id: id,
+                            col: c as u32,
+                            ndv: ndv.min(card),
+                            sq_x1000: 1000,
+                            const_sel_ppm: 1_000_000,
+                            flags: 0,
+                        });
+                    }
+                    rel_ids.insert(rname, id);
+                    id
+                };
+                let mut desc = PlanLitDesc {
+                    rel_id: rid,
+                    kind: if a.neg() { LIT_NEG } else { LIT_POS },
+                    arity: args.len() as u32,
+                    const_sel_ppm: 1_000_000,
+                    var_mask: 0,
+                    const_mask: 0,
+                    arg_vars: [NO_VAR; 8],
+                };
+                for (c, t) in args.iter().enumerate() {
+                    match *t {
+                        TermRef::Var(slot) => {
+                            let next = slot_to_var.len();
+                            let v = if let Some(&v) = slot_to_var.get(&slot.0) {
+                                v
+                            } else if next < 64 {
+                                let id = next as u16;
+                                slot_to_var.insert(slot.0, id);
+                                id
+                            } else {
+                                ok = false;
+                                break;
+                            };
+                            desc.arg_vars[c] = v;
+                            desc.var_mask |= 1u64 << v;
+                        }
+                        TermRef::Wild | TermRef::Top => {}
+                        TermRef::Int(_) | TermRef::Str(_) | TermRef::Branded(_) => {
+                            desc.const_mask |= 1u64 << c;
+                            desc.const_sel_ppm = (desc.const_sel_ppm / 4).max(1_000);
+                        }
+                        TermRef::Call(..) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    break;
+                }
+                lits.push(desc);
+                lit_map.push(i);
+            } else if !b.is_join(i) {
+                let mut vmask = 0u64;
+                for slot in b.vars(i).iter() {
+                    let next = slot_to_var.len();
+                    let v = if let Some(&v) = slot_to_var.get(&slot.0) {
+                        v
+                    } else if next < 64 {
+                        let id = next as u16;
+                        slot_to_var.insert(slot.0, id);
+                        id
+                    } else {
+                        ok = false;
+                        break;
+                    };
+                    vmask |= 1u64 << v;
+                }
+                if !ok {
+                    break;
+                }
+                lits.push(PlanLitDesc {
+                    rel_id: 0,
+                    kind: LIT_FILTER,
+                    arity: 0,
+                    const_sel_ppm: 500_000,
+                    var_mask: vmask,
+                    const_mask: 0,
+                    arg_vars: [NO_VAR; 8],
+                });
+                lit_map.push(i);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok || lits.is_empty() {
+            continue;
+        }
+        batch.push_rule(line_idx as u32, first.is_none(), anchor_local, 0, &lits);
+        encoded.push((line_idx, lit_map));
+    }
+
+    if encoded.is_empty() {
+        return out;
+    }
+    let planned = rerail_class_exec::gpu_plan::plan_batch_gpu(&batch, &[], &[])
+        .unwrap_or_else(|_| plan_batch_dp(&batch, None, |_| 0.0));
+    for ((line_idx, lit_map), res) in encoded.into_iter().zip(planned) {
+        let m = res.lit_count as usize;
+        if m != lit_map.len() || !res.total_cost.is_finite() {
+            continue;
+        }
+        let mut steps = Vec::with_capacity(m);
+        let mut valid = true;
+        for &local_idx in &res.order[..m] {
+            if let Some(&orig_lit) = lit_map.get(local_idx as usize) {
+                steps.push(Step { at: orig_lit, mode: None });
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if valid && steps.len() == m {
+            out.insert(line_idx, steps);
+        }
+    }
+    out
 }

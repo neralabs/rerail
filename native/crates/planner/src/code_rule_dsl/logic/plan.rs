@@ -5086,8 +5086,14 @@ impl<'a> Run<'a, '_> {
         }
         self.heavy_for(seeds.iter().copied(), false, None);
         plan_site("a stratum's seed");
-        let mut ahead = self.model.plan_ahead(pf, &seed_bodies.iter().map(|b| (b, None)).collect::<Vec<_>>());
-        for (&r, b) in seeds.iter().zip(&seed_bodies) {
+        let seed_lines: Vec<(&Body<'_>, Option<usize>)> = seed_bodies.iter().map(|b| (b, None)).collect();
+        let mut ahead = self.model.plan_ahead(pf, &seed_lines);
+        let mut gpu_seed_orders = if class_run::gpu_plan_on() {
+            class_run::plan_stratum_gpu(&self.model, &seed_lines)
+        } else {
+            HashMap::new()
+        };
+        for (si, (&r, b)) in seeds.iter().zip(&seed_bodies).enumerate() {
             let head = vs.head_at(r);
             self.model.late(pf, b, None, false)?;
             let span = planning(r, "plan");
@@ -5095,7 +5101,11 @@ impl<'a> Run<'a, '_> {
             let ((order, work, rows), x) = match ahead.remove(&line_id(b, None)) {
                 Some(got) => got,
                 None => {
-                    if class_run::gpu_plan_on()
+                    if let Some(gpu_steps) = gpu_seed_orders.remove(&si)
+                        && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
+                    {
+                        priced
+                    } else if class_run::gpu_plan_on()
                         && let Some(gpu_steps) = class_run::plan_body_gpu(&self.model, b, None)
                         && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
                     {
@@ -5253,6 +5263,14 @@ impl<'a> Run<'a, '_> {
         }
         self.heavy_for(rules.iter().copied(), false, None);
         let mut ahead = self.model.plan_ahead(pf, &round);
+        let mut gpu_round_orders: HashMap<_, Vec<Step>> = if class_run::gpu_plan_on() {
+            class_run::plan_stratum_gpu(&self.model, &round)
+                .into_iter()
+                .filter_map(|(idx, steps)| round.get(idx).map(|&(b, f)| (line_id(b, f), steps)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut probes = Vec::new();
         // Each probe's whole plan's order, where it has one (O168: a whole plan cut is handed off as a probe is).
         let mut wholes: HashMap<usize, Vec<Step>> = HashMap::new();
@@ -5283,7 +5301,15 @@ impl<'a> Run<'a, '_> {
                 let t0 = if profiling { super::profile::now() } else { 0.0 };
                 let ((order, work, rows), x) = match ahead.remove(&line_id(b, Some(ai))) {
                     Some(got) => got,
-                    None => self.model.plan_rule_reused(pf, b, Some(ai))?,
+                    None => {
+                        if let Some(gpu_steps) = gpu_round_orders.remove(&line_id(b, Some(ai)))
+                            && let Ok(priced) = self.model.plan_inner(pf, b, Some(ai), Some(&gpu_steps), profiling)
+                        {
+                            priced
+                        } else {
+                            self.model.plan_rule_reused(pf, b, Some(ai))?
+                        }
+                    }
                 };
                 let key = self.model.reused_key(b, Some(ai));
                 let took = if profiling { super::profile::now() - t0 } else { 0.0 };

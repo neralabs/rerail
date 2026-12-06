@@ -3774,3 +3774,317 @@ fn gpu_planning_on_shared_block_matches_cpu_and_avoids_cross_products() {
     assert_eq!(gpu_g.order[0], 5, "greedy must pick smallest relation (atom 5) first");
     assert_eq!(gpu_g.order[1], 10, "greedy must eagerly schedule !neg(v5) right after atom 5 binds v5");
 }
+
+#[cfg(feature = "device")]
+#[test]
+fn batched_stratum_gpu_plan_with_flat_forest_matches_cpu() {
+    use rerail_exec::gpu_plan::{
+        FlatPredictNode, LIT_NEG, LIT_POS, NO_VAR, PlanBatchBlock, PlanColStat, PlanLitDesc, PlanRelStat, StepKey,
+        StepSharedBuckets, eval_flat_forest, plan_batch_dp,
+    };
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 1) Verify `plan_batch_ukl` compiles through `ukl_vec` SSA + passes `ssa::verify`!
+    let ssa = crate::gpu_plan::compile_gpu_batch_plan_ssa().expect("compile_gpu_batch_plan_ssa");
+    assert!(ssa.funcs >= 1 && ssa.ssa_blocks > 0 && ssa.ssa_insts > 0, "batched GPU planner SSA: {ssa:?}");
+
+    // 2) Build a multi-rule stratum batch + trained `FlatPredictNode` forest:
+    //    Tree: if rel_id <= 0 (r_trap), predict +4.0 log residual (~55x fanout blowup); else 0.0.
+    let nodes = [
+        FlatPredictNode { feature_or_leaf: 0, split_bucket: 0, right_child: 2, leaf_value: 0.0 },
+        FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 4.0 },
+        FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 0.0 },
+    ];
+    let roots = [0u32];
+
+    let mut batch = PlanBatchBlock::new();
+    let r_trap = batch.push_rel(PlanRelStat { rel_id: 0, arity: 2, card: 2_000, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_trap, col: 0, ndv: 2_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r_safe = batch.push_rel(PlanRelStat { rel_id: 1, arity: 2, card: 4_000, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_safe, col: 0, ndv: 4_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r_small = batch.push_rel(PlanRelStat { rel_id: 2, arity: 2, card: 500, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_small, col: 0, ndv: 500, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r_neg = batch.push_rel(PlanRelStat { rel_id: 3, arity: 1, card: 1_000, index_mask: 0b1, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_neg, col: 0, ndv: 1_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+
+    // Rule 0: anchor + r_trap + r_safe (forest residual MUST flip r_safe before r_trap!)
+    let rule0 = [
+        PlanLitDesc { rel_id: r_small, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b1, const_mask: 0, arg_vars: [0, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_trap, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_safe, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+    ];
+    batch.push_rule(10, true, Some(0), 50, &rule0);
+
+    // Rule 1: wide + !neg + small (MUST start with small, then !neg, then wide!)
+    let rule1 = [
+        PlanLitDesc { rel_id: r_safe, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_neg, kind: LIT_NEG, arity: 1, const_sel_ppm: 1_000_000, var_mask: 0b01, const_mask: 0, arg_vars: [0, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_small, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+    ];
+    batch.push_rule(20, true, None, 51, &rule1);
+
+    let cpu_outs = plan_batch_dp(&batch, None, |f| {
+        let k = StepKey::from_features(f, StepSharedBuckets { seed: f.seed, steps: f.steps });
+        eval_flat_forest(&nodes, &roots, &k.0)
+    });
+    let gpu_outs = crate::gpu_plan::plan_batch_gpu(&batch, &nodes, &roots).expect("plan_batch_gpu");
+    assert_eq!(gpu_outs.len(), 2);
+    assert_eq!(gpu_outs[0].order[..3], cpu_outs[0].order[..3], "Rule 0 GPU batch order must match CPU");
+    assert_eq!(gpu_outs[0].order[..3], [0, 2, 1], "FlatPredictNode forest on GPU must flip r_safe before r_trap");
+    assert_eq!(gpu_outs[1].order[..3], cpu_outs[1].order[..3], "Rule 1 GPU batch order must match CPU");
+    assert_eq!(gpu_outs[1].order[..3], [2, 1, 0], "Rule 1 must schedule small -> !neg -> wide");
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn ukl_cone_wave_multi_root_and_recursive_scc_gpu_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        ConeStage, KeyPlan, OfPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+    let cache = crate::ukl_cone::UklConeCache::new();
+
+    // --- 1) Multi-root acyclic wave cone (`UklConeWave`: 2 roots in ONE GPU command buffer) ---
+    {
+        let a_rows: Vec<[i64; 2]> = (0..1_024i64).map(|i| [i, i * 2]).collect();
+        let b_rows: Vec<[i64; 2]> = (0..1_024i64).map(|i| [i + 500, i * 3 + 1]).collect();
+        let a_refs: Vec<&[i64]> = a_rows.iter().map(|r| r.as_slice()).collect();
+        let b_refs: Vec<&[i64]> = b_rows.iter().map(|r| r.as_slice()).collect();
+        let mut tpl = TestRun::new();
+        let ah = tpl.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        let bh = tpl.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "mod".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    args: vec![KeyPlan::Slot(0), KeyPlan::Const(7)],
+                    out: 2,
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![0, 2] },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let p1 = PipelinePlan {
+            id: 1,
+            head: 0,
+            delta: None,
+            rule: 1,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(1),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Const(10)],
+                    out: 2,
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let wave_cone = ConePlan {
+            name: "test_multi_root_ukl_wave".into(),
+            inputs: vec![Source::Native("a".into()), Source::Native("b".into())],
+            heads: vec![HeadInfo {
+                name: "union_out".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0, p1],
+            stages: vec![ConeStage::Acyclic { roots: vec![0, 1] }],
+            digest: 0xBEEF_1111,
+        };
+        let mk_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("a".into(), Arc::clone(&ah));
+            r.rels.insert("b".into(), Arc::clone(&bh));
+            r
+        };
+        let mut r_cpu = mk_run();
+        runner::run_cone(&wave_cone, &mut r_cpu, &NoJit).expect("wave cpu");
+        let mut r_gpu = mk_run();
+        let rep = crate::gpu::run_cone_ukl_hybrid_cached(&wave_cone, &mut r_gpu, &*jit, 1.0, &cache)
+            .expect("wave gpu");
+        assert!(rep.gpu_rows > 0, "multi-root wave must run on GPU");
+        assert_eq!(r_gpu.exit_rows("union_out"), r_cpu.exit_rows("union_out"), "multi-root wave parity");
+    }
+
+    // --- 2) Recursive SCC transitive closure with cycle + InSet filter via `run_cone_recursive_ukl` ---
+    {
+        // Directed graph with cycle (0->1->2->3->1) plus chain (3->4->5) and filtered-out edge (weight 99).
+        let edges: Vec<[i64; 3]> = vec![
+            [0, 1, 1],
+            [1, 2, 1],
+            [2, 3, 2],
+            [3, 1, 1], // cycle!
+            [3, 4, 2],
+            [4, 5, 1],
+            [5, 6, 99], // filtered out by InSet {1, 2}
+        ];
+        let edge_refs: Vec<&[i64]> = edges.iter().map(|r| r.as_slice()).collect();
+        let mut tpl = TestRun::new();
+        let eh = tpl.add_rel("edge", 3, &edge_refs, vec![(0, edge_refs.len() as u32, vec![0, 1, 2])], true);
+
+        let seed_p = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1), (2, 2)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![1, 2] },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let step_p = PipelinePlan {
+            id: 1,
+            head: 0,
+            delta: Some(0),
+            rule: 1,
+            nslots: 4,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::HeadDelta(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(0),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(1))],
+                    binds: vec![(1, 2), (2, 3)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(3), want: true, set: vec![1, 2] },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let rec_cone = ConePlan {
+            name: "test_recursive_ukl_scc".into(),
+            inputs: vec![Source::Native("edge".into())],
+            heads: vec![HeadInfo {
+                name: "reach".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![seed_p, step_p],
+            stages: vec![ConeStage::Recursive { heads: vec![0], seeds: vec![0], steps: vec![1] }],
+            digest: 0xBEEF_2222,
+        };
+        let mk_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("edge".into(), Arc::clone(&eh));
+            r
+        };
+        let mut r_cpu = mk_run();
+        runner::run_cone(&rec_cone, &mut r_cpu, &NoJit).expect("rec cpu");
+        let want = r_cpu.exit_rows("reach");
+        assert!(want.contains(&vec![0, 5]) && !want.contains(&vec![0, 6]), "expected reachability closure");
+
+        let mut r_gpu = mk_run();
+        let rep = crate::gpu::run_cone_ukl_hybrid_cached(&rec_cone, &mut r_gpu, &*jit, 1.0, &cache)
+            .expect("rec gpu");
+        assert!(rep.gpu_launches >= 2, "recursive SCC must run seed + delta rounds on GPU: {rep:?}");
+        assert_eq!(r_gpu.exit_rows("reach"), want, "recursive SCC GPU UKL parity mismatch");
+    }
+
+    // --- 3) Live `PlacementTracker` EWMA calibration + auto equilibrium split ---
+    {
+        let tr = cache.placement_tracker();
+        tr.record_cpu(100_000, 1_500_000); // 15 ns/unit
+        tr.record_gpu(100_000, 400_000);   // ~2 ns/unit after 200us dispatch
+        let model = cache.placement_model(1);
+        assert_eq!(tr.samples(), (1, 1));
+        assert!(model.cpu_ns_per_unit > model.gpu_ns_per_unit, "live tracker must reflect faster GPU: {model:?}");
+        let frac = model.equilibrium_gpu_fraction(100_000.0);
+        assert!(frac > 0.5 && frac < 0.99, "equilibrium split must shift toward faster GPU: {frac}");
+    }
+}

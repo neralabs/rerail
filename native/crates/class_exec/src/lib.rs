@@ -80,6 +80,9 @@ pub struct ClassExecutor {
     /// Fraction of eligible root scan rows dispatched to GPU UKL (`0.0` = CPU only, `1.0` = 100% GPU UKL,
     /// `0.0 < f < 1.0` = simultaneous Hybrid CPU+GPU over shared `Facts` blocks).
     pub gpu_fraction: f32,
+    /// When `true` (`RERAIL_CONE_HYBRID=auto`), dynamically solves the equilibrium CPU+GPU split ratio using the
+    /// live EWMA [`ukl_cone::PlacementTracker`] model inside `ukl_cache`.
+    pub auto_hybrid: bool,
     /// Persistent cache of lowered general UKL cone programs and shared-block `LocalOrderBlock`s.
     pub ukl_cache: Arc<ukl_cone::UklConeCache>,
 }
@@ -93,6 +96,7 @@ impl ClassExecutor {
             allow_requests: false,
             jit: Arc::new(NoJit),
             gpu_fraction: 0.0,
+            auto_hybrid: false,
             ukl_cache: ukl_cone::UklConeCache::shared(),
         }
     }
@@ -106,6 +110,7 @@ impl ClassExecutor {
             allow_requests: true,
             jit,
             gpu_fraction: 0.0,
+            auto_hybrid: false,
             ukl_cache: ukl_cone::UklConeCache::shared(),
         }
     }
@@ -124,6 +129,7 @@ struct PreparedCone {
     state: runner::ConeState,
     jit: Arc<dyn JitRegistry>,
     gpu_fraction: f32,
+    auto_hybrid: bool,
     ukl_cache: Arc<ukl_cone::UklConeCache>,
 }
 
@@ -132,8 +138,13 @@ unsafe impl Send for PreparedCone {}
 
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
     fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
-        if self.gpu_fraction > 0.0 && self.state.stage_idx == 0 && !self.state.seeded {
-            gpu::run_cone_hybrid_cached(&self.plan, at, &*self.jit, self.gpu_fraction, &self.ukl_cache)?;
+        if (self.auto_hybrid || self.gpu_fraction > 0.0) && self.state.stage_idx == 0 && !self.state.seeded {
+            if self.auto_hybrid {
+                let model = self.ukl_cache.placement_model(1);
+                gpu::run_cone_hybrid_with_model(&self.plan, at, &*self.jit, None, &model)?;
+            } else {
+                gpu::run_cone_hybrid_cached(&self.plan, at, &*self.jit, self.gpu_fraction, &self.ukl_cache)?;
+            }
             return Ok(Ran::Done);
         }
         runner::run_cone_state(&self.plan, &mut self.state, at, &*self.jit)
@@ -200,6 +211,7 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
             state,
             jit: Arc::clone(&self.jit),
             gpu_fraction: self.gpu_fraction,
+            auto_hybrid: self.auto_hybrid,
             ukl_cache: Arc::clone(&self.ukl_cache),
         }))
     }

@@ -6,7 +6,9 @@
 //! cross-product penalties) AND CPU/GPU/Hybrid placement directly on Metal GPU / CUDA / OpenCL / `ukl_vec` CPU SIMD,
 //! writing `GpuPlanResult` in-place into the shared `PlanBlock` with zero host round-trips!
 
-use rerail_exec::gpu_plan::{GpuPlanResult, PlanBlock};
+use rerail_exec::gpu_plan::{
+    FlatPredictNode, GpuPlanResult, MAX_EXACT_DP_LITS, PlanBatchBlock, PlanBlock, PlanOrderOut,
+};
 
 /// Portable UKL C source for the shared-block GPU join-order & placement planner (`cone_plan_ukl`).
 /// Valid OpenCL C 1.2, Metal MSL, CUDA, WebGPU WGSL, and `ukl_vec` SSA!
@@ -508,4 +510,644 @@ pub fn plan_block_gpu(pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
 #[cfg(not(feature = "device"))]
 pub fn plan_block_gpu(pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
     Ok(rerail_exec::gpu_plan::plan_block_cpu(pb))
+}
+
+// ============================================================================
+// Batched Stratum GPU Join-Order DP + FlatForest Residual Kernel (`plan_batch_ukl`)
+// Runs 1 threadgroup per rule over `PlanBatchBlock` + `FlatPredictNode[]` in one dispatch!
+// ============================================================================
+
+/// Portable UKL C source for stratum-batched GPU join-order DP + fused `FlatPredictNode` forest residual inference.
+/// Valid Metal MSL, CUDA, OpenCL C 1.2, WebGPU WGSL, and `ukl_vec` CPU SIMD SSA!
+/// Uses 32-bit `float` + pure-C IEEE math helpers (`pb_sqrt`/`pb_log2`/`pb_exp`) and `SHARED` threadgroup scratch
+/// (`1024` exact DP states = 20 KB, fitting well inside Metal's 32 KB threadgroup limit, with greedy fallback > 10).
+pub const PLAN_BATCH_UKL_SOURCE: &str = r#"
+#include <ukl/backend.h>
+
+typedef struct PlanBatchArgs {
+    uint32_t n_rels;
+    uint32_t n_cols;
+    uint32_t n_lits;
+    uint32_t n_rules;
+    uint32_t n_nodes;
+    uint32_t n_trees;
+    uint32_t _pad0;
+    uint32_t _pad1;
+} PlanBatchArgs;
+UKL_REFLECT_STRUCT(PlanBatchArgs, n_rels, n_cols, n_lits, n_rules, n_nodes, n_trees, _pad0, _pad1)
+
+#define PB_LIT_POS 0u
+#define PB_LIT_NEG 1u
+#define PB_LIT_SEMI 2u
+#define PB_LIT_FILTER 3u
+#define PB_LIT_AGG 4u
+#define PB_ACCESS_SCAN 0u
+#define PB_ACCESS_INDEX 1u
+#define PB_ACCESS_SEMI 2u
+#define PB_ACCESS_ANTI 3u
+#define PB_ACCESS_FILTER 4u
+#define PB_ACCESS_AGG 5u
+#define PB_NO_VAR 65535u
+#define PB_NO_ANCHOR 0xFFFFFFFFu
+#define PB_MAX_EXACT_LITS 10u
+#define PB_MAX_OUT_LITS 12u
+#define PB_DP_STATES 1024u
+#define PB_INF 1.0e38f
+
+UKL_INLINE uint32_t pb_u32(UKL_GLOBAL const uint8_t* p, uint32_t off)
+{
+    return (uint32_t)p[off]
+         | ((uint32_t)p[off + 1u] << 8u)
+         | ((uint32_t)p[off + 2u] << 16u)
+         | ((uint32_t)p[off + 3u] << 24u);
+}
+
+UKL_INLINE uint16_t pb_u16(UKL_GLOBAL const uint8_t* p, uint32_t off)
+{
+    return (uint16_t)((uint32_t)p[off] | ((uint32_t)p[off + 1u] << 8u));
+}
+
+UKL_INLINE uint64_t pb_u64(UKL_GLOBAL const uint8_t* p, uint32_t off)
+{
+    return (uint64_t)pb_u32(p, off) | ((uint64_t)pb_u32(p, off + 4u) << 32u);
+}
+
+UKL_INLINE uint32_t pb_popcnt64(uint64_t x)
+{
+    uint32_t c = 0u;
+    while (x != 0ull) {
+        x &= (x - 1ull);
+        c++;
+    }
+    return c;
+}
+
+UKL_INLINE uint32_t pb_popcnt32(uint32_t x)
+{
+    uint32_t c = 0u;
+    while (x != 0u) {
+        x &= (x - 1u);
+        c++;
+    }
+    return c;
+}
+
+// Pure portable `sqrt(x)` via binary range reduction + 5 Newton steps (~24-bit accurate).
+UKL_INLINE float pb_sqrt(float x)
+{
+    if (x <= 0.0f) return 0.0f;
+    float m = x;
+    float s = 1.0f;
+    for (uint32_t i = 0u; i < 32u && m >= 4.0f; i++) { m *= 0.25f; s *= 2.0f; }
+    for (uint32_t i = 0u; i < 32u && m < 0.25f; i++) { m *= 4.0f; s *= 0.5f; }
+    float g = 0.5f * (m + 1.0f);
+    for (uint32_t i = 0u; i < 5u; i++) {
+        g = 0.5f * (g + m / g);
+    }
+    return g * s;
+}
+
+// Pure portable `log2(x)` via binary reduction to [1, 2) + atanh series (< 1e-6 error).
+UKL_INLINE float pb_log2(float x)
+{
+    if (x <= 0.0f) return 0.0f;
+    float m = x;
+    float e = 0.0f;
+    for (uint32_t i = 0u; i < 64u && m >= 2.0f; i++) { m *= 0.5f; e += 1.0f; }
+    for (uint32_t i = 0u; i < 64u && m < 1.0f; i++) { m *= 2.0f; e -= 1.0f; }
+    float t = (m - 1.0f) / (m + 1.0f);
+    float t2 = t * t;
+    float poly = t * (1.0f + t2 * (0.33333334f + t2 * (0.2f + t2 * 0.14285715f)));
+    return e + 2.88539008f * poly;
+}
+
+// Pure portable `exp(x)` clamped to [-6, 6] via range reduction + degree-5 Taylor (< 1e-6 error).
+UKL_INLINE float pb_exp(float x)
+{
+    if (x < -6.0f) x = -6.0f;
+    if (x > 6.0f) x = 6.0f;
+    float y = x * 1.44269504f;
+    int32_t k = (int32_t)(y >= 0.0f ? (y + 0.5f) : (y - 0.5f));
+    float f = x - (float)k * 0.69314718f;
+    float p = 1.0f + f * (1.0f + f * (0.5f + f * (0.16666667f + f * (0.04166667f + f * 0.00833333f))));
+    if (k > 0) {
+        for (int32_t i = 0; i < k; i++) p *= 2.0f;
+    } else if (k < 0) {
+        for (int32_t i = 0; i < -k; i++) p *= 0.5f;
+    }
+    return p;
+}
+
+UKL_INLINE uint32_t pb_quantize_log2(float x)
+{
+    if (x <= 0.0f) return 0u;
+    float v = pb_log2(x + 1.0f) * 4.0f;
+    if (v < 0.0f) v = 0.0f;
+    if (v > 255.0f) v = 255.0f;
+    return (uint32_t)v + 1u;
+}
+
+UKL_INLINE float pb_eval_forest(
+    UKL_GLOBAL const uint8_t* nodes_raw,
+    UKL_GLOBAL const uint32_t* roots,
+    UKL_GLOBAL const float* node_vals,
+    uint32_t n_nodes,
+    uint32_t n_trees,
+    UKL_PRIVATE const uint32_t* buckets)
+{
+    if (n_trees == 0u || n_nodes == 0u) return 0.0f;
+    float sum = 0.0f;
+    for (uint32_t t = 0u; t < n_trees; t++) {
+        uint32_t idx = roots[t];
+        for (uint32_t d = 0u; d < 64u && idx < n_nodes; d++) {
+            uint32_t no = idx * 16u;
+            int32_t fl = (int32_t)pb_u32(nodes_raw, no + 0u);
+            if (fl < 0) {
+                sum += node_vals[idx];
+                break;
+            }
+            uint32_t split_b = pb_u32(nodes_raw, no + 4u);
+            uint32_t rchild  = pb_u32(nodes_raw, no + 8u);
+            uint32_t f = (uint32_t)fl;
+            if (f > 7u) f = 7u;
+            if (buckets[f] <= split_b) idx = idx + 1u;
+            else idx = rchild;
+        }
+    }
+    float avg = sum / (float)n_trees;
+    if (avg < -6.0f) avg = -6.0f;
+    if (avg > 6.0f) avg = 6.0f;
+    return avg;
+}
+
+// Mirror of `rerail_exec::gpu_plan::price_flat_step` + `StepKey::from_features` + `eval_flat_forest`.
+UKL_INLINE void pb_price_step(
+    UKL_GLOBAL const uint8_t* rels_raw, uint32_t n_rels,
+    UKL_GLOBAL const uint8_t* cols_raw, uint32_t n_cols,
+    UKL_GLOBAL const uint8_t* lits_raw, uint32_t lit_idx,
+    UKL_GLOBAL const uint8_t* nodes_raw, UKL_GLOBAL const uint32_t* roots, UKL_GLOBAL const float* node_vals,
+    uint32_t n_nodes, uint32_t n_trees,
+    uint64_t bound_vars, float in_rows, uint32_t step_idx, uint32_t total_steps, uint32_t seed,
+    bool apply_forest,
+    UKL_PRIVATE float* out_cost, UKL_PRIVATE float* out_rows)
+{
+    uint32_t lo = lit_idx * 48u;
+    uint32_t rel_id        = pb_u32(lits_raw, lo + 0u);
+    uint32_t kind          = pb_u32(lits_raw, lo + 4u);
+    uint32_t arity         = pb_u32(lits_raw, lo + 8u);
+    uint32_t const_sel_ppm = pb_u32(lits_raw, lo + 12u);
+    uint64_t const_mask    = pb_u64(lits_raw, lo + 24u);
+
+    float card = 1.0f;
+    uint64_t index_mask = 0ull;
+    uint32_t solving = 0u;
+    if (rel_id < n_rels) {
+        uint32_t ro = rel_id * 32u;
+        uint64_t rc = pb_u64(rels_raw, ro + 8u);
+        card = rc > 1ull ? (float)rc : 1.0f;
+        index_mask = pb_u64(rels_raw, ro + 16u);
+        solving = pb_u32(rels_raw, ro + 24u);
+    }
+
+    float const_sel = (float)const_sel_ppm / 1000000.0f;
+    if (const_sel < 1.0e-6f) const_sel = 1.0e-6f;
+    if (const_sel > 1.0f) const_sel = 1.0f;
+
+    uint64_t bound_cols_mask = const_mask;
+    uint32_t bound_count = pb_popcnt64(const_mask);
+    float key_ndv = 1.0f;
+    uint32_t lim = arity < 8u ? arity : 8u;
+    for (uint32_t c = 0u; c < lim; c++) {
+        uint32_t v = (uint32_t)pb_u16(lits_raw, lo + 32u + 2u * c);
+        bool is_bound = (((const_mask >> c) & 1ull) != 0ull)
+                     || (v != PB_NO_VAR && v < 64u && ((bound_vars >> v) & 1ull) != 0ull);
+        if (is_bound) {
+            if (((bound_cols_mask >> c) & 1ull) == 0ull) {
+                bound_cols_mask |= (1ull << c);
+                bound_count++;
+            }
+            float cndv = pb_sqrt(card);
+            if (cndv < 1.0f) cndv = 1.0f;
+            for (uint32_t ci = 0u; ci < n_cols; ci++) {
+                uint32_t co = ci * 32u;
+                if (pb_u32(cols_raw, co + 0u) == rel_id && pb_u32(cols_raw, co + 4u) == c) {
+                    uint64_t n = pb_u64(cols_raw, co + 8u);
+                    cndv = n > 1ull ? (float)n : 1.0f;
+                    break;
+                }
+            }
+            if (cndv > key_ndv) key_ndv = cndv;
+        }
+    }
+
+    uint32_t access = PB_ACCESS_SCAN;
+    float prior_fan = 1.0f;
+    float base_cost = 0.0f;
+    if (kind == PB_LIT_FILTER) {
+        access = PB_ACCESS_FILTER;
+        prior_fan = const_sel;
+        base_cost = in_rows * 0.25f;
+    } else if (kind == PB_LIT_NEG) {
+        float probe = ((index_mask & bound_cols_mask) != 0ull) ? 1.5f : 4.0f;
+        float hp = (card / key_ndv) / card;
+        if (hp < 0.01f) hp = 0.01f;
+        if (hp > 0.95f) hp = 0.95f;
+        float keep = 1.0f - hp;
+        if (keep < 0.05f) keep = 0.05f;
+        access = PB_ACCESS_ANTI;
+        prior_fan = keep;
+        base_cost = in_rows * probe;
+    } else if (kind == PB_LIT_SEMI) {
+        float probe = ((index_mask & bound_cols_mask) != 0ull) ? 1.5f : 4.0f;
+        float ratio = card / key_ndv;
+        if (ratio > 1.0f) ratio = 1.0f;
+        float hp = const_sel * ratio;
+        if (hp < 0.01f) hp = 0.01f;
+        if (hp > 1.0f) hp = 1.0f;
+        access = PB_ACCESS_SEMI;
+        prior_fan = hp;
+        base_cost = in_rows * probe;
+    } else if (kind == PB_LIT_AGG) {
+        float fan = (card * const_sel) / key_ndv;
+        if (fan < 1.0f) fan = 1.0f;
+        access = PB_ACCESS_AGG;
+        prior_fan = 1.0f;
+        base_cost = in_rows * (1.5f + fan);
+    } else {
+        if (step_idx == 0u) {
+            float eff = card * const_sel;
+            if (eff < 1.0f) eff = 1.0f;
+            access = PB_ACCESS_SCAN;
+            prior_fan = eff;
+            base_cost = eff;
+        } else if (bound_count > 0u) {
+            float rpk = (card * const_sel) / key_ndv;
+            if (rpk < 0.01f) rpk = 0.01f;
+            bool has_idx = ((index_mask & bound_cols_mask) != 0ull);
+            float lc = has_idx ? 1.25f : 3.5f;
+            access = has_idx ? PB_ACCESS_INDEX : PB_ACCESS_SCAN;
+            prior_fan = rpk;
+            base_cost = in_rows * (lc + rpk);
+        } else {
+            float eff = card * const_sel;
+            if (eff < 1.0f) eff = 1.0f;
+            access = PB_ACCESS_SCAN;
+            prior_fan = eff;
+            base_cost = in_rows * eff * 4.0f;
+        }
+    }
+
+    float est_out = (step_idx == 0u) ? prior_fan : (in_rows * prior_fan);
+    if (est_out < 0.0f) est_out = 0.0f;
+    if (base_cost < 0.0f) base_cost = 0.0f;
+
+    if (apply_forest) {
+        float rpk_feat = card / key_ndv;
+        if (rpk_feat < 0.0f) rpk_feat = 0.0f;
+        uint32_t buckets[8];
+        buckets[0] = rel_id;
+        buckets[1] = (access & 0xFFu)
+                   | ((bound_count & 0xFFu) << 8u)
+                   | ((seed & 1u) << 16u)
+                   | ((solving & 1u) << 17u)
+                   | ((total_steps & 0xFFu) << 24u);
+        buckets[2] = (uint32_t)(bound_cols_mask & 0xFFFFFFFFull);
+        buckets[3] = pb_quantize_log2(card);
+        buckets[4] = pb_quantize_log2(in_rows);
+        buckets[5] = pb_quantize_log2(key_ndv);
+        buckets[6] = pb_quantize_log2(prior_fan);
+        buckets[7] = pb_quantize_log2(rpk_feat);
+        float resid = pb_eval_forest(nodes_raw, roots, node_vals, n_nodes, n_trees, buckets);
+        float corr = pb_exp(resid);
+        float next_rows = (est_out + 1.0f) * corr - 1.0f;
+        if (next_rows < 0.0f) next_rows = 0.0f;
+        *out_rows = next_rows;
+        *out_cost = base_cost + next_rows * 0.5f;
+    } else {
+        *out_rows = est_out;
+        *out_cost = base_cost;
+    }
+}
+
+// 1 threadgroup per rule (`grid = [n_rules]`, `block = [1]`): exact bitmask DP up to 10 literals in SHARED memory
+// (20 KB per threadgroup) + greedy fallback for larger rules, fusing `FlatPredictNode` forest inference in-kernel!
+UKL_DEFINE_KERNEL(plan_batch, plan_batch_ukl,
+                  ARGS,     PlanBatchArgs, args,      ,
+                  ROBUFFER, uint8_t,       rels_raw,  "[*]",
+                  ROBUFFER, uint8_t,       cols_raw,  "[*]",
+                  ROBUFFER, uint8_t,       lits_raw,  "[*]",
+                  ROBUFFER, uint8_t,       rules_raw, "[*]",
+                  ROBUFFER, uint8_t,       nodes_raw, "[*]",
+                  ROBUFFER, uint32_t,      roots,     "[*]",
+                  ROBUFFER, float,         node_vals, "[*]",
+                  RWBUFFER, uint32_t,      out_u32,   "[*]",
+                  RWBUFFER, float,         out_f32,   "[*]",
+                  SHARED,   float,         dp_cost,   1024,
+                  SHARED,   float,         dp_rows,   1024,
+                  SHARED,   uint64_t,      dp_vars,   1024,
+                  SHARED,   uint16_t,      dp_prev,   1024,
+                  SHARED,   uint16_t,      dp_last,   1024,
+                  GID0,     uint32_t,      gid,       )
+{
+    if (gid >= args.n_rules) return;
+    uint32_t ro = gid * 32u;
+    uint32_t rule_id    = pb_u32(rules_raw, ro + 0u);
+    uint32_t lit_start  = pb_u32(rules_raw, ro + 4u);
+    uint32_t m          = pb_u32(rules_raw, ro + 8u);
+    uint32_t seed       = pb_u32(rules_raw, ro + 16u);
+    uint32_t anchor_lit = pb_u32(rules_raw, ro + 20u);
+
+    uint32_t out_u_base = gid * 16u;
+    uint32_t out_f_base = gid * 2u;
+    out_u32[out_u_base + 0u] = rule_id;
+    out_u32[out_u_base + 1u] = m;
+    for (uint32_t i = 0u; i < PB_MAX_OUT_LITS; i++) out_u32[out_u_base + 2u + i] = 0u;
+    out_f32[out_f_base + 0u] = 0.0f;
+    out_f32[out_f_base + 1u] = 0.0f;
+    if (m == 0u) return;
+
+    if (m <= PB_MAX_EXACT_LITS) {
+        uint32_t states = 1u << m;
+        for (uint32_t s = 0u; s < states; s++) {
+            dp_cost[s] = PB_INF;
+            dp_rows[s] = 0.0f;
+            dp_vars[s] = 0ull;
+            dp_prev[s] = 0u;
+            dp_last[s] = 0u;
+        }
+        // Step 0 seed
+        for (uint32_t i = 0u; i < m; i++) {
+            if (anchor_lit != PB_NO_ANCHOR && anchor_lit != i) continue;
+            uint32_t lidx = lit_start + i;
+            uint32_t kind = pb_u32(lits_raw, lidx * 48u + 4u);
+            if (kind != PB_LIT_POS && anchor_lit == PB_NO_ANCHOR) continue;
+            float bc = 0.0f, orows = 0.0f;
+            pb_price_step(rels_raw, args.n_rels, cols_raw, args.n_cols, lits_raw, lidx,
+                          nodes_raw, roots, node_vals, args.n_nodes, args.n_trees,
+                          0ull, 1.0f, 0u, m, seed, false, &bc, &orows);
+            uint32_t mask = 1u << i;
+            dp_cost[mask] = bc;
+            dp_rows[mask] = orows;
+            dp_vars[mask] = pb_u64(lits_raw, lidx * 48u + 16u);
+            dp_prev[mask] = 0u;
+            dp_last[mask] = (uint16_t)i;
+        }
+        for (uint32_t mask = 1u; mask < states; mask++) {
+            float cur_cost = dp_cost[mask];
+            if (cur_cost >= PB_INF * 0.5f) continue;
+            float cur_rows = dp_rows[mask];
+            uint64_t cur_vars = dp_vars[mask];
+            uint32_t step_idx = pb_popcnt32(mask);
+            for (uint32_t j = 0u; j < m; j++) {
+                if ((mask & (1u << j)) != 0u) continue;
+                uint32_t lidx = lit_start + j;
+                uint32_t kind = pb_u32(lits_raw, lidx * 48u + 4u);
+                uint64_t vmask = pb_u64(lits_raw, lidx * 48u + 16u);
+                if ((kind == PB_LIT_NEG || kind == PB_LIT_FILTER) && (vmask & (~cur_vars)) != 0ull) continue;
+                float sc = 0.0f, nr = 0.0f;
+                pb_price_step(rels_raw, args.n_rels, cols_raw, args.n_cols, lits_raw, lidx,
+                              nodes_raw, roots, node_vals, args.n_nodes, args.n_trees,
+                              cur_vars, cur_rows, step_idx, m, seed, true, &sc, &nr);
+                float next_cost = cur_cost + sc;
+                uint32_t next_mask = mask | (1u << j);
+                if (next_cost < dp_cost[next_mask]) {
+                    dp_cost[next_mask] = next_cost;
+                    dp_rows[next_mask] = nr;
+                    dp_vars[next_mask] = cur_vars | ((kind == PB_LIT_POS || kind == PB_LIT_AGG) ? vmask : 0ull);
+                    dp_prev[next_mask] = (uint16_t)mask;
+                    dp_last[next_mask] = (uint16_t)j;
+                }
+            }
+        }
+        uint32_t full = states - 1u;
+        if (dp_cost[full] < PB_INF * 0.5f) {
+            uint32_t cur = full;
+            for (uint32_t p = m; p > 0u; p--) {
+                out_u32[out_u_base + 2u + (p - 1u)] = (uint32_t)dp_last[cur];
+                cur = (uint32_t)dp_prev[cur];
+            }
+            out_f32[out_f_base + 0u] = dp_cost[full];
+            out_f32[out_f_base + 1u] = dp_rows[full];
+        } else {
+            for (uint32_t p = 0u; p < m; p++) out_u32[out_u_base + 2u + p] = p;
+            out_f32[out_f_base + 0u] = PB_INF;
+            out_f32[out_f_base + 1u] = 0.0f;
+        }
+    } else {
+        uint64_t used = 0ull;
+        uint64_t cur_vars = 0ull;
+        float cur_rows = 1.0f;
+        float total_cost = 0.0f;
+        for (uint32_t step_idx = 0u; step_idx < m; step_idx++) {
+            uint32_t best_j = PB_NO_ANCHOR;
+            float best_cost = PB_INF;
+            float best_rows = 0.0f;
+            for (uint32_t j = 0u; j < m; j++) {
+                if ((used & (1ull << j)) != 0ull) continue;
+                if (step_idx == 0u && anchor_lit != PB_NO_ANCHOR && anchor_lit != j) continue;
+                uint32_t lidx = lit_start + j;
+                uint32_t kind = pb_u32(lits_raw, lidx * 48u + 4u);
+                uint64_t vmask = pb_u64(lits_raw, lidx * 48u + 16u);
+                if ((kind == PB_LIT_NEG || kind == PB_LIT_FILTER) && (vmask & (~cur_vars)) != 0ull) continue;
+                float sc = 0.0f, nr = 0.0f;
+                pb_price_step(rels_raw, args.n_rels, cols_raw, args.n_cols, lits_raw, lidx,
+                              nodes_raw, roots, node_vals, args.n_nodes, args.n_trees,
+                              cur_vars, cur_rows, step_idx, m, seed, step_idx > 0u, &sc, &nr);
+                if (sc < best_cost) {
+                    best_cost = sc;
+                    best_rows = nr;
+                    best_j = j;
+                }
+            }
+            if (best_j == PB_NO_ANCHOR) {
+                for (uint32_t j = 0u; j < m; j++) {
+                    if ((used & (1ull << j)) == 0ull) { best_j = j; break; }
+                }
+            }
+            used |= (1ull << best_j);
+            uint32_t lidx = lit_start + best_j;
+            uint32_t kind = pb_u32(lits_raw, lidx * 48u + 4u);
+            if (kind == PB_LIT_POS || kind == PB_LIT_AGG) {
+                cur_vars |= pb_u64(lits_raw, lidx * 48u + 16u);
+            }
+            cur_rows = best_rows;
+            total_cost += best_cost;
+            if (step_idx < PB_MAX_OUT_LITS) out_u32[out_u_base + 2u + step_idx] = best_j;
+        }
+        out_u32[out_u_base + 1u] = m < PB_MAX_OUT_LITS ? m : PB_MAX_OUT_LITS;
+        out_f32[out_f_base + 0u] = total_cost;
+        out_f32[out_f_base + 1u] = cur_rows;
+    }
+}
+"#;
+
+#[cfg(feature = "device")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PlanBatchArgs {
+    n_rels: u32,
+    n_cols: u32,
+    n_lits: u32,
+    n_rules: u32,
+    n_nodes: u32,
+    n_trees: u32,
+    _pad0: u32,
+    _pad1: u32,
+}
+
+#[cfg(feature = "device")]
+rerail_gpu::pod_struct!(PlanBatchArgs { n_rels, n_cols, n_lits, n_rules, n_nodes, n_trees, _pad0, _pad1 });
+
+/// Compiles `PLAN_BATCH_UKL_SOURCE` (`plan_batch_ukl`) through `rerail_ukl_vec` SSA + verifier + WGSL.
+#[cfg(feature = "device")]
+pub fn compile_gpu_batch_plan_ssa() -> anyhow::Result<crate::ukl_cone::UklSsaArtifact> {
+    let path = "/<cone>/plan_batch.uglykl";
+    let p = rerail_ukl_vec::preprocess().file(path, PLAN_BATCH_UKL_SOURCE);
+    let program = rerail_ukl_vec::program(&p, path).map_err(|e| anyhow::anyhow!("ukl_vec plan_batch: {e}"))?;
+    let k_idx = program
+        .funcs
+        .iter()
+        .position(|f| f.kernel && f.name == "plan_batch_ukl")
+        .ok_or_else(|| anyhow::anyhow!("plan_batch_ukl kernel not found"))?;
+    let vk = rerail_ukl_vec::vector::vectorize(&program, k_idx as u32)
+        .map_err(|e| anyhow::anyhow!("ukl_vec vectorize plan_batch_ukl: {e}"))?;
+    let names = |id: u32| {
+        if id == u32::MAX {
+            "plan_batch_ukl".to_string()
+        } else {
+            program.funcs[id as usize].name.clone()
+        }
+    };
+    let ssa = rerail_ukl_vec::ssa::build(&vk.tape, program.data(), &names, &|id| {
+        program.funcs[id as usize].called
+    })
+    .map_err(|e| anyhow::anyhow!("ukl_vec ssa plan_batch_ukl: {e}"))?;
+    for f in &ssa.funcs {
+        rerail_ukl_vec::ssa::verify(f)
+            .map_err(|e| anyhow::anyhow!("ukl_vec ssa verify {}: {e}", f.name))?;
+    }
+    let ssa_blocks: usize = ssa.funcs.iter().map(|f| f.blocks.len()).sum();
+    let ssa_insts: usize = ssa.funcs.iter().map(|f| f.insts.len()).sum();
+    let wp = rerail_ukl_vec::wgsl::preprocess(32).file(path, PLAN_BATCH_UKL_SOURCE);
+    let wgsl_bytes = rerail_ukl_vec::wgsl::kernels(&wp, path, rerail_ukl_vec::wgsl::Options::default())
+        .map(|ks| ks.iter().map(|k| k.wgsl.len()).sum())
+        .unwrap_or(0);
+    Ok(crate::ukl_cone::UklSsaArtifact {
+        kernel_name: "plan_batch_ukl".into(),
+        funcs: ssa.funcs.len(),
+        ssa_blocks,
+        ssa_insts,
+        wgsl_bytes,
+    })
+}
+
+/// Plans an entire stratum/phase [`PlanBatchBlock`] (with optional trained [`FlatPredictNode`] forest residuals)
+/// in ONE single GPU dispatch (`plan_batch_ukl`, 1 threadgroup per rule) on Metal / CUDA / OpenCL / `RERAIL_GPU=cpu`!
+#[cfg(feature = "device")]
+pub fn plan_batch_gpu(
+    batch: &PlanBatchBlock,
+    nodes: &[FlatPredictNode],
+    tree_roots: &[u32],
+) -> anyhow::Result<Vec<PlanOrderOut>> {
+    use rerail_gpu::device::ComputeQueue;
+    use rerail_gpu::kernels::{alloc, buffer_of, launch, program, read};
+
+    let n_rules = batch.rules.len();
+    if n_rules == 0 {
+        return Ok(Vec::new());
+    }
+    let shared = rerail_gpu::shared::get().ok_or_else(|| anyhow::anyhow!("no compute device available"))?;
+    let prog = program("plan_batch.uglykl", PLAN_BATCH_UKL_SOURCE)
+        .map_err(|e| anyhow::anyhow!("compile plan_batch.uglykl: {e}"))?;
+    let func = prog
+        .function("plan_batch_ukl")
+        .map_err(|e| anyhow::anyhow!("function plan_batch_ukl: {e}"))?;
+
+    fn pod_bytes<T: rerail_blocks::Pod>(slice: &[T]) -> &[u8] {
+        if slice.is_empty() {
+            &[0u8; 4]
+        } else {
+            // SAFETY: `T: Pod` is `#[repr(C)]` with no padding.
+            unsafe { core::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), core::mem::size_of_val(slice)) }
+        }
+    }
+
+    let rels_buf = buffer_of(pod_bytes(&batch.rels)).map_err(|e| anyhow::anyhow!("upload rels: {e}"))?;
+    let cols_buf = buffer_of(pod_bytes(&batch.cols)).map_err(|e| anyhow::anyhow!("upload cols: {e}"))?;
+    let lits_buf = buffer_of(pod_bytes(&batch.lits)).map_err(|e| anyhow::anyhow!("upload lits: {e}"))?;
+    let rules_buf = buffer_of(pod_bytes(&batch.rules)).map_err(|e| anyhow::anyhow!("upload rules: {e}"))?;
+    let nodes_buf = buffer_of(pod_bytes(nodes)).map_err(|e| anyhow::anyhow!("upload nodes: {e}"))?;
+    let roots_slice: &[u32] = if tree_roots.is_empty() { &[0u32] } else { tree_roots };
+    let roots_buf = buffer_of(roots_slice).map_err(|e| anyhow::anyhow!("upload roots: {e}"))?;
+    let node_vals: Vec<f32> = if nodes.is_empty() {
+        vec![0.0f32]
+    } else {
+        nodes.iter().map(|n| n.leaf_value).collect()
+    };
+    let vals_buf = buffer_of(&node_vals).map_err(|e| anyhow::anyhow!("upload node_vals: {e}"))?;
+    let out_u_buf = alloc::<u32>(n_rules * 16).map_err(|e| anyhow::anyhow!("alloc out_u32: {e}"))?;
+    let out_f_buf = alloc::<f32>(n_rules * 2).map_err(|e| anyhow::anyhow!("alloc out_f32: {e}"))?;
+
+    let args = PlanBatchArgs {
+        n_rels: batch.rels.len() as u32,
+        n_cols: batch.cols.len() as u32,
+        n_lits: batch.lits.len() as u32,
+        n_rules: n_rules as u32,
+        n_nodes: nodes.len() as u32,
+        n_trees: tree_roots.len() as u32,
+        _pad0: 0,
+        _pad1: 0,
+    };
+
+    let mut q = ComputeQueue::new(&shared.queue);
+    launch(&q, func)
+        .value("args", &args)
+        .buffer("rels_raw", &rels_buf)
+        .buffer("cols_raw", &cols_buf)
+        .buffer("lits_raw", &lits_buf)
+        .buffer("rules_raw", &rules_buf)
+        .buffer("nodes_raw", &nodes_buf)
+        .buffer("roots", &roots_buf)
+        .buffer("node_vals", &vals_buf)
+        .buffer("out_u32", &out_u_buf)
+        .buffer("out_f32", &out_f_buf)
+        .run(&[n_rules as u64], &[1])
+        .map_err(|e| anyhow::anyhow!("launch plan_batch_ukl: {e}"))?;
+    q.flush()
+        .await_()
+        .map_err(|e| anyhow::anyhow!("await plan_batch_ukl: {e}"))?;
+
+    let raw_u = read::<u32>(&out_u_buf, n_rules * 16);
+    let raw_f = read::<f32>(&out_f_buf, n_rules * 2);
+    let mut outs = Vec::with_capacity(n_rules);
+    for r in 0..n_rules {
+        let ub = r * 16;
+        let fb = r * 2;
+        let mut order = [0u16; MAX_EXACT_DP_LITS];
+        for i in 0..MAX_EXACT_DP_LITS {
+            order[i] = raw_u[ub + 2 + i] as u16;
+        }
+        let tc = raw_f[fb];
+        outs.push(PlanOrderOut {
+            rule_id: raw_u[ub],
+            lit_count: raw_u[ub + 1],
+            total_cost: if tc >= 5.0e37f32 { f64::INFINITY } else { f64::from(tc) },
+            est_out: f64::from(raw_f[fb + 1]),
+            order,
+        });
+    }
+    Ok(outs)
+}
+
+#[cfg(not(feature = "device"))]
+pub fn plan_batch_gpu(
+    batch: &PlanBatchBlock,
+    nodes: &[FlatPredictNode],
+    tree_roots: &[u32],
+) -> anyhow::Result<Vec<PlanOrderOut>> {
+    use rerail_exec::gpu_plan::{StepKey, StepSharedBuckets, eval_flat_forest};
+    Ok(plan_batch_dp(batch, None, |f| {
+        let k = StepKey::from_features(f, StepSharedBuckets { seed: f.seed, steps: f.steps });
+        eval_flat_forest(nodes, tree_roots, &k.0)
+    }))
 }

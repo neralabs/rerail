@@ -1624,6 +1624,257 @@ pub fn run_cone_ukl_hybrid_cached<R: RunAt + ?Sized>(
     run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, Some(cache))
 }
 
+/// Executes a multi-root acyclic cone (`roots.len() > 1`) in ONE batched GPU command buffer via `UklConeWave`,
+/// deduplicating each root's output into its target `LocalRel` and publishing exits. Returns `Ok(None)` if any root
+/// cannot lower to UKL or uses unsupported features (caller falls back cleanly to CPU).
+pub fn run_cone_wave_ukl<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    roots: &[usize],
+    at: &mut R,
+    cache: &crate::ukl_cone::UklConeCache,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
+    let t0 = Instant::now();
+    if roots.is_empty() || !plan.gates.is_empty() || !plan.requests.is_empty() {
+        return Ok(None);
+    }
+    for &pi in roots {
+        let exit_h = plan.flatten_streamed_pipeline(pi).map_or(plan.pipelines[pi].head, |f| f.head);
+        if plan.heads[exit_h].lattice.is_some() {
+            return Ok(None);
+        }
+    }
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
+    let mut preps = Vec::with_capacity(roots.len());
+    for &pi in roots {
+        let Some(p) = crate::ukl_cone::prepare_ukl_cone_cached(
+            plan,
+            pi,
+            &inputs,
+            None,
+            &mut input_orders,
+            Some(cache),
+            |ti| at.tape_handle(ti),
+        )? else {
+            return Ok(None);
+        };
+        preps.push(p);
+    }
+
+    let mut wave = crate::ukl_cone::UklConeWave::new();
+    for p in &preps {
+        wave.push(p, p.default_window);
+    }
+    let outs = wave.run()?;
+
+    let (cap, cut) = at.width_limits();
+    let mut merged = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+    merged.set_row_cap_all(cap);
+
+    let mut gpu_rows = 0u32;
+    let mut gpu_launches = 0u32;
+    let mut gpu_seconds = 0.0f64;
+    for (p, gout) in preps.iter().zip(outs) {
+        gpu_rows = gpu_rows.saturating_add(gout.rows);
+        gpu_launches = gpu_launches.saturating_add(gout.launches);
+        gpu_seconds += gout.seconds;
+        if let Some(dst) = merged.get_mut(p.prog.head)
+            && gout.rows > 0
+        {
+            let k = dst.k;
+            let mut row = vec![0i64; k];
+            for id in 0..gout.rows {
+                for (c, slot) in row.iter_mut().enumerate() {
+                    *slot = gout.part.rel().get(id, c);
+                }
+                if dst.n >= dst.row_cap {
+                    dst.capped = true;
+                    break;
+                }
+                dst.push_unique(&row);
+            }
+        }
+    }
+    for tbl in merged.capped_heads() {
+        at.on_width_cap(&tbl, cap, cut)?;
+    }
+    let mut merged_rows = 0u32;
+    for (h, info) in plan.heads.iter().enumerate() {
+        if info.role == HeadRole::Exit
+            && let Some(held) = merged.take_exit(h)
+        {
+            merged_rows += held.n as u32;
+            at.publish_exit(h, held)?;
+        }
+    }
+    Ok(Some(GpuExecutionReport {
+        decision: PlacementDecision { target: PLACEMENT_GPU, split: gpu_rows, est_cpu_cost: 0, est_gpu_cost: 0 },
+        gpu_rows,
+        cpu_rows: 0,
+        merged_rows,
+        gpu_launches,
+        gpu_seconds,
+        wall_ns: t0.elapsed().as_nanos() as u64,
+    }))
+}
+
+/// Executes a single-stage recursive SCC cone (`ConeStage::Recursive { heads, seeds, steps }`) via general `ukl_cone`
+/// + `UklConeWave` (1 GPU command buffer for all seeds + 1 GPU command buffer per semi-naive `HeadDelta` fixpoint
+/// round over shared `LocalRel` blocks & `LocalOrderBlock`s!). Supports `InSet`, int-arith `Func`, `TapeAxis`,
+/// `AstMatch`, and fused `Streamed` pipelines inside recursive fixpoints!
+pub fn run_cone_recursive_ukl<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    cache: &crate::ukl_cone::UklConeCache,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
+    let t0 = Instant::now();
+    if !plan.gates.is_empty() || !plan.requests.is_empty() {
+        return Ok(None);
+    }
+    let [ConeStage::Recursive { seeds, steps, .. }] = plan.stages.as_slice() else {
+        return Ok(None);
+    };
+    if seeds.is_empty() || steps.is_empty() {
+        return Ok(None);
+    }
+    for info in &plan.heads {
+        if info.lattice.is_some() {
+            return Ok(None);
+        }
+    }
+    // Verify all seed & step pipelines lower cleanly to UKL before running.
+    for &pi in seeds.iter().chain(steps.iter()) {
+        if cache.lower_cached(plan, pi).is_none() {
+            return Ok(None);
+        }
+    }
+
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
+
+    let (cap, cut) = at.width_limits();
+    let mut locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+    locals.set_row_cap_all(cap);
+
+    let mut gpu_rows = 0u32;
+    let mut gpu_launches = 0u32;
+    let mut gpu_seconds = 0.0f64;
+
+    let mut append_wave = |preps: &[crate::ukl_cone::PreparedUklCone],
+                           outs: Vec<crate::ukl_cone::UklConeOut>,
+                           locals: &mut LocalRels| {
+        for (p, gout) in preps.iter().zip(outs) {
+            gpu_rows = gpu_rows.saturating_add(gout.rows);
+            gpu_launches = gpu_launches.saturating_add(gout.launches);
+            gpu_seconds += gout.seconds;
+            if let Some(dst) = locals.get_mut(p.prog.head)
+                && gout.rows > 0
+            {
+                let k = dst.k;
+                let mut row = vec![0i64; k];
+                for id in 0..gout.rows {
+                    for (c, slot) in row.iter_mut().enumerate() {
+                        *slot = gout.part.rel().get(id, c);
+                    }
+                    if dst.n >= dst.row_cap {
+                        dst.capped = true;
+                        break;
+                    }
+                    dst.push_unique(&row);
+                }
+            }
+        }
+    };
+
+    // 1) Batched seed wave.
+    let mut seed_preps = Vec::with_capacity(seeds.len());
+    for &pi in seeds {
+        let Some(p) = crate::ukl_cone::prepare_ukl_cone_cached(
+            plan,
+            pi,
+            &inputs,
+            Some(&mut locals),
+            &mut input_orders,
+            Some(cache),
+            |ti| at.tape_handle(ti),
+        )? else {
+            return Ok(None);
+        };
+        seed_preps.push(p);
+    }
+    let mut wave = crate::ukl_cone::UklConeWave::new();
+    for p in &seed_preps {
+        wave.push(p, p.default_window);
+    }
+    let seed_outs = wave.run()?;
+    append_wave(&seed_preps, seed_outs, &mut locals);
+
+    // 2) Semi-naive delta rounds until fixpoint!
+    const MAX_ROUNDS: usize = 10_000;
+    let mut rounds = 0usize;
+    while locals.advance_all() {
+        rounds += 1;
+        if rounds > MAX_ROUNDS || !locals.capped_heads().is_empty() {
+            break;
+        }
+        let mut step_preps = Vec::with_capacity(steps.len());
+        for &pi in steps {
+            let Some(p) = crate::ukl_cone::prepare_ukl_cone_cached(
+                plan,
+                pi,
+                &inputs,
+                Some(&mut locals),
+                &mut input_orders,
+                Some(cache),
+                |ti| at.tape_handle(ti),
+            )? else {
+                // If a HeadFull/HeadDelta spilled across multiple blocks, fall back cleanly on host for remainder.
+                return Ok(None);
+            };
+            if p.default_window.lo < p.default_window.hi {
+                step_preps.push(p);
+            }
+        }
+        if step_preps.is_empty() {
+            break;
+        }
+        let mut rwave = crate::ukl_cone::UklConeWave::new();
+        for p in &step_preps {
+            rwave.push(p, p.default_window);
+        }
+        let r_outs = rwave.run()?;
+        append_wave(&step_preps, r_outs, &mut locals);
+    }
+
+    for tbl in locals.capped_heads() {
+        at.on_width_cap(&tbl, cap, cut)?;
+    }
+    let mut merged_rows = 0u32;
+    for (h, info) in plan.heads.iter().enumerate() {
+        if info.role == HeadRole::Exit
+            && let Some(held) = locals.take_exit(h)
+        {
+            merged_rows += held.n as u32;
+            at.publish_exit(h, held)?;
+        }
+    }
+    Ok(Some(GpuExecutionReport {
+        decision: PlacementDecision { target: PLACEMENT_GPU, split: gpu_rows, est_cpu_cost: 0, est_gpu_cost: 0 },
+        gpu_rows,
+        cpu_rows: 0,
+        merged_rows,
+        gpu_launches,
+        gpu_seconds,
+        wall_ns: t0.elapsed().as_nanos() as u64,
+    }))
+}
+
 fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
@@ -1634,12 +1885,46 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     cache: Option<&crate::ukl_cone::UklConeCache>,
 ) -> anyhow::Result<GpuExecutionReport> {
     let t0 = Instant::now();
-    // Recursive cones: stay GPU-resident across delta rounds when requested!
-    if !force_general_ukl
-        && matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }])
-        && gpu_fraction_override.is_none_or(|f| f > 0.0)
+    let shared_cache;
+    let active_cache = match cache {
+        Some(c) => c,
+        None => {
+            shared_cache = crate::ukl_cone::UklConeCache::shared();
+            &*shared_cache
+        }
+    };
+    let want_gpu = gpu_fraction_override.is_none_or(|f| f > 0.0);
+    // Recursive cones: stay GPU-resident across delta rounds via `join_classes::device` or general `ukl_cone`!
+    if matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }]) && want_gpu {
+        if !force_general_ukl
+            && let Some(rep) = run_cone_recursive_gpu(plan, at)?
+        {
+            return Ok(rep);
+        }
+        let has_dev = if force_general_ukl {
+            rerail_gpu::shared::get().is_some()
+        } else {
+            gpu_available()
+        };
+        if has_dev
+            && let Some(rep) = run_cone_recursive_ukl(plan, at, active_cache)?
+        {
+            return Ok(rep);
+        }
+    }
+    // Multi-root single-stage acyclic cones: batch all roots into ONE GPU wave (`UklConeWave`)!
+    if let [ConeStage::Acyclic { roots }] = plan.stages.as_slice()
+        && roots.len() > 1
+        && want_gpu
     {
-        if let Some(rep) = run_cone_recursive_gpu(plan, at)? {
+        let has_dev = if force_general_ukl {
+            rerail_gpu::shared::get().is_some()
+        } else {
+            gpu_available()
+        };
+        if has_dev
+            && let Some(rep) = run_cone_wave_ukl(plan, roots, at, active_cache)?
+        {
             return Ok(rep);
         }
     }
@@ -1683,9 +1968,24 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         Some(f) if *model == PlacementModel::default() => choose_placement(&descs, total_rows, has_gpu, f),
         other => choose_placement_with(&descs, total_rows, has_gpu, other, model),
     };
+    let total_work_units: u64 = {
+        let mut cr = u64::from(total_rows);
+        let mut wu = 0u64;
+        for d in &descs {
+            wu = wu.saturating_add(cr.saturating_mul(d.cost_weight.max(1)));
+            cr = cr.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
+            if cr == 0 && total_rows > 0 {
+                cr = 1;
+            }
+        }
+        wu
+    };
 
     if decision.target == PLACEMENT_CPU {
+        let tc0 = Instant::now();
         runner::run_cone(plan, at, jit)?;
+        let cpu_ns = tc0.elapsed().as_nanos() as u64;
+        active_cache.placement_tracker().record_cpu(total_work_units, cpu_ns);
         return Ok(GpuExecutionReport { decision, wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     }
 
@@ -1693,14 +1993,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     // `class_index`, or host-built in Hybrid mode) or cached shared-block `LocalOrderBlock`s ONCE before spawning
     // concurrent CPU+GPU reads!
     let gpu_only = decision.target == PLACEMENT_GPU;
-    let shared_cache;
-    let active_cache = match cache {
-        Some(c) => c,
-        None => {
-            shared_cache = crate::ukl_cone::UklConeCache::shared();
-            &*shared_cache
-        }
-    };
     let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
     let backend_plan = if !force_general_ukl {
         if let Some(p) = prepare_gpu_pipeline_with(plan, root_pi, &inputs, gpu_only)? {
@@ -1775,6 +2067,16 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
 
     let gpu_rows = gout.rows;
     let mut cpu_rows = 0u32;
+    if total_rows > 0 && gout.seconds > 0.0 {
+        let gpu_share_units = if decision.target == PLACEMENT_HYBRID {
+            total_work_units.saturating_mul(u64::from(decision.split)) / u64::from(total_rows)
+        } else {
+            total_work_units
+        };
+        active_cache
+            .placement_tracker()
+            .record_gpu(gpu_share_units, (gout.seconds * 1e9) as u64);
+    }
 
     if let Some(dst) = merged.get_mut(backend.head()) {
         if gout.rows > 0 {
