@@ -688,6 +688,8 @@ fn run_doc(
             exits.push(packed);
         } else if st.width == 0 {
             exits.push(if st.has_empty_row { vec![1] } else { Vec::new() });
+        } else if st.rows.is_empty() {
+            exits.push(Vec::new());
         } else {
             exits.push(std::mem::take(&mut st.rows));
         }
@@ -2631,11 +2633,13 @@ impl Executor for CompiledCone {
         let mut tot_stratum_ns = if prof { vec![0u64; self.strata.len()] } else { Vec::new() };
         let mut tot_stratum_rows = if prof { vec![0u64; self.strata.len()] } else { Vec::new() };
 
-        let shards: Vec<ShardOut> = if active.len() >= 64 {
+        let parallel = active.len() >= 2 && (active.len() >= 64 || active.len() * self.strata.len() >= 512);
+        let shards: Vec<ShardOut> = if parallel {
             use rayon::prelude::*;
+            let shard_sz = if active.len() >= 64 { 32 } else { (active.len() / 8).clamp(1, 8) };
             let raw: Vec<(ShardOut, u64, Option<Vec<u64>>, Option<Vec<u64>>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 active
-                    .par_chunks(32)
+                    .par_chunks(shard_sz)
                     .carried()
                     .map(|doc_chunk| {
                         let mut ws = WorkerState::acquire(self, &externals, prof);
