@@ -2503,9 +2503,6 @@ impl CudaBindContext<'_> {
         if let Some(e) = f.enqueue.as_ref().filter(|_| crate::device::indirect() == crate::device::Indirect::Enqueue) {
             let Some(description) = self.describe(e, groups.device_address() + offset, block)? else { return Ok(()) };
             self.ops.borrow_mut().push(Op::Launch { func: e.trampoline, grid: [1, 1, 1], block: [1, 1, 1], shared: 0, params: vec![words(&description)], name: format!("{} (device-side enqueue)", f.name) });
-            if !self.concurrent.get() {
-                self.ops.borrow_mut().push(Op::Barrier);
-            }
             return Ok(());
         }
         self.params[hidden] = vec![groups.device_address() + offset];

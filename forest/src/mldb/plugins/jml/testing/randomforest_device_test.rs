@@ -63,10 +63,14 @@ fn the_forest_training_program_checks_against_the_kernels() {
     check_size("TreeTrainingInfo", std::mem::size_of::<TreeTrainingInfo>());
     check_size("PartitionSplit", std::mem::size_of::<PartitionSplit>());
     check_size("IndexedPartitionSplit", std::mem::size_of::<IndexedPartitionSplit>());
+    check_size("CompactPartitionSplit", std::mem::size_of::<CompactPartitionSplit>());
+    check_size("CompactIndexedSplit", std::mem::size_of::<CompactIndexedSplit>());
+    check_size("LevelSplitRange", std::mem::size_of::<LevelSplitRange>());
+    check_size("ForestCursors", 8);
     let c = crate::randomforest::train_forest_program().unwrap_or_else(|e| panic!("{e}"));
     assert!(c.kinds.iter().all(|k| *k != rerail_uglycl::Kind::Unused), "every parameter of train-forest is used");
     assert!(!c.buffers.is_empty(), "train-forest owns its working buffers");
-    assert_eq!(c.words.len(), 1, "train-forest has its batch-state word");
+    assert_eq!(c.words.len(), 2, "train-forest has batch-state and forest-cursors words");
 }
 
 /// Every kernel's template is made from its rows, and has a parameter for each buffer and threadgroup row and each

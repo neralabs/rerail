@@ -2679,12 +2679,40 @@ rootWeightsImpl) (ROBUFFER(uint32_t) bucketNumbers,
 
 // --- Batched multi-tree + fused training kernels (for UglyCL outer forest loop) ---
 
+typedef struct CompactPartitionSplit {
+    float score;
+    int16_t feature;
+    int16_t value;
+    W left;
+    W right;
+} CompactPartitionSplit;
+
+typedef struct CompactIndexedSplit {
+    float score;
+    int16_t feature;
+    int16_t value;
+    W left;
+    W right;
+    uint32_t index;
+    uint32_t subsetIdx; // 0xffffffff unless a CART subset split (index into packedSubsets[subsetIdx * 16])
+} CompactIndexedSplit;
+
+typedef struct LevelSplitRange {
+    uint32_t offset;
+    uint32_t count;
+} LevelSplitRange;
+
 typedef struct BatchState {
     uint32_t anyActive;      // 1 if any tree in the batch has status == 0 && numActivePartitions > 0
     uint32_t maxActive;      // max numActivePartitions across active trees in the batch
     uint32_t maxPrevActive;  // max prevNumActivePartitions across active trees in the batch
-    uint32_t pad;
+    uint32_t maxContinuing;  // max small-side continuing partitions across active trees in the batch
 } BatchState;
+
+typedef struct ForestCursors {
+    uint32_t splitCursor;    // monotonic packed cursor into packedSplits
+    uint32_t subsetCursor;   // monotonic packed cursor into packedSubsets
+} ForestCursors;
 
 UKL_FUNCTION(v1,void,rfAtomicMax)(UKL_GLOBAL_PTR(atomic_uint) p, uint32_t v)
 {
@@ -2692,12 +2720,31 @@ UKL_FUNCTION(v1,void,rfAtomicMax)(UKL_GLOBAL_PTR(atomic_uint) p, uint32_t v)
     atomic_fetch_max_explicit(p, v, memory_order_relaxed);
 #elif defined(UKL_CUDA)
     atomicMax(p, v);
+#elif defined(UKL_VEC)
+    __ukl_atomic_max(p, v);
+#elif defined(UKL_OPENCL)
+    atomic_max(p, v);
 #else
     uint32_t cur = atom_load(p);
     while (v > cur) {
         if (__atomic_compare_exchange_n(p, &cur, v, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
             break;
     }
+#endif
+}
+
+UKL_FUNCTION(v1,void,rfAtomicAnd)(UKL_GLOBAL_PTR(atomic_uint) p, uint32_t v)
+{
+#if defined(UKL_METAL)
+    atomic_fetch_and_explicit(p, v, memory_order_relaxed);
+#elif defined(UKL_CUDA)
+    atomicAnd(p, v);
+#elif defined(UKL_VEC)
+    __ukl_atomic_and(p, v);
+#elif defined(UKL_OPENCL)
+    atomic_and(p, v);
+#else
+    __atomic_fetch_and(p, v, __ATOMIC_RELAXED);
 #endif
 }
 
@@ -2723,6 +2770,20 @@ static __device__ __forceinline__ int32_t  rfSimdPrefixIncI32(int32_t v, uint16_
 static __device__ __forceinline__ int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return __shfl_sync(0xffffffffu, v, src); }
 static __device__ __forceinline__ int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return __shfl_down_sync(0xffffffffu, v, d); }
 static __device__ __forceinline__ float   rfSimdShuffleDownF32(float v, uint16_t d)    { return __shfl_down_sync(0xffffffffu, v, d); }
+#elif defined(UKL_VEC)
+#define RF_HAS_WARP_SHUFFLE 1
+static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)__ukl_sg_ballot(pred); }
+static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) {
+    int32_t x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 1u);  if (lane >= 1u)  v += x;
+    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 2u);          if (lane >= 2u)  v += x;
+    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 4u);          if (lane >= 4u)  v += x;
+    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 8u);          if (lane >= 8u)  v += x;
+    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 16u);         if (lane >= 16u) v += x;
+    return v;
+}
+static inline int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return (int32_t)__ukl_sg_shuffle((uint32_t)v, (uint32_t)src); }
+static inline int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return (int32_t)__ukl_sg_shuffle_down((uint32_t)v, (uint32_t)d); }
+static inline float   rfSimdShuffleDownF32(float v, uint16_t d)    { return reinterpretIntAsFloat((int32_t)__ukl_sg_shuffle_down((uint32_t)reinterpretFloatAsInt(v), (uint32_t)d)); }
 #else
 #define RF_HAS_WARP_SHUFFLE 0
 #endif
@@ -2747,16 +2808,23 @@ bagRowsBatchImpl) (uint32_t numRows,
 
 UKL_FUNCTION(v1,void,
 initBatchTreesImpl) (uint32_t curBatch,
+                     uint32_t batchIndex,
                      uint32_t maxNab,
                      uint32_t width,
+                     uint32_t maskWords,
+                     uint32_t activeRowWords,
                      uint32_t drawBags,
                      ROBUFFER(TreeTrainingInfo) treeTrainingInfo,
                      ROBUFFER(W) hostInitWAll,
                      RWBUFFER(W) buckets,
                      RWBUFFER(W) wAll,
+                     RWBUFFER(uint32_t) chunkMask,
+                     RWBUFFER(uint32_t) activeRowBlocks,
+                     RWBUFFER(uint32_t) treeNumContinuing,
                      RWBUFFER(TreeDepthInfo) treeDepthInfo,
                      RWBUFFER(W) rootWAll,
                      RWBUFFER(BatchState) batchState,
+                     RWBUFFER(ForestCursors) forestCursors,
                      uint32_t i,
                      uint32_t slot)
 {
@@ -2767,10 +2835,17 @@ initBatchTreesImpl) (uint32_t curBatch,
     if (i < nab) {
         buckets[slot * width * maxNab + i] = empty;
     }
+    if (i < width * maskWords) {
+        chunkMask[slot * width * maskWords + i] = 0xffffffffu;
+    }
+    if (i < activeRowWords) {
+        activeRowBlocks[slot * activeRowWords + i] = 0xffffffffu;
+    }
     if (i == 0u) {
         W initW = drawBags != 0u ? empty : hostInitWAll[slot];
         wAll[slot * width] = initW;
         rootWAll[slot] = initW;
+        treeNumContinuing[slot] = 0u;
         TreeDepthInfo tdi;
         tdi.depth = 0;
         tdi.prevNumFinishedPartitions = 0;
@@ -2784,7 +2859,11 @@ initBatchTreesImpl) (uint32_t curBatch,
             batchState[0].anyActive = 1u;
             batchState[0].maxActive = 1u;
             batchState[0].maxPrevActive = 1u;
-            batchState[0].pad = 0u;
+            batchState[0].maxContinuing = 1u;
+            if (batchIndex == 0u) {
+                forestCursors[0].splitCursor = 0u;
+                forestCursors[0].subsetCursor = 0u;
+            }
         }
     }
 }
@@ -2864,21 +2943,23 @@ rootWeightsBatchImpl) (uint32_t curBatch,
 }
 
 // Single-warp (32-lane) zero-shared-memory, zero-barrier ordinal & 1-vs-rest split finder across a batch of trees.
-// Skips CART categorical-subset features (featureIsOrdinal[f] == 2), which are handled by
-// getPartitionSplitsSubsetBatchImpl only when hasSubsets > 0.
+// Uses chunkMask (1 bit per 32-bucket chunk) to skip empty DRAM windows without touching buckets[], writes compact
+// 32-byte CompactPartitionSplit, and skips CART subset features (featureIsOrdinal[f] == 2).
 SYNC_FUNCTION(v1,void,
 getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
                                      uint32_t nf,
                                      uint32_t maxNaf,
                                      uint32_t maxNab,
                                      uint32_t width,
+                                     uint32_t maskWords,
                                      CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
                                      ROBUFFER(uint32_t) bucketNumbers,
                                      ROBUFFER(uint32_t) activeFeatureList,
                                      ROBUFFER(uint32_t) featureIsOrdinal,
                                      ROBUFFER(W) buckets,
                                      ROBUFFER(W) wAll,
-                                     RWBUFFER(PartitionSplit) featurePartitionSplits,
+                                     ROBUFFER(uint32_t) chunkMask,
+                                     RWBUFFER(CompactPartitionSplit) featurePartitionSplits,
                                      ROBUFFER(TreeDepthInfo) treeDepthInfo,
                                      RWBUFFER(BatchState) batchState,
                                      uint32_t partWorkerId, uint32_t partWorkerSize,
@@ -2890,6 +2971,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         batchState[0].anyActive = 0u;
         batchState[0].maxActive = 0u;
         batchState[0].maxPrevActive = 0u;
+        batchState[0].maxContinuing = 0u;
     }
     if (slot >= curBatch)
         SYNC_RETURN();
@@ -2919,7 +3001,8 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
 
     ROBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
     ROBUFFER(W) treeWAll = wAll + slot * width;
-    RWBUFFER(PartitionSplit) treeOut = featurePartitionSplits + slot * width * maxNaf;
+    ROBUFFER(uint32_t) treeMask = chunkMask + slot * width * maskWords;
+    RWBUFFER(CompactPartitionSplit) treeOut = featurePartitionSplits + slot * width * maxNaf;
     const W wZero = W_INIT;
 
 #if RF_HAS_WARP_SHUFFLE
@@ -2929,7 +3012,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         W pAll = treeWAll[partition];
         if (pAll.count == 0 || pAll.vals[0] == 0 || pAll.vals[1] == 0) {
             if (lane == 0u) {
-                RWBUFFER(PartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+                RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
                 out->score = INFINITY;
                 out->feature = -1;
                 out->value = -1;
@@ -2938,6 +3021,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         }
 
         ROBUFFER(W) myW = treeBuckets + (totalBuckets * partition) + bucketStart;
+        ROBUFFER(uint32_t) pMask = treeMask + partition * maskWords;
         const int64_t baseVar = isVariance ? varianceFixed(pAll) : 0;
         float bestScore = INFINITY;
         int32_t bestIdx = -1;
@@ -2962,6 +3046,14 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             else {
                 W prefix = W_INIT;
                 for (uint32_t start = 0u;  start < numBuckets;  start += 32u) {
+                    uint32_t g0 = bucketStart + start;
+                    uint32_t g1 = bucketStart + min(start + 31u, numBuckets - 1u);
+                    uint32_t c0 = g0 >> 5u;
+                    uint32_t c1 = g1 >> 5u;
+                    bool hasChunk = ((pMask[c0 >> 5u] >> (c0 & 31u)) & 1u) != 0u
+                        || (c1 != c0 && ((pMask[c1 >> 5u] >> (c1 & 31u)) & 1u) != 0u);
+                    if (!hasChunk)
+                        continue;
                     uint32_t b = start + (uint32_t)lane;
                     W wb = (b < numBuckets) ? myW[b] : wZero;
                     if (rfSimdBallot(wb.count > 0) == 0u)
@@ -2987,14 +3079,25 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             }
         }
         else {
-            for (uint32_t b = lane;  b < numBuckets;  b += 32u) {
-                W wb = myW[b];
-                if (wb.count > 0 && wb.count < pAll.count) {
-                    float sc = scoreSplitWithBase(wb, pAll, baseVar, criterion);
-                    if (sc < bestScore || (sc == bestScore && bestIdx >= 0 && (int32_t)b < bestIdx)) {
-                        bestScore = sc;
-                        bestIdx = (int32_t)b;
-                        bestW = wb;
+            for (uint32_t start = 0u;  start < numBuckets;  start += 32u) {
+                uint32_t g0 = bucketStart + start;
+                uint32_t g1 = bucketStart + min(start + 31u, numBuckets - 1u);
+                uint32_t c0 = g0 >> 5u;
+                uint32_t c1 = g1 >> 5u;
+                bool hasChunk = ((pMask[c0 >> 5u] >> (c0 & 31u)) & 1u) != 0u
+                    || (c1 != c0 && ((pMask[c1 >> 5u] >> (c1 & 31u)) & 1u) != 0u);
+                if (!hasChunk)
+                    continue;
+                uint32_t b = start + (uint32_t)lane;
+                if (b < numBuckets) {
+                    W wb = myW[b];
+                    if (wb.count > 0 && wb.count < pAll.count) {
+                        float sc = scoreSplitWithBase(wb, pAll, baseVar, criterion);
+                        if (sc < bestScore || (sc == bestScore && bestIdx >= 0 && (int32_t)b < bestIdx)) {
+                            bestScore = sc;
+                            bestIdx = (int32_t)b;
+                            bestW = wb;
+                        }
                     }
                 }
             }
@@ -3017,17 +3120,16 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         }
 
         if (lane == 0u) {
-            RWBUFFER(PartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+            RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
             if (bestIdx < 0 || bestScore == INFINITY) {
                 out->score = INFINITY;
                 out->feature = -1;
                 out->value = -1;
             }
             else {
-                // Store only the 36 non-subset bytes (ordinal/1-vs-rest splits never read subset[16]).
                 out->score = bestScore;
-                out->feature = (int32_t)f;
-                out->value = bestIdx + (ordinal ? 1 : 0);
+                out->feature = (int16_t)f;
+                out->value = (int16_t)(bestIdx + (ordinal ? 1 : 0));
                 out->left = bestW;
                 out->right.vals[0] = pAll.vals[0] - bestW.vals[0];
                 out->right.vals[1] = pAll.vals[1] - bestW.vals[1];
@@ -3036,12 +3138,11 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         }
     }
 #else
-    // Portable fallback for CPU/OpenCL/HIP: lane 0 scans sequentially with exact same tie-breaking.
     (void)lsz0;
     if (lid0 == 0u) {
         for (uint32_t partition = partWorkerId;  partition < numActivePartitions;  partition += partWorkerSize) {
             W pAll = treeWAll[partition];
-            RWBUFFER(PartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+            RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
             if (pAll.count == 0 || pAll.vals[0] == 0 || pAll.vals[1] == 0) {
                 out->score = INFINITY;
                 out->feature = -1;
@@ -3076,8 +3177,8 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             }
             else {
                 out->score = bestScore;
-                out->feature = (int32_t)f;
-                out->value = bestIdx + (ordinal ? 1 : 0);
+                out->feature = (int16_t)f;
+                out->value = (int16_t)(bestIdx + (ordinal ? 1 : 0));
                 out->left = bestW;
                 out->right.vals[0] = pAll.vals[0] - bestW.vals[0];
                 out->right.vals[1] = pAll.vals[1] - bestW.vals[1];
@@ -3090,7 +3191,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
 }
 
 // Dedicated CART categorical-subset split finder: runs ONLY on subset features (listed in subsetFeatureFidx),
-// so ordinal features run in the 0-shared-memory 32-lane kernel at full occupancy.
+// writes 32-byte CompactPartitionSplit and stores the 16-word bitmask in featureSubsets side table.
 SYNC_FUNCTION(v1,void,
 getPartitionSplitsSubsetBatchImpl) (uint32_t curBatch,
                                     uint32_t nf,
@@ -3105,7 +3206,8 @@ getPartitionSplitsSubsetBatchImpl) (uint32_t curBatch,
                                     ROBUFFER(uint32_t) featureIsOrdinal,
                                     ROBUFFER(W) buckets,
                                     ROBUFFER(W) wAll,
-                                    RWBUFFER(PartitionSplit) featurePartitionSplits,
+                                    RWBUFFER(CompactPartitionSplit) featurePartitionSplits,
+                                    RWBUFFER(uint32_t) featureSubsets,
                                     ROBUFFER(TreeDepthInfo) treeDepthInfo,
                                     RWLOCAL(WIndexed) wLocal,
                                     uint32_t wLocalSize,
@@ -3121,22 +3223,62 @@ getPartitionSplitsSubsetBatchImpl) (uint32_t curBatch,
     ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
     if (tdi->status != 0u || tdi->numActivePartitions == 0u)
         SYNC_RETURN();
+    CONSTBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
     uint32_t fidx = subsetFeatureFidx[slot * maxSubNaf + sidx];
-    if (fidx >= (uint32_t)treeTrainingInfo[slot].numActiveFeatures)
+    const uint16_t naf = tti->numActiveFeatures;
+    if (fidx >= (uint32_t)naf)
         SYNC_RETURN();
-    SYNC_CALL_19(getPartitionSplitsImpl,
-                 treeTrainingInfo + slot,
-                 bucketNumbers + slot * (nf + 1u),
-                 activeFeatureList + slot * maxNaf,
-                 featureIsOrdinal,
-                 buckets + slot * width * maxNab,
-                 wAll + slot * width,
-                 featurePartitionSplits + slot * width * maxNaf,
-                 tdi,
-                 wLocal, wLocalSize, wStartBest, wRanked, ranked,
-                 (uint16_t)fidx, (uint16_t)maxNaf,
-                 lid0, lsz0,
-                 (uint16_t)partWorkerId, (uint16_t)partWorkerSize);
+
+    const uint32_t totalBuckets = tti->numActiveBuckets;
+    const uint32_t numActivePartitions = tdi->numActivePartitions;
+    ROBUFFER(uint32_t) afl = activeFeatureList + slot * maxNaf;
+    const uint16_t f = (uint16_t)afl[fidx];
+    ROBUFFER(uint32_t) bn = bucketNumbers + slot * (nf + 1u);
+    const uint32_t bucketStart = bn[f];
+    const uint32_t numBuckets = bn[f + 1u] - bucketStart;
+    const bool ordinal = featureIsOrdinal[f] == 1u;
+    const bool subsets = featureIsOrdinal[f] == 2u;
+    const uint32_t criterion = tti->splitCriterion;
+
+    ROBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
+    ROBUFFER(W) treeWAll = wAll + slot * width;
+    RWBUFFER(CompactPartitionSplit) treeOut = featurePartitionSplits + slot * width * maxNaf;
+
+    for (uint32_t partition = partWorkerId;  partition < numActivePartitions;  partition += partWorkerSize) {
+        W pAll = treeWAll[partition];
+        if (pAll.count == 0 || pAll.vals[0] == 0 || pAll.vals[1] == 0) {
+            if (lid0 == 0u) {
+                RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            continue;
+        }
+        ROBUFFER(W) myW = treeBuckets + (totalBuckets * partition) + bucketStart;
+        PartitionSplit best = SYNC_CALL_15(chooseSplit, myW, numBuckets, pAll,
+                                           wLocal, wLocalSize, wStartBest, wRanked, ranked,
+                                           ordinal, subsets, criterion,
+                                           lid0, lsz0, f, (uint16_t)partition);
+        if (lid0 == 0u) {
+            RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+            if (best.value < 0 || best.score == INFINITY) {
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            else {
+                out->score = best.score;
+                out->feature = best.feature;
+                out->value = best.value;
+                out->left = best.left;
+                out->right = best.right;
+                RWBUFFER(uint32_t) subDst = featureSubsets + ((slot * width + partition) * maxSubNaf + sidx) * CATEGORY_SET_WORDS;
+                for (uint32_t w = 0u;  w < CATEGORY_SET_WORDS;  ++w)
+                    subDst[w] = best.subset[w];
+            }
+        }
+    }
     SYNC_RETURN();
 }
 
@@ -3168,6 +3310,7 @@ getPartitionSplitsBatchImpl) (uint32_t curBatch,
         batchState[0].anyActive = 0u;
         batchState[0].maxActive = 0u;
         batchState[0].maxPrevActive = 0u;
+        batchState[0].maxContinuing = 0u;
     }
     if (slot >= curBatch)
         SYNC_RETURN();
@@ -3190,31 +3333,45 @@ getPartitionSplitsBatchImpl) (uint32_t curBatch,
     SYNC_RETURN();
 }
 
-// Fused bestPartitionSplit + assignPartitionNumbers across a batch of trees (1 warp per tree, dynamic RWLOCAL
-// inactivePartitions[width] = 1-2 KB instead of 32.6 KB). Avoids 100-byte IndexedPartitionSplit register copies
-// and skips 64-byte subset[16] stores when hasSubsets == 0. Also zeros nextNumActive when all splits are discarded
-// so completed trees immediately stop consuming GPU work and trigger UglyCL early loop exit via batchState.
+// 4-warp (128-thread/tree) fused bestPartitionSplit + assignPartitionNumbers across a batch of trees:
+// - Reads compact 32-byte CompactPartitionSplit and writes packed 40-byte CompactIndexedSplit into packedSplits
+//   at an atomic monotonic cursor (1.4 MB instead of 61 MB), recording (offset, count) in levelRanges.
+// - Copies 64-byte subset masks into packedSubsets ONLY for winning CART subset splits.
+// - Compacts small-side continuing partition pairs into continuingParts / continuingParents so clearBuckets and
+//   fixupBuckets iterate ONLY over active small-side partitions (zero dead-partition launches/branches).
 SYNC_FUNCTION(v1,void,
 bestSplitAndAssignBatchImpl) (uint32_t curBatch,
+                              uint32_t batchTreeOffset,
+                              uint32_t levels,
                               uint32_t maxNaf,
+                              uint32_t maxSubNaf,
                               uint32_t width,
-                              uint32_t splitsStride,
                               uint32_t doAssign,
                               uint32_t hasSubsets,
                               ROBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                              ROBUFFER(uint32_t) subsetFeatureFidx,
+                              ROBUFFER(uint32_t) featureIsOrdinal,
                               RWBUFFER(TreeDepthInfo) treeDepthInfo,
-                              ROBUFFER(PartitionSplit) featurePartitionSplits,
+                              ROBUFFER(CompactPartitionSplit) featurePartitionSplits,
+                              ROBUFFER(uint32_t) featureSubsets,
                               RWBUFFER(PartitionIndex) partitionIndexes,
-                              RWBUFFER(IndexedPartitionSplit) allPartitionSplits,
+                              RWBUFFER(CompactIndexedSplit) packedSplits,
+                              RWBUFFER(uint32_t) packedSubsets,
+                              RWBUFFER(LevelSplitRange) levelRanges,
                               RWBUFFER(PartitionInfo) partitionInfo,
                               RWBUFFER(uint8_t) smallSideIndexes,
                               RWBUFFER(uint16_t) smallSideIndexToPartition,
+                              RWBUFFER(uint16_t) continuingParts,
+                              RWBUFFER(uint16_t) continuingParents,
+                              RWBUFFER(uint32_t) treeNumContinuing,
                               RWBUFFER(BatchState) batchState,
+                              RWBUFFER(ForestCursors) forestCursors,
                               RWLOCAL(uint16_t) inactivePartitions,
                               RWLOCAL(atomic_uint) scratch,
+                              RWLOCAL(uint32_t) warpSums,
+                              RWLOCAL(uint32_t) sharedBase,
                               uint32_t slot,
-                              uint16_t workerId,
-                              uint16_t workgroupSize)
+                              uint16_t lid0)
 {
     if (slot >= curBatch)
         SYNC_RETURN();
@@ -3222,46 +3379,65 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
     ROBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
     RWBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
     const uint16_t depth = (uint16_t)tdi->depth;
-    if (depth != 0u && tdi->status != 0u)
+    if (depth != 0u && tdi->status != 0u) {
+        if (lid0 == 0u)
+            treeNumContinuing[slot] = 0u;
         SYNC_RETURN();
+    }
     const uint16_t numActivePartitions = depth == 0u ? 1u : (uint16_t)tdi->numActivePartitions;
-    if (numActivePartitions == 0u)
+    if (numActivePartitions == 0u) {
+        if (lid0 == 0u)
+            treeNumContinuing[slot] = 0u;
         SYNC_RETURN();
+    }
 
+    const uint16_t warp = lid0 >> 5u;
+    const uint16_t lane = lid0 & 31u;
     const uint16_t numActiveFeatures = tti->numActiveFeatures;
     const uint16_t maxNumActivePartitions = tti->maxNumActivePartitions;
 
-    ROBUFFER(PartitionSplit) featSplits = featurePartitionSplits + slot * width * maxNaf;
+    ROBUFFER(CompactPartitionSplit) featSplits = featurePartitionSplits + slot * width * maxNaf;
     RWBUFFER(PartitionIndex) partIdx = partitionIndexes + slot * width;
-    RWBUFFER(IndexedPartitionSplit) outSplits = allPartitionSplits + slot * splitsStride + (depth == 0u ? 0u : tdi->numFinishedPartitions);
     RWBUFFER(PartitionInfo) partInfo = partitionInfo + slot * width;
     RWBUFFER(uint8_t) ssiOut = smallSideIndexes + slot * width;
     RWBUFFER(uint16_t) ssi2pOut = smallSideIndexToPartition + slot * 256u;
+    RWBUFFER(uint16_t) contPartsOut = continuingParts + slot * width;
+    RWBUFFER(uint16_t) contParentsOut = continuingParents + slot * width;
+    UKL_GLOBAL_PTR(atomic_uint) cursors = CAST_RWBUFFER(forestCursors, atomic_uint);
 
-    if (workerId == 0u && depth == 0u)
-        tdi->status = 0u;
+    if (lid0 == 0u) {
+        if (depth == 0u)
+            tdi->status = 0u;
+        uint32_t base = atom_add(&cursors[0], (uint32_t)numActivePartitions);
+        sharedBase[0] = base;
+        LevelSplitRange rng = { base, (uint32_t)numActivePartitions };
+        levelRanges[(batchTreeOffset + slot) * levels + (uint32_t)depth] = rng;
+    }
+    ukl_threadgroup_barrier();
+    const uint32_t splitBase = sharedBase[0];
+    RWBUFFER(CompactIndexedSplit) outSplits = packedSplits + splitBase;
 
-    // Pass 1 (fused): each lane finds best split for partition p = i + workerId, writes outSplits[p] without
-    // touching subset[16] when hasSubsets == 0, and classifies discard/keep via warp ballot.
+    // Pass 1 (fused, 4 warps = 128 threads): find best split for partition p = i + lid0, write compact 40-byte
+    // CompactIndexedSplit, copy subset mask only if winning feature is CART-subset, and compact inactivePartitions.
     uint32_t numInactive = 0u;
     uint32_t firstIndex = 0u;
     uint32_t firstSmallSide = 0u;
     bool firstDir = false;
     bool firstDiscard = true;
-    for (uint16_t i = 0;  i < numActivePartitions;  i += workgroupSize) {
-        uint16_t p = i + workerId;
+    for (uint16_t i = 0;  i < numActivePartitions;  i += 128u) {
+        uint16_t p = i + lid0;
         bool discard = false;
         if (p < numActivePartitions) {
             uint32_t bestIndex = (depth == 0u ? 1u : partIdx[p].index);
             float bestScore = INFINITY;
-            int32_t bestFeature = -1;
-            int32_t bestValue = -1;
+            int16_t bestFeature = -1;
+            int16_t bestValue = -1;
             W bestLeft = W_INIT;
             W bestRight = W_INIT;
             int32_t bestFidx = -1;
             if (bestIndex != 0u) {
                 for (uint32_t fidx = 0;  fidx < numActiveFeatures;  ++fidx) {
-                    ROBUFFER(PartitionSplit) sp = featSplits + p * numActiveFeatures + fidx;
+                    ROBUFFER(CompactPartitionSplit) sp = featSplits + p * numActiveFeatures + fidx;
                     if (sp->value < 0)
                         continue;
                     float sc = sp->score;
@@ -3271,31 +3447,37 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                     }
                 }
                 if (bestFidx >= 0) {
-                    ROBUFFER(PartitionSplit) win = featSplits + p * numActiveFeatures + (uint32_t)bestFidx;
+                    ROBUFFER(CompactPartitionSplit) win = featSplits + p * numActiveFeatures + (uint32_t)bestFidx;
                     bestFeature = win->feature;
                     bestValue = win->value;
                     bestLeft = win->left;
                     bestRight = win->right;
                 }
             }
-            RWBUFFER(IndexedPartitionSplit) dst = outSplits + p;
-            dst->index = bestIndex;
+            uint32_t subIdx = 0xffffffffu;
+            if (hasSubsets != 0u && bestFidx >= 0 && featureIsOrdinal[(uint32_t)bestFeature] == 2u) {
+                uint32_t foundSidx = 0u;
+                for (uint32_t s = 0u;  s < maxSubNaf;  ++s) {
+                    if (subsetFeatureFidx[slot * maxSubNaf + s] == (uint32_t)bestFidx) {
+                        foundSidx = s;
+                        break;
+                    }
+                }
+                subIdx = atom_inc(&cursors[1]);
+                ROBUFFER(uint32_t) subSrc = featureSubsets + ((slot * width + p) * maxSubNaf + foundSidx) * CATEGORY_SET_WORDS;
+                RWBUFFER(uint32_t) subDst = packedSubsets + subIdx * CATEGORY_SET_WORDS;
+                for (uint32_t w = 0u;  w < CATEGORY_SET_WORDS;  ++w)
+                    subDst[w] = subSrc[w];
+            }
+            RWBUFFER(CompactIndexedSplit) dst = outSplits + p;
             dst->score = bestScore;
             dst->feature = bestFeature;
             dst->value = bestValue;
             dst->left = bestLeft;
             dst->right = bestRight;
-            if (hasSubsets != 0u) {
-                if (bestFidx >= 0) {
-                    ROBUFFER(PartitionSplit) win = featSplits + p * numActiveFeatures + (uint32_t)bestFidx;
-                    for (uint32_t w = 0;  w < CATEGORY_SET_WORDS;  ++w)
-                        dst->subset[w] = win->subset[w];
-                }
-                else {
-                    for (uint32_t w = 0;  w < CATEGORY_SET_WORDS;  ++w)
-                        dst->subset[w] = 0u;
-                }
-            }
+            dst->index = bestIndex;
+            dst->subsetIdx = subIdx;
+
             discard = (bestFeature == -1)
                 || ((bestLeft.vals[0] == 0 || bestLeft.vals[1] == 0)
                     && (bestRight.vals[0] == 0 || bestRight.vals[1] == 0));
@@ -3310,20 +3492,28 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
         }
 
         if (doAssign != 0u) {
-            uint32_t discardWhich = ukl_simdgroup_ballot(discard, workerId, scratch);
-            uint32_t numDiscarded = ukl_popcount(discardWhich);
-            uint32_t index = numInactive + SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, discard, workerId, scratch);
+            uint32_t wMask = ukl_simdgroup_ballot(discard, lane, scratch + warp);
+            uint32_t wCount = ukl_popcount(wMask);
+            uint32_t wRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, discard, lane, scratch + warp);
+            if (lane == 0u)
+                warpSums[warp] = wCount;
+            ukl_threadgroup_barrier();
+            uint32_t wBase = 0u;
+            if (warp > 0u) wBase += warpSums[0];
+            if (warp > 1u) wBase += warpSums[1];
+            if (warp > 2u) wBase += warpSums[2];
+            uint32_t totalDiscarded = warpSums[0] + warpSums[1] + warpSums[2] + warpSums[3];
             if (p < numActivePartitions) {
                 if (discard) {
                     ssiOut[p] = 255;
-                    inactivePartitions[index] = p;
+                    inactivePartitions[numInactive + wBase + wRank] = p;
                 }
                 else {
                     ssiOut[p] = 0;
                 }
             }
-            numInactive += numDiscarded;
-            ukl_simdgroup_barrier();
+            numInactive += totalDiscarded;
+            ukl_threadgroup_barrier();
         }
     }
 
@@ -3339,24 +3529,27 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
         uint32_t nextNumFinished = (depth == 0u ? 0u : tdi->numFinishedPartitions) + (uint32_t)numActivePartitions;
         if (nextNumActive > (uint32_t)maxNumActivePartitions
             || nextNumFinished + nextNumActive > tti->maxNumFinishedPartitions) {
-            ukl_simdgroup_barrier();
-            if (workerId == 0u)
+            ukl_threadgroup_barrier();
+            if (lid0 == 0u) {
                 tdi->status = TREE_DEPTH_STATUS_STOPPED;
+                treeNumContinuing[slot] = 0u;
+            }
             SYNC_RETURN();
         }
     }
 
-    if (workerId == 0u) {
+    if (lid0 == 0u) {
         ssi2pOut[0] = ssi2pOut[255] = 0;
     }
-    ukl_simdgroup_barrier();
+    ukl_threadgroup_barrier();
 
-    // Pass 2: assign minor partitions using register-cached chunk 0 and field-only loads (28 B vs 100 B) for i > 0.
+    // Pass 2 (4 warps = 128 threads): assign minor partitions using register-cached chunk 0 (covers up to 128
+    // partitions = depths 0..7 with ZERO global reads!) and compact continuingParts / continuingParents.
     uint32_t baseN = 0u;
     uint32_t totalSmallSideRows = 0u;
     if (numContinuing > 0u) {
-        for (uint16_t i = 0;  i < numActivePartitions;  i += workgroupSize) {
-            uint16_t p = i + workerId;
+        for (uint16_t i = 0;  i < numActivePartitions;  i += 128u) {
+            uint16_t p = i + lid0;
             RWBUFFER(PartitionInfo) info = partInfo + p;
             bool discard = true;
             bool direction = false;
@@ -3375,8 +3568,8 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                     }
                 }
                 else {
-                    ROBUFFER(IndexedPartitionSplit) sp = outSplits + p;
-                    int32_t feat = sp->feature;
+                    ROBUFFER(CompactIndexedSplit) sp = outSplits + p;
+                    int16_t feat = sp->feature;
                     W l = sp->left;
                     W r = sp->right;
                     discard = (feat == -1)
@@ -3392,15 +3585,26 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                     }
                 }
             }
-            totalSmallSideRows += ukl_simdgroup_sum(partitionSmallSideRows, workerId, scratch);
+            uint32_t wSmallRows = ukl_simdgroup_sum(partitionSmallSideRows, lane, scratch + warp);
             bool keep = !discard;
-            uint32_t keepMask = ukl_simdgroup_ballot(keep, workerId, scratch);
-            uint32_t laneRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, keep, workerId, scratch);
+            uint32_t keepMask = ukl_simdgroup_ballot(keep, lane, scratch + warp);
+            uint32_t wKeepCount = ukl_popcount(keepMask);
+            uint32_t laneRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, keep, lane, scratch + warp);
+            if (lane == 0u)
+                warpSums[warp] = wKeepCount;
+            ukl_threadgroup_barrier();
+            uint32_t wBase = 0u;
+            if (warp > 0u) wBase += warpSums[0];
+            if (warp > 1u) wBase += warpSums[1];
+            if (warp > 2u) wBase += warpSums[2];
+            uint32_t totalKeep = warpSums[0] + warpSums[1] + warpSums[2] + warpSums[3];
             if (keep) {
-                uint32_t minorPartitionIndex = baseN + laneRank;
+                uint32_t minorPartitionIndex = baseN + wBase + laneRank;
                 uint32_t minorPartitionNumber = minorPartitionIndex < numInactive
                     ? (uint32_t)inactivePartitions[minorPartitionIndex]
                     : ((uint32_t)numActivePartitions + (minorPartitionIndex - numInactive));
+                contPartsOut[minorPartitionIndex] = (uint16_t)minorPartitionNumber;
+                contParentsOut[minorPartitionIndex] = p;
                 uint32_t idx = 1u + minorPartitionIndex;
                 if (idx < 255u) {
                     ssiOut[minorPartitionNumber] = (uint8_t)idx;
@@ -3420,122 +3624,227 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                 partIdx[info->left].index = leftChildIndex(splitIndex);
                 partIdx[info->right].index = rightChildIndex(splitIndex);
             }
-            baseN += ukl_popcount(keepMask);
-            ukl_simdgroup_barrier();
+            ukl_threadgroup_barrier();
+            if (lane == 0u)
+                warpSums[warp] = wSmallRows;
+            ukl_threadgroup_barrier();
+            totalSmallSideRows += warpSums[0] + warpSums[1] + warpSums[2] + warpSums[3];
+            baseN += totalKeep;
+            ukl_threadgroup_barrier();
         }
-        for (uint32_t n = baseN + workerId;  n < numInactive;  n += workgroupSize) {
+        for (uint32_t n = baseN + (uint32_t)lid0;  n < numInactive;  n += 128u) {
             uint32_t part = (uint32_t)inactivePartitions[n];
             ssiOut[part] = 0;
             partIdx[part].index = 0;
         }
         uint32_t ssiEnd = min(255u, nextNumActive / 2u);
-        for (uint32_t ssi = baseN + workerId;  ssi < ssiEnd;  ssi += workgroupSize) {
+        for (uint32_t ssi = baseN + (uint32_t)lid0;  ssi < ssiEnd;  ssi += 128u) {
             ssi2pOut[ssi + 1u] = 0;
         }
     }
-    ukl_simdgroup_barrier();
+    ukl_threadgroup_barrier();
 
-    if (workerId == 0u) {
+    if (lid0 == 0u) {
         tdi->prevNumActivePartitions = numActivePartitions;
         tdi->numActivePartitions = nextNumActive;
         tdi->numSmallSideRows = totalSmallSideRows;
-        tdi->prevNumFinishedPartitions = depth == 0u ? 0u : tdi->numFinishedPartitions;
-        tdi->numFinishedPartitions = tdi->prevNumFinishedPartitions + numActivePartitions;
+        // Store the packed split base offset of this just-finished level so updatePartitionNumbers reads it in O(1).
+        tdi->prevNumFinishedPartitions = splitBase;
+        tdi->numFinishedPartitions = (depth == 0u ? 0u : tdi->numFinishedPartitions) + (uint32_t)numActivePartitions;
         tdi->depth = depth + 1u;
+        treeNumContinuing[slot] = numContinuing;
         if (nextNumActive > 0u) {
             UKL_GLOBAL_PTR(atomic_uint) bs = CAST_RWBUFFER(batchState, atomic_uint);
             atom_or(&bs[0], 1u);
             rfAtomicMax(&bs[1], nextNumActive);
             rfAtomicMax(&bs[2], (uint32_t)numActivePartitions);
+            rfAtomicMax(&bs[3], numContinuing);
         }
     }
     SYNC_RETURN();
 }
 
-UKL_FUNCTION(v1,void,
+// Compact clearBuckets over ONLY active small-side partitions (continuingParts[0..treeNumContinuing[slot]]),
+// skipping empty 32-bucket chunks via chunkMask and atomically clearing cleared chunk bits after a barrier.
+SYNC_FUNCTION(v1,void,
 clearBucketsBatchImpl) (uint32_t curBatch,
                         uint32_t maxNab,
                         uint32_t width,
+                        uint32_t maskWords,
                         CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
                         ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                        ROBUFFER(uint16_t) continuingParts,
+                        ROBUFFER(uint32_t) treeNumContinuing,
                         RWBUFFER(W) buckets,
                         RWBUFFER(W) wAll,
+                        RWBUFFER(uint32_t) chunkMask,
                         RWBUFFER(uint32_t) numNonZeroDirectionIndices,
-                        CONSTBUFFER(uint8_t) smallSideIndexes,
                         uint32_t partWorkerId, uint32_t partWorkerSize,
                         uint32_t bucket, uint32_t slot)
 {
     if (slot >= curBatch)
-        return;
+        SYNC_RETURN();
     ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
     if (tdi->status != 0u || tdi->numActivePartitions == 0u)
-        return;
-    clearBucketsImpl(treeTrainingInfo + slot,
-                     tdi,
-                     buckets + slot * width * maxNab,
-                     wAll + slot * width,
-                     numNonZeroDirectionIndices + slot,
-                     smallSideIndexes + slot * width,
-                     (uint16_t)partWorkerId, (uint16_t)partWorkerSize,
-                     bucket);
+        SYNC_RETURN();
+
+    if (partWorkerId == 0u && bucket == 0u) {
+        numNonZeroDirectionIndices[slot] = 0u;
+    }
+
+    const uint32_t nCont = treeNumContinuing[slot];
+    if (nCont == 0u)
+        SYNC_RETURN();
+
+    const uint32_t nab = treeTrainingInfo[slot].numActiveBuckets;
+    const W empty = W_INIT;
+    RWBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
+    RWBUFFER(W) treeWAll = wAll + slot * width;
+    RWBUFFER(uint32_t) treeMask = chunkMask + slot * width * maskWords;
+    ROBUFFER(uint16_t) contParts = continuingParts + slot * width;
+
+    const uint32_t c = bucket >> 5u;
+    const uint32_t mWord = c >> 5u;
+    const uint32_t mBit = 1u << (c & 31u);
+
+    for (uint32_t k = partWorkerId;  k < nCont;  k += partWorkerSize) {
+        uint32_t part = (uint32_t)contParts[k];
+        if (bucket == 0u) {
+            treeWAll[part] = empty;
+        }
+        RWBUFFER(uint32_t) pMask = treeMask + part * maskWords;
+        bool dirty = (bucket < nab) && ((pMask[mWord] & mBit) != 0u);
+        if (dirty) {
+            treeBuckets[part * nab + bucket] = empty;
+        }
+        ukl_threadgroup_barrier();
+        if (dirty && (bucket & 31u) == 0u) {
+            rfAtomicAnd(CAST_RWBUFFER(pMask + mWord, atomic_uint), ~mBit);
+        }
+        ukl_threadgroup_barrier();
+    }
+    SYNC_RETURN();
 }
 
+// Batched row-partition update with 32-row activeRowBlocks warp-uniform skip, compact 40-byte packedSplits,
+// side packedSubsets (read only when kind == 2), and 32-byte shared scratch (no unused SSI cache or directions buffer).
 SYNC_FUNCTION(v1,void,
 updatePartitionNumbersBatchImpl) (uint32_t curBatch,
                                   uint32_t numRows,
                                   uint32_t nf,
                                   uint32_t width,
-                                  uint32_t splitsStride,
+                                  uint32_t activeRowWords,
                                   CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
                                   ROBUFFER(TreeDepthInfo) treeDepthInfo,
                                   RWBUFFER(RowPartitionInfo) partitions,
-                                  RWBUFFER(uint32_t) directions,
+                                  RWBUFFER(uint32_t) activeRowBlocks,
                                   RWBUFFER(uint32_t) numNonZeroDirectionIndices,
                                   RWBUFFER(UpdateWorkEntry) nonZeroDirectionIndices,
                                   ROBUFFER(uint8_t) smallSideIndexes,
-                                  ROBUFFER(IndexedPartitionSplit) allPartitionSplits,
+                                  ROBUFFER(CompactIndexedSplit) packedSplits,
+                                  ROBUFFER(uint32_t) packedSubsets,
                                   ROBUFFER(PartitionInfo) partitionInfo,
                                   ROBUFFER(uint32_t) bucketData,
                                   CONSTBUFFER(uint32_t) bucketDataOffsets,
-                                  CONSTBUFFER(uint32_t) bucketNumbers,
                                   CONSTBUFFER(uint32_t) bucketEntryBits,
                                   CONSTBUFFER(uint32_t) featureIsOrdinal,
                                   ROBUFFER(float) decodedRows,
-                                  RWLOCAL(UpdatePartitionNumbersLocalState) localState,
+                                  RWLOCAL(atomic_uint) scratch,
                                   uint32_t gid0, uint32_t gsz0,
                                   uint16_t lid0, uint16_t lsz0,
                                   uint32_t slot)
 {
+    (void)nf;
+    (void)lsz0;
     if (slot >= curBatch)
         SYNC_RETURN();
     ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
     if (tdi->status != 0u || tdi->numActivePartitions == 0u)
         SYNC_RETURN();
+
     CONSTBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
-    uint32_t bag = (uint32_t)tti->featureVectorSampling;
-    uint32_t dirStride = (numRows + 31u) / 32u;
-    uint32_t workStride = numRows / 2u + 2u;
-    updatePartitionNumbersImpl(tti,
-                               tdi,
-                               partitions + slot * numRows,
-                               directions + slot * dirStride,
-                               numNonZeroDirectionIndices + slot,
-                               nonZeroDirectionIndices + slot * workStride,
-                               smallSideIndexes + slot * width,
-                               allPartitionSplits + slot * splitsStride,
-                               partitionInfo + slot * width,
-                               bucketData,
-                               bucketDataOffsets,
-                               bucketNumbers + slot * (nf + 1u),
-                               bucketEntryBits,
-                               featureIsOrdinal,
-                               decodedRows + bag * numRows * 2u,
-                               localState,
-                               gid0, gsz0,
-                               lid0, lsz0);
+    const uint16_t depth = (uint16_t)(tdi->depth - 1u);
+    const uint32_t bag = (uint32_t)tti->featureVectorSampling;
+    const uint32_t workStride = numRows / 2u + 2u;
+
+    RWBUFFER(RowPartitionInfo) treeParts = partitions + slot * numRows;
+    RWBUFFER(uint32_t) rowBlocks = activeRowBlocks + slot * activeRowWords;
+    UKL_GLOBAL_PTR(atomic_uint) nonZeroCount = CAST_RWBUFFER(numNonZeroDirectionIndices + slot, atomic_uint);
+    RWBUFFER(UpdateWorkEntry) workOut = nonZeroDirectionIndices + slot * workStride;
+    ROBUFFER(uint8_t) ssi = smallSideIndexes + slot * width;
+    ROBUFFER(CompactIndexedSplit) levelSplits = packedSplits + tdi->prevNumFinishedPartitions;
+    ROBUFFER(PartitionInfo) pInfo = partitionInfo + slot * width;
+    ROBUFFER(float) dec = decodedRows + bag * numRows * 2u;
+
+    const uint16_t simdgroup_lane = lid0 & 31u;
+    const uint16_t simdgroup_num  = lid0 >> 5u;
+    UKL_LOCAL_PTR(atomic_uint) simdgroup_scratch = scratch + simdgroup_num;
+
+    for (uint32_t i = 0u;  i < numRows;  i += gsz0) {
+        uint32_t r = i + gid0;
+        uint32_t rowBlock = r >> 5u;
+        if (depth != 0u && rowBlock < (numRows + 31u) / 32u) {
+            if (((rowBlocks[rowBlock >> 5u] >> (rowBlock & 31u)) & 1u) == 0u)
+                continue;
+        }
+
+        uint16_t storedPartition = r < numRows ? treeParts[r].num : 0u;
+        uint16_t oldPartition = depth != 0u ? storedPartition
+            : (r < numRows && dec[2u * r] == 0.0f && dec[2u * r + 1u] == 0.0f ? (uint16_t)-1 : 0u);
+        uint16_t partition = oldPartition;
+
+        if (r < numRows && partition != (uint16_t)-1) {
+            PartitionInfo info = pInfo[partition];
+            if (info.left == -1 || info.right == -1) {
+                partition = (uint16_t)-1;
+            }
+            else {
+                CompactIndexedSplit sp = levelSplits[partition];
+                int16_t splitFeature = sp.feature;
+                uint16_t splitValue = (uint16_t)sp.value;
+                uint32_t kind = featureIsOrdinal[(uint32_t)splitFeature];
+                uint32_t splitBucketDataOffset = bucketDataOffsets[(uint32_t)splitFeature];
+                ROBUFFER(uint32_t) splitBucketData = bucketData + splitBucketDataOffset;
+                uint16_t splitBucketBits = (uint16_t)bucketEntryBits[(uint32_t)splitFeature];
+                uint16_t bucket = getBucket(r, splitBucketData, 0, splitBucketBits, 0);
+                uint16_t side = kind == 1u ? (bucket >= splitValue)
+                    : kind == 2u ? !inCategorySet(packedSubsets + sp.subsetIdx * CATEGORY_SET_WORDS, bucket)
+                    : (bucket != splitValue);
+                partition = (uint16_t)(side ? info.right : info.left);
+            }
+        }
+
+        bool direction = r < numRows && partition != oldPartition && partition != (uint16_t)-1;
+        if (r < numRows && partition != storedPartition)
+            treeParts[r].num = partition;
+
+        uint32_t anyAlive = ukl_simdgroup_ballot(r < numRows && partition != (uint16_t)-1, simdgroup_lane, simdgroup_scratch);
+        if (anyAlive == 0u && simdgroup_lane == 0u && (rowBlock * 32u) < numRows) {
+            rfAtomicAnd(CAST_RWBUFFER(rowBlocks + (rowBlock >> 5u), atomic_uint), ~(1u << (rowBlock & 31u)));
+        }
+
+        uint32_t simdDirections = ukl_simdgroup_ballot(direction, simdgroup_lane, simdgroup_scratch);
+        uint16_t numDirections = (uint16_t)ukl_popcount(simdDirections);
+        if (numDirections == 0u)
+            continue;
+
+        uint32_t nonZeroDirectionBase = 0u;
+        if (simdgroup_lane == 0u) {
+            nonZeroDirectionBase = atom_add(nonZeroCount, (uint32_t)numDirections);
+        }
+        nonZeroDirectionBase = ukl_simdgroup_broadcast_first(nonZeroDirectionBase, simdgroup_lane, simdgroup_scratch);
+        uint16_t n = (uint16_t)ukl_prefix_exclusive_sum_bitmask(simdDirections, simdgroup_lane);
+        if (direction) {
+            uint16_t smallPartitionIndex = ssi[partition];
+            const UpdateWorkEntry work = { r, partition, smallPartitionIndex, { dec[2u * r], dec[2u * r + 1u] } };
+            workOut[nonZeroDirectionBase + n] = work;
+        }
+    }
     SYNC_RETURN();
 }
 
+// Batched small-side bucket accumulation: marks chunkMask[smallPart] for every touched 32-bucket chunk (read-check
+// before atom_or) and removes the unused 1 KB UpdateBucketsLocalState and directions buffer.
 SYNC_FUNCTION(v1,void,
 updateBucketsBatchImpl) (uint32_t curBatch,
                          uint32_t numRows,
@@ -3543,26 +3852,22 @@ updateBucketsBatchImpl) (uint32_t curBatch,
                          uint32_t maxNaf,
                          uint32_t maxNab,
                          uint32_t width,
+                         uint32_t maskWords,
                          CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
                          ROBUFFER(TreeDepthInfo) treeDepthInfo,
-                         ROBUFFER(RowPartitionInfo) partitions,
-                         RWBUFFER(uint32_t) directions,
                          ROBUFFER(uint32_t) numNonZeroDirectionIndices,
-                         RWBUFFER(UpdateWorkEntry) nonZeroDirectionIndices,
+                         ROBUFFER(UpdateWorkEntry) nonZeroDirectionIndices,
                          RWBUFFER(W) buckets,
                          RWBUFFER(W) wAll,
-                         CONSTBUFFER(uint8_t) smallSideIndexes,
+                         RWBUFFER(uint32_t) chunkMask,
                          CONSTBUFFER(uint16_t) smallSideIndexToPartition,
-                         ROBUFFER(float) decodedRows,
                          ROBUFFER(uint32_t) bucketData,
                          ROBUFFER(uint32_t) bucketDataOffsets,
                          ROBUFFER(uint32_t) bucketNumbers,
                          ROBUFFER(uint32_t) bucketEntryBits,
                          ROBUFFER(uint32_t) activeFeatureList,
-                         ROBUFFER(uint32_t) featureIsOrdinal,
                          RWLOCAL(W) wLocal,
                          uint32_t maxLocalBuckets,
-                         RWLOCAL(UpdateBucketsLocalState) localState,
                          uint32_t fidxPlus1,
                          uint16_t lid0, uint16_t lsz0,
                          uint32_t gid0, uint32_t gsz0,
@@ -3576,45 +3881,126 @@ updateBucketsBatchImpl) (uint32_t curBatch,
     CONSTBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
     if (fidxPlus1 > (uint32_t)tti->numActiveFeatures)
         SYNC_RETURN();
-    uint32_t bag = (uint32_t)tti->featureVectorSampling;
-    uint32_t dirStride = (numRows + 31u) / 32u;
-    uint32_t workStride = numRows / 2u + 2u;
-    updateBucketsImpl(tti,
-                      tdi,
-                      partitions + slot * numRows,
-                      directions + slot * dirStride,
-                      numNonZeroDirectionIndices + slot,
-                      nonZeroDirectionIndices + slot * workStride,
-                      buckets + slot * width * maxNab,
-                      wAll + slot * width,
-                      smallSideIndexes + slot * width,
-                      smallSideIndexToPartition + slot * 256u,
-                      decodedRows + bag * numRows * 2u,
-                      bucketData,
-                      bucketDataOffsets,
-                      bucketNumbers + slot * (nf + 1u),
-                      bucketEntryBits,
-                      activeFeatureList + slot * maxNaf,
-                      featureIsOrdinal,
-                      wLocal,
-                      maxLocalBuckets,
-                      localState,
-                      fidxPlus1,
-                      lid0, lsz0,
-                      gid0, gsz0);
+
+    const uint32_t numNonZero = numNonZeroDirectionIndices[slot];
+    if (numNonZero == 0u)
+        SYNC_RETURN();
+
+    const int32_t fidx = (int32_t)fidxPlus1 - 1;
+    const uint32_t numActivePartitions = tdi->numActivePartitions;
+    const uint32_t numActiveBuckets = tti->numActiveBuckets;
+    const uint32_t workStride = numRows / 2u + 2u;
+
+    ROBUFFER(UpdateWorkEntry) workIn = nonZeroDirectionIndices + slot * workStride;
+    RWBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
+    RWBUFFER(W) treeWAll = wAll + slot * width;
+    RWBUFFER(uint32_t) treeMask = chunkMask + slot * width * maskWords;
+    CONSTBUFFER(uint16_t) ssi2p = smallSideIndexToPartition + slot * 256u;
+    ROBUFFER(uint32_t) bn = bucketNumbers + slot * (nf + 1u);
+    ROBUFFER(uint32_t) afl = activeFeatureList + slot * maxNaf;
+
+    uint32_t bucketStart = 0u;
+    uint32_t numBucketsPerPartition = 1u;
+    uint16_t bucketBits = 0u;
+    ROBUFFER(uint32_t) fBucketData = bucketData;
+    RWBUFFER(W) wGlobal = treeWAll;
+
+    if (fidx >= 0) {
+        uint32_t f = afl[fidx];
+        bucketStart = bn[f];
+        numBucketsPerPartition = bn[f + 1u] - bucketStart;
+        bucketBits = (uint16_t)bucketEntryBits[f];
+        fBucketData = bucketData + bucketDataOffsets[f];
+        wGlobal = treeBuckets + bucketStart;
+    }
+
+    const uint32_t maxLocalPartitions = min(min(254u, (numActivePartitions + 1u) / 2u), maxLocalBuckets / max(1u, numBucketsPerPartition));
+    const uint32_t numLocalBuckets = maxLocalPartitions * numBucketsPerPartition;
+    const W wZero = W_INIT;
+    for (uint32_t b = lid0;  b < numLocalBuckets;  b += lsz0) {
+        wLocal[b] = wZero;
+    }
+    ukl_threadgroup_barrier();
+
+    for (uint32_t i = gid0;  i < numNonZero;  i += gsz0) {
+        const UpdateWorkEntry work = workIn[i];
+        const uint32_t r = work.row;
+        const uint16_t partition = work.partition;
+        const uint16_t smallPartitionIndex = work.smallSideIndex;
+        const float wFalse = work.decodedRow[0];
+        const float wTrue = work.decodedRow[1];
+
+        uint32_t toBucketLocal;
+        uint32_t toBucketGlobal;
+        uint32_t bucket = 0u;
+        if (fidx < 0) {
+            toBucketLocal = (smallPartitionIndex == 255u) ? 0xffffffffu : (uint32_t)(smallPartitionIndex - 1u);
+            toBucketGlobal = partition;
+        }
+        else {
+            bucket = getBucket(r, fBucketData, 0, bucketBits, 0);
+            toBucketGlobal = (uint32_t)partition * numActiveBuckets + bucket;
+            toBucketLocal = (smallPartitionIndex == 255u)
+                ? 0xffffffffu
+                : ((uint32_t)(smallPartitionIndex - 1u) * numBucketsPerPartition + bucket);
+        }
+
+        if (toBucketLocal < numLocalBuckets) {
+            addRowLocal(&wLocal[toBucketLocal], wFalse, wTrue);
+        }
+        else {
+            addRowGlobal(&wGlobal[toBucketGlobal], wFalse, wTrue);
+            if (fidx >= 0) {
+                uint32_t c = (bucketStart + bucket) >> 5u;
+                uint32_t mWord = c >> 5u;
+                uint32_t mBit = 1u << (c & 31u);
+                RWBUFFER(uint32_t) pMask = treeMask + (uint32_t)partition * maskWords;
+                if ((pMask[mWord] & mBit) == 0u)
+                    atom_or(CAST_RWBUFFER(pMask + mWord, atomic_uint), mBit);
+            }
+        }
+    }
+
+    ukl_threadgroup_barrier();
+
+    for (uint32_t b = lid0;  b < numLocalBuckets;  b += lsz0) {
+        if (wLocal[b].count != 0) {
+            if (fidx < 0) {
+                uint32_t part = (uint32_t)ssi2p[b + 1u];
+                incrementWOut(&wGlobal[part], &wLocal[b]);
+            }
+            else {
+                uint32_t localPart = b / numBucketsPerPartition;
+                uint32_t bucket = b % numBucketsPerPartition;
+                uint32_t part = (uint32_t)ssi2p[localPart + 1u];
+                incrementWOut(&wGlobal[part * numActiveBuckets + bucket], &wLocal[b]);
+                uint32_t c = (bucketStart + bucket) >> 5u;
+                uint32_t mWord = c >> 5u;
+                uint32_t mBit = 1u << (c & 31u);
+                RWBUFFER(uint32_t) pMask = treeMask + part * maskWords;
+                if ((pMask[mWord] & mBit) == 0u)
+                    atom_or(CAST_RWBUFFER(pMask + mWord, atomic_uint), mBit);
+            }
+        }
+    }
     SYNC_RETURN();
 }
 
+// Compact fixupBuckets over ONLY active small-side partitions (continuingParts / continuingParents), skipping
+// empty 32-bucket chunks via chunkMask[smallPart] and skipping big-side RMW whenever sw.count == 0.
 UKL_FUNCTION(v1,void,
 fixupBucketsBatchImpl) (uint32_t curBatch,
                         uint32_t maxNab,
                         uint32_t width,
+                        uint32_t maskWords,
                         CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
                         ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                        ROBUFFER(uint16_t) continuingParts,
+                        ROBUFFER(uint16_t) continuingParents,
+                        ROBUFFER(uint32_t) treeNumContinuing,
                         RWBUFFER(W) buckets,
                         RWBUFFER(W) wAll,
-                        ROBUFFER(PartitionInfo) partitionInfo,
-                        ROBUFFER(uint8_t) smallSideIndexes,
+                        ROBUFFER(uint32_t) chunkMask,
                         uint32_t bucket,
                         uint32_t partWorkerId, uint32_t partWorkerSize,
                         uint32_t slot)
@@ -3624,14 +4010,42 @@ fixupBucketsBatchImpl) (uint32_t curBatch,
     ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
     if (tdi->status != 0u || tdi->numActivePartitions == 0u)
         return;
-    fixupBucketsImpl(treeTrainingInfo + slot,
-                     tdi,
-                     buckets + slot * width * maxNab,
-                     wAll + slot * width,
-                     partitionInfo + slot * width,
-                     smallSideIndexes + slot * width,
-                     bucket,
-                     (uint16_t)partWorkerId, (uint16_t)partWorkerSize);
+    const uint32_t nCont = treeNumContinuing[slot];
+    if (nCont == 0u)
+        return;
+    const uint32_t nab = treeTrainingInfo[slot].numActiveBuckets;
+    if (bucket >= nab)
+        return;
+
+    RWBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
+    RWBUFFER(W) treeWAll = wAll + slot * width;
+    ROBUFFER(uint32_t) treeMask = chunkMask + slot * width * maskWords;
+    ROBUFFER(uint16_t) contParts = continuingParts + slot * width;
+    ROBUFFER(uint16_t) contParents = continuingParents + slot * width;
+
+    const uint32_t c = bucket >> 5u;
+    const uint32_t mWord = c >> 5u;
+    const uint32_t mBit = 1u << (c & 31u);
+
+    for (uint32_t k = partWorkerId;  k < nCont;  k += partWorkerSize) {
+        uint32_t smallPart = (uint32_t)contParts[k];
+        uint32_t bigPart = (uint32_t)contParents[k];
+        if (bucket == 0u) {
+            W swAll = treeWAll[smallPart];
+            treeWAll[bigPart].vals[0] -= swAll.vals[0];
+            treeWAll[bigPart].vals[1] -= swAll.vals[1];
+            treeWAll[bigPart].count   -= swAll.count;
+        }
+        if ((treeMask[smallPart * maskWords + mWord] & mBit) == 0u)
+            continue;
+        W sw = treeBuckets[smallPart * nab + bucket];
+        if (sw.count != 0) {
+            RWBUFFER(W) bw = treeBuckets + bigPart * nab + bucket;
+            bw->vals[0] -= sw.vals[0];
+            bw->vals[1] -= sw.vals[1];
+            bw->count   -= sw.count;
+        }
+    }
 }
 
 UKL_FUNCTION(v1,void,

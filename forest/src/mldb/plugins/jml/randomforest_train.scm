@@ -39,27 +39,36 @@
 ;; across trainings with zero per-call allocation or page-fault overhead.
 (define (train-forest
           num-bags total-trees batch-size num-batches levels tree-max-depth
-          num-rows nf max-naf max-sub-naf max-nab width splits-stride
+          num-rows nf max-naf max-sub-naf max-nab width mask-words active-row-words init-len
+          max-packed-splits max-packed-subsets
           draw-bags has-subsets continues depth-continues use-dynamic-grid
           seed-base keep24 sample scale
           base-rows decoded-rows
           bucket-data bucket-data-offsets bucket-entry-bits feature-is-ordinal
           all-tree-training-info all-bucket-numbers all-active-feature-list all-subset-fidx host-init-w-all)
   (word batch-state BatchState)
+  (word forest-cursors ForestCursors)
   ;; Per-batch working buffers (reused across batches and across trainings via KeptRooms).
   (buffer buckets W32 #:count (* batch-size width max-nab))
   (buffer w-all W32 #:count (* batch-size width))
-  (buffer feature-partition-splits PartitionSplit #:count (* batch-size width max-naf))
+  (buffer chunk-mask uint32_t #:count (* batch-size width mask-words))
+  (buffer active-row-blocks uint32_t #:count (* batch-size active-row-words))
+  (buffer feature-partition-splits CompactPartitionSplit #:count (* batch-size width max-naf))
+  (buffer feature-subsets uint32_t #:count (+ 16 (* has-subsets batch-size width max-sub-naf 16)))
   (buffer partition-indexes PartitionIndex #:count (* batch-size width))
   (buffer partition-info PartitionInfo #:count (* batch-size width))
   (buffer small-side-indexes uint8_t #:count (* batch-size width))
   (buffer small-side-index-to-partition uint16_t #:count (* batch-size 256))
+  (buffer continuing-parts uint16_t #:count (* batch-size width))
+  (buffer continuing-parents uint16_t #:count (* batch-size width))
+  (buffer tree-num-continuing uint32_t #:count batch-size)
   (buffer partitions RowPartitionInfo #:count (* batch-size num-rows))
-  (buffer directions uint32_t #:count (* batch-size (quotient (+ num-rows 31) 32)))
   (buffer non-zero-direction-indices UpdateWorkEntry #:count (* batch-size (+ (quotient num-rows 2) 2)))
   (buffer num-non-zero-direction-indices uint32_t #:count batch-size)
-  ;; Forest output and continuation buffers (also persisted across trainings in KeptRooms).
-  (buffer all-partition-splits IndexedPartitionSplit #:count (* total-trees splits-stride))
+  ;; Forest output and continuation buffers (packed contiguously via forest-cursors; persisted in KeptRooms).
+  (buffer packed-splits CompactIndexedSplit #:count max-packed-splits)
+  (buffer packed-subsets uint32_t #:count (+ 16 (* has-subsets max-packed-subsets 16)))
+  (buffer level-ranges LevelSplitRange #:count (* total-trees levels))
   (buffer all-tree-depth-info TreeDepthInfo #:count total-trees)
   (buffer all-root-w-all W32 #:count total-trees)
   (buffer cont-partitions RowPartitionInfo #:count (+ 1 (* continues total-trees num-rows)))
@@ -76,16 +85,19 @@
   ;; Outer loop over batches of trees trained simultaneously in lockstep.
   (do ((b 0 (+ b 1)))
       ((= b num-batches))
-    ;; Initialize root buckets, wAll[0], treeDepthInfo[slot], rootWAll[slot], and batch-state on the device.
+    ;; Initialize root buckets, chunkMask, activeRowBlocks, wAll[0], treeDepthInfo[slot], rootWAll[slot],
+    ;; batch-state, and (on batch 0) forest-cursors on the device.
     (initBatchTreesKernel
       #:curBatch (min batch-size (- total-trees (* b batch-size)))
-      #:maxNab max-nab #:width width #:drawBags draw-bags
+      #:batchIndex b #:maxNab max-nab #:width width
+      #:maskWords mask-words #:activeRowWords active-row-words #:initLen init-len #:drawBags draw-bags
       #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
       #:hostInitWAll (slice host-init-w-all (* b batch-size))
       #:buckets buckets #:wAll w-all
+      #:chunkMask chunk-mask #:activeRowBlocks active-row-blocks #:treeNumContinuing tree-num-continuing
       #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
       #:rootWAll (slice all-root-w-all (* b batch-size))
-      #:batchState batch-state)
+      #:batchState batch-state #:forestCursors forest-cursors)
 
     ;; Accumulate root bucket histograms for every tree in the batch in one launch.
     (testFeatureBatchKernel
@@ -117,13 +129,13 @@
           ((= d levels))
         (getPartitionSplitsOrdinalBatchKernel
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
-          #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width
+          #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width #:maskWords mask-words
           #:maxPartitions (min (shl 1 (min d 16)) width)
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
           #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
           #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf))
           #:featureIsOrdinal feature-is-ordinal
-          #:buckets buckets #:wAll w-all
+          #:buckets buckets #:wAll w-all #:chunkMask chunk-mask
           #:featurePartitionSplits feature-partition-splits
           #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
           #:batchState batch-state)
@@ -139,77 +151,78 @@
             #:subsetFeatureFidx (slice all-subset-fidx (* b batch-size max-sub-naf))
             #:featureIsOrdinal feature-is-ordinal
             #:buckets buckets #:wAll w-all
-            #:featurePartitionSplits feature-partition-splits
+            #:featurePartitionSplits feature-partition-splits #:featureSubsets feature-subsets
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))))
 
         (bestSplitAndAssignBatchKernel
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
-          #:maxNaf max-naf #:width width #:splitsStride splits-stride #:doAssign 1 #:hasSubsets has-subsets
+          #:batchTreeOffset (* b batch-size) #:levels levels
+          #:maxNaf max-naf #:maxSubNaf max-sub-naf #:width width #:doAssign 1 #:hasSubsets has-subsets
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
+          #:subsetFeatureFidx (slice all-subset-fidx (* b batch-size max-sub-naf))
+          #:featureIsOrdinal feature-is-ordinal
           #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-          #:featurePartitionSplits feature-partition-splits
+          #:featurePartitionSplits feature-partition-splits #:featureSubsets feature-subsets
           #:partitionIndexes partition-indexes
-          #:allPartitionSplits (slice all-partition-splits (* b batch-size splits-stride))
+          #:packedSplits packed-splits #:packedSubsets packed-subsets #:levelRanges level-ranges
           #:partitionInfo partition-info
           #:smallSideIndexes small-side-indexes
           #:smallSideIndexToPartition small-side-index-to-partition
-          #:batchState batch-state)
+          #:continuingParts continuing-parts #:continuingParents continuing-parents
+          #:treeNumContinuing tree-num-continuing
+          #:batchState batch-state #:forestCursors forest-cursors)
 
         (when (or (< d (- levels 1)) (> depth-continues 0))
           (clearBucketsBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:maxNab max-nab #:width width
-            #:maxPartitions (min (shl 1 (min (+ d 1) 16)) width)
+            #:maxNab max-nab #:width width #:maskWords mask-words
+            #:maxPartitions (max 1 (min (shl 1 (min d 16)) (quotient width 2)))
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:buckets buckets #:wAll w-all
-            #:numNonZeroDirectionIndices num-non-zero-direction-indices
-            #:smallSideIndexes small-side-indexes)
+            #:continuingParts continuing-parts #:treeNumContinuing tree-num-continuing
+            #:buckets buckets #:wAll w-all #:chunkMask chunk-mask
+            #:numNonZeroDirectionIndices num-non-zero-direction-indices)
 
           (updatePartitionNumbersBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:numRows num-rows #:nf nf #:width width #:splitsStride splits-stride
+            #:numRows num-rows #:nf nf #:width width #:activeRowWords active-row-words
             #:blocksPerGrid (max 4 (min 96 (quotient (+ num-rows 1023) 1024)))
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:partitions partitions #:directions directions
+            #:partitions partitions #:activeRowBlocks active-row-blocks
             #:numNonZeroDirectionIndices num-non-zero-direction-indices
             #:nonZeroDirectionIndices non-zero-direction-indices
             #:smallSideIndexes small-side-indexes
-            #:allPartitionSplits (slice all-partition-splits (* b batch-size splits-stride))
+            #:packedSplits packed-splits #:packedSubsets packed-subsets
             #:partitionInfo partition-info
             #:bucketData bucket-data #:bucketDataOffsets bucket-data-offsets
-            #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
             #:bucketEntryBits bucket-entry-bits #:featureIsOrdinal feature-is-ordinal
             #:decodedRows decoded-rows)
 
           (updateBucketsBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:numRows num-rows #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width
+            #:numRows num-rows #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width #:maskWords mask-words
             #:blocksPerGrid (max 2 (min 32 (quotient 64 (min batch-size (- total-trees (* b batch-size))))))
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:partitions partitions #:directions directions
             #:numNonZeroDirectionIndices num-non-zero-direction-indices
             #:nonZeroDirectionIndices non-zero-direction-indices
-            #:buckets buckets #:wAll w-all
-            #:smallSideIndexes small-side-indexes
+            #:buckets buckets #:wAll w-all #:chunkMask chunk-mask
             #:smallSideIndexToPartition small-side-index-to-partition
-            #:decodedRows decoded-rows
             #:bucketData bucket-data #:bucketDataOffsets bucket-data-offsets
             #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
             #:bucketEntryBits bucket-entry-bits
-            #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf))
-            #:featureIsOrdinal feature-is-ordinal)
+            #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf)))
 
           (fixupBucketsBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:maxNab max-nab #:width width
-            #:maxPartitions (min (shl 1 (min d 16)) width)
+            #:maxNab max-nab #:width width #:maskWords mask-words
+            #:maxPartitions (max 1 (min (shl 1 (min d 16)) (quotient width 2)))
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:buckets buckets #:wAll w-all
-            #:partitionInfo partition-info #:smallSideIndexes small-side-indexes)))
+            #:continuingParts continuing-parts #:continuingParents continuing-parents
+            #:treeNumContinuing tree-num-continuing
+            #:buckets buckets #:wAll w-all #:chunkMask chunk-mask)))
 
       ;; Device-driven dynamic grid + early-exit path via UglyCL `#:over` and `(break)` on `batch-state`.
       (do ((d 0 (+ d 1)))
@@ -227,35 +240,40 @@
             #:subsetFeatureFidx (slice all-subset-fidx (* b batch-size max-sub-naf))
             #:featureIsOrdinal feature-is-ordinal
             #:buckets buckets #:wAll w-all
-            #:featurePartitionSplits feature-partition-splits
+            #:featurePartitionSplits feature-partition-splits #:featureSubsets feature-subsets
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))))
 
         (getPartitionSplitsOrdinalBatchKernel
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
-          #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width
+          #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width #:maskWords mask-words
           #:maxPartitions (min (shl 1 (min d 16)) width)
           #:over (part batch-state.maxActive)
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
           #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
           #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf))
           #:featureIsOrdinal feature-is-ordinal
-          #:buckets buckets #:wAll w-all
+          #:buckets buckets #:wAll w-all #:chunkMask chunk-mask
           #:featurePartitionSplits feature-partition-splits
           #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
           #:batchState batch-state)
 
         (bestSplitAndAssignBatchKernel
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
-          #:maxNaf max-naf #:width width #:splitsStride splits-stride #:doAssign 1 #:hasSubsets has-subsets
+          #:batchTreeOffset (* b batch-size) #:levels levels
+          #:maxNaf max-naf #:maxSubNaf max-sub-naf #:width width #:doAssign 1 #:hasSubsets has-subsets
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
+          #:subsetFeatureFidx (slice all-subset-fidx (* b batch-size max-sub-naf))
+          #:featureIsOrdinal feature-is-ordinal
           #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-          #:featurePartitionSplits feature-partition-splits
+          #:featurePartitionSplits feature-partition-splits #:featureSubsets feature-subsets
           #:partitionIndexes partition-indexes
-          #:allPartitionSplits (slice all-partition-splits (* b batch-size splits-stride))
+          #:packedSplits packed-splits #:packedSubsets packed-subsets #:levelRanges level-ranges
           #:partitionInfo partition-info
           #:smallSideIndexes small-side-indexes
           #:smallSideIndexToPartition small-side-index-to-partition
-          #:batchState batch-state)
+          #:continuingParts continuing-parts #:continuingParents continuing-parents
+          #:treeNumContinuing tree-num-continuing
+          #:batchState batch-state #:forestCursors forest-cursors)
 
         (when (= batch-state.anyActive 0)
           (break))
@@ -263,60 +281,56 @@
         (when (or (< d (- levels 1)) (> depth-continues 0))
           (clearBucketsBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:maxNab max-nab #:width width
-            #:maxPartitions (min (shl 1 (min (+ d 1) 16)) width)
-            #:over (part batch-state.maxActive)
+            #:maxNab max-nab #:width width #:maskWords mask-words
+            #:maxPartitions (max 1 (min (shl 1 (min d 16)) (quotient width 2)))
+            #:over (part batch-state.maxContinuing)
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:buckets buckets #:wAll w-all
-            #:numNonZeroDirectionIndices num-non-zero-direction-indices
-            #:smallSideIndexes small-side-indexes)
+            #:continuingParts continuing-parts #:treeNumContinuing tree-num-continuing
+            #:buckets buckets #:wAll w-all #:chunkMask chunk-mask
+            #:numNonZeroDirectionIndices num-non-zero-direction-indices)
 
           (updatePartitionNumbersBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:numRows num-rows #:nf nf #:width width #:splitsStride splits-stride
+            #:numRows num-rows #:nf nf #:width width #:activeRowWords active-row-words
             #:blocksPerGrid (max 4 (min 96 (quotient (+ num-rows 1023) 1024)))
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:partitions partitions #:directions directions
+            #:partitions partitions #:activeRowBlocks active-row-blocks
             #:numNonZeroDirectionIndices num-non-zero-direction-indices
             #:nonZeroDirectionIndices non-zero-direction-indices
             #:smallSideIndexes small-side-indexes
-            #:allPartitionSplits (slice all-partition-splits (* b batch-size splits-stride))
+            #:packedSplits packed-splits #:packedSubsets packed-subsets
             #:partitionInfo partition-info
             #:bucketData bucket-data #:bucketDataOffsets bucket-data-offsets
-            #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
             #:bucketEntryBits bucket-entry-bits #:featureIsOrdinal feature-is-ordinal
             #:decodedRows decoded-rows)
 
           (updateBucketsBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:numRows num-rows #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width
+            #:numRows num-rows #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width #:maskWords mask-words
             #:blocksPerGrid (max 2 (min 32 (quotient 64 (min batch-size (- total-trees (* b batch-size))))))
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:partitions partitions #:directions directions
             #:numNonZeroDirectionIndices num-non-zero-direction-indices
             #:nonZeroDirectionIndices non-zero-direction-indices
-            #:buckets buckets #:wAll w-all
-            #:smallSideIndexes small-side-indexes
+            #:buckets buckets #:wAll w-all #:chunkMask chunk-mask
             #:smallSideIndexToPartition small-side-index-to-partition
-            #:decodedRows decoded-rows
             #:bucketData bucket-data #:bucketDataOffsets bucket-data-offsets
             #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
             #:bucketEntryBits bucket-entry-bits
-            #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf))
-            #:featureIsOrdinal feature-is-ordinal)
+            #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf)))
 
           (fixupBucketsBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
-            #:maxNab max-nab #:width width
-            #:maxPartitions (min (shl 1 (min d 16)) width)
-            #:over (part batch-state.maxPrevActive)
+            #:maxNab max-nab #:width width #:maskWords mask-words
+            #:maxPartitions (max 1 (min (shl 1 (min d 16)) (quotient width 2)))
+            #:over (part batch-state.maxContinuing)
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
-            #:buckets buckets #:wAll w-all
-            #:partitionInfo partition-info #:smallSideIndexes small-side-indexes))))
+            #:continuingParts continuing-parts #:continuingParents continuing-parents
+            #:treeNumContinuing tree-num-continuing
+            #:buckets buckets #:wAll w-all #:chunkMask chunk-mask))))
 
     ;; Copy continuation state out only for trees that stopped early or need deeper host continuation.
     (when (> continues 0)

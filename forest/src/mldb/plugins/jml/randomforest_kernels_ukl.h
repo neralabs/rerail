@@ -574,7 +574,8 @@ UKL_DEFINE_KERNEL(randomforest_kernels, rootWeightsKernel,
 
 // --- Batched multi-tree + fused training kernels (for UglyCL outer forest loop) ---
 
-UKL_REFLECT_STRUCT(BatchState, anyActive, maxActive, maxPrevActive, pad)
+UKL_REFLECT_STRUCT(BatchState, anyActive, maxActive, maxPrevActive, maxContinuing)
+UKL_REFLECT_STRUCT(ForestCursors, splitCursor, subsetCursor)
 
 typedef struct BagRowsBatchArgs {
     uint32_t numRows;
@@ -604,31 +605,41 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bagRowsBatchKernel,
 
 typedef struct InitBatchTreesArgs {
     uint32_t curBatch;
+    uint32_t batchIndex;
     uint32_t maxNab;
     uint32_t width;
+    uint32_t maskWords;
+    uint32_t activeRowWords;
     uint32_t drawBags;
 } InitBatchTreesArgs;
-UKL_REFLECT_STRUCT(InitBatchTreesArgs, curBatch, maxNab, width, drawBags)
+UKL_REFLECT_STRUCT(InitBatchTreesArgs, curBatch, batchIndex, maxNab, width, maskWords, activeRowWords, drawBags)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, initBatchTreesKernel,
-                  ARGS,     InitBatchTreesArgs, args,             ,
-                  ROBUFFER, TreeTrainingInfo,   treeTrainingInfo, "[curBatch]",
-                  ROBUFFER, W,                  hostInitWAll,     "[curBatch]",
-                  RWBUFFER, W,                  buckets,          "[curBatch * width * maxNab]",
-                  RWBUFFER, W,                  wAll,             "[curBatch * width]",
-                  RWBUFFER, TreeDepthInfo,      treeDepthInfo,    "[curBatch]",
-                  RWBUFFER, W,                  rootWAll,         "[curBatch]",
-                  WORD,     BatchState,         batchState,       "[1]",
-                  GID0,     uint32_t,           gid0,             ,
-                  GID1,     uint32_t,           gid1,             ,
-                  DOMAIN, uint32_t, bucket,          "[maxNab]",
+                  ARGS,     InitBatchTreesArgs, args,              ,
+                  ROBUFFER, TreeTrainingInfo,   treeTrainingInfo,  "[curBatch]",
+                  ROBUFFER, W,                  hostInitWAll,      "[curBatch]",
+                  RWBUFFER, W,                  buckets,           "[curBatch * width * maxNab]",
+                  RWBUFFER, W,                  wAll,              "[curBatch * width]",
+                  RWBUFFER, uint32_t,           chunkMask,         "[curBatch * width * maskWords]",
+                  RWBUFFER, uint32_t,           activeRowBlocks,   "[curBatch * activeRowWords]",
+                  RWBUFFER, uint32_t,           treeNumContinuing, "[curBatch]",
+                  RWBUFFER, TreeDepthInfo,      treeDepthInfo,     "[curBatch]",
+                  RWBUFFER, W,                  rootWAll,          "[curBatch]",
+                  WORD,     BatchState,         batchState,        "[1]",
+                  WORD,     ForestCursors,      forestCursors,     "[1]",
+                  GID0,     uint32_t,           gid0,              ,
+                  GID1,     uint32_t,           gid1,              ,
+                  DOMAIN, uint32_t, i,               "[initLen]",
                   DOMAIN, uint32_t, slot,            "[curBatch]",
                   TUNE,   uint32_t, threadsPerBlock, 256,
-                  GRID,   uint32_t, groups,          "[ceilDiv(maxNab,threadsPerBlock),curBatch]",
+                  GRID,   uint32_t, groups,          "[ceilDiv(initLen,threadsPerBlock),curBatch]",
                   GRID,   uint32_t, threads,         "[threadsPerBlock,1]")
 {
-    initBatchTreesImpl(args.curBatch, args.maxNab, args.width, args.drawBags,
-                       treeTrainingInfo, hostInitWAll, buckets, wAll, treeDepthInfo, rootWAll, batchState,
+    initBatchTreesImpl(args.curBatch, args.batchIndex, args.maxNab, args.width,
+                       args.maskWords, args.activeRowWords, args.drawBags,
+                       treeTrainingInfo, hostInitWAll, buckets, wAll,
+                       chunkMask, activeRowBlocks, treeNumContinuing,
+                       treeDepthInfo, rootWAll, batchState, forestCursors,
                        gid0, gid1);
 }
 
@@ -711,8 +722,9 @@ typedef struct GetPartitionSplitsOrdinalBatchArgs {
     uint32_t maxNaf;
     uint32_t maxNab;
     uint32_t width;
+    uint32_t maskWords;
 } GetPartitionSplitsOrdinalBatchArgs;
-UKL_REFLECT_STRUCT(GetPartitionSplitsOrdinalBatchArgs, curBatch, nf, maxNaf, maxNab, width)
+UKL_REFLECT_STRUCT(GetPartitionSplitsOrdinalBatchArgs, curBatch, nf, maxNaf, maxNab, width, maskWords)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsOrdinalBatchKernel,
                   ARGS,        GetPartitionSplitsOrdinalBatchArgs, args,                   ,
@@ -722,7 +734,8 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsOrdinalBatchKernel,
                   ROBUFFER,    uint32_t,                           featureIsOrdinal,       "[nf]",
                   ROBUFFER,    W,                                  buckets,                "[curBatch * width * maxNab]",
                   ROBUFFER,    W,                                  wAll,                   "[curBatch * width]",
-                  RWBUFFER,    PartitionSplit,                     featurePartitionSplits, "[curBatch * width * maxNaf]",
+                  ROBUFFER,    uint32_t,                           chunkMask,              "[curBatch * width * maskWords]",
+                  RWBUFFER,    CompactPartitionSplit,              featurePartitionSplits, "[curBatch * width * maxNaf]",
                   ROBUFFER,    TreeDepthInfo,                      treeDepthInfo,          "[curBatch]",
                   WORD,        BatchState,                         batchState,             "[1]",
                   TGID0,       uint32_t,                           tgid0,                  ,
@@ -737,9 +750,9 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsOrdinalBatchKernel,
                   GRID,   uint32_t, groups, "[min(maxPartitions,256),maxNaf,curBatch]",
                   GRID,   uint32_t, threads,"[32,1,1]")
 {
-    getPartitionSplitsOrdinalBatchImpl(args.curBatch, args.nf, args.maxNaf, args.maxNab, args.width,
+    getPartitionSplitsOrdinalBatchImpl(args.curBatch, args.nf, args.maxNaf, args.maxNab, args.width, args.maskWords,
                                        treeTrainingInfo, bucketNumbers, activeFeatureList, featureIsOrdinal,
-                                       buckets, wAll, featurePartitionSplits, treeDepthInfo, batchState,
+                                       buckets, wAll, chunkMask, featurePartitionSplits, treeDepthInfo, batchState,
                                        tgid0, gsz0 / lsz0, tgid1, tgid2, lid0, lsz0);
 }
 
@@ -763,7 +776,8 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsSubsetBatchKernel,
                   ROBUFFER,    uint32_t,                          featureIsOrdinal,       "[nf]",
                   ROBUFFER,    W,                                 buckets,                "[curBatch * width * maxNab]",
                   ROBUFFER,    W,                                 wAll,                   "[curBatch * width]",
-                  RWBUFFER,    PartitionSplit,                    featurePartitionSplits, "[curBatch * width * maxNaf]",
+                  RWBUFFER,    CompactPartitionSplit,             featurePartitionSplits, "[curBatch * width * maxNaf]",
+                  RWBUFFER,    uint32_t,                          featureSubsets,         "[featureSubsetsLength]",
                   ROBUFFER,    TreeDepthInfo,                     treeDepthInfo,          "[curBatch]",
                   RWLOCAL,     WIndexed,                          wLocal,                 "[wLocalSize]",
                   SHARED,      WIndexed,                          wStartBest,             2,
@@ -785,7 +799,8 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsSubsetBatchKernel,
 {
     getPartitionSplitsSubsetBatchImpl(args.curBatch, args.nf, args.maxNaf, args.maxSubNaf, args.maxNab, args.width,
                                       treeTrainingInfo, bucketNumbers, activeFeatureList, subsetFeatureFidx,
-                                      featureIsOrdinal, buckets, wAll, featurePartitionSplits, treeDepthInfo,
+                                      featureIsOrdinal, buckets, wAll, featurePartitionSplits, featureSubsets,
+                                      treeDepthInfo,
                                       wLocal, args.wLocalSize, wStartBest, wRanked, ranked,
                                       tgid0, gsz0 / lsz0, tgid1, tgid2, lid0, lsz0);
 }
@@ -838,57 +853,75 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsBatchKernel,
 
 typedef struct BestSplitAndAssignBatchArgs {
     uint32_t curBatch;
+    uint32_t batchTreeOffset;
+    uint32_t levels;
     uint32_t maxNaf;
+    uint32_t maxSubNaf;
     uint32_t width;
-    uint32_t splitsStride;
     uint32_t doAssign;
     uint32_t hasSubsets;
 } BestSplitAndAssignBatchArgs;
-UKL_REFLECT_STRUCT(BestSplitAndAssignBatchArgs, curBatch, maxNaf, width, splitsStride, doAssign, hasSubsets)
+UKL_REFLECT_STRUCT(BestSplitAndAssignBatchArgs, curBatch, batchTreeOffset, levels, maxNaf, maxSubNaf, width, doAssign, hasSubsets)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, bestSplitAndAssignBatchKernel,
                   ARGS,     BestSplitAndAssignBatchArgs, args,                      ,
                   ROBUFFER, TreeTrainingInfo,            treeTrainingInfo,          "[curBatch]",
+                  ROBUFFER, uint32_t,                    subsetFeatureFidx,         "[curBatch * maxSubNaf]",
+                  ROBUFFER, uint32_t,                    featureIsOrdinal,          "[featureIsOrdinalLength]",
                   RWBUFFER, TreeDepthInfo,               treeDepthInfo,             "[curBatch]",
-                  ROBUFFER, PartitionSplit,              featurePartitionSplits,    "[curBatch * width * maxNaf]",
+                  ROBUFFER, CompactPartitionSplit,       featurePartitionSplits,    "[curBatch * width * maxNaf]",
+                  ROBUFFER, uint32_t,                    featureSubsets,            "[featureSubsetsLength]",
                   RWBUFFER, PartitionIndex,              partitionIndexes,          "[curBatch * width]",
-                  RWBUFFER, IndexedPartitionSplit,       allPartitionSplits,        "[curBatch * splitsStride]",
+                  RWBUFFER, CompactIndexedSplit,         packedSplits,              "[packedSplitsLength]",
+                  RWBUFFER, uint32_t,                    packedSubsets,             "[packedSubsetsLength]",
+                  RWBUFFER, LevelSplitRange,             levelRanges,               "[levelRangesLength]",
                   RWBUFFER, PartitionInfo,               partitionInfo,             "[curBatch * width]",
                   RWBUFFER, uint8_t,                     smallSideIndexes,          "[curBatch * width]",
                   RWBUFFER, uint16_t,                    smallSideIndexToPartition, "[curBatch * 256]",
+                  RWBUFFER, uint16_t,                    continuingParts,           "[curBatch * width]",
+                  RWBUFFER, uint16_t,                    continuingParents,         "[curBatch * width]",
+                  RWBUFFER, uint32_t,                    treeNumContinuing,         "[curBatch]",
                   WORD,     BatchState,                  batchState,                "[1]",
+                  WORD,     ForestCursors,               forestCursors,             "[1]",
                   RWLOCAL,  uint16_t,                    inactivePartitions,        "[width]",
-                  SHARED,   atomic_uint,                 scratch,                   1,
+                  SHARED,   atomic_uint,                 scratch,                   4,
+                  SHARED,   uint32_t,                    warpSums,                  4,
+                  SHARED,   uint32_t,                    sharedBase,                1,
                   TGID0,    uint32_t,                    tgid0,                     ,
-                  LANE,     uint16_t,                    lane_id,                   ,
-                  NLANES,   uint16_t,                    num_lanes,                 ,
+                  LID0,     uint16_t,                    lid0,                      ,
                   DOMAIN, uint32_t, slot,    "[curBatch]",
                   GRID,   uint32_t, groups,  "[curBatch]",
-                  GRID,   uint32_t, threads, "[32]")
+                  GRID,   uint32_t, threads, "[128]")
 {
-    bestSplitAndAssignBatchImpl(args.curBatch, args.maxNaf, args.width, args.splitsStride, args.doAssign,
-                                args.hasSubsets,
-                                treeTrainingInfo, treeDepthInfo, featurePartitionSplits,
-                                partitionIndexes, allPartitionSplits, partitionInfo,
-                                smallSideIndexes, smallSideIndexToPartition, batchState,
-                                inactivePartitions, scratch, tgid0, lane_id, num_lanes);
+    bestSplitAndAssignBatchImpl(args.curBatch, args.batchTreeOffset, args.levels,
+                                args.maxNaf, args.maxSubNaf, args.width, args.doAssign, args.hasSubsets,
+                                treeTrainingInfo, subsetFeatureFidx, featureIsOrdinal, treeDepthInfo,
+                                featurePartitionSplits, featureSubsets, partitionIndexes,
+                                packedSplits, packedSubsets, levelRanges, partitionInfo,
+                                smallSideIndexes, smallSideIndexToPartition,
+                                continuingParts, continuingParents, treeNumContinuing,
+                                batchState, forestCursors,
+                                inactivePartitions, scratch, warpSums, sharedBase, tgid0, lid0);
 }
 
 typedef struct ClearBucketsBatchArgs {
     uint32_t curBatch;
     uint32_t maxNab;
     uint32_t width;
+    uint32_t maskWords;
 } ClearBucketsBatchArgs;
-UKL_REFLECT_STRUCT(ClearBucketsBatchArgs, curBatch, maxNab, width)
+UKL_REFLECT_STRUCT(ClearBucketsBatchArgs, curBatch, maxNab, width, maskWords)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsBatchKernel,
                   ARGS,        ClearBucketsBatchArgs, args,                       ,
                   CONSTBUFFER, TreeTrainingInfo,      treeTrainingInfo,           "[curBatch]",
                   ROBUFFER,    TreeDepthInfo,         treeDepthInfo,              "[curBatch]",
+                  ROBUFFER,    uint16_t,              continuingParts,            "[curBatch * width]",
+                  ROBUFFER,    uint32_t,              treeNumContinuing,          "[curBatch]",
                   RWBUFFER,    W,                     buckets,                    "[curBatch * width * maxNab]",
                   RWBUFFER,    W,                     wAll,                       "[curBatch * width]",
+                  RWBUFFER,    uint32_t,              chunkMask,                  "[curBatch * width * maskWords]",
                   RWBUFFER,    uint32_t,              numNonZeroDirectionIndices, "[curBatch]",
-                  CONSTBUFFER, uint8_t,               smallSideIndexes,           "[curBatch * width]",
                   TGID0,    uint32_t,              tgid0,                      ,
                   GSZ0,     uint32_t,              gsz0,                       ,
                   GID1,     uint32_t,              gid1,                       ,
@@ -900,9 +933,10 @@ UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsBatchKernel,
                   GRID,   uint32_t, groups,        "[min(maxPartitions,256),ceilDiv(maxNab,gridBlockSize),curBatch]",
                   GRID,   uint32_t, threads,       "[1,gridBlockSize,1]")
 {
-    clearBucketsBatchImpl(args.curBatch, args.maxNab, args.width,
-                          treeTrainingInfo, treeDepthInfo, buckets, wAll, numNonZeroDirectionIndices,
-                          smallSideIndexes, tgid0, gsz0, gid1, tgid2);
+    clearBucketsBatchImpl(args.curBatch, args.maxNab, args.width, args.maskWords,
+                          treeTrainingInfo, treeDepthInfo, continuingParts, treeNumContinuing,
+                          buckets, wAll, chunkMask, numNonZeroDirectionIndices,
+                          tgid0, gsz0, gid1, tgid2);
 }
 
 typedef struct UpdatePartitionNumbersBatchArgs {
@@ -910,33 +944,33 @@ typedef struct UpdatePartitionNumbersBatchArgs {
     uint32_t numRows;
     uint32_t nf;
     uint32_t width;
-    uint32_t splitsStride;
+    uint32_t activeRowWords;
 } UpdatePartitionNumbersBatchArgs;
-UKL_REFLECT_STRUCT(UpdatePartitionNumbersBatchArgs, curBatch, numRows, nf, width, splitsStride)
+UKL_REFLECT_STRUCT(UpdatePartitionNumbersBatchArgs, curBatch, numRows, nf, width, activeRowWords)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, updatePartitionNumbersBatchKernel,
                   ARGS,        UpdatePartitionNumbersBatchArgs,  args,                       ,
                   CONSTBUFFER, TreeTrainingInfo,                 treeTrainingInfo,           "[curBatch]",
                   ROBUFFER,    TreeDepthInfo,                    treeDepthInfo,              "[curBatch]",
                   RWBUFFER,    RowPartitionInfo,                 partitions,                 "[curBatch * numRows]",
-                  RWBUFFER,    uint32_t,                         directions,                 "[curBatch * ((numRows + 31) / 32)]",
+                  RWBUFFER,    uint32_t,                         activeRowBlocks,            "[curBatch * activeRowWords]",
                   RWBUFFER,    uint32_t,                         numNonZeroDirectionIndices, "[curBatch]",
                   RWBUFFER,    UpdateWorkEntry,                  nonZeroDirectionIndices,    "[curBatch * (numRows / 2 + 2)]",
                   ROBUFFER,    uint8_t,                          smallSideIndexes,           "[curBatch * width]",
-                  ROBUFFER,    IndexedPartitionSplit,            allPartitionSplits,         "[curBatch * splitsStride]",
+                  ROBUFFER,    CompactIndexedSplit,              packedSplits,               "[packedSplitsLength]",
+                  ROBUFFER,    uint32_t,                         packedSubsets,              "[packedSubsetsLength]",
                   ROBUFFER,    PartitionInfo,                    partitionInfo,              "[curBatch * width]",
                   ROBUFFER,    uint32_t,                         bucketData,                 "[bucketDataLength]",
                   CONSTBUFFER, uint32_t,                         bucketDataOffsets,          "[nf + 1]",
-                  CONSTBUFFER, uint32_t,                         bucketNumbers,              "[curBatch * (nf + 1)]",
                   CONSTBUFFER, uint32_t,                         bucketEntryBits,            "[nf]",
                   CONSTBUFFER, uint32_t,                         featureIsOrdinal,           "[nf]",
-                  ROBUFFER, float,                            decodedRows,                "[numBags * numRows * 2]",
-                  SHARED,   UpdatePartitionNumbersLocalState, localState,                 1,
-                  GID0,     uint32_t,                         gid0,                       ,
-                  GSZ0,     uint32_t,                         gsz0,                       ,
-                  LID0,     uint32_t,                         lid0,                       ,
-                  LSZ0,     uint32_t,                         lsz0,                       ,
-                  TGID1,    uint32_t,                         tgid1,                      ,
+                  ROBUFFER, float,                               decodedRows,                "[numBags * numRows * 2]",
+                  SHARED,   atomic_uint,                         scratch,                    8,
+                  GID0,     uint32_t,                            gid0,                       ,
+                  GSZ0,     uint32_t,                            gsz0,                       ,
+                  LID0,     uint32_t,                            lid0,                       ,
+                  LSZ0,     uint32_t,                            lsz0,                       ,
+                  TGID1,    uint32_t,                            tgid1,                      ,
                   DOMAIN, uint32_t, r,               "[numRows]",
                   DOMAIN, uint32_t, slot,            "[curBatch]",
                   TUNE,   uint32_t, threadsPerBlock, 256,
@@ -944,12 +978,12 @@ UKL_DEFINE_KERNEL(randomforest_kernels, updatePartitionNumbersBatchKernel,
                   GRID,   uint32_t, groups,          "[blocksPerGrid,curBatch]",
                   GRID,   uint32_t, threads,         "[threadsPerBlock,1]")
 {
-    updatePartitionNumbersBatchImpl(args.curBatch, args.numRows, args.nf, args.width, args.splitsStride,
-                                    treeTrainingInfo, treeDepthInfo, partitions, directions,
+    updatePartitionNumbersBatchImpl(args.curBatch, args.numRows, args.nf, args.width, args.activeRowWords,
+                                    treeTrainingInfo, treeDepthInfo, partitions, activeRowBlocks,
                                     numNonZeroDirectionIndices, nonZeroDirectionIndices, smallSideIndexes,
-                                    allPartitionSplits, partitionInfo,
-                                    bucketData, bucketDataOffsets, bucketNumbers, bucketEntryBits,
-                                    featureIsOrdinal, decodedRows, localState,
+                                    packedSplits, packedSubsets, partitionInfo,
+                                    bucketData, bucketDataOffsets, bucketEntryBits,
+                                    featureIsOrdinal, decodedRows, scratch,
                                     gid0, gsz0, lid0, lsz0, tgid1);
 }
 
@@ -960,37 +994,33 @@ typedef struct UpdateBucketsBatchArgs {
     uint32_t maxNaf;
     uint32_t maxNab;
     uint32_t width;
+    uint32_t maskWords;
     uint32_t maxLocalBuckets;
 } UpdateBucketsBatchArgs;
-UKL_REFLECT_STRUCT(UpdateBucketsBatchArgs, curBatch, numRows, nf, maxNaf, maxNab, width, maxLocalBuckets)
+UKL_REFLECT_STRUCT(UpdateBucketsBatchArgs, curBatch, numRows, nf, maxNaf, maxNab, width, maskWords, maxLocalBuckets)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, updateBucketsBatchKernel,
                   ARGS,        UpdateBucketsBatchArgs,  args,                       ,
                   CONSTBUFFER, TreeTrainingInfo,        treeTrainingInfo,           "[curBatch]",
                   ROBUFFER,    TreeDepthInfo,           treeDepthInfo,              "[curBatch]",
-                  ROBUFFER,    RowPartitionInfo,        partitions,                 "[curBatch * numRows]",
-                  RWBUFFER,    uint32_t,                directions,                 "[curBatch * ((numRows + 31) / 32)]",
                   ROBUFFER,    uint32_t,                numNonZeroDirectionIndices, "[curBatch]",
-                  RWBUFFER,    UpdateWorkEntry,         nonZeroDirectionIndices,    "[curBatch * (numRows / 2 + 2)]",
+                  ROBUFFER,    UpdateWorkEntry,         nonZeroDirectionIndices,    "[curBatch * (numRows / 2 + 2)]",
                   RWBUFFER,    W,                       buckets,                    "[curBatch * width * maxNab]",
                   RWBUFFER,    W,                       wAll,                       "[curBatch * width]",
-                  CONSTBUFFER, uint8_t,                 smallSideIndexes,           "[curBatch * width]",
+                  RWBUFFER,    uint32_t,                chunkMask,                  "[curBatch * width * maskWords]",
                   CONSTBUFFER, uint16_t,                smallSideIndexToPartition,  "[curBatch * 256]",
-                  ROBUFFER, float,                   decodedRows,                "[numBags * numRows * 2]",
-                  ROBUFFER, uint32_t,                bucketData,                 "[bucketDataLength]",
-                  ROBUFFER, uint32_t,                bucketDataOffsets,          "[nf + 1]",
-                  ROBUFFER, uint32_t,                bucketNumbers,              "[curBatch * (nf + 1)]",
-                  ROBUFFER, uint32_t,                bucketEntryBits,            "[nf]",
-                  ROBUFFER, uint32_t,                activeFeatureList,          "[curBatch * maxNaf]",
-                  ROBUFFER, uint32_t,                featureIsOrdinal,           "[nf]",
-                  RWLOCAL,  W,                       wLocal,                     "[maxLocalBuckets]",
-                  SHARED,   UpdateBucketsLocalState, localState,                 1,
-                  GID0,     uint32_t,                gid0,                       ,
-                  GSZ0,     uint32_t,                gsz0,                       ,
-                  LID0,     uint32_t,                lid0,                       ,
-                  LSZ0,     uint32_t,                lsz0,                       ,
-                  TGID1,    uint32_t,                tgid1,                      ,
-                  TGID2,    uint32_t,                tgid2,                      ,
+                  ROBUFFER,    uint32_t,                bucketData,                 "[bucketDataLength]",
+                  ROBUFFER,    uint32_t,                bucketDataOffsets,          "[nf + 1]",
+                  ROBUFFER,    uint32_t,                bucketNumbers,              "[curBatch * (nf + 1)]",
+                  ROBUFFER,    uint32_t,                bucketEntryBits,            "[nf]",
+                  ROBUFFER,    uint32_t,                activeFeatureList,          "[curBatch * maxNaf]",
+                  RWLOCAL,     W,                       wLocal,                     "[maxLocalBuckets]",
+                  GID0,        uint32_t,                gid0,                       ,
+                  GSZ0,        uint32_t,                gsz0,                       ,
+                  LID0,        uint32_t,                lid0,                       ,
+                  LSZ0,        uint32_t,                lsz0,                       ,
+                  TGID1,       uint32_t,                tgid1,                      ,
+                  TGID2,       uint32_t,                tgid2,                      ,
                   DOMAIN, uint32_t, r,               "[numRows]",
                   DOMAIN, uint32_t, fidx_plus_1,     "[maxNaf + 1]",
                   DOMAIN, uint32_t, slot,            "[curBatch]",
@@ -1001,12 +1031,12 @@ UKL_DEFINE_KERNEL(randomforest_kernels, updateBucketsBatchKernel,
                   GRID,   uint32_t, groups,          "[blocksPerGrid,maxNaf + 1,curBatch]",
                   GRID,   uint32_t, threads,         "[threadsPerBlock,1,1]")
 {
-    updateBucketsBatchImpl(args.curBatch, args.numRows, args.nf, args.maxNaf, args.maxNab, args.width,
-                           treeTrainingInfo, treeDepthInfo, partitions, directions,
-                           numNonZeroDirectionIndices, nonZeroDirectionIndices, buckets, wAll,
-                           smallSideIndexes, smallSideIndexToPartition, decodedRows,
+    updateBucketsBatchImpl(args.curBatch, args.numRows, args.nf, args.maxNaf, args.maxNab, args.width, args.maskWords,
+                           treeTrainingInfo, treeDepthInfo,
+                           numNonZeroDirectionIndices, nonZeroDirectionIndices, buckets, wAll, chunkMask,
+                           smallSideIndexToPartition,
                            bucketData, bucketDataOffsets, bucketNumbers, bucketEntryBits,
-                           activeFeatureList, featureIsOrdinal, wLocal, args.maxLocalBuckets, localState,
+                           activeFeatureList, wLocal, args.maxLocalBuckets,
                            tgid1, lid0, lsz0, gid0, gsz0, tgid2);
 }
 
@@ -1014,21 +1044,24 @@ typedef struct FixupBucketsBatchArgs {
     uint32_t curBatch;
     uint32_t maxNab;
     uint32_t width;
+    uint32_t maskWords;
 } FixupBucketsBatchArgs;
-UKL_REFLECT_STRUCT(FixupBucketsBatchArgs, curBatch, maxNab, width)
+UKL_REFLECT_STRUCT(FixupBucketsBatchArgs, curBatch, maxNab, width, maskWords)
 
 UKL_DEFINE_KERNEL(randomforest_kernels, fixupBucketsBatchKernel,
                   ARGS,        FixupBucketsBatchArgs, args,             ,
                   CONSTBUFFER, TreeTrainingInfo,      treeTrainingInfo, "[curBatch]",
-                  ROBUFFER, TreeDepthInfo,         treeDepthInfo,    "[curBatch]",
-                  RWBUFFER, W,                     buckets,          "[curBatch * width * maxNab]",
-                  RWBUFFER, W,                     wAll,             "[curBatch * width]",
-                  ROBUFFER, PartitionInfo,         partitionInfo,    "[curBatch * width]",
-                  ROBUFFER, uint8_t,               smallSideIndexes, "[curBatch * width]",
-                  TGID0,    uint32_t,              tgid0,            ,
-                  GSZ0,     uint32_t,              gsz0,             ,
-                  GID1,     uint32_t,              gid1,             ,
-                  TGID2,    uint32_t,              tgid2,            ,
+                  ROBUFFER,    TreeDepthInfo,         treeDepthInfo,    "[curBatch]",
+                  ROBUFFER,    uint16_t,              continuingParts,  "[curBatch * width]",
+                  ROBUFFER,    uint16_t,              continuingParents,"[curBatch * width]",
+                  ROBUFFER,    uint32_t,              treeNumContinuing,"[curBatch]",
+                  RWBUFFER,    W,                     buckets,          "[curBatch * width * maxNab]",
+                  RWBUFFER,    W,                     wAll,             "[curBatch * width]",
+                  ROBUFFER,    uint32_t,              chunkMask,        "[curBatch * width * maskWords]",
+                  TGID0,       uint32_t,              tgid0,            ,
+                  GSZ0,        uint32_t,              gsz0,             ,
+                  GID1,        uint32_t,              gid1,             ,
+                  TGID2,       uint32_t,              tgid2,            ,
                   DOMAIN, uint32_t, part,          "[maxPartitions]",
                   DOMAIN, uint32_t, bucket,        "[maxNab]",
                   DOMAIN, uint32_t, slot,          "[curBatch]",
@@ -1036,8 +1069,10 @@ UKL_DEFINE_KERNEL(randomforest_kernels, fixupBucketsBatchKernel,
                   GRID,   uint32_t, groups,        "[min(maxPartitions,256),ceilDiv(maxNab,gridBlockSize),curBatch]",
                   GRID,   uint32_t, threads,       "[1,gridBlockSize,1]")
 {
-    fixupBucketsBatchImpl(args.curBatch, args.maxNab, args.width,
-                          treeTrainingInfo, treeDepthInfo, buckets, wAll, partitionInfo, smallSideIndexes,
+    fixupBucketsBatchImpl(args.curBatch, args.maxNab, args.width, args.maskWords,
+                          treeTrainingInfo, treeDepthInfo,
+                          continuingParts, continuingParents, treeNumContinuing,
+                          buckets, wAll, chunkMask,
                           gid1, tgid0, gsz0, tgid2);
 }
 
