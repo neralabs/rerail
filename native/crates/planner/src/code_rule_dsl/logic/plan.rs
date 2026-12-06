@@ -4518,8 +4518,12 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
-                let ce_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok();
-                let nonrec_default = ce_mode.is_none()
+                let capture_on = class_run::cone_capture_on();
+                let ce_mode = (!capture_on)
+                    .then(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok())
+                    .flatten();
+                let nonrec_default = !capture_on
+                    && ce_mode.is_none()
                     && s.probes.is_empty()
                     && s.ngates == 0
                     && !s.sql_probe.iter().any(|p| *p);

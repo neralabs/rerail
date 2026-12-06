@@ -36,12 +36,17 @@ fn switch_default_on(name: &str) -> bool {
     )
 }
 
+#[inline]
+pub(super) fn cone_capture_on() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
+}
+
 pub(super) fn class_exec_any_on() -> bool {
-    switch_default_on("RERAIL_CLASS_EXEC")
+    !cone_capture_on() && switch_default_on("RERAIL_CLASS_EXEC")
 }
 
 pub(super) fn cone_exec_on() -> bool {
-    switch_default_on("RERAIL_CONE_EXEC")
+    !cone_capture_on() && switch_default_on("RERAIL_CONE_EXEC")
 }
 
 pub(super) fn class_jit_on() -> bool {
