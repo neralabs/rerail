@@ -291,7 +291,6 @@ pub mod code_rule_dsl {
                 pub mod python_core;
                 pub mod python_demand;
                 pub mod python_forms;
-                pub mod python_links;
                 pub mod python_parts;
                 pub mod python_syntax;
                 #[allow(unused_imports)]
