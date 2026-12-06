@@ -7721,8 +7721,9 @@ impl Viewed {
             }
             // The anonymous children in preorder, each with its node.
             View::Op => {
+                let need_l = needs & (NEED_ID | NEED_UP) != 0;
                 for (i, (_, x)) in p.ranks().iter(Item::Op).enumerate().take(n) {
-                    let l = p.f().parent(x).map_or(0, |q| p.local_of_node(q));
+                    let l = if need_l { p.f().parent(x).map_or(0, |q| p.local_of_node(q)) } else { 0 };
                     let id = if needs & NEED_ID != 0 { p.global(l) } else { 0 };
                     let up = if needs & NEED_UP != 0 { Self::parent_id(p, l) } else { 0 };
                     fill(i, l, x, id, up, Known::default());

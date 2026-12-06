@@ -1683,14 +1683,11 @@ pub(crate) fn with_cone_version(program: &std::sync::Arc<super::program_image::V
 /// The module linked in `scoped` (`lower::link_seeded_parts`): the union of the scope's version and its own program
 /// (decision 0639 §4), through the lowering's tail.
 fn link_seeded_version(linked: lower::Linked, scoped: &Scoped, core: &BTreeSet<String>, library: Option<&Library>) -> Result<std::sync::Arc<super::program_image::Version>, Error> {
-    use super::program_image::Builder;
     let seeds = &scoped.seeds;
     let (union, lowered) = linked.union(&scoped.version()?)?;
     let v = lowering_tail_on(union, true, lowered, library)?;
     let _unseeding = crate::code_rule_dsl::logic::profile::span(|| "the scope's seeds taken out".to_owned());
-    let mut b = Builder::on(&v);
-    lower::unseed(&mut b.fields(), seeds, core, library.map(|l| &*l.version));
-    b.finish().map(|(v, _)| v).map_err(Error::Syntax)
+    lower::unseed_into_base(&v, seeds, core, library.map(|l| &*l.version))
 }
 
 

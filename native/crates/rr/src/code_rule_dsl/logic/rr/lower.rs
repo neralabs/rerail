@@ -1587,7 +1587,9 @@ impl Lowerer {
                 p.fields().undeclare(r);
             }
         }
-        p.fields().retain_inputs(|r| !seeded.inputs.contains(r) || uses.contains(r));
+        if !seeded.inputs.is_empty() {
+            p.fields().retain_inputs(|r| !seeded.inputs.contains(r) || uses.contains(r));
+        }
         if self.own_natives.keys().any(|r| seeded.natives.contains(r)) {
             p.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.retain(|r, _| !seeded.natives.contains(r)));
         }
@@ -2207,7 +2209,6 @@ fn renamed_fields(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
 /// declaration of within`), so a policy reading it ran alone (main's #863). A relation no part holds stays with the
 /// program, as `corpus::own_part` leaves a base relation it reads.
 pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fields::FieldsMut + ?Sized), seeds: &Seeds, core: &BTreeSet<String>, library: Option<&crate::code_rule_dsl::logic::program_image::Version>) {
-    use crate::code_rule_dsl::logic::program_facts::Field;
     let seeded = &seeds.seeded;
     let gone = |r: &str| !core.contains(r) && library.is_none_or(|l| l.declares(r));
     for r in &seeded.decls {
@@ -2215,28 +2216,59 @@ pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fi
             program.undeclare(r);
         }
     }
-    if program.input_names().iter().any(|r| seeded.inputs.contains(r) && gone(r)) {
+    unseed_non_decls(program, seeds, core, library);
+}
+
+/// Folds `v` directly into a base `Version` with `seeds`'s library declarations and metadata stripped in one pass
+/// (avoiding building a throwaway overlay of hundreds of `decls_gone` followed by a second fold).
+pub fn unseed_into_base(
+    v: &crate::code_rule_dsl::logic::program_image::Version,
+    seeds: &Seeds,
+    core: &BTreeSet<String>,
+    library: Option<&crate::code_rule_dsl::logic::program_image::Version>,
+) -> Result<std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>, Error> {
+    let seeded = &seeds.seeded;
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::folding_without_decls(v, |r| {
+        seeded.decls.contains(r) && !core.contains(r) && library.is_none_or(|l| l.declares(r))
+    });
+    unseed_non_decls(&mut b.fields(), seeds, core, library);
+    b.base_version().map_err(Error::Syntax)
+}
+
+fn unseed_non_decls(program: &mut (impl crate::code_rule_dsl::logic::program_image::fields::FieldsMut + ?Sized), seeds: &Seeds, core: &BTreeSet<String>, library: Option<&crate::code_rule_dsl::logic::program_image::Version>) {
+    use crate::code_rule_dsl::logic::program_facts::Field;
+    let seeded = &seeds.seeded;
+    let gone = |r: &str| !core.contains(r) && library.is_none_or(|l| l.declares(r));
+    if !seeded.inputs.is_empty() && program.input_names().iter().any(|r| seeded.inputs.contains(r) && gone(r)) {
         program.retain_inputs(&|r: &str| !(seeded.inputs.contains(r) && gone(r)));
     }
-    let natives = program.natives();
-    if natives.keys().any(|r| seeded.natives.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = natives.into_iter().filter(|(r, _)| !(seeded.natives.contains(r) && gone(r))).collect();
-        program.set_field(Field::Natives(&kept));
+    if !seeded.natives.is_empty() {
+        let natives = program.natives();
+        if natives.keys().any(|r| seeded.natives.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = natives.into_iter().filter(|(r, _)| !(seeded.natives.contains(r) && gone(r))).collect();
+            program.set_field(Field::Natives(&kept));
+        }
     }
-    let lattice = program.lattice();
-    if lattice.keys().any(|r| seeded.lattice.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = lattice.into_iter().filter(|(r, _)| !(seeded.lattice.contains(r) && gone(r))).collect();
-        program.set_field(Field::Lattice(&kept));
+    if !seeded.lattice.is_empty() {
+        let lattice = program.lattice();
+        if lattice.keys().any(|r| seeded.lattice.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = lattice.into_iter().filter(|(r, _)| !(seeded.lattice.contains(r) && gone(r))).collect();
+            program.set_field(Field::Lattice(&kept));
+        }
     }
-    let tapes = program.tapes();
-    if tapes.keys().any(|r| seeded.tapes.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = tapes.into_iter().filter(|(r, _)| !(seeded.tapes.contains(r) && gone(r))).collect();
-        program.set_field(Field::Tapes(&kept));
+    if !seeded.tapes.is_empty() {
+        let tapes = program.tapes();
+        if tapes.keys().any(|r| seeded.tapes.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = tapes.into_iter().filter(|(r, _)| !(seeded.tapes.contains(r) && gone(r))).collect();
+            program.set_field(Field::Tapes(&kept));
+        }
     }
-    let qualifiers = program.qualifiers();
-    if qualifiers.keys().any(|r| seeded.qualifiers.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = qualifiers.into_iter().filter(|(r, _)| !(seeded.qualifiers.contains(r) && gone(r))).collect();
-        program.set_field(Field::Qualifiers(&kept));
+    if !seeded.qualifiers.is_empty() {
+        let qualifiers = program.qualifiers();
+        if qualifiers.keys().any(|r| seeded.qualifiers.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = qualifiers.into_iter().filter(|(r, _)| !(seeded.qualifiers.contains(r) && gone(r))).collect();
+            program.set_field(Field::Qualifiers(&kept));
+        }
     }
 }
 

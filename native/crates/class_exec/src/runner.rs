@@ -301,6 +301,10 @@ impl FlatChain {
         Self { rows: Vec::new(), next: Vec::new() }
     }
 
+    fn with_capacity(cap: usize) -> Self {
+        Self { rows: Vec::with_capacity(cap), next: Vec::with_capacity(cap) }
+    }
+
     #[inline(always)]
     fn push(&mut self, entry: &mut u64, sr: u32) {
         let idx = self.rows.len() as u32;
@@ -434,6 +438,64 @@ impl ViewHashIndex {
         };
         let shared = cell.get_or_init(|| Arc::new(Self::build(rel, view, key_cols).map));
         ViewHashIndex { cols: key_cols.to_vec(), map: ViewHashMap::Shared(Arc::clone(shared)) }
+    }
+
+    /// Returns a shared single-flight whole-source single-column hash index (`src_col -> src_row: u32`) for large
+    /// unindexed `HeldView` sources scanned with constant filters (`view.eqs` or `consts`, e.g. `op(n, "=")` across
+    /// dozens of rules), avoiding repeated O(N) `for_rows_in` scans on every rule.
+    fn get_or_build_src_col(src: &Arc<dyn VtabSource>, src_col: usize) -> Option<Arc<ViewHashMap>> {
+        let len = src.len();
+        if !(1024..=2_000_000).contains(&len) {
+            return None;
+        }
+        let rev = src.revision().unwrap_or(0);
+        let weak_src = Arc::downgrade(src);
+        let shared_cache = crate::ukl_cone::UklConeCache::shared();
+        let cell = {
+            let mut cache = shared_cache.view_hash.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retain(|s| s.src.strong_count() > 0);
+            let hit = cache.iter().find(|s| {
+                s.len == len
+                    && s.view_cols.as_slice() == [src_col]
+                    && s.eqs.is_empty()
+                    && s.key_cols.as_slice() == [0]
+                    && if rev != 0 {
+                        s.rev == rev
+                    } else {
+                        s.rev == 0 && std::sync::Weak::ptr_eq(&s.src, &weak_src)
+                    }
+            });
+            if let Some(s) = hit {
+                Arc::clone(&s.cell)
+            } else {
+                // 2-competitive: register on the 1st unindexed scan and let it run `for_rows_in` directly;
+                // build & share the hash map on the 2nd+ scan so one-shot scans never pay build cost.
+                if cache.len() >= 64 {
+                    cache.remove(0);
+                }
+                cache.push(SharedViewHashSlot {
+                    src: weak_src,
+                    rev,
+                    len,
+                    view_cols: vec![src_col],
+                    eqs: Vec::new(),
+                    key_cols: vec![0],
+                    cell: Arc::new(std::sync::OnceLock::new()),
+                });
+                return None;
+            }
+        };
+        let shared = cell.get_or_init(|| {
+            let mut m: FastMap<i64, u64> = FastMap::with_capacity_and_hasher(64, MixBuildHasher);
+            let mut chain = FlatChain::with_capacity(len);
+            src.for_rows_in(0..len, &[src_col], &mut |r, vals| {
+                let e = m.entry(vals[0]).or_insert(u64::MAX);
+                chain.push(e, r as u32);
+                true
+            });
+            Arc::new(ViewHashMap::One(m, chain))
+        });
+        Some(Arc::clone(shared))
     }
 
     /// Builds a hash index mapping `key_cols` values to **`src_row: u32`** (source row indices, already filtered by
@@ -1729,6 +1791,64 @@ fn scan_held_view<R: RunAt + ?Sized>(
             for r in cands {
                 emit_src_row(r, !view.eqs.is_empty())?;
             }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+    }
+
+    // Shared single-flight hash index for unindexed `view.eqs` or `consts` scans on large views (e.g. `op(n, "=")`
+    // across 50+ Python rules): builds the postings map once per source column instead of scanning all rows per rule.
+    if full_window && (direct_unindexed_eq || (direct_whole && !consts.is_empty())) {
+        let lead = if direct_unindexed_eq {
+            Some(view.eqs[0])
+        } else {
+            consts.first().map(|&(c, v)| (view.cols[c], v))
+        };
+        if let Some((lead_sc, lead_val)) = lead
+            && let Some(shared_map) = ViewHashIndex::get_or_build_src_col(&view.src, lead_sc)
+        {
+            let mut hits = ctx.take_u32();
+            shared_map.probe(&[lead_val], &mut hits);
+            let mut row = vec![0i64; need_src.len()];
+            let mut memo = NO_MEMO;
+            let mut res = Ok(());
+            for &sr in &hits {
+                if !need_src.is_empty() {
+                    view.src.row_at_memo(sr as usize, &need_src, &mut row, &mut memo);
+                }
+                if !eq_pos.iter().all(|&(p, v)| row[p] == v) {
+                    continue;
+                }
+                if !const_pos.iter().all(|&(p, v)| row[p] == v) {
+                    continue;
+                }
+                if !test_pos.iter().all(|&(a, b)| row[a] == row[b]) {
+                    continue;
+                }
+                if let Some((rp, r)) = range_pos
+                    && !range_match(row[rp], r, None)
+                {
+                    continue;
+                }
+                let chunk = buf.as_chunk_mut();
+                for &(p, slot) in &bind_pos {
+                    chunk.set(slot, lane, row[p]);
+                }
+                chunk.set_live(lane);
+                lane += 1;
+                if lane == CHUNK {
+                    if let Err(e) = on_chunk(ctx, buf.as_chunk_mut()) {
+                        res = Err(e);
+                        break;
+                    }
+                    buf.as_chunk_mut().clear();
+                    lane = 0;
+                }
+            }
+            ctx.put_u32(hits);
+            res?;
             if lane > 0 {
                 on_chunk(ctx, buf.as_chunk_mut())?;
             }
