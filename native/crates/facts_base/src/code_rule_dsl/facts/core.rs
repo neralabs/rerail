@@ -421,8 +421,9 @@ fn placed_parse(image: crate::code_rule_dsl::tape::TapeImage, grammar: &Arc<crat
     if !home.placed() || image.placed() {
         return Ok((Arc::new(home), image));
     }
-    let mut primary = TapeImage::from_home(home.clone(), grammar)?;
-    primary.source_digest = image.source_digest;
+    // The parse's own tape, copied: what its writer recorded goes with it, so its restore neither walks it nor hashes
+    // its source again (`TapeImage::writer_digest`), as the tape it copies is not.
+    let primary = TapeImage::from_home(home.clone(), grammar)?.written_as(&image);
     Ok((Arc::new(home), primary))
 }
 
@@ -552,12 +553,12 @@ fn build_in_wave_as(
         (Some(home), _) => {
             crate::code_rule_dsl::logic::profile::decision("input tape cache", || "hit".into());
             let _decode = crate::code_rule_dsl::logic::profile::span(|| "tape decode".into());
-            TapeImage::from_home(home, &grammar)?
+            TapeImage::from_home(home, &grammar)?.keyed_by(file.source(), digest)
         }
         (None, Some(stored)) => {
             crate::code_rule_dsl::logic::profile::decision("input tape cache", || "hit".into());
             let _decode = crate::code_rule_dsl::logic::profile::span(|| "tape decode".into());
-            queued_image(&stored, &grammar)?
+            queued_image(&stored, &grammar)?.keyed_by(file.source(), digest)
         }
         (None, None) => {
             crate::code_rule_dsl::logic::profile::decision("input tape cache", || "miss".into());
@@ -765,7 +766,7 @@ pub fn from_image(source: Arc<crate::code_rule_dsl::tape::Text>, grammar: &Arc<c
     image: crate::code_rule_dsl::tape::TapeImage, lines: Arc<LineTable>) -> Result<Facts, String> {
     let tag = tape_tag(grammar.dialect()).ok_or("the tape's dialect has no tape tag")?;
     let check = crate::code_rule_dsl::logic::profile::span(|| "tape check".into());
-    crate::code_rule_dsl::tape::validated::visit(&source, grammar, &image, &|| false, |_, _| {})?;
+    crate::code_rule_dsl::tape::validated::restorable(&source, grammar, &image, &|| false)?;
     drop(check);
     Ok(holding(Arc::new(crate::code_rule_dsl::tape::formats::DocTape::new(Arc::new(image), Arc::clone(&source))), source, grammar, tag, lines))
 }
