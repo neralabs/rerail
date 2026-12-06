@@ -67,24 +67,49 @@ fn args_bytes(structs: &'static [DeclaredStruct], ty: &str, known: &[(&'static s
         let v = known.iter().find(|(n, _)| n == f).map(|(_, v)| *v).ok_or_else(|| format!("{ty}'s field {f} is not known"))?;
         let at = at as usize;
         let bytes = rerail_ukl::declared::size_of(t).ok_or_else(|| format!("{ty}'s field {f} is a {t}"))? as usize;
-        if t.starts_with("float") || t == "double" {
-            return Err(format!("{ty}'s field {f} is a {t}: a launch's scalars are integers"));
+        if t == "float" && bytes == 4 {
+            out[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
+        } else if t == "double" && bytes == 8 {
+            out[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
+        } else if t.starts_with("float") || t == "double" {
+            return Err(format!("{ty}'s field {f} is a {t}: unsupported float width"));
+        } else {
+            out[at..at + bytes].copy_from_slice(&v.to_le_bytes()[..bytes]);
         }
-        out[at..at + bytes].copy_from_slice(&v.to_le_bytes()[..bytes]);
     }
     Ok(out)
 }
 
-/// A program's rooms between its runs: each one's buffer and bytes, taken by the next run (`DeviceRun::keeping`)
-/// where it is as large as that run's room.
+/// A program's rooms and working buffers between its runs: each one's buffer and bytes, taken by the next run
+/// (`DeviceRun::keeping`) where it is as large as that run's allocation.
 #[derive(Default)]
-pub struct KeptRooms(Vec<Option<(Buffer, u64)>>);
+pub struct KeptRooms {
+    rooms: Vec<Option<(Buffer, u64)>>,
+    buffers: Vec<Option<(Buffer, u64)>>,
+}
 
 impl KeptRooms {
     /// Room `r`'s buffer, kept from the last run.
     pub fn room(&self, r: usize) -> Option<&Buffer> {
-        self.0.get(r)?.as_ref().map(|k| &k.0)
+        self.rooms.get(r)?.as_ref().map(|k| &k.0)
     }
+
+    /// Working buffer `b`'s buffer, kept from the last run.
+    pub fn buffer(&self, b: usize) -> Option<&Buffer> {
+        self.buffers.get(b)?.as_ref().map(|k| &k.0)
+    }
+}
+
+/// Cached per-(site, scalars) launch plan: avoids re-parsing `RowExpr` and resolving functions inside loops.
+struct PlannedLaunch {
+    function: &'static ComputeFunction,
+    groups: Vec<u64>,
+    threads: Vec<u64>,
+    known: Vec<(&'static str, i64)>,
+    args: Vec<(&'static str, Vec<u8>)>,
+    locals: Vec<(&'static str, u64)>,
+    scratch_parts: Vec<(&'static str, u64)>,
+    scratch_need: u64,
 }
 
 /// The bytes a `SCRATCH` row's part of the arena starts at a multiple of.
@@ -100,7 +125,9 @@ pub struct DeviceRun<'a> {
     params: Vec<Option<&'a BufferRef>>,
     control: Option<Buffer>,
     words: u32,
+    device_control: bool,
     rooms: Vec<(Buffer, u64)>,
+    buffers: Vec<(Buffer, u64)>,
     kept: Option<&'a mut KeptRooms>,
     /// The scratch's arena and its bytes.
     scratch: Option<(Buffer, u64)>,
@@ -112,16 +139,56 @@ pub struct DeviceRun<'a> {
     code_used: usize,
     /// What the run's launches bind that it made, kept until they have run (`end`).
     keep: Vec<Buffer>,
+    /// Cached resolved launch plans keyed by `(site, scalar_values)`.
+    plans: std::collections::HashMap<(usize, Vec<i64>), PlannedLaunch>,
+    /// Optional custom device-loop polling batch schedule (`Launcher::batch`).
+    batch_fn: Option<fn(u64) -> u64>,
+    /// Optional per-launch profiler hook `(kernel_name, gpu_seconds, wall_seconds)`.
+    profile: Option<&'a mut dyn FnMut(&'static str, f64, f64)>,
     /// Each gate run, as `rerail_uglycl::run`'s report counts them, and the launches made.
     pub gates: u64,
 }
 
 impl<'a> DeviceRun<'a> {
     pub fn new(queue: &'a mut ComputeQueue, kernels: &'a dyn Fn(&str) -> Result<&'static ComputeFunction, String>, structs: &'static [DeclaredStruct], params: Vec<Option<&'a BufferRef>>) -> Self {
-        DeviceRun { queue, kernels, structs, params, control: None, words: 0, rooms: Vec::new(), kept: None, scratch: None, slots: Vec::new(), queues_at: Vec::new(), sels: Vec::new(), code: Vec::new(), code_used: 0, keep: Vec::new(), gates: 0 }
+        DeviceRun {
+            queue,
+            kernels,
+            structs,
+            params,
+            control: None,
+            words: 0,
+            device_control: false,
+            rooms: Vec::new(),
+            buffers: Vec::new(),
+            kept: None,
+            scratch: None,
+            slots: Vec::new(),
+            queues_at: Vec::new(),
+            sels: Vec::new(),
+            code: Vec::new(),
+            code_used: 0,
+            keep: Vec::new(),
+            plans: std::collections::HashMap::new(),
+            batch_fn: None,
+            profile: None,
+            gates: 0,
+        }
     }
 
-    /// The run, its rooms taken from `kept` where large enough, and given back to it at the end.
+    /// Sets a custom device-loop polling batch schedule (`Launcher::batch`).
+    pub fn with_batch(mut self, f: fn(u64) -> u64) -> Self {
+        self.batch_fn = Some(f);
+        self
+    }
+
+    /// Sets a per-launch profiler hook (flushes and awaits each launch when set).
+    pub fn with_profile(mut self, hook: &'a mut dyn FnMut(&'static str, f64, f64)) -> Self {
+        self.profile = Some(hook);
+        self
+    }
+
+    /// The run, its rooms and working buffers taken from `kept` where large enough, and given back to it at the end.
     pub fn keeping(mut self, kept: &'a mut KeptRooms) -> Self {
         self.kept = Some(kept);
         self
@@ -130,6 +197,11 @@ impl<'a> DeviceRun<'a> {
     /// Room `r`'s buffer (after `begin`).
     pub fn room(&self, r: usize) -> Option<&Buffer> {
         self.rooms.get(r).map(|r| &r.0)
+    }
+
+    /// Working buffer `b`'s buffer (after `begin`).
+    pub fn buffer(&self, b: usize) -> Option<&Buffer> {
+        self.buffers.get(b).map(|r| &r.0)
     }
 
     /// The scratch arena's bytes: the largest launch's scratch.
@@ -145,7 +217,11 @@ impl<'a> DeviceRun<'a> {
     fn bind(&self, a: Arg) -> Result<(&Buffer, u64), String> {
         Ok(match a {
             Arg::Param(i) => (self.params.get(i).copied().flatten().ok_or_else(|| format!("no buffer for parameter {i}"))?, 0),
+            Arg::ParamSlice(i, off) => (self.params.get(i).copied().flatten().ok_or_else(|| format!("no buffer for parameter {i}"))?, off),
+            Arg::Buffer(b) => (&self.buffers[b].0, 0),
+            Arg::BufferSlice(b, off) => (&self.buffers[b].0, off),
             Arg::Room(r) => (&self.rooms[r].0, 0),
+            Arg::RoomSlice(r, off) => (&self.rooms[r].0, off),
             Arg::QueueSlots(q) => (&self.slots[q].0, 0),
             Arg::Sel(s) => (&self.sels[s].as_ref().ok_or("a launch by kind's items before its scatter")?.0, 0),
             Arg::Control(at) => (self.control()?, 4 * u64::from(at)),
@@ -238,16 +314,31 @@ fn word(v: i64, what: &str) -> Result<u32, String> {
 impl Launcher for DeviceRun<'_> {
     fn begin(&mut self, layout: &Layout) -> Result<(), String> {
         self.words = layout.control.len() as u32;
-        self.control = Some(buffer_of(&layout.control)?);
-        let mut kept = self.kept.as_mut().map(|k| std::mem::take(&mut k.0)).unwrap_or_default();
-        kept.resize_with(layout.rooms.len().max(kept.len()), || None);
+        self.device_control = layout.device;
+        self.control = if layout.device { Some(buffer_of(&layout.control)?) } else { None };
+        let mut kept_rooms = self.kept.as_mut().map(|k| std::mem::take(&mut k.rooms)).unwrap_or_default();
+        kept_rooms.resize_with(layout.rooms.len().max(kept_rooms.len()), || None);
         self.rooms = layout
             .rooms
             .iter()
-            .zip(kept.iter_mut())
+            .zip(kept_rooms.iter_mut())
             .map(|(r, k)| match k.take() {
                 Some((b, bytes)) if bytes >= r.bytes => Ok((b, bytes)),
                 _ => alloc::<u8>(r.bytes as usize).map(|b| (b, r.bytes)),
+            })
+            .collect::<Result<_, String>>()?;
+        let mut kept_bufs = self.kept.as_mut().map(|k| std::mem::take(&mut k.buffers)).unwrap_or_default();
+        kept_bufs.resize_with(layout.buffers.len().max(kept_bufs.len()), || None);
+        self.buffers = layout
+            .buffers
+            .iter()
+            .zip(kept_bufs.iter_mut())
+            .map(|(&bytes, k)| {
+                let bytes = bytes.max(16);
+                match k.take() {
+                    Some((b, have)) if have >= bytes => Ok((b, have)),
+                    _ => alloc::<u8>(bytes as usize).map(|b| (b, bytes)),
+                }
             })
             .collect::<Result<_, String>>()?;
         self.slots = layout.queues.iter().map(|&(_, cap)| alloc::<u32>(cap as usize).map(|b| (b, cap))).collect::<Result<_, _>>()?;
@@ -256,60 +347,89 @@ impl Launcher for DeviceRun<'_> {
         Ok(())
     }
 
+    fn batch(&self, done: u64) -> u64 {
+        match self.batch_fn {
+            Some(f) => f(done),
+            None => done.max(1),
+        }
+    }
+
     fn gate(&mut self, code: &[u32]) -> Result<(), String> {
         self.run_gate(code)
     }
 
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
         let k = l.kernel;
-        let s = shape(k, l.scalars)?;
-        if !l.again {
-            self.gate_for(Some(k), l.pre, l.gated.as_ref(), &s.groups, &s.known)?;
+        let key = (l.site, l.scalars.iter().map(|&(_, v)| v).collect::<Vec<i64>>());
+        if !self.plans.contains_key(&key) {
+            let s = shape(k, l.scalars)?;
+            let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
+            let mut scratch_parts = Vec::new();
+            let mut scratch_need = 0u64;
+            let arena = |row: &str| l.buffers.iter().any(|&(r, a)| r == row && a == Arg::Scratch);
+            for r in k.rows.iter().filter(|r| r.access == "SCRATCH" && arena(r.name)) {
+                let n: i64 = RowExpr::parse(r.bounds)?.eval(&look).map_err(|e| format!("its SCRATCH {}: {e}", r.name))?.iter().product();
+                let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its SCRATCH row {} of {}", r.name, r.ty))?;
+                scratch_parts.push((r.name, scratch_need));
+                scratch_need = (scratch_need + u64::try_from(n).map_err(|_| format!("its SCRATCH {} of {n}", r.name))? * u64::from(each)).div_ceil(SCRATCH_ALIGN) * SCRATCH_ALIGN;
+            }
+            let mut args = Vec::new();
+            let mut locals = Vec::new();
+            for r in k.rows {
+                match r.access {
+                    "ARGS" => args.push((r.name, args_bytes(self.structs, r.ty, &s.known)?)),
+                    "RWLOCAL" | "LOCAL" => {
+                        let n: i64 = RowExpr::parse(r.bounds)?.eval(&look)?.iter().product();
+                        let each = rerail_ukl::declared::size_of(r.ty).or_else(|| self.structs.iter().find(|st| st.name == r.ty).and_then(|st| st.size())).ok_or_else(|| format!("its {} row {} of {}", r.access, r.name, r.ty))?;
+                        locals.push((r.name, n as u64 * u64::from(each)));
+                    }
+                    _ => {}
+                }
+            }
+            let function = (self.kernels)(k.name)?;
+            self.plans.insert(key.clone(), PlannedLaunch { function, groups: s.groups, threads: s.threads, known: s.known, args, locals, scratch_parts, scratch_need });
         }
-        // Its scratch rows' parts of the arena, grown to the most a launch has taken (the old one kept to the end:
-        // the launches before bind it).
-        let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
-        let mut parts = Vec::new();
-        let mut need = 0u64;
-        // A scratch row passed a buffer (by hand) is that buffer's, no part of the arena.
-        let arena = |row: &str| l.buffers.iter().any(|&(r, a)| r == row && a == Arg::Scratch);
-        for r in k.rows.iter().filter(|r| r.access == "SCRATCH" && arena(r.name)) {
-            let n: i64 = RowExpr::parse(r.bounds)?.eval(&look).map_err(|e| format!("its SCRATCH {}: {e}", r.name))?.iter().product();
-            let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its SCRATCH row {} of {}", r.name, r.ty))?;
-            parts.push((r.name, need));
-            need = (need + u64::try_from(n).map_err(|_| format!("its SCRATCH {} of {n}", r.name))? * u64::from(each)).div_ceil(SCRATCH_ALIGN) * SCRATCH_ALIGN;
-        }
-        if need > self.scratch_bytes() {
+        let scratch_need = self.plans[&key].scratch_need;
+        if scratch_need > self.scratch_bytes() {
             if let Some((old, _)) = self.scratch.take() {
                 self.keep.push(old);
             }
-            self.scratch = Some((alloc::<u8>(need as usize)?, need));
+            self.scratch = Some((alloc::<u8>(scratch_need as usize)?, scratch_need));
         }
-        let f = (self.kernels)(k.name)?;
-        let mut b = launch(self.queue, f);
-        for (row, at) in parts {
+        if !l.again && (!l.pre.is_empty() || l.gated.is_some()) {
+            let (groups, known) = {
+                let p = &self.plans[&key];
+                (p.groups.clone(), p.known.clone())
+            };
+            self.gate_for(Some(k), l.pre, l.gated.as_ref(), &groups, &known)?;
+        }
+        let p = &self.plans[&key];
+        let mut b = launch(self.queue, p.function);
+        for &(row, at) in &p.scratch_parts {
             b = b.buffer_at(row, &self.scratch.as_ref().expect("the arena").0, at);
         }
-        for r in k.rows {
-            match r.access {
-                "ARGS" => b = b.bytes(r.name, &args_bytes(self.structs, r.ty, &s.known)?),
-                "RWLOCAL" | "LOCAL" => {
-                    let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
-                    let n: i64 = RowExpr::parse(r.bounds)?.eval(&look)?.iter().product();
-                    let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its {} row {} of {}", r.access, r.name, r.ty))?;
-                    b = b.local(r.name, n as u64 * u64::from(each));
-                }
-                _ => {}
-            }
+        for (row, bytes) in &p.args {
+            b = b.bytes(row, bytes);
+        }
+        for &(row, bytes) in &p.locals {
+            b = b.local(row, bytes);
         }
         for &(row, a) in l.buffers.iter().filter(|(_, a)| *a != Arg::Scratch) {
             let (buf, off) = self.bind(a)?;
             b = b.buffer_at(row, buf, off);
         }
-        match &l.gated {
-            Some(g) => b.run_indirect(self.control()?, 4 * u64::from(g.counts), &s.groups, &s.threads),
-            None => b.run(&s.groups, &s.threads),
+        let res = match &l.gated {
+            Some(g) => b.run_indirect(self.control()?, 4 * u64::from(g.counts), &p.groups, &p.threads),
+            None => b.run(&p.groups, &p.threads),
+        };
+        res?;
+        if let Some(hook) = self.profile.as_deref_mut() {
+            let t0 = std::time::Instant::now();
+            let ev = self.queue.flush();
+            ev.await_()?;
+            hook(k.name, ev.gpu_seconds(), t0.elapsed().as_secs_f64());
         }
+        Ok(())
     }
 
     fn runtime(&mut self, op: &Runtime, pre: &[u32], gated: Option<Gated>) -> Result<(), String> {
@@ -380,9 +500,10 @@ impl Launcher for DeviceRun<'_> {
     fn end(&mut self) -> Result<Vec<u32>, String> {
         self.queue.flush().await_()?;
         self.keep.clear();
-        let control = read::<u32>(self.control()?, self.words as usize);
+        let control = if self.device_control { read::<u32>(self.control()?, self.words as usize) } else { Vec::new() };
         if let Some(k) = self.kept.as_mut() {
-            k.0 = std::mem::take(&mut self.rooms).into_iter().map(Some).collect();
+            k.rooms = std::mem::take(&mut self.rooms).into_iter().map(Some).collect();
+            k.buffers = std::mem::take(&mut self.buffers).into_iter().map(Some).collect();
         }
         Ok(control)
     }

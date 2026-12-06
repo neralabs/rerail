@@ -271,6 +271,7 @@ static __device__ __forceinline__ uint32_t ukl_simdgroup_broadcast_first(uint32_
 
 #define GEN_INNER_PARAMETER_ARGS(Type) const Type &
 #define GEN_INNER_PARAMETER_CONSTBUFFER(Type) const Type *
+#define GEN_INNER_PARAMETER_RTACCEL(Type) Type
 #define GEN_INNER_PARAMETER_TGID0(Type) const Type
 #define GEN_INNER_PARAMETER_TGID1(Type) const Type
 #define GEN_INNER_PARAMETER_TGID2(Type) const Type
@@ -303,6 +304,7 @@ static __device__ __forceinline__ uint32_t ukl_simdgroup_broadcast_first(uint32_
 
 #define PASS_INNER_ARG_ARGS(Type, Name) Name
 #define PASS_INNER_ARG_CONSTBUFFER(Type, Name) Name
+#define PASS_INNER_ARG_RTACCEL(Type, Name) Name
 #define PASS_INNER_ARG_TGID0(Type, Name) (__ukl_bx)
 #define PASS_INNER_ARG_TGID1(Type, Name) (blockIdx.y)
 #define PASS_INNER_ARG_TGID2(Type, Name) (blockIdx.z)
@@ -334,6 +336,7 @@ static __device__ __forceinline__ uint32_t ukl_simdgroup_broadcast_first(uint32_
 // A structure of arguments goes by value, in the launch's parameter space (CUDA's limit: 4 KB; 32 KB from 12.1).
 #define GEN_OUTER_PARAMETER_ARGS(Type, Name) const Type Name
 #define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) const Type * __restrict__ Name
+#define GEN_OUTER_PARAMETER_RTACCEL(Type, Name) Type Name
 #define GEN_OUTER_PARAMETER_TGID0(Type, Name)
 #define GEN_OUTER_PARAMETER_TGID1(Type, Name)
 #define GEN_OUTER_PARAMETER_TGID2(Type, Name)
@@ -401,7 +404,7 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
 //   tail (`launch_tailed`), or none. The body reaches it by `ukl_tail_launch(counts)`: the special case of a kernel
 //   that writes the next launch's counts and launches it itself, at them, as its tail (decision 0674's finisher),
 //   with no trampoline between.
-#if defined(UKL_HAS_DEVICE_ENQUEUE)
+#if defined(UKL_HAS_DEVICE_ENQUEUE) && !defined(UKL_OPTIX)
 #define UKL_ENQUEUE_BYTES 3968u
 typedef struct __UklEnqueue {
     unsigned long long fn;

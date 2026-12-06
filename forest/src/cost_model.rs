@@ -299,9 +299,14 @@ impl CostModel {
         if used.is_empty() {
             return Err("no successful samples to train on".into());
         }
-        let columns = cells(used.iter().map(|s| query_of(s)));
-        let named: Vec<(String, Vec<CellValue>)> = FEATURES.iter().map(|n| n.to_string()).zip(columns).collect();
-        let fs = Arc::new(DatasetFeatureSpace::from_columns(&named, FeatureType::Real)?);
+        let fs = if crate::gpu::shared::get().is_some() {
+            let typed = typed_columns(used.iter().map(|s| query_of(s)));
+            Arc::new(DatasetFeatureSpace::from_columns_device(&typed, FeatureType::Real)?)
+        } else {
+            let columns = cells(used.iter().map(|s| query_of(s)));
+            let named: Vec<(String, Vec<CellValue>)> = FEATURES.iter().map(|n| n.to_string()).zip(columns).collect();
+            Arc::new(DatasetFeatureSpace::from_columns(&named, FeatureType::Real)?)
+        };
         let ln = |v: f64| v.max(MIN_SECONDS).ln() as f32;
         let wall_targets: Vec<f32> = used.iter().map(|s| ln(s.wall)).collect();
         let cpu_targets: Vec<f32> = used.iter().map(|s| ln(s.cpu)).collect();
@@ -375,8 +380,19 @@ impl CostModel {
         let raw: Vec<([f32; 2], [f32; 2])> = match device {
             Some(d) => {
                 let (forests, bucketizer) = &*d;
-                let columns = self.columns(queries, &asked);
-                let p = forests.predict_values(bucketizer, &columns)?;
+                const COST_CAT: [bool; 7] = [true, true, false, false, false, false, false];
+                let (p, _) = forests.predict_direct_timed(bucketizer, &COST_CAT, asked.len(), |numbers, codes, stride| {
+                    for (k, &(i, e)) in asked.iter().enumerate() {
+                        let q = &queries[i];
+                        codes[k] = e.lane_bucket;
+                        codes[stride + k] = e.forms_bucket;
+                        numbers[k] = q.launches as f64;
+                        numbers[stride + k] = q.units;
+                        numbers[2 * stride + k] = q.cold as u8 as f64;
+                        numbers[3 * stride + k] = q.load;
+                        numbers[4 * stride + k] = q.threads as f64;
+                    }
+                })?;
                 p.chunks(2).map(|c| (c[0], c[1])).collect()
             }
             None => asked.iter().map(|&(i, e)| {
@@ -603,6 +619,53 @@ impl<'a> Reader<'a> {
 /// A sample's job, as a query.
 fn query_of(s: &CostSample) -> CostQuery<'_> {
     CostQuery { lane: &s.lane, forms: &s.forms, launches: s.launches, units: s.units, cold: s.cold, load: s.load, threads: s.threads }
+}
+
+/// The jobs as typed GPU columns (training via `DatasetFeatureSpace::from_columns_device`): avoids per-sample
+/// string clones and runs numeric sorting, bucketing, and bit-packing on the GPU.
+fn typed_columns<'a>(qs: impl ExactSizeIterator<Item = CostQuery<'a>>) -> Vec<(String, ColumnData)> {
+    let n = qs.len();
+    let mut lane_names: Vec<String> = Vec::new();
+    let mut form_names: Vec<String> = Vec::new();
+    let mut lane_map: HashMap<&'a str, u32, Words> = HashMap::default();
+    let mut form_map: HashMap<&'a str, u32, Words> = HashMap::default();
+    let mut lane_codes = Vec::with_capacity(n);
+    let mut form_codes = Vec::with_capacity(n);
+    let (mut launches, mut units, mut cold, mut load, mut threads) = (
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+    );
+    for q in qs {
+        let lc = *lane_map.entry(q.lane).or_insert_with(|| {
+            let id = lane_names.len() as u32;
+            lane_names.push(q.lane.to_owned());
+            id
+        });
+        let fc = *form_map.entry(q.forms).or_insert_with(|| {
+            let id = form_names.len() as u32;
+            form_names.push(q.forms.to_owned());
+            id
+        });
+        lane_codes.push(lc);
+        form_codes.push(fc);
+        launches.push(q.launches as f64);
+        units.push(q.units);
+        cold.push(q.cold as u8 as f64);
+        load.push(q.load);
+        threads.push(q.threads as f64);
+    }
+    vec![
+        (FEATURES[0].to_owned(), ColumnData::Categorical { codes: lane_codes, names: lane_names }),
+        (FEATURES[1].to_owned(), ColumnData::Categorical { codes: form_codes, names: form_names }),
+        (FEATURES[2].to_owned(), ColumnData::Numeric(launches)),
+        (FEATURES[3].to_owned(), ColumnData::Numeric(units)),
+        (FEATURES[4].to_owned(), ColumnData::Numeric(cold)),
+        (FEATURES[5].to_owned(), ColumnData::Numeric(load)),
+        (FEATURES[6].to_owned(), ColumnData::Numeric(threads)),
+    ]
 }
 
 /// The jobs as the feature space's columns of cells (training).

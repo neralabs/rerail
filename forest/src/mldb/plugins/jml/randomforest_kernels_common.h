@@ -596,6 +596,31 @@ UKL_FUNCTION(v1,void,incrementW)(__local W * out, __local const W * in)
     out->count += in->count;
 }
 
+UKL_FUNCTION(v1,W,addW)(W a, W b)
+{
+    W out = { { a.vals[0] + b.vals[0], a.vals[1] + b.vals[1] }, a.count + b.count };
+    return out;
+}
+
+UKL_FUNCTION(v1,float,scoreSplitWithBase)(W wTrue, W wAll, int64_t baseVar, uint32_t criterion)
+{
+    W wFalse = { { wAll.vals[0] - wTrue.vals[0],
+                   wAll.vals[1] - wTrue.vals[1] },
+                 wAll.count - wTrue.count };
+    int32_t minLeaf = max((int32_t)(criterion >> 8), 1);
+    if (wFalse.count < minLeaf || wTrue.count < minLeaf)
+        return INFINITY;
+    if ((criterion & 0xff) == SPLIT_CRITERION_VARIANCE) {
+        int64_t q = varianceFixed(wFalse) + varianceFixed(wTrue);
+        if (q >= baseVar)
+            return INFINITY;
+        return (float)q * HL_2_VAL;
+    }
+    float arg1 = decodeWf(wFalse.vals[0]) * decodeWf(wFalse.vals[1]);
+    float arg2 = decodeWf(wTrue.vals[0])  * decodeWf(wTrue.vals[1]);
+    return 2.0f * (sqrt3(arg1) + sqrt3(arg2));
+}
+
 UKL_FUNCTION(v1,float,scoreSplitWAll)(W wTrue, W wAll, uint32_t criterion);
 
 UKL_FUNCTION(v1,float,scoreSplitWAll)(W wTrue, W wAll, uint32_t criterion)
@@ -831,205 +856,339 @@ PartitionSplit, chooseSplit)
     // We need some weight in both true and false for a split to make sense
     if (wAll.vals[0] == 0 || wAll.vals[1] == 0)
         SYNC_RETURN(result);
-    
-    // Read our W array into shared memory
-    
-    // If we have more W values than local buckets, we need to
-    // do the prefix sum multiple times to fill it up completely
 
-    // Contains the prefix sum from the previous iteration
-    RWLOCAL(WIndexed) wStart = wStartBest + 0;
-
-    // Contains the best split from the previous iteration
-    RWLOCAL(WIndexed) wBest = wStartBest + 1;
-    
     if (!ordinal && subsets && numBuckets > MAX_CATEGORICAL_BUCKETS)
         SYNC_RETURN(result);
 
-    if (threadIdx == 0) {
-        // Initialize wBest
-        {
-            wStart->w.vals[0] = wStart->w.vals[1] = wStart->w.count = 0;
-            wStart->index = -1;
-        }
-        wBest->w.vals[0] = wBest->w.vals[1] = wBest->w.count = 0;
-        wBest->index = -1;
-    }
+    const int64_t baseVar = ((criterion & 0xff) == SPLIT_CRITERION_VARIANCE) ? varianceFixed(wAll) : 0;
 
-    // Shouldn't be necessary; just in case
-    ukl_threadgroup_barrier();
-
-    //bool debug = false;//(f == 0 && p == 2 && get_global_size(2) == 8);
- 
-    //using namespace std;
-    //cerr << "threadIdx = " << threadIdx << " numThreads = " << numThreads << " numBuckets = " << numBuckets << endl;
+    // Each thread tracks its own best split in registers (zero shared-memory contention, 1 score per bucket).
+    float bestScore = INFINITY;
+    int32_t bestIdx = -1;
+    W bestW = W_INIT;
 
     if (!ordinal && subsets) {
-        // CART: a categorical feature's buckets ranked by mean target (categoryBefore), then scanned as an ordinal
-        // feature's are, in one pass: the best prefix of the order is the best subset. The buckets are staged in
-        // wRanked, each ranked against all (a bounded loop); then wRanked holds them in rank order, each indexed by
-        // its place (-1 for an empty one), and `ranked` the bucket at each place.
+        // CART categorical subsets: compact non-empty buckets first so empty buckets cost zero comparisons,
+        // rank only the m non-empty buckets, prefix-sum them, and score each prefix once.
         for (uint32_t i = threadIdx;  i < numBuckets;  i += numThreads)
             wRanked[i].w = w[i];
         ukl_threadgroup_barrier();
-        for (uint32_t i = threadIdx;  i < numBuckets;  i += numThreads) {
-            W wi = wRanked[i].w;
+
+        if (threadIdx == 0) {
+            uint32_t m = 0;
+            for (uint32_t i = 0;  i < numBuckets;  ++i) {
+                if (wRanked[i].w.count > 0)
+                    wRanked[m++].index = (int32_t)i;
+            }
+            wStartBest[0].index = (int32_t)m;
+        }
+        ukl_threadgroup_barrier();
+
+        uint32_t m = (uint32_t)wStartBest[0].index;
+        for (uint32_t t = threadIdx;  t < m;  t += numThreads) {
+            uint32_t bi = (uint32_t)wRanked[t].index;
+            W wi = wRanked[bi].w;
+            int64_t ti = wi.vals[1], si = (int64_t)wi.vals[0] + ti;
             uint32_t rank = 0;
-            for (uint32_t j = 0;  j < numBuckets;  ++j) {
-                if (categoryBefore(wRanked[j].w, j, wi, i))
+            for (uint32_t u = 0;  u < m;  ++u) {
+                uint32_t bj = (uint32_t)wRanked[u].index;
+                W wj = wRanked[bj].w;
+                int64_t tj = wj.vals[1], sj = (int64_t)wj.vals[0] + tj;
+                int64_t l = tj * si, r = ti * sj;
+                if (l < r || (l == r && bj < bi))
                     ++rank;
             }
-            ranked[rank] = i;
+            ranked[rank] = (uint16_t)bi;
         }
         ukl_threadgroup_barrier();
-        for (uint32_t k = threadIdx;  k < numBuckets;  k += numThreads) {
+
+        for (uint32_t k = threadIdx;  k < m;  k += numThreads) {
             wRanked[k].w = w[ranked[k]];
-            wRanked[k].index = wRanked[k].w.count > 0 ? (int32_t)k : -1;
+            wRanked[k].index = (int32_t)k;
         }
         ukl_threadgroup_barrier();
-        SYNC_CALL_4(prefixSumW, wRanked, numBuckets, threadIdx, numThreads);
-        SYNC_CALL_6(argMinScanW, wRanked, numBuckets, wAll, criterion, threadIdx, numThreads);
-        minW(wBest, wRanked + (numBuckets - 1), wAll, criterion);
-        ukl_threadgroup_barrier();
-    }
 
-    // An ordinal feature's buckets in order, a block of wLocalSize at a time; or upstream's categorical split, each
-    // bucket alone against the rest (no prefix sum).
-    for (uint32_t startBucket = 0;  (ordinal || !subsets) && startBucket < numBuckets;  startBucket += wLocalSize) {
-
-        //if (startBucket != 0) {
-        //    printf("f %d p %d startBucket %d\n",
-        //           f, p, startBucket);
-        //}
-        
-        uint32_t endBucket = min(startBucket + wLocalSize, numBuckets);
-        uint32_t numBucketsInIteration = endBucket - startBucket;
-        
-        //cerr << "threadIdx = " << threadIdx << " startBucket = " << startBucket << " endBucket = " << endBucket
-        //     << "numBucketsInIteration = " << numBucketsInIteration << " numBuckets = " << numBuckets << endl;
-
-        for (uint32_t i = threadIdx;  i < numBucketsInIteration;  i += numThreads) {
-            //using namespace std;
-            //cerr << "i = " << i << " numBucketsInIteration = " << numBucketsInIteration << endl;
-            wLocal[i].w = w[startBucket + i];
-
-            // We don't want buckets with zero count to participate in the
-            // scoring, so those get an index of -1 to mark them as empty.
-            // They still accumulate their weight, however.
-            if (wLocal[i].w.count > 0)
-                wLocal[i].index = startBucket + i;
-            else wLocal[i].index = -1;
-
-            //if (debug) {
-                //printf("bucket %d has count %d index %d\n",
-                //       startBucket + i, wLocal[i].count, wLocal[i].index);
-            //}
-            
-            if (i == 0 && startBucket != 0) {
-                // Add the previous prefix to the first element
-                if (ordinal) {
-                    incrementW(&wLocal[0].w, &wStart[0].w);
-
-                    // if (debug) {
-                    //     printf("f %d p %d sb %d new iter (%f,%f,%d) min (%f,%f,%d,i%d) first (%f,%f,%d,i%d) in (%f,%f,%d)\n",
-                    //            f, p, startBucket,
-                    //            decodeW(wStart->vals[0]), decodeW(wStart->vals[1]),
-                    //            wStart->count,
-                    //            decodeW(wBest->vals[0]), decodeW(wBest->vals[1]),
-                    //            wBest->count, wBest->index,
-                    //            decodeW(wLocal->vals[0]), decodeW(wLocal->vals[1]),
-                    //            wLocal->count, wLocal->index,
-                    //            decodeW(w[startBucket].vals[0]),
-                    //            decodeW(w[startBucket].vals[1]),
-                    //            w[startBucket].count
-                    //            );
-                    // }
+        if (m > 0) {
+            SYNC_CALL_4(prefixSumW, wRanked, m, threadIdx, numThreads);
+            for (uint32_t k = threadIdx;  k < m;  k += numThreads) {
+                W cw = wRanked[k].w;
+                float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)k < bestIdx)) {
+                    bestScore = sc;
+                    bestIdx = (int32_t)k;
+                    bestW = cw;
                 }
             }
         }
-
-        ukl_threadgroup_barrier();
-
-        RWLOCAL(WIndexed) wScan = wLocal;
-        if (ordinal) {
-            // Now we've read it in, we can do our prefix sum
-            SYNC_CALL_4(prefixSumW, wScan, numBucketsInIteration, threadIdx, numThreads);
-
-            // Seed for the next one
-            *wStart = wScan[numBucketsInIteration - 1];
-        }
-
-        //using namespace std;
-        //cerr << "numBucketsInIteration = " << numBucketsInIteration << endl;
-
-        // And then scan that to find the index of the best score
-        SYNC_CALL_6(argMinScanW, wScan, numBucketsInIteration, wAll, criterion, threadIdx, numThreads);
-
-        // Find if our new bucket is better than the last champion
-        minW(wBest, wScan + (numBucketsInIteration - 1), wAll, criterion);
-
         ukl_threadgroup_barrier();
     }
-
-#if 0
-    if (get_local_id(0) == 0 && ordinal) {
-        if (wStart->vals[0] != wAll.vals[0]
-            || wStart->vals[1] != wAll.vals[1]
-            || wStart->count != wAll.count) {
-            //printf("Accumulation error: wAll != wStart: (%f,%f,%d) != (%f,%f,%d)\n",
-            //       decodeW(wAll.vals[0]), decodeW(wAll.vals[1]), wAll.count,
-            //       decodeW(wStart->vals[0]), decodeW(wStart->vals[1]), wStart->count);
+    else if (ordinal) {
+        // Ordinal feature: register-blocked 4-per-thread prefix scan in wLocal[numThreads] + 1-shot scoring.
+        const W wZero = W_INIT;
+        if (numBuckets <= numThreads) {
+            W wb = (threadIdx < numBuckets) ? w[threadIdx] : wZero;
+            wLocal[threadIdx].w = wb;
+            ukl_threadgroup_barrier();
+            SYNC_CALL_4(prefixSumW, wLocal, numBuckets, threadIdx, numThreads);
+            if (threadIdx < numBuckets && wb.count > 0) {
+                W cw = wLocal[threadIdx].w;
+                float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                bestScore = sc;
+                bestIdx = (int32_t)threadIdx;
+                bestW = cw;
+            }
+            ukl_threadgroup_barrier();
+        }
+        else {
+            W prefix = W_INIT;
+            const uint32_t chunk = (uint32_t)numThreads * 4u;
+            for (uint32_t startBucket = 0;  startBucket < numBuckets;  startBucket += chunk) {
+                uint32_t b0 = startBucket + (uint32_t)threadIdx * 4u;
+                W w0 = (b0 + 0u < numBuckets) ? w[b0 + 0u] : wZero;
+                W w1 = (b0 + 1u < numBuckets) ? w[b0 + 1u] : wZero;
+                W w2 = (b0 + 2u < numBuckets) ? w[b0 + 2u] : wZero;
+                W w3 = (b0 + 3u < numBuckets) ? w[b0 + 3u] : wZero;
+                W c0 = w0;
+                W c1 = addW(c0, w1);
+                W c2 = addW(c1, w2);
+                W c3 = addW(c2, w3);
+                wLocal[threadIdx].w = (threadIdx == 0 && startBucket != 0) ? addW(prefix, c3) : c3;
+                ukl_threadgroup_barrier();
+                SYNC_CALL_4(prefixSumW, wLocal, numThreads, threadIdx, numThreads);
+                W prev = (threadIdx > 0) ? wLocal[threadIdx - 1].w : prefix;
+                prefix = wLocal[numThreads - 1].w;
+                if (w0.count > 0) {
+                    W cw = addW(prev, c0);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 0u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 0u); bestW = cw;
+                    }
+                }
+                if (w1.count > 0) {
+                    W cw = addW(prev, c1);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 1u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 1u); bestW = cw;
+                    }
+                }
+                if (w2.count > 0) {
+                    W cw = addW(prev, c2);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 2u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 2u); bestW = cw;
+                    }
+                }
+                if (w3.count > 0) {
+                    W cw = addW(prev, c3);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 3u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 3u); bestW = cw;
+                    }
+                }
+                ukl_threadgroup_barrier();
+            }
         }
     }
-#endif
-
-#if 0
-    if (p < 256 && get_local_id(0) == 0 && false) {
-        //printf("f %d p %d numBuckets = %d\n",
-        //       f, p, numBuckets);
-
-#if 0        
-        printf("wAll (%f,%f,%d)\n",
-               decodeW(wAll.vals[0]), decodeW(wAll.vals[1]), wAll.count);
-
-        for (uint32_t i = 0;  i < numBuckets;  ++i) {
-            printf("  b%d in (%f,%f,%d) cum (%f,%f,%d)\n",
-                   i, decodeW(w[i].vals[0]), decodeW(w[i].vals[1]),
-                   w[i].count,
-                   decodeW(wLocal[i].vals[0]), decodeW(wLocal[i].vals[1]),
-                   wLocal[i].count);
-        }
-#endif
-        float score = scoreSplitWAll(*wBest, wAll);
-
-        
-        printf("f %d p %d nb %5d wBest %4d ord %d (%f,%f,%7d) %f\n",
-               f, p, numBuckets, wBest->index, ordinal,
-               decodeW(wBest->vals[0]), decodeW(wBest->vals[1]), wBest->count,
-               score);
-    }
-#endif
-
-    //cerr << "FINISHED chooseSplit f=" << f << " p=" << p << " threadIdx " << threadIdx << endl;
-
-    result.score = scoreSplitWAll(wBest->w, wAll, criterion);
-    result.feature = f;
-    // Ordinal: the buckets below the split's value are on the left (indexes are offset by 1); CART: the ranks below
-    // it; upstream's categorical: the bucket itself.
-    result.value = wBest->index + (ordinal || subsets);
-    if (!ordinal && subsets) {
-        // The subset: the buckets ranked below the split's value.
-        for (int32_t k = 0;  k < result.value;  ++k) {
-            uint32_t b = ranked[k];
-            result.subset[b >> 5] |= 1u << (b & 31);
+    else {
+        // Upstream one-vs-rest categorical split: no prefix sum needed, score each non-empty bucket once.
+        for (uint32_t i = threadIdx;  i < numBuckets;  i += numThreads) {
+            W wi = w[i];
+            if (wi.count > 0) {
+                float sc = scoreSplitWithBase(wi, wAll, baseVar, criterion);
+                if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)i < bestIdx)) {
+                    bestScore = sc;
+                    bestIdx = (int32_t)i;
+                    bestW = wi;
+                }
+            }
         }
     }
-    result.left = wBest->w;
-    result.right = wAll;
 
-    result.right.vals[0] -= wBest->w.vals[0];
-    result.right.vals[1] -= wBest->w.vals[1];
-    result.right.count   -= wBest->w.count;
+    // Tree argmin reduction over the workgroup's per-thread bests (float compares only, zero scoreSplit calls).
+    wLocal[threadIdx].w = bestW;
+    wLocal[threadIdx].index = bestIdx;
+    wLocal[numThreads + threadIdx].index = reinterpretFloatAsInt(bestScore);
+    ukl_threadgroup_barrier();
+
+    for (uint32_t stride = numThreads >> 1;  stride > 0;  stride >>= 1) {
+        if (threadIdx < stride) {
+            int32_t iOther = wLocal[threadIdx + stride].index;
+            if (iOther >= 0) {
+                float sOther = reinterpretIntAsFloat(wLocal[numThreads + threadIdx + stride].index);
+                if (bestIdx < 0 || sOther < bestScore || (sOther == bestScore && iOther < bestIdx)) {
+                    bestScore = sOther;
+                    bestIdx = iOther;
+                    bestW = wLocal[threadIdx + stride].w;
+                    wLocal[threadIdx].w = bestW;
+                    wLocal[threadIdx].index = bestIdx;
+                    wLocal[numThreads + threadIdx].index = reinterpretFloatAsInt(bestScore);
+                }
+            }
+        }
+        ukl_threadgroup_barrier();
+    }
+
+    if (threadIdx == 0 && bestIdx >= 0 && bestScore != INFINITY) {
+        result.score = bestScore;
+        result.feature = f;
+        // Ordinal: the buckets below the split's value are on the left (indexes are offset by 1); CART: the ranks below
+        // it; upstream's categorical: the bucket itself.
+        result.value = bestIdx + (ordinal || subsets);
+        if (!ordinal && subsets) {
+            // The subset: the buckets ranked below the split's value.
+            for (int32_t k = 0;  k < result.value;  ++k) {
+                uint32_t b = ranked[k];
+                result.subset[b >> 5] |= 1u << (b & 31);
+            }
+        }
+        result.left = bestW;
+        result.right = wAll;
+        result.right.vals[0] -= bestW.vals[0];
+        result.right.vals[1] -= bestW.vals[1];
+        result.right.count   -= bestW.count;
+    }
+
+    SYNC_RETURN(result);
+}
+
+// Lean split selector for trees with no CART categorical-subset features: uses only wLocal[2*numThreads]
+// (2 KB shared memory instead of 14.7 KB) and omits the O(m^2) ranking path for higher GPU occupancy.
+SYNC_FUNCTION(v1,
+PartitionSplit, chooseSplitOrdinal)
+    (ROBUFFER(W) w,
+     uint32_t numBuckets,
+     W wAll,
+     RWLOCAL(WIndexed) wLocal,
+     uint32_t wLocalSize,
+     bool ordinal,
+     uint32_t criterion,
+     uint16_t threadIdx, uint16_t numThreads,
+     uint16_t f)
+{
+    PartitionSplit result = PARTITION_SPLIT_INIT;
+
+    if (wAll.vals[0] == 0 || wAll.vals[1] == 0)
+        SYNC_RETURN(result);
+
+    const int64_t baseVar = ((criterion & 0xff) == SPLIT_CRITERION_VARIANCE) ? varianceFixed(wAll) : 0;
+
+    float bestScore = INFINITY;
+    int32_t bestIdx = -1;
+    W bestW = W_INIT;
+
+    if (ordinal) {
+        const W wZero = W_INIT;
+        if (numBuckets <= numThreads) {
+            W wb = (threadIdx < numBuckets) ? w[threadIdx] : wZero;
+            wLocal[threadIdx].w = wb;
+            ukl_threadgroup_barrier();
+            SYNC_CALL_4(prefixSumW, wLocal, numBuckets, threadIdx, numThreads);
+            if (threadIdx < numBuckets && wb.count > 0) {
+                W cw = wLocal[threadIdx].w;
+                float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                bestScore = sc;
+                bestIdx = (int32_t)threadIdx;
+                bestW = cw;
+            }
+            ukl_threadgroup_barrier();
+        }
+        else {
+            W prefix = W_INIT;
+            const uint32_t chunk = (uint32_t)numThreads * 4u;
+            for (uint32_t startBucket = 0;  startBucket < numBuckets;  startBucket += chunk) {
+                uint32_t b0 = startBucket + (uint32_t)threadIdx * 4u;
+                W w0 = (b0 + 0u < numBuckets) ? w[b0 + 0u] : wZero;
+                W w1 = (b0 + 1u < numBuckets) ? w[b0 + 1u] : wZero;
+                W w2 = (b0 + 2u < numBuckets) ? w[b0 + 2u] : wZero;
+                W w3 = (b0 + 3u < numBuckets) ? w[b0 + 3u] : wZero;
+                W c0 = w0;
+                W c1 = addW(c0, w1);
+                W c2 = addW(c1, w2);
+                W c3 = addW(c2, w3);
+                wLocal[threadIdx].w = (threadIdx == 0 && startBucket != 0) ? addW(prefix, c3) : c3;
+                ukl_threadgroup_barrier();
+                SYNC_CALL_4(prefixSumW, wLocal, numThreads, threadIdx, numThreads);
+                W prev = (threadIdx > 0) ? wLocal[threadIdx - 1].w : prefix;
+                prefix = wLocal[numThreads - 1].w;
+                if (w0.count > 0) {
+                    W cw = addW(prev, c0);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 0u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 0u); bestW = cw;
+                    }
+                }
+                if (w1.count > 0) {
+                    W cw = addW(prev, c1);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 1u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 1u); bestW = cw;
+                    }
+                }
+                if (w2.count > 0) {
+                    W cw = addW(prev, c2);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 2u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 2u); bestW = cw;
+                    }
+                }
+                if (w3.count > 0) {
+                    W cw = addW(prev, c3);
+                    float sc = scoreSplitWithBase(cw, wAll, baseVar, criterion);
+                    if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)(b0 + 3u) < bestIdx)) {
+                        bestScore = sc; bestIdx = (int32_t)(b0 + 3u); bestW = cw;
+                    }
+                }
+                ukl_threadgroup_barrier();
+            }
+        }
+    }
+    else {
+        for (uint32_t i = threadIdx;  i < numBuckets;  i += numThreads) {
+            W wi = w[i];
+            if (wi.count > 0) {
+                float sc = scoreSplitWithBase(wi, wAll, baseVar, criterion);
+                if (bestIdx < 0 || sc < bestScore || (sc == bestScore && (int32_t)i < bestIdx)) {
+                    bestScore = sc;
+                    bestIdx = (int32_t)i;
+                    bestW = wi;
+                }
+            }
+        }
+    }
+
+    wLocal[threadIdx].w = bestW;
+    wLocal[threadIdx].index = bestIdx;
+    wLocal[numThreads + threadIdx].index = reinterpretFloatAsInt(bestScore);
+    ukl_threadgroup_barrier();
+
+    for (uint32_t stride = numThreads >> 1;  stride > 0;  stride >>= 1) {
+        if (threadIdx < stride) {
+            int32_t iOther = wLocal[threadIdx + stride].index;
+            if (iOther >= 0) {
+                float sOther = reinterpretIntAsFloat(wLocal[numThreads + threadIdx + stride].index);
+                if (bestIdx < 0 || sOther < bestScore || (sOther == bestScore && iOther < bestIdx)) {
+                    bestScore = sOther;
+                    bestIdx = iOther;
+                    bestW = wLocal[threadIdx + stride].w;
+                    wLocal[threadIdx].w = bestW;
+                    wLocal[threadIdx].index = bestIdx;
+                    wLocal[numThreads + threadIdx].index = reinterpretFloatAsInt(bestScore);
+                }
+            }
+        }
+        ukl_threadgroup_barrier();
+    }
+
+    if (threadIdx == 0 && bestIdx >= 0 && bestScore != INFINITY) {
+        result.score = bestScore;
+        result.feature = f;
+        result.value = bestIdx + ordinal;
+        result.left = bestW;
+        result.right = wAll;
+        result.right.vals[0] -= bestW.vals[0];
+        result.right.vals[1] -= bestW.vals[1];
+        result.right.count   -= bestW.count;
+    }
 
     SYNC_RETURN(result);
 }
@@ -1124,19 +1283,16 @@ getPartitionSplitsImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
     //if (bucket >= numBuckets)
     //    return;
 
-    const PartitionSplit NONE = PARTITION_SPLIT_INIT;
-
     //printf("getPartitionSplits done2 %d %d %d %d\n", partitionWorkerId, bucket, fidx, naf);
 
     for (uint16_t partition = partitionWorkerId;  partition < numActivePartitions;  partition += partitionWorkerSize) {
-        //printf("partition %d\n", (int)partition);
-        PartitionSplit best = NONE;
-
         // Don't do inactive partitions
         if (wAll[partition].count == 0 || wAll[partition].vals[0] == 0 || wAll[partition].vals[1] == 0) {
             if (workerId == 0) {
-                //printf("writing out inactive PartitionSplit part %d f %d idx %x\n", partition, f, partition * nf + f);
-                featurePartitionSplitsOut[partition * naf + fidx] = best;            
+                RWBUFFER(PartitionSplit) out = featurePartitionSplitsOut + partition * naf + fidx;
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
             }
             continue;
         }
@@ -1151,22 +1307,89 @@ getPartitionSplitsImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
         bool ordinal = featureIsOrdinal[f] == 1;
         bool subsets = featureIsOrdinal[f] == 2;
 
-        best = SYNC_CALL_15(chooseSplit, myW, numBuckets, wAll[partition],
+        PartitionSplit best = SYNC_CALL_15(chooseSplit, myW, numBuckets, wAll[partition],
                          wLocal, wLocalSize, wStartBest, wRanked, ranked, ordinal, subsets, treeTrainingInfo[0].splitCriterion,
                          workerId, workGroupSize, f, partition);
         
         if (workerId == 0) {
-            if (best.score == INFINITY) {
-                best = NONE;
+            RWBUFFER(PartitionSplit) out = featurePartitionSplitsOut + partition * naf + fidx;
+            if (best.value < 0 || best.score == INFINITY) {
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
             }
-            featurePartitionSplitsOut[partition * naf + fidx] = best;
-            //printf("writing out active PartitionSplit part %d f %d idx %x score %f\n", partition, f, partition * nf + f, best.score);
+            else {
+                *out = best;
+            }
         }
 
     }
 
-    //using namespace std;
-    //cerr << "FINISHED getPartitionSplit" << " f = " << f << endl;
+    SYNC_RETURN();
+}
+
+SYNC_FUNCTION(v1,
+void,
+getPartitionSplitsOrdinalImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                                ROBUFFER(uint32_t) bucketNumbers,
+                                ROBUFFER(uint32_t) activeFeatureList,
+                                ROBUFFER(uint32_t) featureIsOrdinal,
+                                ROBUFFER(W) buckets,
+                                ROBUFFER(W) wAll,
+                                RWBUFFER(PartitionSplit) featurePartitionSplitsOut,
+                                ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                                RWLOCAL(WIndexed) wLocal,
+                                uint32_t wLocalSize,
+                                uint16_t featureId, uint16_t numFeatureIds,
+                                uint16_t workerId, uint16_t workGroupSize,
+                                uint16_t partitionWorkerId, uint16_t partitionWorkerSize)
+{
+    if (treeDepthInfo->status != 0)
+        SYNC_RETURN();
+
+    const uint32_t totalBuckets = treeTrainingInfo[0].numActiveBuckets;
+    const uint32_t numActivePartitions = treeDepthInfo[0].numActivePartitions;
+
+    const uint16_t fidx = featureId;
+    const uint16_t naf = treeTrainingInfo[0].numActiveFeatures;
+    if (fidx >= naf)
+        SYNC_RETURN();
+
+    const uint16_t f = activeFeatureList[fidx];
+    uint32_t bucketStart = bucketNumbers[f];
+    uint32_t numBuckets = bucketNumbers[f + 1] - bucketStart;
+    bool ordinal = featureIsOrdinal[f] == 1;
+    uint32_t criterion = treeTrainingInfo[0].splitCriterion;
+
+    for (uint16_t partition = partitionWorkerId;  partition < numActivePartitions;  partition += partitionWorkerSize) {
+        W pAll = wAll[partition];
+        if (pAll.count == 0 || pAll.vals[0] == 0 || pAll.vals[1] == 0) {
+            if (workerId == 0) {
+                RWBUFFER(PartitionSplit) out = featurePartitionSplitsOut + partition * naf + fidx;
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            continue;
+        }
+
+        ROBUFFER(W) myW = buckets + (totalBuckets * partition) + bucketStart;
+        PartitionSplit best = SYNC_CALL_10(chooseSplitOrdinal, myW, numBuckets, pAll,
+                                           wLocal, wLocalSize, ordinal, criterion,
+                                           workerId, workGroupSize, f);
+
+        if (workerId == 0) {
+            RWBUFFER(PartitionSplit) out = featurePartitionSplitsOut + partition * naf + fidx;
+            if (best.value < 0 || best.score == INFINITY) {
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            else {
+                *out = best;
+            }
+        }
+    }
 
     SYNC_RETURN();
 }
@@ -1206,34 +1429,28 @@ bestPartitionSplitImpl)(CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
         
         //printf("bestPartitionSplitKernel for partition %d\n", p);
 
-        // TODO: with lots of features this will become slow; we can have a workgroup cooperate
+        // Scan only 6 bytes (value + score) per feature, then copy the 96-byte winning split once.
+        float bestScore = INFINITY;
+        int32_t bestFidx = -1;
         for (uint32_t fidx = 0;  fidx < numActiveFeatures;  ++fidx) {
-            const PartitionSplit split = featurePartitionSplits[partition * numActiveFeatures + fidx];
-
-#if UKL_CPU_BACKEND
-            if (false) {
-                using namespace std;
-                std::ofstream splitsStream("tree-best-splits-" + std::to_string(treeTrainingInfo[0].featureSampling)
-                                        + "-" + std::to_string(treeTrainingInfo[0].featureVectorSampling)
-                                        + "-depth" + std::to_string(treeDepthInfo[0].depth)
-                                        + ".txt", std::ios_base::app);
-                splitsStream << "feat " << fidx << " part " << partition << " " << MLDB::RF::printPartitionSplit(split) << endl;
-            }
-#endif
-
-            //printf("feature %d active %d split %d score %f\n", f, activeFeatureList[f], featurePartitionSplits[f].value, featurePartitionSplits[f].score);
-            if (split.value < 0)
+            ROBUFFER(PartitionSplit) sp = featurePartitionSplits + partition * numActiveFeatures + fidx;
+            if (sp->value < 0)
                 continue;
-            //printf("doing feature %d\n", f);
-            if (split.score < best.score) {
-                best.score = split.score;
-                best.feature = split.feature;
-                best.value = split.value;
-                best.left = split.left;
-                best.right = split.right;
-                for (uint32_t i = 0;  i < CATEGORY_SET_WORDS;  ++i)
-                    best.subset[i] = split.subset[i];
+            float sc = sp->score;
+            if (sc < bestScore) {
+                bestScore = sc;
+                bestFidx = (int32_t)fidx;
             }
+        }
+        if (bestFidx >= 0) {
+            ROBUFFER(PartitionSplit) win = featurePartitionSplits + partition * numActiveFeatures + (uint32_t)bestFidx;
+            best.score = bestScore;
+            best.feature = win->feature;
+            best.value = win->value;
+            best.left = win->left;
+            best.right = win->right;
+            for (uint32_t i = 0;  i < CATEGORY_SET_WORDS;  ++i)
+                best.subset[i] = win->subset[i];
         }
 
         //printf("partition %d offset %d feature %d value %d score %f\n", p, best.feature, best.value, best.score);
@@ -1386,14 +1603,10 @@ assignPartitionNumbersImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
 
     ukl_threadgroup_barrier();
 
-    // Before writing anything for this level: each partition that goes on splitting needs a second number, from
-    // the stopped partitions' first and then past the active ones. When the next level would be wider than the
-    // partitions, or its splits would not fit the pool, the device stops here (the level's state is still the
-    // previous level's, which the host continues from); upstream dropped the partitions it had no number for.
+    const uint32_t numInactive = atom_load(&localState->numInactivePartitions);
+    const uint32_t numContinuing = numActivePartitions - numInactive;
+    const uint32_t nextNumActive = numActivePartitions + (numContinuing > numInactive ? numContinuing - numInactive : 0);
     {
-        uint32_t numInactive = atom_load(&localState->numInactivePartitions);
-        uint32_t numContinuing = numActivePartitions - numInactive;
-        uint32_t nextNumActive = numActivePartitions + (numContinuing > numInactive ? numContinuing - numInactive : 0);
         uint32_t nextNumFinished = (depth == 0 ? 0 : treeDepthInfo->numFinishedPartitions) + numActivePartitions;
         if (nextNumActive > maxNumActivePartitions
             || nextNumFinished + nextNumActive > treeTrainingInfo->maxNumFinishedPartitions) {
@@ -1404,20 +1617,15 @@ assignPartitionNumbersImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
         }
     }
 
-    //using namespace std;
-    //cerr << "workerId = " << workerId << " numActivePartitions = " << numActivePartitions << endl;
-
     if (workerId == 0) {
-        atom_store(&localState->n, 0);
-        atom_store(&localState->skippedRows, 0);
-        atom_store(&localState->skippedPartitions, 0);
-        atom_store(&localState->ssi, 0);
-        atom_store(&localState->n2, numActivePartitions);
-        smallSideIndexToPartitionOut[0] = smallSideIndexToPartitionOut[255] = 0;  // we never use a small side index of 0, as this means "no longer active"
+        smallSideIndexToPartitionOut[0] = smallSideIndexToPartitionOut[255] = 0;
     }
 
-    ukl_threadgroup_barrier();  // for when we use more than one SIMD group
+    ukl_threadgroup_barrier();
 
+    // Warp-ballot prefix sum assigns every continuing partition deterministically with ZERO shared atomics.
+    uint32_t baseN = 0;
+    uint32_t totalSmallSideRows = 0;
     for (uint16_t i = 0;  i < numActivePartitions;  i += workgroupSize) {
         uint16_t p = i + workerId;
         RWBUFFER(PartitionInfo) info = partitionInfoOut + p;
@@ -1439,93 +1647,63 @@ assignPartitionNumbersImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
             }
         }
 
-        uint32_t smallSideRowsIncrement = ukl_simdgroup_sum(partitionSmallSideRows, workerId, &localState->scratch);
+        totalSmallSideRows += ukl_simdgroup_sum(partitionSmallSideRows, workerId, &localState->scratch);
+        bool keep = !discard;
+        uint32_t keepMask = ukl_simdgroup_ballot(keep, workerId, &localState->scratch);
+        uint32_t laneRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, keep, workerId, &localState->scratch);
 
-        if (workerId == 0) {
-            atom_add(&localState->numSmallSideRows, smallSideRowsIncrement);
+        if (keep) {
+            uint32_t minorPartitionIndex = baseN + laneRank;
+            uint32_t minorPartitionNumber = minorPartitionIndex < numInactive
+                ? localState->inactivePartitions[minorPartitionIndex]
+                : (numActivePartitions + (minorPartitionIndex - numInactive));
+
+            uint32_t idx = 1u + minorPartitionIndex;
+            if (idx < 255u) {
+                smallSideIndexesOut[minorPartitionNumber] = (uint8_t)idx;
+                smallSideIndexToPartitionOut[idx] = (uint16_t)minorPartitionNumber;
+            }
+            else {
+                smallSideIndexesOut[minorPartitionNumber] = 255;
+            }
+
+            if (direction == 0) {
+                info->left = p;
+                info->right = minorPartitionNumber;
+            }
+            else {
+                info->left = minorPartitionNumber;
+                info->right = p;
+            }
+
+            partitionIndexesOut[info->left].index = leftChildIndex(split.index);
+            partitionIndexesOut[info->right].index = rightChildIndex(split.index);
         }
 
-        if (!discard) {
-            bool skipped = false;
-            uint32_t minorPartitionIndex = atom_add(&localState->n, 1);
-            uint32_t minorPartitionNumber;
-            if (minorPartitionIndex < atom_load(&localState->numInactivePartitions)) {
-                minorPartitionNumber = localState->inactivePartitions[minorPartitionIndex];
-            }
-            else {
-                minorPartitionNumber = atom_add(&localState->n2, 1);
-            }
-
-            //cerr << "workerId = " << workerId << " minorPartitionIndex = " << minorPartitionIndex
-            //     << " numInactivePartitions " << localState->numInactivePartitions
-            //     << " minorPartitionNumber = " << minorPartitionNumber << " n2 " << localState->n2 << endl;
-
-            if (minorPartitionNumber >= maxNumActivePartitions) {
-                skipped = true;
-            }
-            else {
-                // Attempt to allocate a small side number, and if it's possible record the
-                // mapping.
-
-                uint32_t idx = 1 + atom_add(&localState->ssi, 1);
-                //cerr << "workerId = " << workerId << " idx = " << idx << " minorPartitionNumber = " << minorPartitionNumber << endl;
-                if (idx < 255) {
-                    smallSideIndexesOut[minorPartitionNumber] = idx;
-                    smallSideIndexToPartitionOut[idx] = minorPartitionNumber;
-                }
-                else {
-                    smallSideIndexesOut[minorPartitionNumber] = 255;
-                }
-            }
-
-            if (skipped) {
-                info->left = -1;
-                info->right = -1;
-                atom_add(&localState->skippedRows, split.left.count + split.right.count);
-                atom_add(&localState->skippedPartitions, 1);
-            }
-            else {
-                if (direction == 0) {
-                    info->left = p;
-                    info->right = minorPartitionNumber;
-                }
-                else {
-                    info->left = minorPartitionNumber;
-                    info->right = p;
-                }
-
-                //printf("partition %d direction %d minor %d n %d n2 %d\n", p, direction, minorPartitionNumber, n, n2);
-
-                partitionIndexesOut[info->left].index = leftChildIndex(split.index);
-                partitionIndexesOut[info->right].index = rightChildIndex(split.index);
-            }
-        }
+        baseN += ukl_popcount(keepMask);
+        ukl_simdgroup_barrier();
     }
 
-    // Make sure the previous loop is finished before things get updated...
+    // Parallel clear of unused gap partitions and smallSideIndexToPartition tail.
+    for (uint32_t n = baseN + workerId;  n < numInactive;  n += workgroupSize) {
+        uint32_t part = localState->inactivePartitions[n];
+        smallSideIndexesOut[part] = 0;
+        partitionIndexesOut[part].index = 0;
+    }
+    uint32_t ssiEnd = min(255u, nextNumActive / 2u);
+    for (uint32_t ssi = baseN + workerId;  ssi < ssiEnd;  ssi += workgroupSize) {
+        smallSideIndexToPartitionOut[ssi + 1u] = 0;
+    }
+
     ukl_threadgroup_barrier();
 
     if (workerId == 0) {
-        uint32_t nap = min((uint32_t)atom_load(&localState->n2), (uint32_t)maxNumActivePartitions);
         treeDepthInfo->prevNumActivePartitions = treeDepthInfo->numActivePartitions;
-        treeDepthInfo->numActivePartitions = nap;
-        treeDepthInfo->numSmallSideRows = atom_load(&localState->numSmallSideRows);
+        treeDepthInfo->numActivePartitions = nextNumActive;
+        treeDepthInfo->numSmallSideRows = totalSmallSideRows;
         treeDepthInfo->prevNumFinishedPartitions = depth == 0 ? 0 : treeDepthInfo->numFinishedPartitions;
         treeDepthInfo->numFinishedPartitions = treeDepthInfo->prevNumFinishedPartitions + numActivePartitions;
         treeDepthInfo->depth += 1;
-        if (nap < atom_load(&localState->n2)) {
-            treeDepthInfo->status = -2;
-        }
-
-        // Clear partition indexes for gap partitions
-        for (uint32_t n = atom_load(&localState->n), nap = atom_load(&localState->numInactivePartitions); n < nap;  ++n) {
-            uint32_t part = localState->inactivePartitions[n];
-            smallSideIndexesOut[part] = 0;
-            partitionIndexesOut[part].index = 0;
-        }
-        for (uint32_t ssi = atom_load(&localState->ssi); ssi < 255 && ssi < nap/2;  ++ssi) {
-            smallSideIndexToPartitionOut[ssi+1] = 0;
-        }
     }
 
 #if UKL_CPU_BACKEND
@@ -1635,17 +1813,6 @@ updatePartitionNumbersImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
 
     uint16_t depth = treeDepthInfo->depth - 1;
     uint32_t numRows = treeTrainingInfo->numRows;
-    uint16_t numActivePartitions = treeDepthInfo->numActivePartitions;
-
-    RWLOCAL(uint16_t) smallSideIndexesCache = localState->smallSideIndexesCache;
-
-    // Populate the cache of smallSideIndexes
-    for (uint32_t b = workerIdInWorkgroup;  b < SSI_CACHE_SIZE && b < numActivePartitions; b += numWorkersInWorkgroup) {
-        smallSideIndexesCache[b] = smallSideIndexes[b];
-    }
-
-    // Wait for all buckets to be clear
-    ukl_threadgroup_barrier();
 
     allPartitionSplits += treeDepthInfo->prevNumFinishedPartitions;
 
@@ -1828,18 +1995,9 @@ updateBucketsImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
     // we always use the same bit number and mask.  This code allows us to avoid most of the logic by
     // pre-computing the constants.
 
-    // Most rows live in partitions with a number < 256; avoid main memory accesses for these
-    // by caching in local memory
-    RWLOCAL(uint16_t) smallSideIndexCache = localState->smallSideIndexesCache;
-
     // Clear our local accumulation buckets to get started
     for (uint32_t b = workerIdInWorkgroup;  b < numLocalBuckets; b += numWorkersInWorkgroup) {
         zeroW(wLocal + b);
-    }
-
-    // Populate the cache of smallSideIndexes
-    for (uint32_t b = workerIdInWorkgroup;  b < SSI_CACHE_SIZE && b < numActivePartitions; b += numWorkersInWorkgroup) {
-        smallSideIndexCache[b] = smallSideIndexes[b];
     }
 
     // Wait for all buckets to be clear
@@ -2006,9 +2164,21 @@ fixupBucketsImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
         }
 #endif
 
-        decrementWOutGlobal(&bucketsTo[j], &bucketsFrom[j]);
+        // Each active parent `to` is disjoint from every other split's `to`, and `j` is unique per thread,
+        // so plain non-atomic subtraction is exact and avoids 3 global atomics per bucket.
+        W fromW = bucketsFrom[j];
+        if (fromW.count != 0) {
+            bucketsTo[j].vals[0] -= fromW.vals[0];
+            bucketsTo[j].vals[1] -= fromW.vals[1];
+            bucketsTo[j].count   -= fromW.count;
+        }
         if (j == 0) {
-            decrementWOutGlobal(&wAll[to], &wAll[from]);
+            W fromAll = wAll[from];
+            if (fromAll.count != 0) {
+                wAll[to].vals[0] -= fromAll.vals[0];
+                wAll[to].vals[1] -= fromAll.vals[1];
+                wAll[to].count   -= fromAll.count;
+            }
         }
     }
 }
@@ -2028,19 +2198,31 @@ typedef struct PredictNode {
     int32_t childFalse;
 } PredictNode;
 
-// [row group]: the forest's prediction for each row, the trees' leaf distributions (two labels) weighted. A row has
-// lanesPerRow threads of the group (a power of 2, at most the group's threads): each lane walks the trees lane,
-// lane + lanesPerRow, ..., and the row's first lane adds the lanes' sums in lane order, so a row's result depends on
-// lanesPerRow only. Many lanes a row keep a small batch's walks short (a walk is a chain of dependent loads); one
-// lane a row suits a batch that fills the device by itself. Each walk is at most maxDepth steps; a walk that has not
-// reached a leaf by then gives NaN.
+UKL_FUNCTION(v1,uint16_t,predictPick16)(uint16_t f,
+                                         uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3,
+                                         uint16_t r4, uint16_t r5, uint16_t r6, uint16_t r7,
+                                         uint16_t r8, uint16_t r9, uint16_t r10, uint16_t r11,
+                                         uint16_t r12, uint16_t r13, uint16_t r14, uint16_t r15)
+{
+    return f < 8u
+        ? (f == 0u ? r0 : f == 1u ? r1 : f == 2u ? r2 : f == 3u ? r3
+         : f == 4u ? r4 : f == 5u ? r5 : f == 6u ? r6 : r7)
+        : (f == 8u ? r8 : f == 9u ? r9 : f == 10u ? r10 : f == 11u ? r11
+         : f == 12u ? r12 : f == 13u ? r13 : f == 14u ? r14 : r15);
+}
+
+// [row group]: the forest's prediction for each row, the trees' leaf distributions (two labels) weighted.
+// Uses coalesced row-major thread mapping (`localRow = threadId % rowsPerGroup`) and caches up to 16 feature
+// buckets once per row in scalar registers so tree walks avoid per-node bit-extraction memory loads.
 SYNC_FUNCTION(v1,void,
 predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row r / numForests, forest r % numForests
                     uint32_t numForests,
+                    uint32_t numFeatures,
                     uint32_t maxDepth,
                     uint32_t lanesPerRow,
                     uint32_t columnStride,
                     ROBUFFER(uint32_t) bucketData,
+                    ROBUFFER(uint32_t) featureBits,
                     ROBUFFER(PredictNode) nodes,
                     ROBUFFER(uint32_t) subsets,  // [numSubsets * CATEGORY_SET_WORDS]
                     ROBUFFER(uint32_t) forestTreeStart,  // [numForests + 1]: forest f's trees are [f], [f + 1])
@@ -2054,22 +2236,44 @@ predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row 
                     uint16_t threadsPerGroup)
 {
     uint32_t rowsPerGroup = threadsPerGroup / lanesPerRow;
-    uint32_t lane = threadId % lanesPerRow;
-    uint32_t r = groupId * rowsPerGroup + threadId / lanesPerRow;  // the item
-    uint32_t row = r / numForests;
+    uint32_t localRow = threadId % rowsPerGroup;
+    uint32_t lane = threadId / rowsPerGroup;
+    uint32_t r = groupId * rowsPerGroup + localRow;
+    // Forest-major grouping: adjacent warp lanes walk the SAME forest and SAME tree on consecutive rows,
+    // eliminating inter-forest SIMT divergence while writing predictions in the caller's row-major layout.
+    uint32_t numRows = numItems / numForests;
+    uint32_t forest = r / numRows;
+    uint32_t row = r - forest * numRows;
+    uint32_t outIdx = row * numForests + forest;
 
     float p0 = 0.0f, p1 = 0.0f;
     if (r < numItems) {
-        uint32_t forest = r - row * numForests;
+        bool useReg = numFeatures <= 16u;
+        uint16_t r0  = (useReg &&  0u < numFeatures) ? extract16BitRange32(bucketData +  0u * columnStride, (uint16_t)featureBits[ 0u], row) : 0u;
+        uint16_t r1  = (useReg &&  1u < numFeatures) ? extract16BitRange32(bucketData +  1u * columnStride, (uint16_t)featureBits[ 1u], row) : 0u;
+        uint16_t r2  = (useReg &&  2u < numFeatures) ? extract16BitRange32(bucketData +  2u * columnStride, (uint16_t)featureBits[ 2u], row) : 0u;
+        uint16_t r3  = (useReg &&  3u < numFeatures) ? extract16BitRange32(bucketData +  3u * columnStride, (uint16_t)featureBits[ 3u], row) : 0u;
+        uint16_t r4  = (useReg &&  4u < numFeatures) ? extract16BitRange32(bucketData +  4u * columnStride, (uint16_t)featureBits[ 4u], row) : 0u;
+        uint16_t r5  = (useReg &&  5u < numFeatures) ? extract16BitRange32(bucketData +  5u * columnStride, (uint16_t)featureBits[ 5u], row) : 0u;
+        uint16_t r6  = (useReg &&  6u < numFeatures) ? extract16BitRange32(bucketData +  6u * columnStride, (uint16_t)featureBits[ 6u], row) : 0u;
+        uint16_t r7  = (useReg &&  7u < numFeatures) ? extract16BitRange32(bucketData +  7u * columnStride, (uint16_t)featureBits[ 7u], row) : 0u;
+        uint16_t r8  = (useReg &&  8u < numFeatures) ? extract16BitRange32(bucketData +  8u * columnStride, (uint16_t)featureBits[ 8u], row) : 0u;
+        uint16_t r9  = (useReg &&  9u < numFeatures) ? extract16BitRange32(bucketData +  9u * columnStride, (uint16_t)featureBits[ 9u], row) : 0u;
+        uint16_t r10 = (useReg && 10u < numFeatures) ? extract16BitRange32(bucketData + 10u * columnStride, (uint16_t)featureBits[10u], row) : 0u;
+        uint16_t r11 = (useReg && 11u < numFeatures) ? extract16BitRange32(bucketData + 11u * columnStride, (uint16_t)featureBits[11u], row) : 0u;
+        uint16_t r12 = (useReg && 12u < numFeatures) ? extract16BitRange32(bucketData + 12u * columnStride, (uint16_t)featureBits[12u], row) : 0u;
+        uint16_t r13 = (useReg && 13u < numFeatures) ? extract16BitRange32(bucketData + 13u * columnStride, (uint16_t)featureBits[13u], row) : 0u;
+        uint16_t r14 = (useReg && 14u < numFeatures) ? extract16BitRange32(bucketData + 14u * columnStride, (uint16_t)featureBits[14u], row) : 0u;
+        uint16_t r15 = (useReg && 15u < numFeatures) ? extract16BitRange32(bucketData + 15u * columnStride, (uint16_t)featureBits[15u], row) : 0u;
+
         uint32_t endTree = forestTreeStart[forest + 1];
         for (uint32_t t = forestTreeStart[forest] + lane;  t < endTree;  t += lanesPerRow) {
             int32_t at = treeRoots[t];
-            // Each step: the node, then its feature's bucket for the row (column `feature` starts at
-            // feature * columnStride; the bits are the node's).
             for (uint32_t d = 0;  d < maxDepth && at >= 0;  ++d) {
                 PredictNode node = nodes[at];
-                uint16_t bucket = extract16BitRange32(bucketData + (uint32_t)node.feature * columnStride,
-                                                      node.bucketBits, row);
+                uint16_t bucket = useReg
+                    ? predictPick16(node.feature, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15)
+                    : extract16BitRange32(bucketData + (uint32_t)node.feature * columnStride, node.bucketBits, row);
                 bool isTrue = node.ordinal == 1 ? bucket < node.splitBucket
                     : node.ordinal == 0 ? bucket == node.splitBucket
                     : inCategorySet(subsets + (uint32_t)node.splitBucket * CATEGORY_SET_WORDS, bucket);
@@ -2085,6 +2289,15 @@ predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row 
             p1 += w * leafPreds[2 * leaf + 1];
         }
     }
+
+    if (lanesPerRow == 1) {
+        if (r < numItems) {
+            predictionsOut[2 * outIdx] = p0;
+            predictionsOut[2 * outIdx + 1] = p1;
+        }
+        SYNC_RETURN();
+    }
+
     partials[2 * threadId] = p0;
     partials[2 * threadId + 1] = p1;
 
@@ -2093,11 +2306,12 @@ predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row 
     if (r < numItems && lane == 0) {
         float s0 = 0.0f, s1 = 0.0f;
         for (uint32_t l = 0;  l < lanesPerRow;  ++l) {
-            s0 += partials[2 * (threadId + l)];
-            s1 += partials[2 * (threadId + l) + 1];
+            uint32_t idx = l * rowsPerGroup + localRow;
+            s0 += partials[2 * idx];
+            s1 += partials[2 * idx + 1];
         }
-        predictionsOut[2 * r] = s0;
-        predictionsOut[2 * r + 1] = s1;
+        predictionsOut[2 * outIdx] = s0;
+        predictionsOut[2 * outIdx + 1] = s1;
     }
 }
 
@@ -2206,12 +2420,121 @@ rowBucketOf) (ROBUFFER(uint32_t) col,
               ROBUFFER(uint32_t) codeTables,
               uint32_t r)
 {
-    if (col[RB_KIND] == 1) {
+    uint32_t kind = col[RB_KIND];
+    if (kind == 2) {
+        // Direct pre-resolved bucket (zero table lookup).
+        uint32_t b = codes[col[RB_VALUES] + r];
+        return b < col[RB_COUNT] ? b : col[RB_NULL];
+    }
+    if (kind == 1) {
         uint32_t c = codes[col[RB_VALUES] + r];
         return codeTables[col[RB_TABLE] + (c < col[RB_COUNT] ? c : col[RB_COUNT])];
     }
     int64_t k = numberOrderKey(numbers[col[RB_VALUES] + r]);
     return k == NULL_ORDER_KEY ? col[RB_NULL] : numericBucketOf(k, splitKeys + col[RB_TABLE], col[RB_COUNT], col[RB_OFFSET]);
+}
+
+// Fused bucketize + forest prediction for numFeatures <= 16: computes each row's feature buckets directly into
+// scalar registers (coalesced across warp lanes) and walks all trees in one launch — zero rowBucketsKernel,
+// zero intermediate bit-packed bucketData buffer, and early-exits rows past `columns[RB_WORDS]` (activeRows).
+SYNC_FUNCTION(v1,void,
+predictValuesForestImpl) (uint32_t numItems,
+                          uint32_t numForests,
+                          uint32_t numFeatures,
+                          uint32_t maxDepth,
+                          uint32_t lanesPerRow,
+                          ROBUFFER(uint32_t) columns,
+                          ROBUFFER(uint64_t) numbers,
+                          ROBUFFER(uint32_t) codes,
+                          ROBUFFER(int64_t) splitKeys,
+                          ROBUFFER(uint32_t) codeTables,
+                          ROBUFFER(PredictNode) nodes,
+                          ROBUFFER(uint32_t) subsets,
+                          ROBUFFER(uint32_t) forestTreeStart,
+                          ROBUFFER(int32_t) treeRoots,
+                          ROBUFFER(float) treeWeights,
+                          ROBUFFER(float) leafPreds,
+                          RWBUFFER(float) predictionsOut,
+                          RWLOCAL(float) partials,
+                          uint32_t groupId,
+                          uint16_t threadId,
+                          uint16_t threadsPerGroup)
+{
+    uint32_t rowsPerGroup = threadsPerGroup / lanesPerRow;
+    uint32_t localRow = threadId % rowsPerGroup;
+    uint32_t lane = threadId / rowsPerGroup;
+    uint32_t r = groupId * rowsPerGroup + localRow;
+    // Forest-major grouping: adjacent warp lanes walk the SAME forest and SAME tree on consecutive rows.
+    uint32_t numRows = numItems / numForests;
+    uint32_t forest = r / numRows;
+    uint32_t row = r - forest * numRows;
+    uint32_t outIdx = row * numForests + forest;
+    uint32_t activeRows = columns[RB_WORDS];
+    bool active = r < numItems && row < activeRows;
+
+    float p0 = 0.0f, p1 = 0.0f;
+    if (active) {
+        uint16_t r0  = ( 0u < numFeatures) ? (uint16_t)rowBucketOf(columns +  0u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r1  = ( 1u < numFeatures) ? (uint16_t)rowBucketOf(columns +  1u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r2  = ( 2u < numFeatures) ? (uint16_t)rowBucketOf(columns +  2u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r3  = ( 3u < numFeatures) ? (uint16_t)rowBucketOf(columns +  3u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r4  = ( 4u < numFeatures) ? (uint16_t)rowBucketOf(columns +  4u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r5  = ( 5u < numFeatures) ? (uint16_t)rowBucketOf(columns +  5u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r6  = ( 6u < numFeatures) ? (uint16_t)rowBucketOf(columns +  6u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r7  = ( 7u < numFeatures) ? (uint16_t)rowBucketOf(columns +  7u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r8  = ( 8u < numFeatures) ? (uint16_t)rowBucketOf(columns +  8u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r9  = ( 9u < numFeatures) ? (uint16_t)rowBucketOf(columns +  9u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r10 = (10u < numFeatures) ? (uint16_t)rowBucketOf(columns + 10u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r11 = (11u < numFeatures) ? (uint16_t)rowBucketOf(columns + 11u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r12 = (12u < numFeatures) ? (uint16_t)rowBucketOf(columns + 12u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r13 = (13u < numFeatures) ? (uint16_t)rowBucketOf(columns + 13u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r14 = (14u < numFeatures) ? (uint16_t)rowBucketOf(columns + 14u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint16_t r15 = (15u < numFeatures) ? (uint16_t)rowBucketOf(columns + 15u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+
+        uint32_t endTree = forestTreeStart[forest + 1];
+        for (uint32_t t = forestTreeStart[forest] + lane;  t < endTree;  t += lanesPerRow) {
+            int32_t at = treeRoots[t];
+            for (uint32_t d = 0;  d < maxDepth && at >= 0;  ++d) {
+                PredictNode node = nodes[at];
+                uint16_t bucket = predictPick16(node.feature, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15);
+                bool isTrue = node.ordinal == 1 ? bucket < node.splitBucket
+                    : node.ordinal == 0 ? bucket == node.splitBucket
+                    : inCategorySet(subsets + (uint32_t)node.splitBucket * CATEGORY_SET_WORDS, bucket);
+                at = isTrue ? node.childTrue : node.childFalse;
+            }
+            if (at >= 0) {
+                p0 = p1 = NAN;
+                break;
+            }
+            uint32_t leaf = (uint32_t)(-(at + 1));
+            float w = treeWeights[t];
+            p0 += w * leafPreds[2 * leaf];
+            p1 += w * leafPreds[2 * leaf + 1];
+        }
+    }
+
+    if (lanesPerRow == 1) {
+        if (active) {
+            predictionsOut[2 * outIdx] = p0;
+            predictionsOut[2 * outIdx + 1] = p1;
+        }
+        SYNC_RETURN();
+    }
+
+    partials[2 * threadId] = p0;
+    partials[2 * threadId + 1] = p1;
+    ukl_threadgroup_barrier();
+
+    if (active && lane == 0) {
+        float s0 = 0.0f, s1 = 0.0f;
+        for (uint32_t l = 0;  l < lanesPerRow;  ++l) {
+            uint32_t idx = l * rowsPerGroup + localRow;
+            s0 += partials[2 * idx];
+            s1 += partials[2 * idx + 1];
+        }
+        predictionsOut[2 * outIdx] = s0;
+        predictionsOut[2 * outIdx + 1] = s1;
+    }
 }
 
 // [column * columnStride + word]: one word of the packed bucket columns predictForest reads (packBucketsImpl's
@@ -2352,4 +2675,993 @@ rootWeightsImpl) (ROBUFFER(uint32_t) bucketNumbers,
         atom_add(&w->vals[1], v1);
     if (c != 0)
         atom_add(&w->count, c);
+}
+
+// --- Batched multi-tree + fused training kernels (for UglyCL outer forest loop) ---
+
+typedef struct BatchState {
+    uint32_t anyActive;      // 1 if any tree in the batch has status == 0 && numActivePartitions > 0
+    uint32_t maxActive;      // max numActivePartitions across active trees in the batch
+    uint32_t maxPrevActive;  // max prevNumActivePartitions across active trees in the batch
+    uint32_t pad;
+} BatchState;
+
+UKL_FUNCTION(v1,void,rfAtomicMax)(UKL_GLOBAL_PTR(atomic_uint) p, uint32_t v)
+{
+#if defined(UKL_METAL)
+    atomic_fetch_max_explicit(p, v, memory_order_relaxed);
+#elif defined(UKL_CUDA)
+    atomicMax(p, v);
+#else
+    uint32_t cur = atom_load(p);
+    while (v > cur) {
+        if (__atomic_compare_exchange_n(p, &cur, v, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            break;
+    }
+#endif
+}
+
+// 32-lane single-warp shuffle primitives for zero-shared-memory, zero-barrier ordinal split search.
+#if defined(UKL_METAL)
+#define RF_HAS_WARP_SHUFFLE 1
+static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)(metal::simd_vote::vote_t)metal::simd_ballot(pred); }
+static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) { (void)lane; return metal::simd_prefix_inclusive_sum(v); }
+static inline int32_t  rfSimdShuffleI32(int32_t v, uint16_t src)    { return metal::simd_shuffle(v, src); }
+static inline int32_t  rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return metal::simd_shuffle_down(v, d); }
+static inline float    rfSimdShuffleDownF32(float v, uint16_t d)    { return metal::simd_shuffle_down(v, d); }
+#elif defined(UKL_CUDA) && !defined(UKL_HIP)
+#define RF_HAS_WARP_SHUFFLE 1
+static __device__ __forceinline__ uint32_t rfSimdBallot(bool pred) { return __ballot_sync(0xffffffffu, pred); }
+static __device__ __forceinline__ int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) {
+    int32_t x = __shfl_up_sync(0xffffffffu, v, 1);  if (lane >= 1u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 2);          if (lane >= 2u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 4);          if (lane >= 4u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 8);          if (lane >= 8u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 16);         if (lane >= 16u) v += x;
+    return v;
+}
+static __device__ __forceinline__ int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return __shfl_sync(0xffffffffu, v, src); }
+static __device__ __forceinline__ int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return __shfl_down_sync(0xffffffffu, v, d); }
+static __device__ __forceinline__ float   rfSimdShuffleDownF32(float v, uint16_t d)    { return __shfl_down_sync(0xffffffffu, v, d); }
+#else
+#define RF_HAS_WARP_SHUFFLE 0
+#endif
+
+UKL_FUNCTION(v1,void,
+bagRowsBatchImpl) (uint32_t numRows,
+                   uint32_t numBags,
+                   uint32_t seedBase,
+                   uint32_t keep24,
+                   uint32_t sample,
+                   float scale,
+                   ROBUFFER(float) baseRows,
+                   RWBUFFER(float) decodedRows,
+                   uint32_t e,
+                   uint32_t b)
+{
+    if (b >= numBags || e >= numRows)
+        return;
+    bagRowsImpl(numRows, seedBase + b, keep24, sample, scale,
+                baseRows, decodedRows + b * numRows * 2u, e);
+}
+
+UKL_FUNCTION(v1,void,
+initBatchTreesImpl) (uint32_t curBatch,
+                     uint32_t maxNab,
+                     uint32_t width,
+                     uint32_t drawBags,
+                     ROBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                     ROBUFFER(W) hostInitWAll,
+                     RWBUFFER(W) buckets,
+                     RWBUFFER(W) wAll,
+                     RWBUFFER(TreeDepthInfo) treeDepthInfo,
+                     RWBUFFER(W) rootWAll,
+                     RWBUFFER(BatchState) batchState,
+                     uint32_t i,
+                     uint32_t slot)
+{
+    if (slot >= curBatch)
+        return;
+    const W empty = W_INIT;
+    uint32_t nab = treeTrainingInfo[slot].numActiveBuckets;
+    if (i < nab) {
+        buckets[slot * width * maxNab + i] = empty;
+    }
+    if (i == 0u) {
+        W initW = drawBags != 0u ? empty : hostInitWAll[slot];
+        wAll[slot * width] = initW;
+        rootWAll[slot] = initW;
+        TreeDepthInfo tdi;
+        tdi.depth = 0;
+        tdi.prevNumFinishedPartitions = 0;
+        tdi.prevNumActivePartitions = 0;
+        tdi.numFinishedPartitions = 0;
+        tdi.numActivePartitions = 1;
+        tdi.numSmallSideRows = 0;
+        tdi.status = 0;
+        treeDepthInfo[slot] = tdi;
+        if (slot == 0u) {
+            batchState[0].anyActive = 1u;
+            batchState[0].maxActive = 1u;
+            batchState[0].maxPrevActive = 1u;
+            batchState[0].pad = 0u;
+        }
+    }
+}
+
+SYNC_FUNCTION(v1,void,
+testFeatureBatchImpl) (uint32_t curBatch,
+                       uint32_t numRows,
+                       uint32_t nf,
+                       uint32_t maxNaf,
+                       uint32_t maxNab,
+                       uint32_t width,
+                       ROBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                       ROBUFFER(float) decodedRows,
+                       ROBUFFER(uint32_t) bucketData,
+                       ROBUFFER(uint32_t) bucketDataOffsets,
+                       ROBUFFER(uint32_t) bucketNumbers,
+                       ROBUFFER(uint32_t) bucketEntryBits,
+                       ROBUFFER(uint32_t) activeFeatureList,
+                       RWLOCAL(W) w,
+                       uint32_t maxLocalBuckets,
+                       RWBUFFER(W) buckets,
+                       uint32_t fidx,
+                       uint32_t slot,
+                       uint32_t lid0, uint32_t lsz0,
+                       uint32_t gid0, uint32_t gsz0)
+{
+    if (slot >= curBatch)
+        SYNC_RETURN();
+    ROBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
+    if (fidx >= tti->numActiveFeatures)
+        SYNC_RETURN();
+    uint32_t bag = (uint32_t)tti->featureVectorSampling;
+    SYNC_CALL_15(testFeatureImpl,
+                 decodedRows + bag * numRows * 2u,
+                 numRows,
+                 bucketData,
+                 bucketDataOffsets,
+                 bucketNumbers + slot * (nf + 1u),
+                 bucketEntryBits,
+                 activeFeatureList + slot * maxNaf,
+                 w,
+                 maxLocalBuckets,
+                 buckets + slot * width * maxNab,
+                 fidx,
+                 lid0, lsz0,
+                 gid0, gsz0);
+    SYNC_RETURN();
+}
+
+SYNC_FUNCTION(v1,void,
+rootWeightsBatchImpl) (uint32_t curBatch,
+                       uint32_t nf,
+                       uint32_t maxNaf,
+                       uint32_t maxNab,
+                       uint32_t width,
+                       ROBUFFER(uint32_t) bucketNumbers,
+                       ROBUFFER(uint32_t) activeFeatureList,
+                       ROBUFFER(W) buckets,
+                       RWBUFFER(W) wAll,
+                       RWBUFFER(W) rootWAll,
+                       uint32_t slot,
+                       uint32_t lid0,
+                       uint32_t lsz0)
+{
+    if (slot >= curBatch)
+        SYNC_RETURN();
+    ROBUFFER(uint32_t) bn = bucketNumbers + slot * (nf + 1u);
+    ROBUFFER(uint32_t) afl = activeFeatureList + slot * maxNaf;
+    ROBUFFER(W) bkts = buckets + slot * width * maxNab;
+    RWBUFFER(W) wOut = wAll + slot * width;
+    rootWeightsImpl(bn, afl, bkts, wOut, lid0, lsz0);
+    ukl_threadgroup_barrier();
+    if (lid0 == 0u) {
+        rootWAll[slot] = wOut[0];
+    }
+    SYNC_RETURN();
+}
+
+// Single-warp (32-lane) zero-shared-memory, zero-barrier ordinal & 1-vs-rest split finder across a batch of trees.
+// Skips CART categorical-subset features (featureIsOrdinal[f] == 2), which are handled by
+// getPartitionSplitsSubsetBatchImpl only when hasSubsets > 0.
+SYNC_FUNCTION(v1,void,
+getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
+                                     uint32_t nf,
+                                     uint32_t maxNaf,
+                                     uint32_t maxNab,
+                                     uint32_t width,
+                                     CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                                     ROBUFFER(uint32_t) bucketNumbers,
+                                     ROBUFFER(uint32_t) activeFeatureList,
+                                     ROBUFFER(uint32_t) featureIsOrdinal,
+                                     ROBUFFER(W) buckets,
+                                     ROBUFFER(W) wAll,
+                                     RWBUFFER(PartitionSplit) featurePartitionSplits,
+                                     ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                                     RWBUFFER(BatchState) batchState,
+                                     uint32_t partWorkerId, uint32_t partWorkerSize,
+                                     uint32_t fidx, uint32_t slot,
+                                     uint16_t lid0, uint16_t lsz0)
+{
+    // Thread (0,0,0,0) clears batchState before the subsequent bestSplitAndAssignBatchKernel writes it.
+    if (partWorkerId == 0u && fidx == 0u && slot == 0u && lid0 == 0u) {
+        batchState[0].anyActive = 0u;
+        batchState[0].maxActive = 0u;
+        batchState[0].maxPrevActive = 0u;
+    }
+    if (slot >= curBatch)
+        SYNC_RETURN();
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        SYNC_RETURN();
+
+    CONSTBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
+    const uint16_t naf = tti->numActiveFeatures;
+    if (fidx >= (uint32_t)naf)
+        SYNC_RETURN();
+
+    ROBUFFER(uint32_t) afl = activeFeatureList + slot * maxNaf;
+    const uint16_t f = (uint16_t)afl[fidx];
+    const uint32_t fKind = featureIsOrdinal[f];
+    if (fKind == 2u)
+        SYNC_RETURN();
+
+    ROBUFFER(uint32_t) bn = bucketNumbers + slot * (nf + 1u);
+    const uint32_t bucketStart = bn[f];
+    const uint32_t numBuckets = bn[f + 1u] - bucketStart;
+    const uint32_t totalBuckets = tti->numActiveBuckets;
+    const uint32_t numActivePartitions = tdi->numActivePartitions;
+    const bool ordinal = (fKind == 1u);
+    const uint32_t criterion = tti->splitCriterion;
+    const bool isVariance = ((criterion & 0xffu) == SPLIT_CRITERION_VARIANCE);
+
+    ROBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
+    ROBUFFER(W) treeWAll = wAll + slot * width;
+    RWBUFFER(PartitionSplit) treeOut = featurePartitionSplits + slot * width * maxNaf;
+    const W wZero = W_INIT;
+
+#if RF_HAS_WARP_SHUFFLE
+    (void)lsz0;
+    const uint16_t lane = lid0;
+    for (uint32_t partition = partWorkerId;  partition < numActivePartitions;  partition += partWorkerSize) {
+        W pAll = treeWAll[partition];
+        if (pAll.count == 0 || pAll.vals[0] == 0 || pAll.vals[1] == 0) {
+            if (lane == 0u) {
+                RWBUFFER(PartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            continue;
+        }
+
+        ROBUFFER(W) myW = treeBuckets + (totalBuckets * partition) + bucketStart;
+        const int64_t baseVar = isVariance ? varianceFixed(pAll) : 0;
+        float bestScore = INFINITY;
+        int32_t bestIdx = -1;
+        W bestW = W_INIT;
+
+        if (ordinal) {
+            if (numBuckets <= 32u) {
+                W wb = (lane < numBuckets) ? myW[lane] : wZero;
+                int32_t p0 = rfSimdPrefixIncI32(wb.vals[0], lane);
+                int32_t p1 = rfSimdPrefixIncI32(wb.vals[1], lane);
+                int32_t pc = rfSimdPrefixIncI32(wb.count, lane);
+                if (wb.count > 0 && pc < pAll.count) {
+                    W cw = { { p0, p1 }, pc };
+                    float sc = scoreSplitWithBase(cw, pAll, baseVar, criterion);
+                    if (sc < bestScore) {
+                        bestScore = sc;
+                        bestIdx = (int32_t)lane;
+                        bestW = cw;
+                    }
+                }
+            }
+            else {
+                W prefix = W_INIT;
+                for (uint32_t start = 0u;  start < numBuckets;  start += 32u) {
+                    uint32_t b = start + (uint32_t)lane;
+                    W wb = (b < numBuckets) ? myW[b] : wZero;
+                    if (rfSimdBallot(wb.count > 0) == 0u)
+                        continue;
+                    int32_t p0 = prefix.vals[0] + rfSimdPrefixIncI32(wb.vals[0], lane);
+                    int32_t p1 = prefix.vals[1] + rfSimdPrefixIncI32(wb.vals[1], lane);
+                    int32_t pc = prefix.count   + rfSimdPrefixIncI32(wb.count, lane);
+                    prefix.vals[0] = rfSimdShuffleI32(p0, 31u);
+                    prefix.vals[1] = rfSimdShuffleI32(p1, 31u);
+                    prefix.count   = rfSimdShuffleI32(pc, 31u);
+                    if (wb.count > 0 && pc < pAll.count) {
+                        W cw = { { p0, p1 }, pc };
+                        float sc = scoreSplitWithBase(cw, pAll, baseVar, criterion);
+                        if (sc < bestScore || (sc == bestScore && bestIdx >= 0 && (int32_t)b < bestIdx)) {
+                            bestScore = sc;
+                            bestIdx = (int32_t)b;
+                            bestW = cw;
+                        }
+                    }
+                    if (prefix.count >= pAll.count)
+                        break;
+                }
+            }
+        }
+        else {
+            for (uint32_t b = lane;  b < numBuckets;  b += 32u) {
+                W wb = myW[b];
+                if (wb.count > 0 && wb.count < pAll.count) {
+                    float sc = scoreSplitWithBase(wb, pAll, baseVar, criterion);
+                    if (sc < bestScore || (sc == bestScore && bestIdx >= 0 && (int32_t)b < bestIdx)) {
+                        bestScore = sc;
+                        bestIdx = (int32_t)b;
+                        bestW = wb;
+                    }
+                }
+            }
+        }
+
+        // Zero-shared-memory 5-step warp-shuffle argmin reduction with deterministic index tie-breaking.
+        for (uint16_t d = 16u;  d > 0u;  d >>= 1) {
+            int32_t iOther  = rfSimdShuffleDownI32(bestIdx, d);
+            float   sOther  = rfSimdShuffleDownF32(bestScore, d);
+            int32_t v0Other = rfSimdShuffleDownI32(bestW.vals[0], d);
+            int32_t v1Other = rfSimdShuffleDownI32(bestW.vals[1], d);
+            int32_t cOther  = rfSimdShuffleDownI32(bestW.count, d);
+            if (iOther >= 0 && (bestIdx < 0 || sOther < bestScore || (sOther == bestScore && iOther < bestIdx))) {
+                bestScore = sOther;
+                bestIdx = iOther;
+                bestW.vals[0] = v0Other;
+                bestW.vals[1] = v1Other;
+                bestW.count = cOther;
+            }
+        }
+
+        if (lane == 0u) {
+            RWBUFFER(PartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+            if (bestIdx < 0 || bestScore == INFINITY) {
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            else {
+                // Store only the 36 non-subset bytes (ordinal/1-vs-rest splits never read subset[16]).
+                out->score = bestScore;
+                out->feature = (int32_t)f;
+                out->value = bestIdx + (ordinal ? 1 : 0);
+                out->left = bestW;
+                out->right.vals[0] = pAll.vals[0] - bestW.vals[0];
+                out->right.vals[1] = pAll.vals[1] - bestW.vals[1];
+                out->right.count   = pAll.count   - bestW.count;
+            }
+        }
+    }
+#else
+    // Portable fallback for CPU/OpenCL/HIP: lane 0 scans sequentially with exact same tie-breaking.
+    (void)lsz0;
+    if (lid0 == 0u) {
+        for (uint32_t partition = partWorkerId;  partition < numActivePartitions;  partition += partWorkerSize) {
+            W pAll = treeWAll[partition];
+            RWBUFFER(PartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+            if (pAll.count == 0 || pAll.vals[0] == 0 || pAll.vals[1] == 0) {
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+                continue;
+            }
+            ROBUFFER(W) myW = treeBuckets + (totalBuckets * partition) + bucketStart;
+            const int64_t baseVar = isVariance ? varianceFixed(pAll) : 0;
+            float bestScore = INFINITY;
+            int32_t bestIdx = -1;
+            W bestW = W_INIT;
+            W prefix = W_INIT;
+            for (uint32_t b = 0u;  b < numBuckets;  ++b) {
+                W wb = myW[b];
+                if (ordinal) {
+                    prefix = addW(prefix, wb);
+                    if (wb.count > 0 && prefix.count < pAll.count) {
+                        float sc = scoreSplitWithBase(prefix, pAll, baseVar, criterion);
+                        if (sc < bestScore) { bestScore = sc; bestIdx = (int32_t)b; bestW = prefix; }
+                    }
+                    if (prefix.count >= pAll.count) break;
+                }
+                else if (wb.count > 0 && wb.count < pAll.count) {
+                    float sc = scoreSplitWithBase(wb, pAll, baseVar, criterion);
+                    if (sc < bestScore) { bestScore = sc; bestIdx = (int32_t)b; bestW = wb; }
+                }
+            }
+            if (bestIdx < 0 || bestScore == INFINITY) {
+                out->score = INFINITY;
+                out->feature = -1;
+                out->value = -1;
+            }
+            else {
+                out->score = bestScore;
+                out->feature = (int32_t)f;
+                out->value = bestIdx + (ordinal ? 1 : 0);
+                out->left = bestW;
+                out->right.vals[0] = pAll.vals[0] - bestW.vals[0];
+                out->right.vals[1] = pAll.vals[1] - bestW.vals[1];
+                out->right.count   = pAll.count   - bestW.count;
+            }
+        }
+    }
+#endif
+    SYNC_RETURN();
+}
+
+// Dedicated CART categorical-subset split finder: runs ONLY on subset features (listed in subsetFeatureFidx),
+// so ordinal features run in the 0-shared-memory 32-lane kernel at full occupancy.
+SYNC_FUNCTION(v1,void,
+getPartitionSplitsSubsetBatchImpl) (uint32_t curBatch,
+                                    uint32_t nf,
+                                    uint32_t maxNaf,
+                                    uint32_t maxSubNaf,
+                                    uint32_t maxNab,
+                                    uint32_t width,
+                                    CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                                    ROBUFFER(uint32_t) bucketNumbers,
+                                    ROBUFFER(uint32_t) activeFeatureList,
+                                    ROBUFFER(uint32_t) subsetFeatureFidx,
+                                    ROBUFFER(uint32_t) featureIsOrdinal,
+                                    ROBUFFER(W) buckets,
+                                    ROBUFFER(W) wAll,
+                                    RWBUFFER(PartitionSplit) featurePartitionSplits,
+                                    ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                                    RWLOCAL(WIndexed) wLocal,
+                                    uint32_t wLocalSize,
+                                    RWLOCAL(WIndexed) wStartBest,
+                                    RWLOCAL(WIndexed) wRanked,
+                                    RWLOCAL(uint16_t) ranked,
+                                    uint32_t partWorkerId, uint32_t partWorkerSize,
+                                    uint32_t sidx, uint32_t slot,
+                                    uint16_t lid0, uint16_t lsz0)
+{
+    if (slot >= curBatch || sidx >= maxSubNaf)
+        SYNC_RETURN();
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        SYNC_RETURN();
+    uint32_t fidx = subsetFeatureFidx[slot * maxSubNaf + sidx];
+    if (fidx >= (uint32_t)treeTrainingInfo[slot].numActiveFeatures)
+        SYNC_RETURN();
+    SYNC_CALL_19(getPartitionSplitsImpl,
+                 treeTrainingInfo + slot,
+                 bucketNumbers + slot * (nf + 1u),
+                 activeFeatureList + slot * maxNaf,
+                 featureIsOrdinal,
+                 buckets + slot * width * maxNab,
+                 wAll + slot * width,
+                 featurePartitionSplits + slot * width * maxNaf,
+                 tdi,
+                 wLocal, wLocalSize, wStartBest, wRanked, ranked,
+                 (uint16_t)fidx, (uint16_t)maxNaf,
+                 lid0, lsz0,
+                 (uint16_t)partWorkerId, (uint16_t)partWorkerSize);
+    SYNC_RETURN();
+}
+
+SYNC_FUNCTION(v1,void,
+getPartitionSplitsBatchImpl) (uint32_t curBatch,
+                              uint32_t nf,
+                              uint32_t maxNaf,
+                              uint32_t maxNab,
+                              uint32_t width,
+                              CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                              ROBUFFER(uint32_t) bucketNumbers,
+                              ROBUFFER(uint32_t) activeFeatureList,
+                              ROBUFFER(uint32_t) featureIsOrdinal,
+                              ROBUFFER(W) buckets,
+                              ROBUFFER(W) wAll,
+                              RWBUFFER(PartitionSplit) featurePartitionSplits,
+                              ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                              RWBUFFER(BatchState) batchState,
+                              RWLOCAL(WIndexed) wLocal,
+                              uint32_t wLocalSize,
+                              RWLOCAL(WIndexed) wStartBest,
+                              RWLOCAL(WIndexed) wRanked,
+                              RWLOCAL(uint16_t) ranked,
+                              uint32_t partWorkerId, uint32_t partWorkerSize,
+                              uint32_t fidx, uint32_t slot,
+                              uint16_t lid0, uint16_t lsz0)
+{
+    if (partWorkerId == 0u && fidx == 0u && slot == 0u && lid0 == 0u) {
+        batchState[0].anyActive = 0u;
+        batchState[0].maxActive = 0u;
+        batchState[0].maxPrevActive = 0u;
+    }
+    if (slot >= curBatch)
+        SYNC_RETURN();
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        SYNC_RETURN();
+    SYNC_CALL_19(getPartitionSplitsImpl,
+                 treeTrainingInfo + slot,
+                 bucketNumbers + slot * (nf + 1u),
+                 activeFeatureList + slot * maxNaf,
+                 featureIsOrdinal,
+                 buckets + slot * width * maxNab,
+                 wAll + slot * width,
+                 featurePartitionSplits + slot * width * maxNaf,
+                 tdi,
+                 wLocal, wLocalSize, wStartBest, wRanked, ranked,
+                 (uint16_t)fidx, (uint16_t)maxNaf,
+                 lid0, lsz0,
+                 (uint16_t)partWorkerId, (uint16_t)partWorkerSize);
+    SYNC_RETURN();
+}
+
+// Fused bestPartitionSplit + assignPartitionNumbers across a batch of trees (1 warp per tree, dynamic RWLOCAL
+// inactivePartitions[width] = 1-2 KB instead of 32.6 KB). Avoids 100-byte IndexedPartitionSplit register copies
+// and skips 64-byte subset[16] stores when hasSubsets == 0. Also zeros nextNumActive when all splits are discarded
+// so completed trees immediately stop consuming GPU work and trigger UglyCL early loop exit via batchState.
+SYNC_FUNCTION(v1,void,
+bestSplitAndAssignBatchImpl) (uint32_t curBatch,
+                              uint32_t maxNaf,
+                              uint32_t width,
+                              uint32_t splitsStride,
+                              uint32_t doAssign,
+                              uint32_t hasSubsets,
+                              ROBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                              RWBUFFER(TreeDepthInfo) treeDepthInfo,
+                              ROBUFFER(PartitionSplit) featurePartitionSplits,
+                              RWBUFFER(PartitionIndex) partitionIndexes,
+                              RWBUFFER(IndexedPartitionSplit) allPartitionSplits,
+                              RWBUFFER(PartitionInfo) partitionInfo,
+                              RWBUFFER(uint8_t) smallSideIndexes,
+                              RWBUFFER(uint16_t) smallSideIndexToPartition,
+                              RWBUFFER(BatchState) batchState,
+                              RWLOCAL(uint16_t) inactivePartitions,
+                              RWLOCAL(atomic_uint) scratch,
+                              uint32_t slot,
+                              uint16_t workerId,
+                              uint16_t workgroupSize)
+{
+    if (slot >= curBatch)
+        SYNC_RETURN();
+
+    ROBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
+    RWBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    const uint16_t depth = (uint16_t)tdi->depth;
+    if (depth != 0u && tdi->status != 0u)
+        SYNC_RETURN();
+    const uint16_t numActivePartitions = depth == 0u ? 1u : (uint16_t)tdi->numActivePartitions;
+    if (numActivePartitions == 0u)
+        SYNC_RETURN();
+
+    const uint16_t numActiveFeatures = tti->numActiveFeatures;
+    const uint16_t maxNumActivePartitions = tti->maxNumActivePartitions;
+
+    ROBUFFER(PartitionSplit) featSplits = featurePartitionSplits + slot * width * maxNaf;
+    RWBUFFER(PartitionIndex) partIdx = partitionIndexes + slot * width;
+    RWBUFFER(IndexedPartitionSplit) outSplits = allPartitionSplits + slot * splitsStride + (depth == 0u ? 0u : tdi->numFinishedPartitions);
+    RWBUFFER(PartitionInfo) partInfo = partitionInfo + slot * width;
+    RWBUFFER(uint8_t) ssiOut = smallSideIndexes + slot * width;
+    RWBUFFER(uint16_t) ssi2pOut = smallSideIndexToPartition + slot * 256u;
+
+    if (workerId == 0u && depth == 0u)
+        tdi->status = 0u;
+
+    // Pass 1 (fused): each lane finds best split for partition p = i + workerId, writes outSplits[p] without
+    // touching subset[16] when hasSubsets == 0, and classifies discard/keep via warp ballot.
+    uint32_t numInactive = 0u;
+    uint32_t firstIndex = 0u;
+    uint32_t firstSmallSide = 0u;
+    bool firstDir = false;
+    bool firstDiscard = true;
+    for (uint16_t i = 0;  i < numActivePartitions;  i += workgroupSize) {
+        uint16_t p = i + workerId;
+        bool discard = false;
+        if (p < numActivePartitions) {
+            uint32_t bestIndex = (depth == 0u ? 1u : partIdx[p].index);
+            float bestScore = INFINITY;
+            int32_t bestFeature = -1;
+            int32_t bestValue = -1;
+            W bestLeft = W_INIT;
+            W bestRight = W_INIT;
+            int32_t bestFidx = -1;
+            if (bestIndex != 0u) {
+                for (uint32_t fidx = 0;  fidx < numActiveFeatures;  ++fidx) {
+                    ROBUFFER(PartitionSplit) sp = featSplits + p * numActiveFeatures + fidx;
+                    if (sp->value < 0)
+                        continue;
+                    float sc = sp->score;
+                    if (sc < bestScore) {
+                        bestScore = sc;
+                        bestFidx = (int32_t)fidx;
+                    }
+                }
+                if (bestFidx >= 0) {
+                    ROBUFFER(PartitionSplit) win = featSplits + p * numActiveFeatures + (uint32_t)bestFidx;
+                    bestFeature = win->feature;
+                    bestValue = win->value;
+                    bestLeft = win->left;
+                    bestRight = win->right;
+                }
+            }
+            RWBUFFER(IndexedPartitionSplit) dst = outSplits + p;
+            dst->index = bestIndex;
+            dst->score = bestScore;
+            dst->feature = bestFeature;
+            dst->value = bestValue;
+            dst->left = bestLeft;
+            dst->right = bestRight;
+            if (hasSubsets != 0u) {
+                if (bestFidx >= 0) {
+                    ROBUFFER(PartitionSplit) win = featSplits + p * numActiveFeatures + (uint32_t)bestFidx;
+                    for (uint32_t w = 0;  w < CATEGORY_SET_WORDS;  ++w)
+                        dst->subset[w] = win->subset[w];
+                }
+                else {
+                    for (uint32_t w = 0;  w < CATEGORY_SET_WORDS;  ++w)
+                        dst->subset[w] = 0u;
+                }
+            }
+            discard = (bestFeature == -1)
+                || ((bestLeft.vals[0] == 0 || bestLeft.vals[1] == 0)
+                    && (bestRight.vals[0] == 0 || bestRight.vals[1] == 0));
+            if (i == 0) {
+                firstIndex = bestIndex;
+                firstDiscard = discard;
+                if (!discard) {
+                    firstSmallSide = (uint32_t)min(bestLeft.count, bestRight.count);
+                    firstDir = (bestLeft.count < bestRight.count);
+                }
+            }
+        }
+
+        if (doAssign != 0u) {
+            uint32_t discardWhich = ukl_simdgroup_ballot(discard, workerId, scratch);
+            uint32_t numDiscarded = ukl_popcount(discardWhich);
+            uint32_t index = numInactive + SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, discard, workerId, scratch);
+            if (p < numActivePartitions) {
+                if (discard) {
+                    ssiOut[p] = 255;
+                    inactivePartitions[index] = p;
+                }
+                else {
+                    ssiOut[p] = 0;
+                }
+            }
+            numInactive += numDiscarded;
+            ukl_simdgroup_barrier();
+        }
+    }
+
+    if (doAssign == 0u)
+        SYNC_RETURN();
+
+    const uint32_t numContinuing = (uint32_t)numActivePartitions - numInactive;
+    const uint32_t nextNumActive = numContinuing == 0u
+        ? 0u
+        : ((uint32_t)numActivePartitions + (numContinuing > numInactive ? numContinuing - numInactive : 0u));
+
+    {
+        uint32_t nextNumFinished = (depth == 0u ? 0u : tdi->numFinishedPartitions) + (uint32_t)numActivePartitions;
+        if (nextNumActive > (uint32_t)maxNumActivePartitions
+            || nextNumFinished + nextNumActive > tti->maxNumFinishedPartitions) {
+            ukl_simdgroup_barrier();
+            if (workerId == 0u)
+                tdi->status = TREE_DEPTH_STATUS_STOPPED;
+            SYNC_RETURN();
+        }
+    }
+
+    if (workerId == 0u) {
+        ssi2pOut[0] = ssi2pOut[255] = 0;
+    }
+    ukl_simdgroup_barrier();
+
+    // Pass 2: assign minor partitions using register-cached chunk 0 and field-only loads (28 B vs 100 B) for i > 0.
+    uint32_t baseN = 0u;
+    uint32_t totalSmallSideRows = 0u;
+    if (numContinuing > 0u) {
+        for (uint16_t i = 0;  i < numActivePartitions;  i += workgroupSize) {
+            uint16_t p = i + workerId;
+            RWBUFFER(PartitionInfo) info = partInfo + p;
+            bool discard = true;
+            bool direction = false;
+            uint32_t partitionSmallSideRows = 0u;
+            uint32_t splitIndex = 0u;
+            if (p < numActivePartitions) {
+                if (i == 0) {
+                    discard = firstDiscard;
+                    if (discard) {
+                        info->left = info->right = -1;
+                    }
+                    else {
+                        splitIndex = firstIndex;
+                        partitionSmallSideRows = firstSmallSide;
+                        direction = firstDir;
+                    }
+                }
+                else {
+                    ROBUFFER(IndexedPartitionSplit) sp = outSplits + p;
+                    int32_t feat = sp->feature;
+                    W l = sp->left;
+                    W r = sp->right;
+                    discard = (feat == -1)
+                        || ((l.vals[0] == 0 || l.vals[1] == 0)
+                            && (r.vals[0] == 0 || r.vals[1] == 0));
+                    if (discard) {
+                        info->left = info->right = -1;
+                    }
+                    else {
+                        splitIndex = sp->index;
+                        partitionSmallSideRows = (uint32_t)min(l.count, r.count);
+                        direction = (l.count < r.count);
+                    }
+                }
+            }
+            totalSmallSideRows += ukl_simdgroup_sum(partitionSmallSideRows, workerId, scratch);
+            bool keep = !discard;
+            uint32_t keepMask = ukl_simdgroup_ballot(keep, workerId, scratch);
+            uint32_t laneRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, keep, workerId, scratch);
+            if (keep) {
+                uint32_t minorPartitionIndex = baseN + laneRank;
+                uint32_t minorPartitionNumber = minorPartitionIndex < numInactive
+                    ? (uint32_t)inactivePartitions[minorPartitionIndex]
+                    : ((uint32_t)numActivePartitions + (minorPartitionIndex - numInactive));
+                uint32_t idx = 1u + minorPartitionIndex;
+                if (idx < 255u) {
+                    ssiOut[minorPartitionNumber] = (uint8_t)idx;
+                    ssi2pOut[idx] = (uint16_t)minorPartitionNumber;
+                }
+                else {
+                    ssiOut[minorPartitionNumber] = 255;
+                }
+                if (!direction) {
+                    info->left = p;
+                    info->right = (int32_t)minorPartitionNumber;
+                }
+                else {
+                    info->left = (int32_t)minorPartitionNumber;
+                    info->right = p;
+                }
+                partIdx[info->left].index = leftChildIndex(splitIndex);
+                partIdx[info->right].index = rightChildIndex(splitIndex);
+            }
+            baseN += ukl_popcount(keepMask);
+            ukl_simdgroup_barrier();
+        }
+        for (uint32_t n = baseN + workerId;  n < numInactive;  n += workgroupSize) {
+            uint32_t part = (uint32_t)inactivePartitions[n];
+            ssiOut[part] = 0;
+            partIdx[part].index = 0;
+        }
+        uint32_t ssiEnd = min(255u, nextNumActive / 2u);
+        for (uint32_t ssi = baseN + workerId;  ssi < ssiEnd;  ssi += workgroupSize) {
+            ssi2pOut[ssi + 1u] = 0;
+        }
+    }
+    ukl_simdgroup_barrier();
+
+    if (workerId == 0u) {
+        tdi->prevNumActivePartitions = numActivePartitions;
+        tdi->numActivePartitions = nextNumActive;
+        tdi->numSmallSideRows = totalSmallSideRows;
+        tdi->prevNumFinishedPartitions = depth == 0u ? 0u : tdi->numFinishedPartitions;
+        tdi->numFinishedPartitions = tdi->prevNumFinishedPartitions + numActivePartitions;
+        tdi->depth = depth + 1u;
+        if (nextNumActive > 0u) {
+            UKL_GLOBAL_PTR(atomic_uint) bs = CAST_RWBUFFER(batchState, atomic_uint);
+            atom_or(&bs[0], 1u);
+            rfAtomicMax(&bs[1], nextNumActive);
+            rfAtomicMax(&bs[2], (uint32_t)numActivePartitions);
+        }
+    }
+    SYNC_RETURN();
+}
+
+UKL_FUNCTION(v1,void,
+clearBucketsBatchImpl) (uint32_t curBatch,
+                        uint32_t maxNab,
+                        uint32_t width,
+                        CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                        ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                        RWBUFFER(W) buckets,
+                        RWBUFFER(W) wAll,
+                        RWBUFFER(uint32_t) numNonZeroDirectionIndices,
+                        CONSTBUFFER(uint8_t) smallSideIndexes,
+                        uint32_t partWorkerId, uint32_t partWorkerSize,
+                        uint32_t bucket, uint32_t slot)
+{
+    if (slot >= curBatch)
+        return;
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        return;
+    clearBucketsImpl(treeTrainingInfo + slot,
+                     tdi,
+                     buckets + slot * width * maxNab,
+                     wAll + slot * width,
+                     numNonZeroDirectionIndices + slot,
+                     smallSideIndexes + slot * width,
+                     (uint16_t)partWorkerId, (uint16_t)partWorkerSize,
+                     bucket);
+}
+
+SYNC_FUNCTION(v1,void,
+updatePartitionNumbersBatchImpl) (uint32_t curBatch,
+                                  uint32_t numRows,
+                                  uint32_t nf,
+                                  uint32_t width,
+                                  uint32_t splitsStride,
+                                  CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                                  ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                                  RWBUFFER(RowPartitionInfo) partitions,
+                                  RWBUFFER(uint32_t) directions,
+                                  RWBUFFER(uint32_t) numNonZeroDirectionIndices,
+                                  RWBUFFER(UpdateWorkEntry) nonZeroDirectionIndices,
+                                  ROBUFFER(uint8_t) smallSideIndexes,
+                                  ROBUFFER(IndexedPartitionSplit) allPartitionSplits,
+                                  ROBUFFER(PartitionInfo) partitionInfo,
+                                  ROBUFFER(uint32_t) bucketData,
+                                  CONSTBUFFER(uint32_t) bucketDataOffsets,
+                                  CONSTBUFFER(uint32_t) bucketNumbers,
+                                  CONSTBUFFER(uint32_t) bucketEntryBits,
+                                  CONSTBUFFER(uint32_t) featureIsOrdinal,
+                                  ROBUFFER(float) decodedRows,
+                                  RWLOCAL(UpdatePartitionNumbersLocalState) localState,
+                                  uint32_t gid0, uint32_t gsz0,
+                                  uint16_t lid0, uint16_t lsz0,
+                                  uint32_t slot)
+{
+    if (slot >= curBatch)
+        SYNC_RETURN();
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        SYNC_RETURN();
+    CONSTBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
+    uint32_t bag = (uint32_t)tti->featureVectorSampling;
+    uint32_t dirStride = (numRows + 31u) / 32u;
+    uint32_t workStride = numRows / 2u + 2u;
+    updatePartitionNumbersImpl(tti,
+                               tdi,
+                               partitions + slot * numRows,
+                               directions + slot * dirStride,
+                               numNonZeroDirectionIndices + slot,
+                               nonZeroDirectionIndices + slot * workStride,
+                               smallSideIndexes + slot * width,
+                               allPartitionSplits + slot * splitsStride,
+                               partitionInfo + slot * width,
+                               bucketData,
+                               bucketDataOffsets,
+                               bucketNumbers + slot * (nf + 1u),
+                               bucketEntryBits,
+                               featureIsOrdinal,
+                               decodedRows + bag * numRows * 2u,
+                               localState,
+                               gid0, gsz0,
+                               lid0, lsz0);
+    SYNC_RETURN();
+}
+
+SYNC_FUNCTION(v1,void,
+updateBucketsBatchImpl) (uint32_t curBatch,
+                         uint32_t numRows,
+                         uint32_t nf,
+                         uint32_t maxNaf,
+                         uint32_t maxNab,
+                         uint32_t width,
+                         CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                         ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                         ROBUFFER(RowPartitionInfo) partitions,
+                         RWBUFFER(uint32_t) directions,
+                         ROBUFFER(uint32_t) numNonZeroDirectionIndices,
+                         RWBUFFER(UpdateWorkEntry) nonZeroDirectionIndices,
+                         RWBUFFER(W) buckets,
+                         RWBUFFER(W) wAll,
+                         CONSTBUFFER(uint8_t) smallSideIndexes,
+                         CONSTBUFFER(uint16_t) smallSideIndexToPartition,
+                         ROBUFFER(float) decodedRows,
+                         ROBUFFER(uint32_t) bucketData,
+                         ROBUFFER(uint32_t) bucketDataOffsets,
+                         ROBUFFER(uint32_t) bucketNumbers,
+                         ROBUFFER(uint32_t) bucketEntryBits,
+                         ROBUFFER(uint32_t) activeFeatureList,
+                         ROBUFFER(uint32_t) featureIsOrdinal,
+                         RWLOCAL(W) wLocal,
+                         uint32_t maxLocalBuckets,
+                         RWLOCAL(UpdateBucketsLocalState) localState,
+                         uint32_t fidxPlus1,
+                         uint16_t lid0, uint16_t lsz0,
+                         uint32_t gid0, uint32_t gsz0,
+                         uint32_t slot)
+{
+    if (slot >= curBatch)
+        SYNC_RETURN();
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        SYNC_RETURN();
+    CONSTBUFFER(TreeTrainingInfo) tti = treeTrainingInfo + slot;
+    if (fidxPlus1 > (uint32_t)tti->numActiveFeatures)
+        SYNC_RETURN();
+    uint32_t bag = (uint32_t)tti->featureVectorSampling;
+    uint32_t dirStride = (numRows + 31u) / 32u;
+    uint32_t workStride = numRows / 2u + 2u;
+    updateBucketsImpl(tti,
+                      tdi,
+                      partitions + slot * numRows,
+                      directions + slot * dirStride,
+                      numNonZeroDirectionIndices + slot,
+                      nonZeroDirectionIndices + slot * workStride,
+                      buckets + slot * width * maxNab,
+                      wAll + slot * width,
+                      smallSideIndexes + slot * width,
+                      smallSideIndexToPartition + slot * 256u,
+                      decodedRows + bag * numRows * 2u,
+                      bucketData,
+                      bucketDataOffsets,
+                      bucketNumbers + slot * (nf + 1u),
+                      bucketEntryBits,
+                      activeFeatureList + slot * maxNaf,
+                      featureIsOrdinal,
+                      wLocal,
+                      maxLocalBuckets,
+                      localState,
+                      fidxPlus1,
+                      lid0, lsz0,
+                      gid0, gsz0);
+    SYNC_RETURN();
+}
+
+UKL_FUNCTION(v1,void,
+fixupBucketsBatchImpl) (uint32_t curBatch,
+                        uint32_t maxNab,
+                        uint32_t width,
+                        CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
+                        ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                        RWBUFFER(W) buckets,
+                        RWBUFFER(W) wAll,
+                        ROBUFFER(PartitionInfo) partitionInfo,
+                        ROBUFFER(uint8_t) smallSideIndexes,
+                        uint32_t bucket,
+                        uint32_t partWorkerId, uint32_t partWorkerSize,
+                        uint32_t slot)
+{
+    if (slot >= curBatch)
+        return;
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    if (tdi->status != 0u || tdi->numActivePartitions == 0u)
+        return;
+    fixupBucketsImpl(treeTrainingInfo + slot,
+                     tdi,
+                     buckets + slot * width * maxNab,
+                     wAll + slot * width,
+                     partitionInfo + slot * width,
+                     smallSideIndexes + slot * width,
+                     bucket,
+                     (uint16_t)partWorkerId, (uint16_t)partWorkerSize);
+}
+
+UKL_FUNCTION(v1,void,
+copyContinuationBatchImpl) (uint32_t curBatch,
+                            uint32_t numRows,
+                            uint32_t width,
+                            uint32_t treeMaxDepth,
+                            ROBUFFER(TreeDepthInfo) treeDepthInfo,
+                            ROBUFFER(RowPartitionInfo) partitionsIn,
+                            ROBUFFER(W) wAllIn,
+                            ROBUFFER(PartitionIndex) partitionIndexesIn,
+                            RWBUFFER(RowPartitionInfo) partitionsOut,
+                            RWBUFFER(W) wAllOut,
+                            RWBUFFER(PartitionIndex) partitionIndexesOut,
+                            uint32_t i,
+                            uint32_t slot)
+{
+    if (slot >= curBatch)
+        return;
+    ROBUFFER(TreeDepthInfo) tdi = treeDepthInfo + slot;
+    uint32_t nap = tdi->numActivePartitions;
+    if (nap == 0u)
+        return;
+    if (tdi->status != TREE_DEPTH_STATUS_STOPPED && tdi->depth >= treeMaxDepth)
+        return;
+    if (i < numRows) {
+        partitionsOut[slot * numRows + i] = partitionsIn[slot * numRows + i];
+    }
+    if (i < nap) {
+        wAllOut[slot * width + i] = wAllIn[slot * width + i];
+        partitionIndexesOut[slot * width + i] = partitionIndexesIn[slot * width + i];
+    }
 }
