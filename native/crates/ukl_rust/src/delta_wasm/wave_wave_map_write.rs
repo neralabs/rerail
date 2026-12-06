@@ -2069,6 +2069,7 @@ unsafe fn b4_wv_fn_holds(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>, a2: 
 }
 
 /// `wv_fn_call`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b5_wv_fn_call(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>, a2: R<4>, a3: R<4>, a4: R<2>, a5: R<2>, a6: R<4>, a7: R<4>) -> R<2> {
@@ -5164,6 +5165,7 @@ unsafe fn b10_wv_value(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>, a2: R<
 }
 
 /// `wv_xvalue`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b11_wv_xvalue(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<2>) -> R<4> {
@@ -10889,6 +10891,7 @@ unsafe fn b40_rr_view(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>, a2: R<4
 }
 
 /// `wv_cell`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b41_wv_cell(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>, a2: R<4>, a3: R<2>, a4: R<2>, a5: R<2>) -> R<4> {
@@ -11867,6 +11870,7 @@ unsafe fn b48_wv_rhead(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<2>, a2: R<
 }
 
 /// `rl_cell`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b49_rl_cell(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>, a2: R<2>, a3: R<2>, a4: R<2>, a5: R<2>) -> R<4> {
@@ -12640,6 +12644,7 @@ unsafe fn b51_text_utf8(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<2>, a1: R<4>) -> R<
 }
 
 /// `ft_char`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b52_ft_char(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<4>) -> R<2> {
@@ -14495,6 +14500,7 @@ unsafe fn b67_state_get(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<2>, a2: R
 }
 
 /// `blob_find`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b68_blob_find(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<4>, a1: R<2>, a2: u64, a3: u64) -> R<2> {
@@ -26711,6 +26717,7 @@ unsafe fn b153_wv_doc(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u64, a2: R<2>,
 }
 
 /// `wv_xvalue`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b154_wv_xvalue(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: R<2>) -> R<4> {
@@ -29581,6 +29588,7 @@ unsafe fn b169_rr_view(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: R<4>, a2: u64
 }
 
 /// `wv_cell`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b170_wv_cell(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u64, a2: R<4>, a3: R<2>, a4: R<2>, a5: R<2>) -> R<4> {
@@ -30431,6 +30439,7 @@ unsafe fn b177_wv_rhead(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: R<2>, a2: R<
 }
 
 /// `rl_cell`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b178_rl_cell(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u64, a2: R<2>, a3: R<2>, a4: R<2>, a5: R<2>) -> R<4> {
@@ -30681,6 +30690,7 @@ unsafe fn b179_text_utf8(cx: &Cx, fp: *mut u8, k: R<2>, a0: R<2>, a1: u64) -> R<
 }
 
 /// `ft_char`, called.
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 #[target_feature(enable = "simd128")]
 unsafe fn b180_ft_char(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u64) -> u32 {
