@@ -538,7 +538,7 @@ fn run_on(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::run
 fn a_structure_in_the_frame_read_after_a_barrier_is_each_lanes() {
     let out = ran_with(
         "typedef struct Sm { uint32_t w[18]; } Sm;\n\
-         typedef struct Dv { uint32_t w[34]; } Dv;\n\
+         typedef struct Dv { uint32_t w[35]; } Dv;\n\
          UKL_INLINE Sm sm_make(uint32_t lid) { Sm s; for (uint32_t k = 0u; k < 18u; k++) s.w[k] = lid * 0x9e3779b9u + k; return s; }\n\
          UKL_INLINE Sm sm_pass(Sm s) { Sm t = s; t.w[3] ^= 0x55u; return t; }\n\
          UKL_INLINE uint32_t sm_sum(Sm s) { uint32_t a = 0u; for (uint32_t k = 0u; k < 18u; k++) a += s.w[k] * (k + 1u); return a; }\n\

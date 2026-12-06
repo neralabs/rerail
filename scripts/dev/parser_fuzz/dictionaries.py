@@ -287,6 +287,12 @@ def build_dictionary(target: str) -> str | None:
     """Return libFuzzer dictionary text for `target`, or None for binary recipe/tape targets."""
     if target == "tape" or target.startswith("tree-") or target.startswith("reader-"):
         return None
+    if target.startswith("mapped-"):
+        return (
+            '"RRT1"\n"RR17"\n"RRTZ"\n"RAX1"\n"RRPOUT01"\n"RRPROG01"\n"RRBITS01"\n"rrlrun01"\n'
+            '"\\x00\\x00\\x00\\x00"\n"\\xff\\xff\\xff\\xff"\n"\\xfe\\xfe\\xfe\\xfe"\n'
+            '"\\x20\\x00\\x00\\x00"\n"\\xff\\xff\\xff\\x7f"\n"\\x00\\x00\\x00\\x80"\n'
+        )
     base_dialect = target
     if target.startswith(("fragment-", "aot-")):
         base_dialect = target.split("-", 1)[1]

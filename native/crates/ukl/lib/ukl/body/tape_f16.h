@@ -49,13 +49,28 @@ CLIF_16_RARE uint64_t CLIF_16(side)(CLIF_16_ARGS, uint32_t k, uint32_t i)
     uint32_t p = i >> 10;
     uint32_t start = (uint32_t)CLIF_16(ld)(CLIF_16_PASS, parts, p * 4u, 4u);
     uint32_t limit = (uint32_t)CLIF_16(ld)(CLIF_16_PASS, parts, p * 4u + 4u, 4u);
-    uint32_t blocks = (CLIF_16(view)(CLIF_16_PASS, CLIF_T_NODES) + (CLIF_T_BLOCK - 1u)) >> 8;
-    uint32_t nsub = ukl_min(CLIF_T_SUB, blocks - p * CLIF_T_SUB);
+#if !RERAIL_TRUST_MAPPED
+    uint32_t tlen = CLIF_16(view)(CLIF_16_PASS, CLIF_T_TAPE_LEN);
+    if (tlen != 0u) {
+        if ((uint64_t)side + 8ul > (uint64_t)tlen)
+            return 0ul;
+        uint32_t max_lim = tlen - side - 8u;
+        limit = ukl_min(limit, max_lim);
+        start = ukl_min(start, limit);
+    }
+#endif
+    uint64_t blocks64 = ((uint64_t)CLIF_16(view)(CLIF_16_PASS, CLIF_T_NODES) + (uint64_t)(CLIF_T_BLOCK - 1u)) >> 8;
+    uint64_t first64 = (uint64_t)p * (uint64_t)CLIF_T_SUB;
+    uint32_t nsub = blocks64 > first64 ? (uint32_t)ukl_min((uint64_t)CLIF_T_SUB, blocks64 - first64) : 0u;
+    if (nsub == 0u)
+        return 0ul;
+    uint64_t start64 = (uint64_t)start, limit64 = (uint64_t)limit;
     uint32_t j = (i >> 8) & (CLIF_T_SUB - 1u);
     // The block's run of offsets: from the end of the one before (0 for the part's first) to its own end.
-    uint32_t lo = j == 0u ? 0u : (uint32_t)CLIF_16(ld)(CLIF_16_PASS, side, ukl_min(start + 2u * (j - 1u), limit), 2u);
-    uint32_t hi = (uint32_t)CLIF_16(ld)(CLIF_16_PASS, side, ukl_min(start + 2u * j, limit), 2u);
-    uint32_t offsets = start + 2u * nsub;
+    // All offset sums stay in uint64_t before clamping to `limit64` so high `start` cannot wrap uint32_t.
+    uint32_t lo = j == 0u ? 0u : (uint32_t)CLIF_16(ld)(CLIF_16_PASS, side, (uint32_t)ukl_min(start64 + 2ul * (uint64_t)(j - 1u), limit64), 2u);
+    uint32_t hi = (uint32_t)CLIF_16(ld)(CLIF_16_PASS, side, (uint32_t)ukl_min(start64 + 2ul * (uint64_t)j, limit64), 2u);
+    uint64_t offsets64 = start64 + 2ul * (uint64_t)nsub;
     uint32_t low = i & (CLIF_T_BLOCK - 1u);
     // The first offset at or past the node's low byte: in the ascending run, the count of its offsets below it, 8 a
     // word, each byte compared unsigned within the word (its low 7 bits by a subtraction that borrows from no other
@@ -63,7 +78,7 @@ CLIF_16_RARE uint64_t CLIF_16(side)(CLIF_16_ARGS, uint32_t k, uint32_t i)
     uint64_t h = 0x8080808080808080ul, l8 = (uint64_t)low * 0x0101010101010101ul;
     uint32_t found = lo;
     for (uint32_t q = lo; q < hi; q += 8u) {
-        uint64_t x = CLIF_16(ld)(CLIF_16_PASS, side, ukl_min(offsets + q, limit), 8u);
+        uint64_t x = CLIF_16(ld)(CLIF_16_PASS, side, (uint32_t)ukl_min(offsets64 + (uint64_t)q, limit64), 8u);
         uint64_t d = (x | h) - (l8 & ~h);
         uint64_t lt = h & ((~x & l8) | (~(x ^ l8) & ~d));
         uint32_t left = hi - q;
@@ -72,8 +87,8 @@ CLIF_16_RARE uint64_t CLIF_16(side)(CLIF_16_ARGS, uint32_t k, uint32_t i)
     lo = found;
     // The values follow the part's offsets.
     uint32_t vw = (CLIF_16(view)(CLIF_16_PASS, CLIF_T_WIDTHS) >> ((4u * k + 16u) & 31u)) & 15u;
-    uint32_t count = (uint32_t)CLIF_16(ld)(CLIF_16_PASS, side, ukl_min(start + 2u * (nsub - 1u), limit), 2u);
-    uint32_t at = ukl_min(offsets + count + lo * vw, limit);
+    uint32_t count = (uint32_t)CLIF_16(ld)(CLIF_16_PASS, side, (uint32_t)ukl_min(start64 + 2ul * (uint64_t)(nsub - 1u), limit64), 2u);
+    uint32_t at = (uint32_t)ukl_min(offsets64 + (uint64_t)count + (uint64_t)lo * (uint64_t)vw, limit64);
     return CLIF_16(ld)(CLIF_16_PASS, side, at, 8u) & clif_t_mask(vw);
 }
 

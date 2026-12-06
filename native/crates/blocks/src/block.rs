@@ -188,6 +188,8 @@ pub struct Block {
     writable: bool,
     /// A slab's owner, when the block lives in one: dropped with the block, which never unmaps it.
     backing: Option<Box<dyn Backing>>,
+    /// Guarded/ASLR/huge-page OS mapping descriptor when this block owns its mapping (`backing.is_none()`).
+    vm: Option<crate::mem::VmMapping>,
     /// Its memory is not fresh (a recycled slab): no allocation reads zero.
     dirty: bool,
     /// It keeps a free list (decision 0342, its lists in its ledger): false for a bump block.
@@ -247,10 +249,29 @@ impl Flush {
 
 impl Block {
     /// An anonymous block of `reserved` bytes of address space: nothing is resident until written.
+    /// Surrounded by leading & trailing `PROT_NONE` guard pages with ASLR and huge-page alignment.
     pub fn anon(kind: u32, reserved: usize) -> Block {
-        let reserved = round_up(reserved.max(PAGE), PAGE);
-        let p = crate::mem::reserve(reserved);
-        let b = Block::make(p, reserved, 0, None, true, None);
+        assert!(
+            reserved <= crate::MAX_BLOCK_BYTES,
+            "anonymous block reservation {reserved} exceeds MAX_BLOCK_BYTES={} (BLOCKS_32BIT={})",
+            crate::MAX_BLOCK_BYTES,
+            crate::BLOCKS_32BIT
+        );
+        let unit = if reserved >= crate::HUGE_PAGE { crate::HUGE_PAGE } else { PAGE };
+        let reserved = round_up(reserved.max(PAGE), unit);
+        assert!(
+            reserved <= crate::MAX_BLOCK_BYTES,
+            "rounded anonymous block reservation {reserved} exceeds MAX_BLOCK_BYTES={} (BLOCKS_32BIT={})",
+            crate::MAX_BLOCK_BYTES,
+            crate::BLOCKS_32BIT
+        );
+        let vm = crate::mem::reserve_guarded(reserved, crate::mem::VmOptions::for_anon(reserved)).unwrap_or_else(|e| {
+            panic!(
+                "guarded mmap of {reserved} bytes failed ({e}): {} GiB reserved and not released",
+                crate::mem::reserved() >> 30
+            )
+        });
+        let b = Block::make(vm.base, vm.mapped_len, 0, None, true, None, Some(vm));
         b.init(kind);
         b
     }
@@ -265,20 +286,41 @@ impl Block {
     /// A block backed by the file at `path`: sparse, and written back by the OS (no `fsync`).
     #[cfg(any(unix, windows))]
     pub fn file(path: &Path, kind: u32, reserved: usize) -> io::Result<Block> {
-        let reserved = round_up(reserved.max(PAGE), PAGE);
+        if reserved > crate::MAX_BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("file block reservation {reserved} exceeds MAX_BLOCK_BYTES={}", crate::MAX_BLOCK_BYTES),
+            ));
+        }
+        let unit = if reserved >= crate::HUGE_PAGE { crate::HUGE_PAGE } else { PAGE };
+        let reserved = round_up(reserved.max(PAGE), unit);
+        if reserved > crate::MAX_BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("page-rounded file block reservation {reserved} exceeds MAX_BLOCK_BYTES={}", crate::MAX_BLOCK_BYTES),
+            ));
+        }
         // The user's alone (decision 0574): its folder checked, the file made `0600`.
         let f = crate::mapped::open_write(path, true, true)?;
         // NTFS allocates a file's length unless it is sparse; a Unix file system leaves a hole.
         #[cfg(windows)]
         crate::windows::sparse(&f)?;
         f.set_len(reserved as u64)?;
-        let p = map_shared(&f, reserved, true)?;
-        let b = Block::make(p, reserved, 0, Some(f), true, None);
+        let vm = crate::mem::map_file_guarded(&f, reserved, true, crate::mem::VmOptions::for_file(reserved, true))?;
+        let b = Block::make(vm.base, reserved, 0, Some(f), true, None, Some(vm));
         b.init(kind);
         Ok(b)
     }
 
-    fn make(base: *mut u8, reserved: usize, top: usize, file: Option<File>, writable: bool, backing: Option<Box<dyn Backing>>) -> Block {
+    fn make(
+        base: *mut u8,
+        reserved: usize,
+        top: usize,
+        file: Option<File>,
+        writable: bool,
+        backing: Option<Box<dyn Backing>>,
+        vm: Option<crate::mem::VmMapping>,
+    ) -> Block {
         // Its references (`Rel`, `RelSpan`) are read by address: its bytes' provenance is exposed once, here.
         let _ = base.expose_provenance();
         let dirty = backing.is_some();
@@ -294,12 +336,30 @@ impl Block {
             file,
             writable,
             backing,
+            vm,
             dirty,
             listed: false,
             trims: false,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             gpu: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Leading and trailing `PROT_NONE` guard sizes (bytes) owned by this block's mapping.
+    pub fn vm_guards(&self) -> (usize, usize) {
+        self.vm.map_or((0, 0), |v| (v.guard_before, v.guard_after))
+    }
+
+    /// Used length as `u32` (always `Some` in default 32-bit block mode).
+    #[inline]
+    pub fn used_u32(&self) -> Option<u32> {
+        u32::try_from(self.used()).ok()
+    }
+
+    /// Reserved length as `u32` (always `Some` in default 32-bit block mode).
+    #[inline]
+    pub fn reserved_u32(&self) -> Option<u32> {
+        u32::try_from(self.reserved).ok()
     }
 
     /// This block, keeping a free list (decision 0342): chunks given back (`free_chunk`) are taken again by the
@@ -527,7 +587,7 @@ impl Block {
         assert!(reserved >= PAGE && (base as usize).is_multiple_of(64), "a backing of at least a page, 64-byte aligned");
         // SAFETY: the backing's first bytes, its header's, are this block's alone.
         unsafe { Header::write_empty(base.cast::<Header>()) };
-        let mut b = Block::make(base, reserved, 0, None, true, Some(backing));
+        let mut b = Block::make(base, reserved, 0, None, true, Some(backing), None);
         b.dirty = dirty;
         b.init(kind);
         b
@@ -543,7 +603,7 @@ impl Block {
         let base = backing.base();
         // An open block that outgrew its room, moved whole once (`grow_block`).
         unsafe { std::ptr::copy_nonoverlapping(self.base, base, used) };
-        let b = Block::make(base, backing.len(), used, None, true, Some(backing));
+        let b = Block::make(base, backing.len(), used, None, true, Some(backing), None);
         unsafe { b.header_mut().reserved = b.reserved as u64 };
         b
     }
@@ -906,20 +966,31 @@ impl Block {
             crate::mapped::mark_frozen(f).expect("mark a frozen block's file read-only");
         } else if self.backing.is_none() {
             // A free-listed block's reservation past its length goes back: nothing is written there now.
-            // Whole MBs, and never under a device buffer made over it (`device_buffer`'s extent).
+            // Whole 1 MiB below `HUGE_PAGE`, whole 2 MiB (`HUGE_PAGE`) at or above `HUGE_PAGE` so frozen
+            // huge-page blocks keep a single unsplit huge-page VMA; never under a device buffer wrap.
+            let trim_unit = if len >= crate::HUGE_PAGE { crate::HUGE_PAGE } else { 1 << 20 };
             #[allow(unused_mut)]
-            let mut keep = round_up(len.max(1 << 20), 1 << 20);
+            let mut keep = round_up(len.max(1 << 20), trim_unit).min(self.reserved);
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             if let Some((_, l)) = self.gpu.lock().unwrap().as_ref() {
-                keep = keep.max(*l);
+                keep = keep.max(*l).min(self.reserved);
             }
             if self.trims && keep < self.reserved {
-                unsafe { crate::mem::release(self.base.add(keep), self.reserved - keep) };
-                self.reserved = keep;
-                self.ledger.resized(keep);
+                if let Some(vm) = self.vm.as_mut() {
+                    unsafe { crate::mem::trim_guarded(vm, keep) };
+                    self.reserved = vm.mapped_len;
+                    self.ledger.resized(vm.mapped_len);
+                } else {
+                    unsafe { crate::mem::release(self.base.add(keep), self.reserved - keep) };
+                    self.reserved = keep;
+                    self.ledger.resized(keep);
+                }
             }
             if !behind {
                 unsafe { crate::mem::protect_read(self.base, self.reserved) };
+                if self.reserved >= crate::HUGE_PAGE {
+                    crate::mem::advise_huge_pages(self.base, self.reserved);
+                }
             }
         }
         let mut b = self;
@@ -973,10 +1044,13 @@ impl Block {
         if len < size_of::<Header>() {
             return Err(invalid(format!("{len} bytes, shorter than a header")));
         }
+        if len > crate::MAX_BLOCK_BYTES {
+            return Err(invalid(format!("{len} bytes exceeds MAX_BLOCK_BYTES={}", crate::MAX_BLOCK_BYTES)));
+        }
         #[cfg(any(unix, windows))]
         let b = {
-            let p = map_shared(&f, len, writable)?;
-            let mut b = Block::make(p, len, len, Some(f), writable, None);
+            let vm = crate::mem::map_file_guarded(&f, len, writable, crate::mem::VmOptions::for_file(len, writable))?;
+            let mut b = Block::make(vm.base, len, len, Some(f), writable, None, Some(vm));
             if !writable {
                 b.file = None;
             }
@@ -990,7 +1064,7 @@ impl Block {
             // The kernel reads and writes a reservation's pages without faulting them in (Windows: `crate::windows`).
             crate::mem::commit(p, len)?;
             std::io::Read::read_exact(&mut f, unsafe { std::slice::from_raw_parts_mut(p, len) })?;
-            Block::make(p, reserved, len, None, writable, None)
+            Block::make(p, reserved, len, None, writable, None, None)
         };
         let _ = b.ext.path.set(path.to_path_buf());
         let h = b.header();
@@ -1068,9 +1142,9 @@ impl Block {
     /// dropped as this returns).
     #[cfg(any(unix, windows))]
     fn map_read(f: File, len: usize) -> Result<Block, String> {
-        let p = map_shared(&f, len, false).map_err(|e| e.to_string())?;
+        let vm = crate::mem::map_file_guarded(&f, len, false, crate::mem::VmOptions::for_file(len, false)).map_err(|e| e.to_string())?;
         // A mapping (counted as one by `make`), its file let go.
-        let mut b = Block::make(p, len, len, Some(f), false, None);
+        let mut b = Block::make(vm.base, len, len, Some(f), false, None, Some(vm));
         b.file = None;
         Ok(b)
     }
@@ -1078,11 +1152,14 @@ impl Block {
     /// No mapping (WASI): the whole of `f`, `len` bytes, read into a reservation of its own.
     #[cfg(not(any(unix, windows)))]
     fn map_read(mut f: File, len: usize) -> Result<Block, String> {
+        if len > crate::MAX_BLOCK_BYTES {
+            return Err(format!("{len} bytes exceeds MAX_BLOCK_BYTES={}", crate::MAX_BLOCK_BYTES));
+        }
         let p = crate::mem::reserve(len.div_ceil(PAGE) * PAGE);
         // The kernel reads and writes a reservation's pages without faulting them in (Windows: `crate::windows`).
         crate::mem::commit(p, len).map_err(|e| e.to_string())?;
         std::io::Read::read_exact(&mut f, unsafe { std::slice::from_raw_parts_mut(p, len) }).map_err(|e| e.to_string())?;
-        Ok(Block::make(p, len.div_ceil(PAGE) * PAGE, len, None, false, None))
+        Ok(Block::make(p, len.div_ceil(PAGE) * PAGE, len, None, false, None, None))
     }
 
     /// Whether the block, its file's `len` bytes, was frozen whole as a block of `kind`: magic, kind, state, and the
@@ -1104,6 +1181,7 @@ impl Drop for Block {
     /// Its memory goes through its ledger: at once, or when the GPU work queued on it completes (R5).
     fn drop(&mut self) {
         let backing = self.backing.take();
+        let vm = self.vm.take();
         let (base, reserved, mapped) = (self.base as usize, self.reserved, self.mapped);
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let wrap = self.gpu.get_mut().unwrap_or_else(|e| e.into_inner()).take();
@@ -1113,8 +1191,10 @@ impl Drop for Block {
             match backing {
                 Some(slab) => drop(slab),
                 None => {
-                    // A file's mapping was never `reserve`'s: it is unmapped without counting.
-                    if mapped {
+                    if let Some(vm) = vm {
+                        unsafe { crate::mem::release_guarded(vm) };
+                    } else if mapped {
+                        // A file's mapping was never `reserve`'s: it is unmapped without counting.
                         crate::mem::uncounted(reserved);
                         unsafe { crate::mem::release_mapping(base as *mut u8, reserved) };
                     } else {
@@ -1124,20 +1204,6 @@ impl Drop for Block {
             }
         }));
     }
-}
-
-/// `len` bytes of `f` mapped shared: read and written (`writable`), or read.
-#[cfg(any(unix, windows))]
-fn map_shared(f: &File, len: usize, writable: bool) -> io::Result<*mut u8> {
-    #[cfg(unix)]
-    {
-        let prot = if writable { libc::PROT_READ | libc::PROT_WRITE } else { libc::PROT_READ };
-        // SAFETY: the file's own descriptor, open for the call; the system picks the address.
-        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, prot, libc::MAP_SHARED, f.as_raw_fd(), 0) };
-        if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
-    }
-    #[cfg(windows)]
-    crate::windows::map_file(f, len, writable)
 }
 
 /// `f` cut to `len` bytes; on Windows, where a view maps no file it may cut, only once no view maps it

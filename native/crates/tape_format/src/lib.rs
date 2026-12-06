@@ -28,6 +28,8 @@ pub mod writer16;
 /// codes, made once from a tape and read in place, in Rust and in UKL.
 pub mod aux_index;
 pub mod doc_index;
+#[cfg(test)]
+mod hardening_tests;
 
 pub use rerail_vector::{Pod, Room as VectorRoom, vector::Vector};
 

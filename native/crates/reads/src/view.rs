@@ -3,7 +3,7 @@
 //! host), its format, its widths. One definition: the device's `DocView` is this, and its MSL is
 //! written from it ([`ukl`]), with each field's offset asserted against Rust's.
 
-/// A document's view (136 bytes, u32s; the device's `DocView`, `device_tape.h`).
+/// A document's view (140 bytes, u32s; the device's `DocView`, `device_tape.h`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TapeView {
@@ -61,8 +61,11 @@ pub struct TapeView {
     /// cell is its document's base and its tape position), 0 where its cells are its key above its low bits. Per
     /// batch, as the row's view is: a projection shared between batches holds no numbering.
     pub cells: u32,
+    /// Immutable byte length of the mapped tape buffer (from the document base `t`) used to bound indirect reads
+    /// against TOCTOU / post-load mutation without trusting load-time validation (0 when unspecified).
+    pub tape_len: u32,
 }
-const _: () = assert!(std::mem::size_of::<TapeView>() == 136);
+const _: () = assert!(std::mem::size_of::<TapeView>() == 140);
 
 impl TapeView {
     /// The document's first byte as a reference (decision 0740): its block's descriptor and its offset there.
@@ -84,13 +87,43 @@ impl TapeView {
     pub fn set_source_place(&mut self, r: u64) {
         (self.source, self.source_high) = (r as u32, (r >> 32) as u32);
     }
+
+    /// Hoisted overflow & bounds proof for format-16 block base offsets (`columns[0] + b * stride <= tape_len`).
+    ///
+    /// Format 16 stores `blocks - 1` full 1024-node blocks of `stride` bytes followed by a shorter
+    /// final block of `last_rows = nodes - (blocks - 1) * 1024` rows. Proving
+    /// `columns[0] + (blocks - 1) * stride + last_rows <= tape_len` in `u64` once guarantees every
+    /// block index `b < blocks` has `columns[0] + b * stride <= tape_len <= u32::MAX` without `u32` wrap.
+    pub fn prove_f16_blocks(&self) -> Option<crate::LinearProof> {
+        if self.nodes == 0 {
+            return crate::LinearProof::new(self.columns[0], 0, self.stride, self.tape_len);
+        }
+        let blocks = ((u64::from(self.nodes) + 1023) >> 10) as u32;
+        let full = blocks - 1;
+        let last_rows = u64::from(self.nodes) - u64::from(full) * 1024;
+        let last_base = u64::from(self.columns[0]).checked_add(u64::from(full).checked_mul(u64::from(self.stride))?)?;
+        let end = last_base.checked_add(last_rows)?;
+        if end > u64::from(self.tape_len) {
+            return None;
+        }
+        crate::LinearProof::new(self.columns[0], full, self.stride, self.tape_len)
+    }
+
+    /// Hoisted overflow & bounds proof for format-17 64-byte node groups (`columns[0] + groups * 64 <= tape_len`).
+    pub fn prove_f17_groups(&self) -> Option<crate::LinearProof> {
+        if self.stride == 0 {
+            return None;
+        }
+        let groups = ((u64::from(self.nodes) + u64::from(self.stride) - 1) / u64::from(self.stride)) as u32;
+        crate::LinearProof::new(self.columns[0], groups, 64, self.tape_len)
+    }
 }
 
 /// The view in UKL: `struct TapeView`, `DocView` its name in the kernels, and each field's offset and
 /// the size asserted against this definition's, so the kernels cannot read a layout of their own.
 pub fn ukl() -> String {
     use std::mem::offset_of;
-    let fields: [(&str, &str, usize); 24] = [
+    let fields: [(&str, &str, usize); 25] = [
         ("uint32_t", "at", offset_of!(TapeView, at)),
         ("uint32_t", "nodes", offset_of!(TapeView, nodes)),
         ("uint32_t", "node_base", offset_of!(TapeView, node_base)),
@@ -115,6 +148,7 @@ pub fn ukl() -> String {
         ("uint32_t", "at_high", offset_of!(TapeView, at_high)),
         ("uint32_t", "source_high", offset_of!(TapeView, source_high)),
         ("uint32_t", "cells", offset_of!(TapeView, cells)),
+        ("uint32_t", "tape_len", offset_of!(TapeView, tape_len)),
     ];
     let mut s = String::from("#include <ukl/backend.h>\ntypedef struct TapeView {\n");
     for (ty, name, _) in fields.iter() {
@@ -541,6 +575,7 @@ pub mod at {
     pub const SOURCE_LEN: i32 = offset_of!(TapeView, source_len) as i32;
     pub const PRESENCE: i32 = offset_of!(TapeView, presence) as i32;
     pub const CELLS: i32 = offset_of!(TapeView, cells) as i32;
+    pub const TAPE_LEN: i32 = offset_of!(TapeView, tape_len) as i32;
 }
 
 #[cfg(test)]

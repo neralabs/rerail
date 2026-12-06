@@ -147,13 +147,28 @@ impl<'a> OwnRows<'a> {
         if at == 0 || head.shape.encoding == ENC_OPEN {
             return OwnRows::Open(rows);
         }
-        assert!(at.is_multiple_of(8) && at + 64 <= bytes.len(), "a layer's encoded rows lie in its block");
-        // SAFETY: its writer laid the encoded form out at `at` of the block (`layer_write::encode_open`), frozen since;
-        // its spans are self-relative, read in place.
-        unsafe {
-            match head.shape.encoding {
-                ENC_RANGED => OwnRows::Ranged { cols: &*bytes.as_ptr().add(at).cast::<crate::ranged::Columns>(), start },
-                _ => OwnRows::Packed { p: &*bytes.as_ptr().add(at).cast::<crate::packed::Packed>(), start },
+        match head.shape.encoding {
+            ENC_RANGED => {
+                let need = size_of::<crate::ranged::Columns>();
+                let align = align_of::<crate::ranged::Columns>();
+                assert!(
+                    (bytes.as_ptr() as usize).wrapping_add(at).is_multiple_of(align)
+                        && at.checked_add(need).is_some_and(|e| e <= bytes.len()),
+                    "a layer's ranged rows lie in its block"
+                );
+                // SAFETY: checked in-bounds and aligned for `Columns`.
+                unsafe { OwnRows::Ranged { cols: &*bytes.as_ptr().add(at).cast::<crate::ranged::Columns>(), start } }
+            }
+            _ => {
+                let need = size_of::<crate::packed::Packed>();
+                let align = align_of::<crate::packed::Packed>();
+                assert!(
+                    (bytes.as_ptr() as usize).wrapping_add(at).is_multiple_of(align)
+                        && at.checked_add(need).is_some_and(|e| e <= bytes.len()),
+                    "a layer's packed rows lie in its block"
+                );
+                // SAFETY: checked in-bounds and aligned for `Packed`.
+                unsafe { OwnRows::Packed { p: &*bytes.as_ptr().add(at).cast::<crate::packed::Packed>(), start } }
             }
         }
     }

@@ -63,9 +63,9 @@ UKL_SHARED uint32_t Node_field(Node n){return tape_field(*n.t,n.g-n.t->d.node_ba
 UKL_SHARED uint32_t Node_flags(Node n){return tape_flags(*n.t,n.g-n.t->d.node_base);}
 UKL_SHARED uint32_t Node_sourceStart(Node n){return n.t->d.source_base+tape_start(*n.t,n.g-n.t->d.node_base);}
 UKL_SHARED uint32_t Node_sourceEnd(Node n){return n.t->d.source_base+tape_end(*n.t,n.g-n.t->d.node_base);}
-UKL_SHARED uint32_t Node_descendantEnd(Node n){return n.g+tape_size(*n.t,n.g-n.t->d.node_base);}
+UKL_SHARED uint32_t Node_descendantEnd(Node n){return n.t->d.node_base+tape_end_of(*n.t,n.g-n.t->d.node_base);}
 UKL_INLINE uint32_t node_parent(UKL_PRIVATE const NodeTable* t,uint32_t g){uint32_t p=tape_parent(*t,g-t->d.node_base);return p==TAPE_NONE?NONE:p+t->d.node_base;}
-UKL_INLINE uint32_t node_end(UKL_PRIVATE const NodeTable* t,uint32_t g){return g+tape_size(*t,g-t->d.node_base);}
+UKL_INLINE uint32_t node_end(UKL_PRIVATE const NodeTable* t,uint32_t g){return t->d.node_base+tape_end_of(*t,g-t->d.node_base);}
 UKL_INLINE uint32_t node_flags(UKL_PRIVATE const NodeTable* t,uint32_t g){return tape_flags(*t,g-t->d.node_base);}
 UKL_INLINE uint32_t node_field(UKL_PRIVATE const NodeTable* t,uint32_t g){return tape_field(*t,g-t->d.node_base);}
 // The next sibling (named: the next named one), or NONE.

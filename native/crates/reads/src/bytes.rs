@@ -51,7 +51,7 @@ where
     /// `N` bytes from `at`, zero past `b`'s end (a column's last nodes).
     #[inline(always)]
     pub fn load_within(b: &[u8], at: usize) -> Self {
-        let (from, to) = (at.min(b.len()), (at + N).min(b.len()));
+        let (from, to) = (at.min(b.len()), at.saturating_add(N).min(b.len()));
         if to - from == N { Self::load(b, at) } else { Self(Simd::load_or_default(&b[from..to])) }
     }
     /// The lanes.

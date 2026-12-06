@@ -169,8 +169,10 @@ def _is_state_locked(state_dir):
         os.close(fd)
 
 
-def _default_cpu_targets(seeds_map):
-    """Return all pure-CPU libFuzzer targets in priority order (excluding GPU/reader suites)."""
+def _default_cpu_targets(seeds_map, suite="all"):
+    """Return pure-CPU libFuzzer targets in priority order for `suite` (`all`, `parser`, `mapped`)."""
+    if suite == "mapped":
+        return [t for t in campaign.MAPPED_TARGETS if t in seeds_map]
     first = [
         "tree-rr",
         "python",
@@ -179,14 +181,18 @@ def _default_cpu_targets(seeds_map):
         "tree-rust",
         "tape",
         *campaign.AOT_TARGETS,
+        *campaign.MAPPED_TARGETS,
         "rr",
         "tree-python",
         "json",
         "tree-java",
         "rust",
     ]
-    all_cpu = [t for t in seeds_map if t not in campaign.READERS]
-    ordered = [t for t in first if t in seeds_map and t not in campaign.READERS]
+    excluded = set(campaign.READERS)
+    if suite == "parser":
+        excluded |= set(campaign.MAPPED_TARGETS)
+    all_cpu = [t for t in seeds_map if t not in excluded]
+    ordered = [t for t in first if t in seeds_map and t not in excluded]
     ordered.extend(sorted(set(all_cpu) - set(ordered)))
     return ordered
 
@@ -422,6 +428,7 @@ def _ensure_state_initialized(
     revision,
     loader,
     diversify_host=False,
+    suite="all",
 ):
     db.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
     db.execute(
@@ -454,7 +461,7 @@ def _ensure_state_initialized(
                 raise ValueError("Unknown target(s): " + ", ".join(unknown))
             targets = list(requested_targets)
         else:
-            targets = _default_cpu_targets(seeds_map)
+            targets = _default_cpu_targets(seeds_map, suite=suite)
         if diversify_host and len(targets) > 1:
             h = _host_hash()
             offset = h % len(targets)
@@ -497,7 +504,7 @@ def _ensure_state_initialized(
             saved_cpu = [t for t in cfg["targets"] if t not in campaign.READERS]
         if cfg.get("all_targets") and requested_targets is None:
             existing = set(cfg["targets"])
-            new_cpu = [t for t in _default_cpu_targets(seeds_map) if t not in existing]
+            new_cpu = [t for t in _default_cpu_targets(seeds_map, suite=suite) if t not in existing]
             if new_cpu:
                 for target in new_cpu:
                     _materialize_target(state_dir, target, seeds_map[target])
@@ -1045,6 +1052,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                 revision=revision,
                 loader=loader,
                 diversify_host=diversify_host,
+                suite=getattr(args, "suite", "all"),
             )
             with db:
                 db.execute("UPDATE attempts SET state='interrupted' WHERE state='running'")
@@ -1563,6 +1571,10 @@ def cmd_idle(args):
         raise ValueError("Set RERAIL_FARM_IDLE_DIR (done automatically by farm idle) or pass --work DIR.")
     work = Path(work_raw).expanduser().resolve()
     work.mkdir(parents=True, exist_ok=True)
+    suite = getattr(args, "suite", "all")
+    effective_targets = args.target
+    if not effective_targets and suite == "mapped":
+        effective_targets = list(campaign.MAPPED_TARGETS)
     run_args = argparse.Namespace(
         state=work / "state",
         cache_dir=work / "cache",
@@ -1574,7 +1586,8 @@ def cmd_idle(args):
         turn_seconds=args.turn_seconds,
         max_seconds=args.max_seconds,
         stop_grace=args.stop_grace,
-        target=args.target,
+        target=effective_targets,
+        suite=suite,
         binary=args.binary,
         no_build=args.no_build,
         allow_stale=args.allow_stale,
@@ -1653,17 +1666,22 @@ def cmd_collect(args):
     return EXIT_OK
 
 
-def build_parser():
+def build_parser(*, prog="fuzz-background", default_suite="all", default_idle_name="parser-fuzz", default_max_len=2048):
     parser = argparse.ArgumentParser(
-        prog="fuzz-background",
-        description="Start/stop preemptible background parser fuzzers on a moment's notice.",
+        prog=prog,
+        description="Start/stop preemptible background fuzzers on a moment's notice.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_build = sub.add_parser("build", help="build and cache the instrumented fuzzer binary outside target/")
     p_build.add_argument("--cache-dir", type=Path, help="override binary cache directory")
     p_build.add_argument("--force", action="store_true", help="rebuild even if current revision is cached")
-    p_build.add_argument("--no-literals", action="store_true", help="omit literal-extractor crate instrumentation")
+    p_build.add_argument(
+        "--no-literals",
+        action="store_true",
+        default=(default_suite == "mapped"),
+        help="omit literal-extractor crate instrumentation",
+    )
     p_build.add_argument("--json", action="store_true", help="print build metadata as JSON")
 
     p_run = sub.add_parser("run", help="run preemptible background libFuzzer workers until signaled")
@@ -1676,6 +1694,12 @@ def build_parser():
         type=float,
         default=DEFAULT_STOP_GRACE,
         help="seconds to wait for libFuzzer graceful SIGUSR1 exit before escalation (default 1.5)",
+    )
+    p_run.add_argument(
+        "--suite",
+        choices=["all", "parser", "mapped"],
+        default=default_suite,
+        help=f"target suite when --target is not passed (default {default_suite})",
     )
     p_run.add_argument("--target", action="append", help="restrict to specific CPU target(s) (repeatable)")
     p_run.add_argument("--binary", type=Path, help="explicit prebuilt instrumented fuzzer binary")
@@ -1699,7 +1723,12 @@ def build_parser():
     p_run.add_argument("--input-timeout", type=int, default=INPUT_TIMEOUT_SECONDS, help="per-input timeout in seconds")
     p_run.add_argument("--rss-limit-mb", type=int, default=RSS_LIMIT_MB, help="per-worker RSS limit in MB")
     p_run.add_argument("--seed", type=int, default=19701, help="base libFuzzer PRNG seed")
-    p_run.add_argument("--max-len", type=int, default=2048, help="default max input length in bytes")
+    p_run.add_argument(
+        "--max-len",
+        type=int,
+        default=default_max_len,
+        help=f"default max input length in bytes (default {default_max_len})",
+    )
     p_run.add_argument("--json-events", action="store_true", help="emit one-line JSON lifecycle events to stdout")
 
     p_stop = sub.add_parser("stop", help="idempotently stop a running background fuzzer instance")
@@ -1726,6 +1755,12 @@ def build_parser():
     p_idle.add_argument("--turn-seconds", type=int, default=300, help="active fuzz seconds per target turn (default 300)")
     p_idle.add_argument("--max-seconds", type=float, help="optional maximum active run duration")
     p_idle.add_argument("--stop-grace", type=float, default=DEFAULT_STOP_GRACE, help="SIGUSR1 grace seconds")
+    p_idle.add_argument(
+        "--suite",
+        choices=["all", "parser", "mapped"],
+        default=default_suite,
+        help=f"target suite when --target is not passed (default {default_suite})",
+    )
     p_idle.add_argument("--target", action="append", help="restrict to specific CPU target(s)")
     p_idle.add_argument("--binary", type=Path, help="explicit prebuilt instrumented fuzzer binary")
     p_idle.add_argument("--no-build", action="store_true", help="exit 75 if no cached binary is ready")
@@ -1740,14 +1775,23 @@ def build_parser():
     )
     p_idle.add_argument("--rss-limit-mb", type=int, default=IDLE_RSS_LIMIT_MB, help="per-worker RSS limit in MB (default 1024)")
     p_idle.add_argument("--seed", type=int, default=19701, help="base libFuzzer PRNG seed")
-    p_idle.add_argument("--max-len", type=int, default=2048, help="default max input length in bytes")
+    p_idle.add_argument(
+        "--max-len",
+        type=int,
+        default=default_max_len,
+        help=f"default max input length in bytes (default {default_max_len})",
+    )
     p_idle.add_argument("--json-events", action="store_true", help="emit one-line JSON lifecycle events to stdout")
 
     p_collect = sub.add_parser(
         "collect",
         help="merge pulled farm idle results (~/.local/state/rerail-farm/idle/NAME/*) into a campaign directory",
     )
-    p_collect.add_argument("--idle-name", default="parser-fuzz", help="farm idle job name (default parser-fuzz)")
+    p_collect.add_argument(
+        "--idle-name",
+        default=default_idle_name,
+        help=f"farm idle job name (default {default_idle_name})",
+    )
     p_collect.add_argument("--idle-dir", type=Path, help="explicit directory containing per-host pulled outputs")
     p_collect.add_argument("--to", dest="dst", type=Path, required=True, help="destination campaign directory")
     p_collect.add_argument("--json", action="store_true", help="print collected summary as JSON")
@@ -1755,8 +1799,13 @@ def build_parser():
     return parser
 
 
-def main(argv=None):
-    parser = build_parser()
+def main(argv=None, *, prog="fuzz-background", default_suite="all", default_idle_name="parser-fuzz", default_max_len=2048):
+    parser = build_parser(
+        prog=prog,
+        default_suite=default_suite,
+        default_idle_name=default_idle_name,
+        default_max_len=default_max_len,
+    )
     args = parser.parse_args(argv)
     if args.command == "build":
         return cmd_build(args)
@@ -1767,6 +1816,8 @@ def main(argv=None):
             parser.error("--max-seconds must be positive")
         if args.stop_grace <= 0:
             parser.error("--stop-grace must be positive")
+        if not args.target and args.suite == "mapped":
+            args.target = list(campaign.MAPPED_TARGETS)
         return run_background(args)
     if args.command == "idle":
         if (args.workers is not None and args.workers < 1) or args.turn_seconds < 1 or args.seed < 1 or args.max_len < 1:

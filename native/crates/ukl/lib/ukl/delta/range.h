@@ -24,7 +24,7 @@ UKL_INLINE bool rg_read(CBlk ch, uint32_t s, uint32_t q, UKL_PRIVATE uint32_t* j
     uint32_t mine = r0 ? e0 : e1, other = r0 ? e1 : e0, ot = U32(ch, other);
     bool before = ot == CH_TAG_SYM || ot == CH_TAG_NUM || (ot == CH_TAG_READ && (U32(ch, other + 4u) & 0xFFu) != f);
     uint32_t col = U32(ch, mine + 4u) >> 16u & 0xFFu;
-    if (!before || col >= U32(ch, s + 8u)) return false;
+    if (!before || col >= U32(ch, s + 8u) || col >= 32u) return false;
     if (U32(ch, s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * col)) != CH_TAG_BIND || (U32(ch, s + 28u) >> col & 1u) != 0u) return false;
     *j = r0 ? 0u : 1u;
     *c = col;

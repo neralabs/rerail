@@ -278,7 +278,14 @@ impl<'a> Col<'a> {
     /// The column resolved for reads.
     #[inline]
     pub fn dec(&self) -> ColDec<'a> {
-        let parts = |c: &'a PCol| (c.hi.dec(), (c.split > 0).then(|| c.lo.dec()), c.split);
+        // Hoisted shift-width proof: verifying `split < 63` once here guarantees every
+        // `<< s`, `>> s`, and `(1i64 << s) - 1` inside `ColDec` cannot overflow.
+        let parts = |c: &'a PCol| {
+            if !crate::TRUST_MAPPED {
+                assert!(c.split < 63, "PCol::split {} out of range (must be < 63)", c.split);
+            }
+            (c.hi.dec(), (c.split > 0).then(|| c.lo.dec()), c.split)
+        };
         ColDec { own: parts(self.col), base: self.base.map(parts), first: self.first, n: self.n }
     }
 

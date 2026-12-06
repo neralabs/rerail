@@ -44,10 +44,23 @@ const METAL_OWN: &[&str] = &["metal_stdlib", "metal_atomic", "metal_tensor", "me
 /// include by itself, so a preprocessed text that included it names it again, first (`Preprocess::run`).
 const METAL_MPP: &str = "MetalPerformancePrimitives/MetalPerformancePrimitives.h";
 
+/// Compile-time trust flag for memory-mapped GPU buffers (`--features trust-mapped`).
+pub const TRUST_MAPPED: bool = cfg!(feature = "trust-mapped");
+
+/// Compile-time 32-bit single-block mode (ON by default; opt out via `--features blocks-64bit`).
+pub const BLOCKS_32BIT: bool = !cfg!(feature = "blocks-64bit");
+
 /// A fingerprint of everything a kernel can include from here (the shims and the library): a kernel's text names its
 /// headers, not their contents, so a store of compiled kernels keys a kernel by its text and this.
 pub fn fingerprint() -> u64 {
-    FINGERPRINT
+    let mut fp = FINGERPRINT;
+    if TRUST_MAPPED {
+        fp ^= 0x5452_5553_544d_4150;
+    }
+    if !BLOCKS_32BIT {
+        fp ^= 0x424c_4b36_3442_4954;
+    }
+    fp
 }
 
 // `FINGERPRINT`: `fingerprint`, computed by the build script over `carried.rs`'s files. Hashing their 1.2 MB at each
@@ -124,7 +137,7 @@ impl Backend {
     /// being preprocessed ahead of its compiler (so it leaves the compiler's own headers to the compiler).
     pub fn predefines(self) -> Vec<(String, Option<String>)> {
         let d = |n: &str, v: String| (n.to_string(), Some(v));
-        match self {
+        let mut out = match self {
             Backend::Metal { version } => vec![
                 d("__METAL_VERSION__", version.to_string()),
                 d("__METAL_MACOS__", "1".into()),
@@ -160,7 +173,10 @@ impl Backend {
             ],
             Backend::Vec => vec![d("__UKL_VEC_PREPROCESSING", "1".into())],
             Backend::WebGpu => vec![d("__UKL_WEBGPU_PREPROCESSING", "1".into())],
-        }
+        };
+        out.push(d("RERAIL_TRUST_MAPPED", if TRUST_MAPPED { "1" } else { "0" }.into()));
+        out.push(d("RERAIL_BLOCKS_32BIT", if BLOCKS_32BIT { "1" } else { "0" }.into()));
+        out
     }
 }
 

@@ -727,7 +727,8 @@ impl<'a> Rel<'a> {
 /// mapping is not had, as on WASI), or a frozen block (a memo segment's, decision 0295 §4). Each starts 16-byte
 /// aligned (a map or a block at a page).
 enum Backing {
-    Mapped(memmap2::Mmap),
+    #[cfg(any(unix, windows))]
+    Mapped(rerail_blocks::mem::GuardedMap),
     Owned(Vec<u128>, usize),
     Block(rerail_blocks::block::Frozen),
 }
@@ -741,6 +742,7 @@ impl Backing {
     }
     fn bytes(&self) -> &[u8] {
         match self {
+            #[cfg(any(unix, windows))]
             Backing::Mapped(m) => m,
             Backing::Block(b) => b.bytes(0, b.used()),
             // SAFETY: the words hold `len` bytes.
@@ -759,11 +761,13 @@ impl Image {
     pub fn mapped(file: &Path) -> std::io::Result<Vec<Image>> {
         // Read-only, the user's, in a folder of the user's alone (`rerail_blocks::mapped`).
         let f = rerail_blocks::mapped::open_read(file, true)?;
-        // SAFETY: no writer changes the file in place: each write renames a new file over it (`write`).
-        let backing = match unsafe { memmap2::Mmap::map(&f) } {
+        #[cfg(any(unix, windows))]
+        let backing = match rerail_blocks::mem::GuardedMap::map_file(&f) {
             Ok(m) => Backing::Mapped(m),
             Err(_) => Backing::copied(&std::fs::read(file)?),
         };
+        #[cfg(not(any(unix, windows)))]
+        let backing = Backing::copied(&std::fs::read(file)?);
         Image::stack_of(std::sync::Arc::new(backing), true).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", file.display())))
     }
     /// The images of `buf`: its bytes alone (`framed`: false), or each the root of a frozen block (a file's).
@@ -820,6 +824,9 @@ impl Image {
         Ok(image)
     }
     fn header(buf: &std::sync::Arc<Backing>, at: usize, total: usize) -> Result<Image, String> {
+        if total > buf.bytes().len() || at > total || !at.is_multiple_of(16) {
+            return Err(bad("an image offset out of bounds or not 16-byte aligned"));
+        }
         let all = &buf.bytes()[..total];
         if !(all.as_ptr() as usize).is_multiple_of(16) {
             return Err(bad("an image not 16-byte aligned"));
@@ -865,7 +872,9 @@ impl Image {
         let (cols, types) = (self.i64s(R::Cols).len() as u64, self.u8s(R::Types).len() as u64);
         for (i, r) in self.u64s(R::Rels).as_chunks::<REL_WORDS>().0.iter().enumerate() {
             let [name, width, rows, col_at, type_at, k] = [r[0], r[1], r[2], r[3], r[4], r[5]];
-            if name >= strings || type_at + width > types || col_at + width * rows > cols {
+            let type_end = type_at.checked_add(width);
+            let col_end = width.checked_mul(rows).and_then(|n| col_at.checked_add(n));
+            if name >= strings || type_end.is_none_or(|e| e > types) || col_end.is_none_or(|e| e > cols) {
                 return Err(bad("a relation out of bounds"));
             }
             if k > kind::GONE || (k == kind::GONE && width != 2) || (k != kind::WHOLE && !self.is_overlay()) {
@@ -907,7 +916,9 @@ impl Image {
         let (cols, types) = (self.i64s(R::Cols).len() as u64, self.u8s(R::Types).len() as u64);
         for r in self.u64s(R::Rels).as_chunks::<REL_WORDS>().0 {
             let [name, width, rows, col_at, type_at, k] = [r[0], r[1], r[2], r[3], r[4], r[5]];
-            if name >= strings || type_at + width > types || col_at + width * rows > cols {
+            let type_end = type_at.checked_add(width);
+            let col_end = width.checked_mul(rows).and_then(|n| col_at.checked_add(n));
+            if name >= strings || type_end.is_none_or(|e| e > types) || col_end.is_none_or(|e| e > cols) {
                 return Err(bad("a relation out of bounds"));
             }
             if k > kind::GONE || (k == kind::GONE && width != 2) || (k != kind::WHOLE && !self.is_overlay()) {
@@ -974,10 +985,16 @@ impl Image {
     /// String `i`.
     pub fn string(&self, i: u32) -> &str {
         let ends = self.u32s(R::Ends);
-        let start = if i == 0 { 0 } else { ends[i as usize - 1] as usize };
-        let b = &self.u8s(R::Bytes)[start..ends[i as usize] as usize];
-        // SAFETY: `check` found the bytes UTF-8, and every end is a string's end as `Builder::text` wrote it.
-        unsafe { std::str::from_utf8_unchecked(b) }
+        let idx = i as usize;
+        let start = if idx == 0 { 0 } else { ends[idx - 1] as usize };
+        let end = ends[idx] as usize;
+        let b = &self.u8s(R::Bytes)[start..end];
+        if cfg!(feature = "trust-mapped") {
+            // SAFETY: `trust-mapped` enabled and `check` found the bytes UTF-8.
+            unsafe { std::str::from_utf8_unchecked(b) }
+        } else {
+            std::str::from_utf8(b).expect("corrupt PlanOutput UTF-8")
+        }
     }
     /// String `i`, checking UTF-8 on this slice (used with [`Self::in_block_projected`], which skips validating
     /// untouched strings).
@@ -1025,7 +1042,7 @@ impl Image {
         let n = places.len() / 3;
         let (mut lo, mut hi) = (0, n);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             if (places[mid * 3] as i64) < v { lo = mid + 1 } else { hi = mid }
         }
         (lo < n && places[lo * 3] as i64 == v).then(|| (self.string(places[lo * 3 + 1] as u32), places[lo * 3 + 2] as i64))

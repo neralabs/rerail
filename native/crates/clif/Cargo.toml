@@ -8,6 +8,9 @@ description = "Code written once in Cranelift's IR for several backends (decisio
 [features]
 # The tests' shared object for reads outside a run (decision 0442).
 test-hooks = ["rerail-blocks?/test-hooks"]
+# Compile-time trust boundary opt-in (off by default).
+trust-mapped = ["rerail-reads/trust-mapped", "rerail-blocks?/trust-mapped"]
+blocks-64bit = ["rerail-reads/blocks-64bit", "rerail-blocks?/blocks-64bit"]
 default = ["ir"]
 # The reads and the pass, in Cranelift's IR, and a JIT of every read (tests run it against a hand-written reader).
 # Without it, the view alone (the tape crate's). The JIT is no feature of its own: the compiler links cranelift-jit

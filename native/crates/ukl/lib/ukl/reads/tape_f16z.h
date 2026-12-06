@@ -239,7 +239,7 @@ UKL_INLINE uint32_t clif_tz_length(UKL_GLOBAL const uint8_t* t, uint32_t nibble,
         return n;
     while (*s < src_end) {
         uint32_t byte = ukl_ld_u8(t, *s);
-        n += byte;
+        n = (0xFFFFFFFFu - n < byte) ? 0xFFFFFFFFu : (n + byte);
         *s += 1u;
         if (byte != 255u)
             break;
@@ -258,20 +258,20 @@ UKL_INLINE uint64_t clif_tz_lz4(UKL_GLOBAL const uint8_t* t, UKL_GLOBAL const ui
         uint32_t token = ukl_ld_u8(t, s);
         s += 1u;
         uint64_t lit = clif_tz_length(t, token >> 4, &s, src_end);
-        uint64_t d_lit = d + lit;
-        if (d_lit > dst_end || s + lit > src_end)
+        if (lit > dst_end - d || lit > src_end - s)
             return d;
+        uint64_t d_lit = d + lit;
         clif_tz_copy(t, zc, s, d, lit);
         s += lit;
         // A match's two offset bytes, else the block's last literals ended it.
-        if (s + 2u > src_end)
+        if (src_end - s < 2ul)
             return d_lit;
         uint64_t off = ukl_ld_u16(t, s);
         s += 2u;
-        uint64_t m = (uint64_t)(clif_tz_length(t, token & 15u, &s, src_end) + 4u);
-        uint64_t d_end = d_lit + m;
-        if (off == 0u || off > d_lit - dst || d_end > dst_end)
+        uint64_t m = (uint64_t)clif_tz_length(t, token & 15u, &s, src_end) + 4ul;
+        if (off == 0u || off > d_lit - dst || m > dst_end - d_lit)
             return d_lit;
+        uint64_t d_end = d_lit + m;
         // The match's place and its source's in the output, as 32-bit offsets from its start (a block's output is
         // far under 4 GB), each address its start plus one of them. On the M3 Max's GPU (G15) an address of the
         // output's place less the zero-extended 16-bit offset was folded as that place plus the offset's 16-bit
@@ -323,20 +323,35 @@ UKL_INLINE uint32_t clif_tz_decode(CLIF_T_ARGS, uint32_t block, uint64_t e, uint
         side[q] = ukl_max((uint32_t)clif_t_ld(t, parts, at + 4u, 4u), from) - from;
     }
     // The columns' places: column `q` holds `nb * w[q]` bytes, its side part after it, then 16 bytes of room.
+    // Widen layout arithmetic to uint64_t so corrupted side lengths cannot wrap uint32_t and bypass the slot-size check.
+    if (nb == 0u)
+        return 0u;
     uint32_t widths = clif_view(v, CLIF_T_WIDTHS);
     uint32_t cw = (widths >> 12) & 15u;
-    uint32_t c[5], ends[4];
-    c[0] = 0u;
+    uint64_t nb64 = (uint64_t)nb;
+    uint64_t c64[5], ends64[4];
+    c64[0] = 0ul;
     for (uint32_t q = 0u; q < 4u; q++) {
-        uint32_t w = q == 0u ? 1u : (widths >> (4u * (q - 1u))) & 15u;
-        ends[q] = nb * c[q] + nb * w;
-        c[q + 1u] = (ends[q] + side[q] + 16u + nb - 1u) / nb;
+        uint64_t w = (uint64_t)(q == 0u ? 1u : (widths >> (4u * (q - 1u))) & 15u);
+        ends64[q] = nb64 * c64[q] + nb64 * w;
+        uint64_t next = ends64[q] + (uint64_t)side[q] + 16ul;
+        if (next > size)
+            return 0u;
+        c64[q + 1u] = (next + nb64 - 1ul) / nb64;
     }
-    uint32_t ckpt_at = nb * c[4];
-    uint32_t ckpt_len = ((nb + CLIF_T_K - 1u) >> 3) * cw;
-    uint32_t parts_at = (ckpt_at + ckpt_len + 16u + 7u) & ~7u;
-    if ((uint64_t)(parts_at + 40u) + CLIF_T_SLOT_BYTES + CLIF_T_SLACK > size)
+    uint64_t ckpt_at64 = nb64 * c64[4];
+    uint64_t ckpt_len64 = (uint64_t)(((nb + CLIF_T_K - 1u) >> 3) * cw);
+    uint64_t parts_at64 = (ckpt_at64 + ckpt_len64 + 16ul + 7ul) & ~(uint64_t)7ul;
+    if (parts_at64 + 40ul + CLIF_T_SLOT_BYTES + CLIF_T_SLACK > size)
         return 0u;
+    uint32_t c[5], ends[4];
+    for (uint32_t q = 0u; q < 5u; q++)
+        c[q] = (uint32_t)c64[q];
+    for (uint32_t q = 0u; q < 4u; q++)
+        ends[q] = (uint32_t)ends64[q];
+    uint32_t ckpt_at = (uint32_t)ckpt_at64;
+    uint32_t ckpt_len = (uint32_t)ckpt_len64;
+    uint32_t parts_at = (uint32_t)parts_at64;
     uint64_t dst = e + CLIF_T_SLOT_BYTES;
     // The block's view: its nodes, format 16's, its columns' places, its side parts, the tape's widths and choices.
     uint64_t view = e + CLIF_T_SLOT_VIEW;
@@ -347,6 +362,7 @@ UKL_INLINE uint32_t clif_tz_decode(CLIF_T_ARGS, uint32_t block, uint64_t e, uint
     ukl_stc_u32(clif_written(zc), view + CLIF_T_PER, clif_view(v, CLIF_T_PER));
     ukl_stc_u32(clif_written(zc), view + CLIF_T_SOURCE_LEN, clif_view(v, CLIF_T_SOURCE_LEN));
     ukl_stc_u32(clif_written(zc), view + CLIF_T_STRIDE, 0u);
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_TAPE_LEN, (uint32_t)(size - CLIF_T_SLOT_BYTES));
     for (uint32_t k = 0u; k < 5u; k++)
         ukl_stc_u32(clif_written(zc), view + CLIF_T_COLUMNS + 4u * k, c[k]);
     // Each side list's one part: its start (0) and its end.
@@ -358,19 +374,46 @@ UKL_INLINE uint32_t clif_tz_decode(CLIF_T_ARGS, uint32_t block, uint64_t e, uint
         ukl_stc_u32(clif_written(zc), parts_end + 8u * q + 4u, side[q]);
     }
     // Its checkpoints, raw where the tape stores them (Z_BLOCK / K a block, `cw` bytes each).
-    uint64_t checkpoints = (uint64_t)clif_view(v, CLIF_T_COLUMNS + 8u) + (uint64_t)(block * (CLIF_T_Z_BLOCK / CLIF_T_K) * cw);
+#if !RERAIL_TRUST_MAPPED
+    uint64_t tlen = (uint64_t)clif_view(v, CLIF_T_TAPE_LEN);
+#endif
+    uint64_t checkpoints = (uint64_t)clif_view(v, CLIF_T_COLUMNS + 8u)
+        + (uint64_t)block * (uint64_t)(CLIF_T_Z_BLOCK / CLIF_T_K) * (uint64_t)cw;
+#if !RERAIL_TRUST_MAPPED
+    if (tlen != 0ul && checkpoints + (uint64_t)ckpt_len > tlen)
+        return 0u;
+#endif
     clif_tz_copy(t, zc, checkpoints, dst + ckpt_at, ckpt_len);
     // Its pieces, one a turn: the piece index's start, length and kind (a repeat's, the piece it names, if the
     // tape has it: else itself, read raw).
-    uint32_t pieces = blocks * CLIF_T_Z_PIECES;
+    uint64_t pieces64 = (uint64_t)blocks * (uint64_t)CLIF_T_Z_PIECES;
     uint32_t starts = clif_view(v, CLIF_T_COLUMNS);
+#if !RERAIL_TRUST_MAPPED
+    if (tlen != 0ul && (uint64_t)starts + pieces64 * 9ul > tlen)
+        return 0u;
+#endif
+    uint32_t pieces = (uint32_t)pieces64;
     uint32_t lens = starts + pieces * 4u;
     uint32_t kinds = lens + pieces * 4u;
     uint32_t payload = clif_view(v, CLIF_T_STRIDE);
     for (uint32_t q = 0u; q < CLIF_T_Z_PIECES; q++) {
         uint32_t j = block * CLIF_T_Z_PIECES + q;
-        uint32_t named = (uint32_t)clif_t_ld(t, payload, (uint32_t)clif_t_ld(t, starts, j * 4u, 4u), 4u);
-        uint32_t k = (uint32_t)clif_t_ld(t, kinds, j, 1u) == CLIF_T_REPEAT && named < pieces ? named : j;
+        uint32_t raw_kind = (uint32_t)clif_t_ld(t, kinds, j, 1u);
+        uint32_t k = j;
+        if (raw_kind == CLIF_T_REPEAT) {
+            uint32_t s0 = (uint32_t)clif_t_ld(t, starts, j * 4u, 4u);
+#if !RERAIL_TRUST_MAPPED
+            if (tlen == 0ul || (uint64_t)payload + (uint64_t)s0 + 4ul <= tlen) {
+                uint32_t named = (uint32_t)clif_t_ld(t, payload, s0, 4u);
+                if (named < pieces)
+                    k = named;
+            }
+#else
+            uint32_t named = (uint32_t)clif_t_ld(t, payload, s0, 4u);
+            if (named < pieces)
+                k = named;
+#endif
+        }
         uint32_t kind = (uint32_t)clif_t_ld(t, kinds, k, 1u);
         uint32_t start = (uint32_t)clif_t_ld(t, starts, k * 4u, 4u);
         uint64_t len = (uint32_t)clif_t_ld(t, lens, k * 4u, 4u);
@@ -378,6 +421,13 @@ UKL_INLINE uint32_t clif_tz_decode(CLIF_T_ARGS, uint32_t block, uint64_t e, uint
         // Where it decodes: its column to its side part's end.
         uint64_t to = dst + (uint64_t)(nb * c[q]);
         uint64_t to_end = dst + (uint64_t)(ends[q] + side[q]);
+#if !RERAIL_TRUST_MAPPED
+        if (tlen != 0ul && src + len > tlen) {
+            for (uint64_t z_at = to; z_at < to_end; z_at++)
+                ukl_stc_u8(clif_written(zc), z_at, 0u);
+            continue;
+        }
+#endif
         if (kind == CLIF_T_LZ4)
             clif_tz_lz4(t, zc, src, src + len, to, to_end);
         else
@@ -943,6 +993,7 @@ UKL_INLINE uint32_t clif_f16z_parent(CLIF_T_ARGS, uint32_t i)
     uint32_t held = CLIF_T_NONE;
     uint64_t e = 0u;
     uint32_t j = i;
+    uint32_t hops = 0u;
     while (j != 0u) {
         uint32_t before = j - 1u;
         if ((before >> 10) != held) {
@@ -958,6 +1009,9 @@ UKL_INLINE uint32_t clif_f16z_parent(CLIF_T_ARGS, uint32_t i)
         j -= step;
         if ((s & 2u) != 0u)
             return j;
+        if (hops >= CLIF_T_K)
+            return CLIF_T_NONE;
+        hops += 1u;
     }
     return CLIF_T_NONE;
 }

@@ -24,6 +24,7 @@ enum Target {
     Fragment(Arc<Grammar>, &'static str),
     Literal(crate::code_rule_dsl::literal::Grammar),
     Aot(aot_fuzz::AotTarget),
+    Mapped(mapped_fuzz::MappedTarget),
     Tape,
 }
 
@@ -123,7 +124,7 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
         state.heartbeat = Some(Instant::now());
     }
     state.calls += 1;
-    let binary = matches!(state.target, Target::Tree(_, _));
+    let binary = matches!(state.target, Target::Tree(_, _) | Target::Mapped(_));
     let text = if binary {
         ""
     } else if let Ok(text) = std::str::from_utf8(bytes) {
@@ -211,6 +212,7 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
             }
         }
         Target::Tape => tape_model::check(bytes),
+        Target::Mapped(mapped) => mapped_fuzz::check(mapped, bytes),
         Target::Aot(aot) => aot_fuzz::check_aot(aot, text).map(|(valid, fell_back)| {
             if fell_back {
                 state.fallbacks += 1;
@@ -288,6 +290,11 @@ fn source_and_tape() {
                 .iter()
                 .map(|t| t.label().to_owned()),
         );
+        names.extend(
+            mapped_fuzz::MappedTarget::ALL
+                .iter()
+                .map(|t| t.label().to_owned()),
+        );
         names.push("tape".into());
         names.sort();
         println!("FUZZ_TARGETS {}", serde_json::to_string(&names).unwrap());
@@ -295,6 +302,8 @@ fn source_and_tape() {
     }
     let target = if label == "tape" {
         Target::Tape
+    } else if let Some(mapped) = mapped_fuzz::MappedTarget::from_label(&label) {
+        Target::Mapped(mapped)
     } else if let Some(aot) = aot_fuzz::AotTarget::from_label(&label) {
         Target::Aot(aot)
     } else if let Some(name) = label.strip_prefix("tree-") {

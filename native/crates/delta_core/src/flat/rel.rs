@@ -45,6 +45,9 @@ impl<T, O: Offset> Rel<T, O> {
     }
 
     /// The target's bit address, or none.
+    ///
+    /// Uses `i128` arithmetic so corrupted/malicious large offsets can never silently wrap `i64`
+    /// back into valid backing bounds before `get_in`/`as_slice_in` runs.
     #[inline(always)]
     pub fn target_bits(&self) -> Option<u64> {
         let u = self.units();
@@ -52,7 +55,10 @@ impl<T, O: Offset> Rel<T, O> {
             return None;
         }
         let a = align_of::<T>();
-        Some((O::base_bits(self.field(), a) as i64 + u * O::unit_bits(a) as i64) as u64)
+        let base = O::base_bits(self.field(), a) as i128;
+        let delta = (u as i128).checked_mul(O::unit_bits(a) as i128)?;
+        let target = base.checked_add(delta)?;
+        u64::try_from(target).ok()
     }
 
     /// Points it at the `T` at bit address `target` (a byte's address times 8 unless the unit is `Bits`), both
@@ -89,6 +95,23 @@ impl<T, O: Offset> Rel<T, O> {
 }
 
 impl<T: Pod, W: AtomicWord> Rel<T, Off<W, Aligned>> {
+    /// Its target, where it lies, checked against the immutable backing slice `base` when `!TRUST_MAPPED`.
+    #[inline(always)]
+    pub fn get_in(&self, base: &[u8]) -> Option<&T> {
+        let a = self.target_addr()?;
+        if !crate::TRUST_MAPPED {
+            let lo = base.as_ptr().addr();
+            let hi = lo.checked_add(base.len()).expect("base address overflow");
+            let end = a.checked_add(size_of::<T>()).expect("Rel target overflow");
+            assert!(
+                a >= lo && end <= hi && a.is_multiple_of(align_of::<T>()),
+                "Rel target {a:#x}..{end:#x} outside backing {lo:#x}..{hi:#x} or misaligned"
+            );
+        }
+        // SAFETY: checked within `base` and aligned (or `TRUST_MAPPED`).
+        Some(unsafe { &*with_exposed_provenance::<T>(a) })
+    }
+
     /// Its target, where it lies.
     #[inline(always)]
     pub fn get(&self) -> Option<&T> {
@@ -109,6 +132,20 @@ impl<T: Pod, W: AtomicWord> Rel<T, Off<W, Aligned>> {
 }
 
 impl<T: Pod + Copy, W: AtomicWord> Rel<T, Off<W, Bytes>> {
+    /// Its target's value, read where it lies at any byte, checked against `base` when `!TRUST_MAPPED`.
+    #[inline(always)]
+    pub fn read_in(&self, base: &[u8]) -> Option<T> {
+        let a = self.target_addr()?;
+        if !crate::TRUST_MAPPED {
+            let lo = base.as_ptr().addr();
+            let hi = lo.checked_add(base.len()).expect("base address overflow");
+            let end = a.checked_add(size_of::<T>()).expect("Rel target overflow");
+            assert!(a >= lo && end <= hi, "Rel target {a:#x}..{end:#x} outside backing {lo:#x}..{hi:#x}");
+        }
+        // SAFETY: checked within `base` (or `TRUST_MAPPED`).
+        Some(unsafe { with_exposed_provenance::<T>(a).read_unaligned() })
+    }
+
     /// Its target's value, read where it lies at any byte.
     #[inline(always)]
     pub fn read(&self) -> Option<T> {
@@ -241,6 +278,28 @@ impl<T: Pod, W: AtomicWord, L: AtomicWord> RelSpan<T, Off<W, Aligned>, L> {
         self.first().map_or(core::ptr::dangling(), with_exposed_provenance::<T>)
     }
 
+    /// Its `T`s, where they lie, checked against the immutable backing slice `base` when `!TRUST_MAPPED`.
+    #[inline(always)]
+    pub fn as_slice_in(&self, base: &[u8]) -> &[T] {
+        let n = self.len();
+        if n == 0 {
+            return &[];
+        }
+        let Some(a) = self.first() else { return &[] };
+        if !crate::TRUST_MAPPED {
+            let lo = base.as_ptr().addr();
+            let hi = lo.checked_add(base.len()).expect("base address overflow");
+            let bytes = n.checked_mul(size_of::<T>()).expect("RelSpan byte length overflow");
+            let end = a.checked_add(bytes).expect("RelSpan end overflow");
+            assert!(
+                a >= lo && end <= hi && a.is_multiple_of(align_of::<T>()),
+                "RelSpan {a:#x}..{end:#x} outside backing {lo:#x}..{hi:#x} or misaligned"
+            );
+        }
+        // SAFETY: checked within `base` and aligned (or `TRUST_MAPPED`).
+        unsafe { core::slice::from_raw_parts(with_exposed_provenance::<T>(a), n) }
+    }
+
     /// Its `T`s, where they lie.
     #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
@@ -265,6 +324,23 @@ impl<T: Pod, W: AtomicWord, L: AtomicWord> RelSpan<T, Off<W, Aligned>, L> {
 }
 
 impl<T: Pod + Copy, W: AtomicWord, L: AtomicWord> RelSpan<T, Off<W, Bytes>, L> {
+    /// Its `i`th `T`'s value, checked against the immutable backing slice `base` when `!TRUST_MAPPED`.
+    #[inline(always)]
+    pub fn at_in(&self, base: &[u8], i: usize) -> T {
+        assert!(i < self.len(), "item {i} of a span of {}", self.len());
+        let a = self.first().expect("a span of items is set");
+        let off = i.checked_mul(size_of::<T>()).expect("RelSpan item offset overflow");
+        let p = a.checked_add(off).expect("RelSpan item address overflow");
+        if !crate::TRUST_MAPPED {
+            let lo = base.as_ptr().addr();
+            let hi = lo.checked_add(base.len()).expect("base address overflow");
+            let end = p.checked_add(size_of::<T>()).expect("RelSpan item end overflow");
+            assert!(p >= lo && end <= hi, "RelSpan item {p:#x}..{end:#x} outside backing {lo:#x}..{hi:#x}");
+        }
+        // SAFETY: checked within `base` (or `TRUST_MAPPED`).
+        unsafe { with_exposed_provenance::<T>(p).read_unaligned() }
+    }
+
     /// Its `i`th `T`'s value, read where it lies at any byte.
     #[inline(always)]
     pub fn at(&self, i: usize) -> T {
@@ -353,7 +429,7 @@ impl<O: Offset, L: AtomicWord> BitSpan<O, L> {
         if n == 0 {
             return 0;
         }
-        let at = self.first_bit() + b;
+        let at = self.first_bit().checked_add(b).expect("BitSpan::get bit address overflow");
         let (byte, r) = ((at / 8) as usize, (at % 8) as u32);
         let k = (r + n).div_ceil(8) as usize;
         let mut w = 0u64;
@@ -367,7 +443,8 @@ impl<O: Offset, L: AtomicWord> BitSpan<O, L> {
     /// Entry `i` of `w`-bit entries packed from the span's first bit (UKL's `ukl_ld_packed`).
     #[inline(always)]
     pub fn packed(&self, i: u64, w: u32) -> u64 {
-        self.get(i * w as u64, w)
+        let bit = i.checked_mul(w as u64).expect("BitSpan::packed bit offset overflow");
+        self.get(bit, w)
     }
 
     /// Writes the low `n` bits of `v` (at most 57) at bit `b` of the span, the bits around them kept.
@@ -379,7 +456,7 @@ impl<O: Offset, L: AtomicWord> BitSpan<O, L> {
         if n == 0 {
             return;
         }
-        let at = self.first_bit() + b;
+        let at = self.first_bit().checked_add(b).expect("BitSpan::get bit address overflow");
         let (byte, r) = ((at / 8) as usize, (at % 8) as u32);
         let k = (r + n).div_ceil(8) as usize;
         let m = ((1u64 << n) - 1) << r;
@@ -447,5 +524,109 @@ impl<O: Offset + KernelField, L: AtomicWord> KernelField for BitSpan<O, L> {
     }
     fn deps(out: &mut dyn Decls) -> fmt::Result {
         declare_span::<O, L>("BitSpan", "bits", out)
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use crate::col;
+    use crate::pod;
+    use crate::relation::NodeIndex;
+
+    #[test]
+    #[cfg(not(feature = "trust-mapped"))]
+    #[should_panic]
+    fn rel_get_in_rejects_oob() {
+        let mut backing = [0u64; 8];
+        backing[0] = 1000u64;
+        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(backing.as_ptr() as *const u8, backing.len() * 8) };
+        let rel: &Rel<u64> = unsafe { &*(bytes.as_ptr() as *const Rel<u64>) };
+        let _ = rel.get_in(bytes);
+    }
+
+    #[test]
+    #[cfg(not(feature = "trust-mapped"))]
+    #[should_panic]
+    fn rel_span_as_slice_in_rejects_oob() {
+        let mut backing = [0u64; 8];
+        backing[0] = 1u64 | (1_000_000u64 << 32);
+        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(backing.as_ptr() as *const u8, backing.len() * 8) };
+        let span: &RelSpan<u64> = unsafe { &*(bytes.as_ptr() as *const RelSpan<u64>) };
+        let _ = span.as_slice_in(bytes);
+    }
+
+    #[test]
+    #[should_panic]
+    fn pod_words_overflow_panics_cleanly() {
+        let buf = [0u8; 64];
+        let _ = pod::words::<u64>(&buf, 0, usize::MAX / 4);
+    }
+
+    #[test]
+    #[cfg(not(feature = "trust-mapped"))]
+    #[should_panic]
+    fn col_rd_oob_panics_cleanly() {
+        let words = [0u64; 2];
+        let _ = col::rd(&words, 100, 8, 0xff);
+    }
+
+    #[test]
+    #[cfg(not(feature = "trust-mapped"))]
+    #[should_panic]
+    fn col_mask_overflow_panics_cleanly() {
+        let _ = col::mask_of(65);
+    }
+
+    #[test]
+    #[should_panic]
+    fn node_index_in_slice_rejects_truncated_header() {
+        let mut buf = [0u64; 8];
+        buf[0] = 1000u64 | (1000u64 << 32);
+        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 8) };
+        let _ = NodeIndex::in_slice(bytes, None);
+    }
+
+    #[test]
+    fn rel_target_bits_rejects_i64_wraparound() {
+        // With `R64` (`unit_bits = 64` for `u64`), `u = 0x0400_0000_0000_0000` previously wrapped
+        // `u * 64` in `i64` to `0`, making `target_bits()` return `base_bits` and pass `get_in`.
+        let mut backing = [0u64; 8];
+        backing[0] = 0x0400_0000_0000_0000u64;
+        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(backing.as_ptr() as *const u8, backing.len() * 8) };
+        let rel: &Rel<u64, crate::flat::R64> = unsafe { &*(bytes.as_ptr() as *const Rel<u64, crate::flat::R64>) };
+        assert_eq!(rel.target_bits(), None);
+        assert!(rel.get_in(bytes).is_none());
+    }
+
+    #[test]
+    #[cfg(not(feature = "trust-mapped"))]
+    #[should_panic]
+    fn rows_chunk_of_rejects_zero_min_log() {
+        let _ = crate::rows::chunk_of(0, 0);
+    }
+
+    #[test]
+    #[cfg(not(feature = "trust-mapped"))]
+    #[should_panic]
+    fn rows_chunk_of_rejects_huge_min_log() {
+        let _ = crate::rows::chunk_of(0, 64);
+    }
+
+    #[test]
+    #[should_panic]
+    fn col_words_overflow_panics_cleanly() {
+        let _ = col::words(usize::MAX, 64);
+    }
+
+    #[test]
+    fn blocks_32bit_mode_and_mid_u32_invariants() {
+        assert_eq!(crate::BLOCKS_32BIT, !cfg!(feature = "blocks-64bit"));
+        if crate::BLOCKS_32BIT {
+            assert_eq!(crate::MAX_BLOCK_BYTES, crate::MAX_BLOCK_BYTES_32);
+            assert!(crate::MAX_BLOCK_BYTES <= u32::MAX as usize);
+        }
+        assert_eq!(crate::mid_u32(0xFFFF_FFFE, 0xFFFF_FFFF), 0xFFFF_FFFE);
+        assert_eq!(crate::mid_u32(0x8000_0000, 0xFFFF_FFFE), 0xBFFF_FFFF);
     }
 }

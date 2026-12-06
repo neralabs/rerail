@@ -200,6 +200,45 @@ impl<'a> NodeIndex<'a> {
         }
     }
 
+    /// A bits' chunk read from a bounded slice `bytes` (and optional `rows` chunk), checked against both lengths when
+    /// `!TRUST_MAPPED` so a corrupted or post-load-mutated header cannot create out-of-bounds slices.
+    pub fn in_slice(bytes: &'a [u8], rows: Option<&'a [u32]>) -> Self {
+        assert!(
+            bytes.len() >= core::mem::size_of::<NodeHead>()
+                && (bytes.as_ptr() as usize).is_multiple_of(core::mem::align_of::<NodeHead>()),
+            "NodeIndex chunk too small or misaligned"
+        );
+        // SAFETY: size and alignment checked above; `NodeHead` is `Pod`.
+        let head = unsafe { &*bytes.as_ptr().cast::<NodeHead>() };
+        let g_n = head.groups as usize;
+        let w_n = head.words as usize;
+        let ranked = rows.is_some();
+        let g_bytes = g_n.checked_mul(core::mem::size_of::<NodeGroup>()).expect("NodeIndex groups overflow");
+        let w_at = Self::GROUPS.checked_add(g_bytes).expect("NodeIndex words offset overflow");
+        let w_bytes = w_n.checked_mul(8).expect("NodeIndex words bytes overflow");
+        let r_at = w_at.checked_add(w_bytes).expect("NodeIndex rank offset overflow");
+        let r_bytes = if ranked { w_n.checked_mul(4).expect("NodeIndex rank bytes overflow") } else { 0 };
+        let total = r_at.checked_add(r_bytes).expect("NodeIndex total bytes overflow");
+        assert!(total <= bytes.len(), "NodeIndex needs {total} bytes, chunk has {}", bytes.len());
+        // SAFETY: every offset and length verified against `bytes.len()`; base is 8-aligned, NodeGroup & u64 & u32 are aligned.
+        unsafe {
+            let base = bytes.as_ptr();
+            let groups = core::slice::from_raw_parts(base.add(Self::GROUPS).cast::<NodeGroup>(), g_n);
+            let words = core::slice::from_raw_parts(base.add(w_at).cast::<u64>(), w_n);
+            let (rank, offs, ids) = match rows {
+                Some(r) => {
+                    let rank = core::slice::from_raw_parts(base.add(r_at).cast::<u32>(), w_n);
+                    let split = (head.values as usize).checked_add(1).expect("NodeIndex values overflow");
+                    assert!(split <= r.len(), "NodeIndex offs {split} past rows chunk {}", r.len());
+                    let (offs, ids) = r.split_at(split);
+                    (rank, offs, ids)
+                }
+                None => (&[][..], &[][..], &[][..]),
+            };
+            NodeIndex { head, groups, words, rank, offs, ids }
+        }
+    }
+
     /// A bits' chunk made by `node_bits_chunk` (no rows), read in place.
     ///
     /// # Safety
@@ -225,8 +264,15 @@ impl<'a> NodeIndex<'a> {
         if self.offs.is_empty() || word >> b & 1 == 0 {
             return &[];
         }
-        let x = (self.rank[w] + (word & ((1u64 << b) - 1)).count_ones()) as usize;
-        &self.ids[self.offs[x] as usize..self.offs[x + 1] as usize]
+        let x = self.rank[w].saturating_add((word & ((1u64 << b) - 1)).count_ones()) as usize;
+        if !crate::TRUST_MAPPED && x.saturating_add(1) >= self.offs.len() {
+            return &[];
+        }
+        let (lo, hi) = (self.offs[x] as usize, self.offs[x + 1] as usize);
+        if !crate::TRUST_MAPPED && (lo > hi || hi > self.ids.len()) {
+            return &[];
+        }
+        &self.ids[lo..hi]
     }
 }
 

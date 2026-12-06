@@ -155,7 +155,12 @@ impl LineTable {
 
     /// The view the tape's reads of the index take: its start, in its home's bytes.
     fn view(&self) -> rerail_clif::view::TapeView {
-        rerail_clif::view::TapeView { lines: self.at, source_len: self.len, ..Default::default() }
+        rerail_clif::view::TapeView {
+            lines: self.at,
+            source_len: self.len,
+            tape_len: self.home.len().min(u32::MAX as usize) as u32,
+            ..Default::default()
+        }
     }
 
     /// The 0-based line holding `byte`; a terminator's bytes belong to the line they end.

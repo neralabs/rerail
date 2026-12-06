@@ -462,7 +462,8 @@ pub fn read_constant<C: FromIterator<u64>>(bytes: &[u8]) -> Result<(usize, usize
     }
     let u = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
     let (rows, words) = (u(8), u(16));
-    if bytes.len() != 24 + rows * words * 8 {
+    let expected = rows.checked_mul(words).and_then(|n| n.checked_mul(8)).and_then(|n| n.checked_add(24));
+    if expected != Some(bytes.len()) {
         return Err(format!("a constant file of {rows} rows of {words} words has {} bytes", bytes.len()));
     }
     Ok((rows, words, (0..rows * words).map(|i| u(24 + i * 8) as u64).collect()))

@@ -35,6 +35,7 @@ TREES = PRIORITY + [
     "sql",
 ]
 AOT_TARGETS = ["aot-rr", "aot-python", "aot-json", "aot-kotlin", "aot-uglycl"]
+MAPPED_TARGETS = ["mapped-tape-f17p", "mapped-tape-f17", "mapped-tape-f16", "mapped-tape-f16z", "mapped-aux-newlines", "mapped-blocks"]
 READERS = {"reader-vector": "vector", "reader-metal": "device", "reader-cuda": "device"}
 PREFIX = "RERAIL_FUZZ_EVENT "
 DB = "campaign.sqlite3"
@@ -144,6 +145,7 @@ def initialize(db, out, args, load_seeds):
         "tape",
         *READERS,
         *AOT_TARGETS,
+        *MAPPED_TARGETS,
         "rr",
         "tree-python",
         "json",
@@ -286,7 +288,7 @@ def sync_new_targets(db, out, cfg, load_seeds):
     """Adopt newly registered default targets into an existing full-target campaign."""
     seeds = load_seeds(None)
     existing = set(cfg["targets"])
-    new_targets = [t for t in AOT_TARGETS if t in seeds and t not in existing]
+    new_targets = [t for t in [*AOT_TARGETS, *MAPPED_TARGETS] if t in seeds and t not in existing]
     new_targets.extend(sorted(t for t in seeds if t not in existing and t not in new_targets))
     if not new_targets:
         return []

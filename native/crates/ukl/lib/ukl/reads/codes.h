@@ -9,6 +9,43 @@ UKL_INLINE uint32_t clif_codes_kind(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint
  uint32_t v0=0;
  uint32_t v1=0;
  uint32_t v2=0;
+ uint32_t v6=0;
+ uint32_t v15=0;
+ v0=a0;
+ v1=a1;
+ v2=a2;
+ uint32_t v3=((uint32_t)(v1));
+ uint32_t v4=v3*((uint32_t)(8ul));
+ uint32_t v5=v0+v4;
+ v6=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+v5)));
+ uint32_t v7=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+(v5+((uint32_t)(4u))))));
+ uint8_t v8=((uint8_t)((uint32_t)(v6)!=(uint32_t)(((uint32_t)(0ul)))));
+ uint8_t v9=((uint8_t)((uint32_t)(v7)>=(uint32_t)(v6)));
+ uint32_t v10=v7-v6;
+ uint32_t v11=((uint32_t)((uint32_t)(v10)>>(((uint32_t)(2))&31u)));
+ uint8_t v12=((uint8_t)((uint32_t)(v2)<(uint32_t)(v11)));
+ uint8_t v13=v8&v9;
+ uint8_t v14=v13&v12;
+ if(v14!=0){
+  uint32_t v16=((uint32_t)(v6));
+  uint32_t v17=v0+v16;
+  uint32_t v18=((uint32_t)(v2));
+  uint32_t v19=v18*((uint32_t)(4ul));
+  uint32_t v20=v17+v19;
+  uint32_t v21=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+v20)));
+  {uint32_t t0=v21;v15=t0;}
+ }else{
+  uint32_t v22=((uint32_t)(0ul));
+  {uint32_t t0=v22;v15=t0;}
+ }
+ return v15;
+}
+UKL_INLINE uint32_t clif_codes_field(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1,uint32_t a2){
+ uint32_t v0=0;
+ uint32_t v1=0;
+ uint32_t v2=0;
+ uint32_t v7=0;
+ uint32_t v15=0;
  v0=a0;
  v1=a1;
  v2=a2;
@@ -16,30 +53,25 @@ UKL_INLINE uint32_t clif_codes_kind(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint
  uint32_t v4=v3*((uint32_t)(8ul));
  uint32_t v5=v0+v4;
  uint32_t v6=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+v5)));
- uint32_t v7=((uint32_t)(v6));
- uint32_t v8=v0+v7;
- uint32_t v9=((uint32_t)(v2));
- uint32_t v10=v9*((uint32_t)(4ul));
- uint32_t v11=v8+v10;
- uint32_t v12=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+v11)));
- return v12;
-}
-UKL_INLINE uint32_t clif_codes_field(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1,uint32_t a2){
- uint32_t v0=0;
- uint32_t v1=0;
- uint32_t v2=0;
- v0=a0;
- v1=a1;
- v2=a2;
- uint32_t v3=((uint32_t)(v1));
- uint32_t v4=v3*((uint32_t)(8ul));
- uint32_t v5=v0+v4;
- uint32_t v6=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+(v5+((uint32_t)(4u))))));
- uint32_t v7=((uint32_t)(v6));
- uint32_t v8=v0+v7;
- uint32_t v9=((uint32_t)(v2));
- uint32_t v10=v9*((uint32_t)(4ul));
- uint32_t v11=v8+v10;
- uint32_t v12=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+v11)));
- return v12;
+ v7=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+(v5+((uint32_t)(4u))))));
+ uint8_t v8=((uint8_t)((uint32_t)(v6)!=(uint32_t)(((uint32_t)(0ul)))));
+ uint8_t v9=((uint8_t)((uint32_t)(v7)>=(uint32_t)(v6)));
+ uint32_t v10=v7-v6;
+ uint32_t v11=((uint32_t)((uint32_t)(v10)>>(((uint32_t)(2))&31u)));
+ uint8_t v12=((uint8_t)((uint32_t)(v2)<(uint32_t)(v11)));
+ uint8_t v13=v8&v9;
+ uint8_t v14=v13&v12;
+ if(v14!=0){
+  uint32_t v16=((uint32_t)(v7));
+  uint32_t v17=v0+v16;
+  uint32_t v18=((uint32_t)(v2));
+  uint32_t v19=v18*((uint32_t)(4ul));
+  uint32_t v20=v17+v19;
+  uint32_t v21=((uint32_t)(*(UKL_GLOBAL const uint32_t*)(t+v20)));
+  {uint32_t t0=v21;v15=t0;}
+ }else{
+  uint32_t v22=((uint32_t)(0ul));
+  {uint32_t t0=v22;v15=t0;}
+ }
+ return v15;
 }

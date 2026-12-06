@@ -17,6 +17,10 @@
 #include <ukl/memory.h>
 #include <ukl/clif.h>
 
+#if !defined(RERAIL_TRUST_MAPPED)
+#define RERAIL_TRUST_MAPPED 0
+#endif
+
 // ---- the view's fields (`rerail_clif::view::at`, byte offsets in `TapeView`) ----------------------------------------
 #define CLIF_T_NODES 4u
 #define CLIF_T_FORMAT 12u
@@ -32,6 +36,7 @@
 #define CLIF_T_LINE_COUNT 100u
 #define CLIF_T_PRESENCE 120u
 #define CLIF_T_CELLS 132u
+#define CLIF_T_TAPE_LEN 136u
 
 // ---- the formats (`view::F16_*`; `rerail_tape_format::newlines`) ------------------------------------------------
 #define CLIF_T_NONE 4294967295u
@@ -48,6 +53,8 @@
 // ---- format 17 (`view::F17_FORMAT`, `rerail_reads::tape::f17`): a group of `stride` nodes a 64-byte line ------------
 #define CLIF_T_F17_FORMAT 17u
 #define CLIF_T_F17_LINE 64u
+#define CLIF_T_F17_GROUP 12u
+#define CLIF_T_F17_GROUP_NO_PLACES 15u
 // A group's fields, a byte a node each at `4 + f stride`: sizes, gaps, lengths, steps to the parent, places.
 #define CLIF_T_F17_SIZES 0u
 #define CLIF_T_F17_GAPS 1u
@@ -163,7 +170,12 @@ UKL_INLINE uint64_t clif_t_mask(uint32_t w) { return w >= 8u ? ~(uint64_t)0 : ((
 // `c + size`, past `c` however `size` wraps, and no further than the tape's nodes.
 // Past `c` after the clamp too: from the view's last node (a short count, a node asked past it) a hop clamped to the
 // nodes was a step of zero, and a walk stopped only past its end never stopped (decision 0463).
-UKL_INLINE uint32_t clif_t_hop(CLIF_T_ARGS, uint32_t c, uint32_t size) { return ukl_max(ukl_min(ukl_max(c + size, c + 1u), clif_view(v, CLIF_T_NODES)), c + 1u); }
+UKL_INLINE uint32_t clif_t_hop(CLIF_T_ARGS, uint32_t c, uint32_t size)
+{
+    uint32_t next1 = c == 0xFFFFFFFFu ? 0xFFFFFFFFu : c + 1u;
+    uint32_t sum = (uint64_t)c + (uint64_t)size > 0xFFFFFFFFul ? 0xFFFFFFFFu : c + size;
+    return ukl_max(ukl_min(ukl_max(sum, next1), clif_view(v, CLIF_T_NODES)), next1);
+}
 
 // The position of the `r`-th set bit of `x` (one is there): six halvings, each a popcount.
 UKL_INLINE uint32_t clif_t_select_in_word(uint64_t x, uint32_t r)
@@ -190,6 +202,11 @@ UKL_INLINE uint32_t clif_tape_has_kind(CLIF_T_ARGS, uint32_t block, uint32_t kin
     uint32_t at = clif_view(v, CLIF_T_PRESENCE);
     if (at == 0u)
         return 1u;
+#if !RERAIL_TRUST_MAPPED
+    uint64_t tlen = (uint64_t)clif_view(v, CLIF_T_TAPE_LEN);
+    if (tlen != 0ul && (uint64_t)at + 16ul > tlen)
+        return 0u;
+#endif
     uint32_t kinds = (uint32_t)clif_t_ld(t, at, 0u, 4u);
     uint32_t word = kind >> 6;
     if (word >= kinds)
@@ -198,6 +215,18 @@ UKL_INLINE uint32_t clif_tape_has_kind(CLIF_T_ARGS, uint32_t block, uint32_t kin
     uint32_t count = (uint32_t)clif_t_ld(t, at, 8u, 4u);
     // The block's presence follows the document's; NONE + 1 is the document's (0).
     uint32_t index = block + 1u < count ? block + 1u : 0u;
-    uint32_t k = ((index * (kinds + fields) + word) << 3) + 16u;
-    return (uint32_t)((clif_t_ld(t, at, k, 8u) >> (kind & 63u)) & 1u);
+    uint64_t row_words = (uint64_t)kinds + (uint64_t)fields;
+#if !RERAIL_TRUST_MAPPED
+    if (tlen != 0ul) {
+        uint64_t max_words = tlen >> 3;
+        if (row_words > max_words || (uint64_t)index > max_words || (uint64_t)word > max_words)
+            return 0u;
+    }
+#endif
+    uint64_t k64 = (((uint64_t)index * row_words + (uint64_t)word) << 3) + 16ul;
+#if !RERAIL_TRUST_MAPPED
+    if (tlen != 0ul && (uint64_t)at + k64 + 8ul > tlen)
+        return 0u;
+#endif
+    return (uint32_t)((clif_t_ld(t, at, (uint32_t)k64, 8u) >> (kind & 63u)) & 1u);
 }

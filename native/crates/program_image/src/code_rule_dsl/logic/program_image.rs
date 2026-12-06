@@ -449,8 +449,13 @@ impl Image {
     }
     /// The text of atom `a`, one of this image's own.
     pub fn text(&self, a: AtomId) -> &str {
-        // SAFETY: `check` found every string UTF-8.
-        unsafe { std::str::from_utf8_unchecked(self.atom_bytes((a.0 - self.atom_base()) as usize)) }
+        let b = self.atom_bytes(a.0.checked_sub(self.atom_base()).expect("atom before atom_base") as usize);
+        if cfg!(feature = "trust-mapped") {
+            // SAFETY: `trust-mapped` enabled and `check` found every string UTF-8.
+            unsafe { std::str::from_utf8_unchecked(b) }
+        } else {
+            std::str::from_utf8(b).expect("corrupt ProgramImage UTF-8")
+        }
     }
     /// Its own atoms' string table, as the encoder that wrote it held it (`Strings::of_parts`).
     pub fn strings(&self) -> strings::Strings {
@@ -460,7 +465,15 @@ impl Image {
     pub fn find(&self, text: &str) -> Option<AtomId> {
         let h = strings::hash(text.as_bytes());
         strings::find_in(self.buckets(R::StrBuckets), self.buckets(R::StrOver), self.meta(meta::HASH_LEVEL) as u32, self.meta(meta::HASH_SPLIT) as u32, h, |a| {
-            self.atom_bytes(a as usize) == text.as_bytes()
+            let ends = self.u32s(R::StrEnds);
+            let idx = a as usize;
+            if idx >= ends.len() {
+                return false;
+            }
+            let start = if idx == 0 { 0 } else { ends[idx - 1] as usize };
+            let end = ends[idx] as usize;
+            let bytes = self.u8s(R::StrBytes);
+            start <= end && end <= bytes.len() && &bytes[start..end] == text.as_bytes()
         })
         .map(|a| AtomId(a + self.atom_base()))
     }

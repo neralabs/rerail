@@ -103,8 +103,8 @@ pub fn pod_field<T: Pod>(_: &T) {}
 /// A run of `n` `T`s at byte `at` of `bytes`, read in place. Panics, naming the run, past the bytes or misaligned.
 #[inline]
 pub fn words<T: Pod>(bytes: &[u8], at: usize, n: usize) -> &[T] {
-    let len = n * size_of::<T>();
-    assert!(at + len <= bytes.len(), "a run of {n} words at {at} past a block's {} bytes", bytes.len());
+    let end = n.checked_mul(size_of::<T>()).and_then(|len| at.checked_add(len));
+    assert!(end.is_some_and(|e| e <= bytes.len()), "a run of {n} words at {at} past a block's {} bytes", bytes.len());
     let p = bytes[at..].as_ptr();
     assert!((p as usize).is_multiple_of(align_of::<T>()), "a run of words at {at}, not aligned to {}", align_of::<T>());
     // SAFETY: in bounds and aligned (checked); `T: Pod` has no invalid bit patterns and holds no address.
@@ -114,8 +114,8 @@ pub fn words<T: Pod>(bytes: &[u8], at: usize, n: usize) -> &[T] {
 /// `words`, to write.
 #[inline]
 pub fn words_mut<T: Pod>(bytes: &mut [u8], at: usize, n: usize) -> &mut [T] {
-    let len = n * size_of::<T>();
-    assert!(at + len <= bytes.len(), "a run of {n} words at {at} past a block's {} bytes", bytes.len());
+    let end = n.checked_mul(size_of::<T>()).and_then(|len| at.checked_add(len));
+    assert!(end.is_some_and(|e| e <= bytes.len()), "a run of {n} words at {at} past a block's {} bytes", bytes.len());
     let p = bytes[at..].as_mut_ptr();
     assert!((p as usize).is_multiple_of(align_of::<T>()), "a run of words at {at}, not aligned to {}", align_of::<T>());
     // SAFETY: as `words`, and the borrow is exclusive.
