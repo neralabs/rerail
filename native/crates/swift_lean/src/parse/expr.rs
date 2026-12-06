@@ -515,7 +515,7 @@ impl<'a> P<'a> {
                         return self.refuse();
                     }
                     if self.peek() == T::Dot {
-                        if t.kind != T::Minus {
+                        if t.kind != T::Minus || !cx.hack {
                             return self.refuse();
                         }
                         let after = self.peek_at(2);

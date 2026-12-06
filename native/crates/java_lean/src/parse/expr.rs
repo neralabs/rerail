@@ -170,8 +170,8 @@ impl<'a> P<'a> {
                 let after_add = self.additive == self.i;
                 let n = self.open_in(K::UnaryExpression, s);
                 self.leaf(punct(t.kind).expect("an operator"), f::OPERATOR, C_NONE)?;
-                if after_add && matches!(t.kind, T::Plus | T::Minus) {
-                    if self.peek() == T::LParen {
+                if after_add {
+                    if matches!(t.kind, T::Plus | T::Minus) && self.peek() == T::LParen {
                         return self.refuse();
                     }
                     self.additive = self.i;
@@ -328,6 +328,9 @@ impl<'a> P<'a> {
         if only_name && types == 1 {
             // A name alone: a cast before an operand that cannot be a binary operator's, or a
             // prefix update (`(a) ++b`; `(a)++` is a postfix one).
+            if matches!(next.kind, T::Plus | T::Minus) && self.kind_at(close + 1) == T::LParen {
+                return self.refuse();
+            }
             let update = matches!(next.kind, T::PlusPlus | T::MinusMinus) && starts_operand(self.peek_at(close + 1));
             if !starts_operand(next) && !update {
                 return Ok(None);

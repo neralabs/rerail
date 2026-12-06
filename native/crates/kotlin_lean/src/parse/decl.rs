@@ -454,6 +454,9 @@ impl<'a> P<'a> {
                 self.tk(K::TSuspend)?;
                 self.ty()?;
             } else if self.peek() == T::LParen {
+                if !self.paren_end(0).is_some_and(|e| self.kind_at(e + 1) == T::Arrow) {
+                    return self.refuse();
+                }
                 self.ty()?;
             } else {
                 self.user_type()?;

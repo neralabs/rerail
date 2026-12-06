@@ -490,6 +490,15 @@ impl<'a> P<'a> {
         }
         self.binding_kind()?;
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::LET | w::VAR | w::FUNC | w::CLASS | w::STRUCT | w::ENUM | w::PROTOCOL | w::EXTENSION | w::IMPORT | w::RETURN | w::BREAK | w::CONTINUE | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::CASE | w::DEFAULT
+                )
+            {
+                return self.refuse();
+            }
             let p = self.open_field(K::Pattern, f::NAME);
             self.no_expr_pattern(true)?;
             self.close(p);

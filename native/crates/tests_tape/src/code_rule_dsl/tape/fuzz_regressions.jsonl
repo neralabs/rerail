@@ -275,3 +275,10 @@
 {"id":"kotlin-lean-chained-prefix-annotations-after-stmt","dialect":"kotlin","issue":"kotlin_lean nested chained '@c @ah ld' inside one prefix_expression","text":"jb\n@c  @ah ld"}
 {"id":"kotlin-lean-super-unclosed-lt","dialect":"kotlin","issue":"kotlin_lean parsed 'super <wf' as comparison_expression where tree-sitter-kotlin expects super<Type>","text":"super <wf"}
 {"id":"php-lean-close-tag-after-comment","dialect":"php","issue":"php_lean flushed comment before '?>' outside expression_statement on '<?ph\\n// Grou<h?>'","text":"<?ph\n// Grou<h?>"}
+{"id":"swift-lean-minus-dot-top-level","dialect":"swift","issue":"swift_lean parsed top-level '-.throwguard' as prefix_expression instead of navigation_expression","text":"-.throwguard"}
+{"id":"swift-lean-property-keyword-name","dialect":"swift","issue":"swift_lean parsed 'let \\n//t\\nlet \\n' as property_declaration with 'let' as pattern name","text":"//t\nlet \n//t\nlet \n"}
+{"id":"swift-lean-user-type-keyword-case","dialect":"swift","issue":"swift_lean accepted keyword 'case' in user_type_f() on 'impor is\\ncase .br99999_'","text":"impor is\ncase .br99999_"}
+{"id":"java-lean-additive-propagates-past-bang","dialect":"java","issue":"java_lean unary() did not propagate self.additive past '!' / '~' on 'v2-! -(a.b) + c;'","text":"x = + c(a.b) + c; y = + b + c; v2-! -(a.b) + c;\n"}
+{"id":"java-lean-single-name-cast-before-minus-paren","dialect":"java","issue":"java_lean cast_ahead() treated '(a) -(a.b) + c' as binary subtraction instead of refusing for cast_expression","text":"x =$+ c; y =~d + s+ c;sea w = (a)  -(a.b) + c;\n"}
+{"id":"csharp-lean-constant-pattern-literal-call","dialect":"csharp","issue":"csharp_lean constant_pattern() parsed '2(\"a\") => 3' as invocation_expression inside switch_expression","text":"class B { int F() => x switch { (1) => 2, 2(\"a\") => 3, (A) => 4, _ => 0 }; }\n"}
+{"id":"kotlin-lean-delegation-parenthesized-non-fn-type","dialect":"kotlin","issue":"kotlin_lean delegation_specifiers() accepted bare parenthesized_type '(B)' instead of requiring function_type","text":"class A<T>(val x: T) : (B), C {\n    fun g() {\n  O   }\n}\n"}
