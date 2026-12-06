@@ -110,8 +110,12 @@ function esbuildOutputs(script: string): string[] {
 }
 
 function installCommand(markdown: string, shell: "sh" | "powershell"): string | undefined {
-  const fence = new RegExp(`^ *\`\`\`${shell}\\r?\\n *([^\\r\\n]+)\\r?\\n *\`\`\`$`, "mu");
-  return fence.exec(markdown)?.[1];
+  const fence = new RegExp(`^ *\`\`\`${shell}\\r?\\n *([^\\r\\n]+)\\r?\\n *\`\`\`$`, "gmu");
+  const installer = /(?:^|\s)@neralabs\/rerail(?:@\S+)?\s+setup(?:\s|$)/u;
+  for (const [, command] of markdown.matchAll(fence)) {
+    if (command !== undefined && installer.test(command)) return command;
+  }
+  return undefined;
 }
 
 const CODEX_INSTALL_SKILL = "plugins/codex/skills/install/SKILL.md";
@@ -121,17 +125,26 @@ async function codexPackagePin(): Promise<string> {
   return `@neralabs/rerail@${version}`;
 }
 
+function expectPowerShellSetupArgs(args: string[], pin: string): void {
+  const [yes, packageSpec, subcommand, ...flags] = args;
+  expect([yes, packageSpec, subcommand]).toEqual(["--yes", pin, "setup"]);
+  expect(new Set(flags)).toEqual(new Set(["--relay", "--powershell"]));
+}
+
 describe("Codex installer plugin", () => {
   it.each([CODEX_INSTALL_SKILL, "plugins/codex/README.md"])("gives runnable relay commands in %s", async path => {
     const markdown = await readFile(path, "utf8");
     const pin = await codexPackagePin();
     expect(installCommand(markdown, "sh")).toBe(`npx --yes ${pin} setup --relay`);
-    expect(installCommand(markdown, "powershell")).toBe(`npx.cmd --yes ${pin} setup --relay --powershell`);
+    const [launcher, ...args] = installCommand(markdown, "powershell")?.trim().split(/\s+/u) ?? [];
+    expect(launcher).toBe("npx.cmd");
+    expectPowerShellSetupArgs(args, pin);
   });
 
   it.skipIf(process.platform !== "win32")("runs the install skill command under restricted Windows PowerShell", async () => {
     const markdown = await readFile(CODEX_INSTALL_SKILL, "utf8");
     const command = installCommand(markdown, "powershell") ?? installCommand(markdown, "sh");
+    if (command === undefined) throw new Error("The Codex skill has no installer command");
     const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
     try {
       // Let PowerShell choose between npm's two entry points without installing a package in the test.
@@ -142,7 +155,7 @@ describe("Codex installer plugin", () => {
         env: { ...process.env, RERAIL_TEST_NPX: root }, encoding: "utf8", timeout: 10_000, windowsHide: true,
       });
       expect(result.status, result.stderr || String(result.error)).toBe(0);
-      expect(result.stdout.trim()).toBe(`--yes ${await codexPackagePin()} setup --relay --powershell`);
+      expectPowerShellSetupArgs(result.stdout.trim().split(/\s+/u), await codexPackagePin());
     } finally {
       await removeFolder(root);
     }
