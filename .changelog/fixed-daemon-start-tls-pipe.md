@@ -1,0 +1,1 @@
+On Linux and macOS, if a TLS certificate or private key pipe is still waiting for a writer when `rerail daemon start` times out, the command names the pipe and ends the daemon it started so you can try again. Pipes that open before the deadline still work.

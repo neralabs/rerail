@@ -28,6 +28,7 @@ import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
+import { TLS_START_CHANNEL, watchTlsStartup, type TlsStartupChild, type TlsStartupWait } from "./daemon/tls-startup.js";
 import { untakenFor } from "../engine/storage/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
 import { formatDuration } from "../engine/storage/duration.js";
@@ -793,7 +794,7 @@ async function probeAnswer(response: Response): Promise<DaemonProbe> {
 }
 
 /** A process Node's spawn started, as daemon-control reads it: its pid, how it ended, and letting this process exit first. */
-export interface StartedChild {
+export interface StartedChild extends TlsStartupChild {
   readonly pid?: number | undefined;
   once(event: "error", listener: (error: Error) => void): unknown;
   once(event: "exit", listener: (code: number | null) => void): unknown;
@@ -1556,8 +1557,7 @@ async function answeredLaunch(launched: LaunchedDaemon, records: LaunchRecords, 
 /**
  * Waits for the daemon `coming` names, still in its start, as a start waits for the daemon it launched (`readyDaemon`),
  * telling `control.onWaiting` first only when another process launched it: until it answers, or until it exits, which
- * this returns as how it exited. At `coming.deadline` it fails as {@link unansweredLaunch} says, and the daemon is left
- * running.
+ * this returns as how it exited. At `coming.deadline` it fails as {@link unansweredLaunch} says.
  */
 async function answeredOrExited(control: DaemonControl, coming: ComingUp, machine: DaemonMachine): Promise<RunningDaemon | string> {
   if (!coming.launched) control.onWaiting?.(coming.pid);
@@ -1982,6 +1982,7 @@ export interface LaunchedDaemon {
    * once it is gone with no code: ended by a signal, never started, or gone where no handle kept its code.
    */
   exitCode: () => number | null | undefined;
+  tlsStartup?: TlsStartupWait | undefined;
 }
 
 /** How a launched process ended: its exit code, null where it has none, and why, as {@link LaunchedDaemon} says it. */
@@ -2014,13 +2015,14 @@ function optionArguments(flag: string, value: string | number | boolean | undefi
   return value === true ? [flag] : [flag, String(value)];
 }
 
-/** A Node process to start detached, with NUL stdin and its stdout and stderr appended to `logFile`. */
+/** A Node process to start detached, with its stdout and stderr appended to `logFile`. */
 export interface DetachedLaunch {
   args: readonly string[];
   /** The folder it runs in; undefined keeps this process's. */
   cwd: string | undefined;
   env: NodeJS.ProcessEnv;
   logFile: string;
+  watchTls?: boolean;
 }
 
 /**
@@ -2058,7 +2060,7 @@ export function launchDetached(launch: DetachedLaunch, machine: DaemonMachine = 
   const log = openSync(launch.logFile, "a", 0o600);
   let child: StartedChild;
   try {
-    child = machine.spawn(program, [...launch.args], { detached: true, stdio: ["ignore", log, log], cwd: launch.cwd, env: launch.env });
+    child = machine.spawn(program, [...launch.args], detachedOptions(launch, log));
   } finally {
     closeSync(log);
   }
@@ -2070,7 +2072,18 @@ export function launchDetached(launch: DetachedLaunch, machine: DaemonMachine = 
     exited = { code, reason: `exited with code ${code ?? "signal"}` };
   });
   child.unref();
-  return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code };
+  return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code, tlsStartup: tlsStartup(launch, child) };
+}
+
+function detachedOptions(launch: DetachedLaunch, log: number): SpawnOptions {
+  if (!launch.watchTls) return { detached: true, stdio: ["ignore", log, log], cwd: launch.cwd, env: launch.env };
+  // Use the daemon's unused stdin slot instead of claiming a new descriptor in a command that accepts /dev/fd paths.
+  const env = { ...launch.env, [TLS_START_CHANNEL]: "1" };
+  return { detached: true, stdio: ["ipc", log, log], cwd: launch.cwd, env };
+}
+
+function tlsStartup(launch: DetachedLaunch, child: StartedChild): TlsStartupWait | undefined {
+  return launch.watchTls ? watchTlsStartup(child) : undefined;
 }
 
 /**
@@ -2095,7 +2108,7 @@ async function spawnDaemon(control: DaemonControl, options: DaemonLaunchOptions,
   // The log is appended to across runs; a failure shows only what this launch wrote.
   const logOffset = await stat(logFile).then(info => info.size, () => 0);
   const args = daemonArguments(control, options, stateFile);
-  const launched = launchDaemonProcess(control, { args, env, logFile }, machine);
+  const launched = launchDaemonProcess(control, { args, env, logFile, watchTls: options.tls !== undefined }, machine);
   const ready = await readyDaemon(launched, { home: control.home, stateFile, logFile, logOffset }, machine);
   return "status" in ready ? ready : { started: true, daemon: ready };
 }
@@ -2133,17 +2146,22 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
 }
 
 /**
- * What a start says of the daemon it launched when that daemon has not answered within `START_TIMEOUT_MS`: how it
- * exited, asked once more since it may have exited during the last poll; else that it may still be starting, by its
- * pid, and that this start leaves it running, with what it wrote so far. A daemon slow to come up, on a busy machine or
- * while another program holds a file it reads, goes on to serve: a start that said it failed would tell the person
- * nothing runs while one does.
+ * What a start says of a daemon that has not answered within `START_TIMEOUT_MS`: how it exited, or that it may still
+ * be starting and this start leaves it running. Only a child this start launched can be asked to end a TLS FIFO wait.
  */
 async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
+  await endTlsStartupWait(launched);
   const exit = launched.exitReason();
   if (exit !== undefined) return await exitedLaunch(exit, records);
   const output = await tailFile(records.logFile, records.logOffset, 20);
   return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
+}
+
+/** Wait for this child to exit or report that its FIFO has opened. No PID-based signal is needed. */
+async function endTlsStartupWait(launched: LaunchedDaemon): Promise<void> {
+  const wait = launched.tlsStartup;
+  if (wait === undefined || !wait.notifyDeadline()) return;
+  await goneWithin(() => launched.exitReason() === undefined && wait.waiting(), KILL_TIMEOUT_MS);
 }
 
 /**

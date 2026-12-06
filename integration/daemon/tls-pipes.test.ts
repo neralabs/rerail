@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -76,20 +76,47 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     }
   }, 35_000);
 
-  test("serves HTTPS when the writer starts after the daemon took the home lock", async () => {
+  test("serves HTTPS when the FIFO writer opens after the daemon is waiting for it", async () => {
     const place = await tlsHome();
     const started = tlsStart(place, place.pipe, place.key);
-    // Observe rejection immediately even while we wait for the daemon's holder record.
+    // Observe rejection even if the writer never opens.
     void started.catch(() => undefined);
     try {
-      await vi.waitFor(() => expect(existsSync(holderFile(place.home))).toBe(true), { timeout: 10_000 });
-      await run("sh", ["-c", 'exec cat "$1" > "$2"', "sh", place.cert, place.pipe], { timeout: 20_000 });
+      // A nonblocking writer can open this FIFO only after a reader is waiting on the other end.
+      const writer = await vi.waitFor(() => open(place.pipe, constants.O_WRONLY | constants.O_NONBLOCK), { timeout: 10_000 });
+      try {
+        await writer.writeFile(await readFile(place.cert));
+      } finally {
+        await writer.close();
+      }
       expect((await started).stdout).toContain("https://");
     } finally {
       await started.catch(() => undefined);
       await cleanup(place);
     }
   }, 35_000);
+
+  test("leaves the daemon running when its FIFO is open but the writer is still delivering TLS material", async () => {
+    const place = await tlsHome();
+    const started = tlsStart(place, place.pipe, place.key);
+    void started.catch(() => undefined);
+    try {
+      const writer = await vi.waitFor(() => open(place.pipe, constants.O_WRONLY | constants.O_NONBLOCK), { timeout: 10_000 });
+      try {
+        await expect(started).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("this start leaves it running") });
+        expect(existsSync(holderFile(place.home))).toBe(true);
+        await writer.writeFile(await readFile(place.cert));
+      } finally {
+        await writer.close();
+      }
+      const retried = await tlsStart(place, place.cert, place.key);
+      expect(retried.stdout).toContain("already running");
+      expect(retried.stdout).toContain("https://");
+    } finally {
+      await started.catch(() => undefined);
+      await cleanup(place);
+    }
+  }, 45_000);
 
   test("serves HTTPS when Bash supplies both PEMs through process substitution", async () => {
     const place = await tlsHome();

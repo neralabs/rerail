@@ -430,7 +430,7 @@ describe("Rerail daemon control", () => {
 
   const noSqliteRepair = async (root: string): Promise<{ prefix: string; rebuilt: boolean }> => ({ prefix: root, rebuilt: false });
 
-  it("ends the daemon this start launched if it is still waiting for a TLS writer at the deadline", async () => {
+  it.each([true, false])("ends the daemon this start launched if it is still waiting for a TLS writer at the deadline (holder recorded: %s)", async recorded => {
     waits.startMs = 300;
     const certFile = join(home, "cert.fifo");
     const log = join(home, DAEMON_LOG_FILE);
@@ -449,8 +449,8 @@ describe("Rerail daemon control", () => {
     });
     let holdsHome = false;
     const spawn = (): StartedChild => {
-      writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid, starting: true }));
-      holdsHome = true;
+      if (recorded) writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid, starting: true }));
+      holdsHome = recorded;
       setImmediate(() => child.emit("message", "rerail-tls-waiting"));
       return child;
     };
