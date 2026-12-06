@@ -4602,7 +4602,7 @@ impl<'a> Run<'a, '_> {
                     .flatten();
                 let nonrec_default = !class_run::cone_capture_on()
                     && ce_mode.is_none()
-                    && s.probes.is_empty()
+                    && (s.probes.is_empty() || (scc.len() <= 2 && s.probes.len() <= 6))
                     && s.ngates == 0
                     && !s.sql_probe.iter().any(|p| *p);
                 let need_chains = matches!(ce_mode.as_deref(), Some("count" | "declining"));
