@@ -48,6 +48,7 @@ class dot       = '.'
 class at_sign   = '@'
 class semicolon = ';'
 class rbrace    = '}'
+class eq        = '='
 class gt        = '>'
 # What a lambda's parameters are made of, up to their `->` (the lean parser's `lambda_params_end`).
 class dq        = '"'
@@ -384,6 +385,9 @@ token backtick_name = start o_tick read tick
 # lean lexer reads its first byte, then the next two.
 pairs two_start = "->" "==" "!=" "<=" "&&" "||" "++" "--" "+=" "-=" "*=" "/=" "%=" "::" "?:" ".." "!!" "===" "!==" "..<"
 # A pair's second byte: after a pair's first, which a block comment's last (`*/=`) is not.
+# When `*/` is followed immediately by `==` (`/**/====`), `two_start` starts a phantom `/=` on the
+# comment's `/` and inverts pair parity across the `=` run, so refuse that sequence.
+escape "a `*/` before `==`" when ~code & block_end & next(eq) & next(eq, 2)
 mask second     = (prev(two_start & ~block_end) | prev(two_start_three, 2)) & code
 mask p_start    = code & punct & ~second & ~nb & ~pre_at
 token punct     = start p_start pair two_start

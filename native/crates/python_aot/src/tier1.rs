@@ -886,7 +886,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
             break 'tokens;
         }
         // a tab or a form feed in a line's indentation: in the gap and the token
-        if { let mut q = at; loop { match bfirst_in(n, base, k_t73_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t73_a(src, n, p, esc) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+        if { let mut q = at; loop { match bfirst_in(n, base, k_t73_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t73_a(src, n, p, esc) }) { Some(i) if ((i) < n && { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } }) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
             refused = true;
             break 'tokens;
         }
@@ -914,7 +914,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         refused = true;
     }
     // a tab or a form feed in a line's indentation: in the gap after the last token
-    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t73_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t73_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if ((i) < n && { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } }) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
         refused = true;
     }
     // a tab or a form feed starting the file: in the gap after the last token
@@ -1181,7 +1181,7 @@ fn at_e2(src: &[u8], n: usize, q: usize) -> bool {
 #[inline]
 #[allow(unused_variables, dead_code)]
 fn at_e3(src: &[u8], n: usize, q: usize) -> bool {
-    (q < n && !{ let mut k6 = q; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd })
+    (q < n && !((q) < n && { let mut k6 = q; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd }))
 }
 
 /// Whether mask `two_start_three` holds at byte `q`, from the bytes.
@@ -1209,14 +1209,14 @@ fn is_eq_end(src: &[u8], n: usize, q: usize) -> bool {
 #[inline]
 #[allow(unused_variables, dead_code)]
 fn is_sq3_c(src: &[u8], n: usize, q: usize) -> bool {
-    (((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\''))) && (q < n && !(q + 3 < n && (src[q + 3] == b'\'')))) && (q < n && !{ let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))
+    (((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\''))) && (q < n && !(q + 3 < n && (src[q + 3] == b'\'')))) && (q < n && !((q) < n && { let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd })))
 }
 
 /// Whether mask `dq3_c` holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
 fn is_dq3_c(src: &[u8], n: usize, q: usize) -> bool {
-    (((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))) && (q < n && !(q + 3 < n && (src[q + 3] == b'"')))) && (q < n && !{ let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))
+    (((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))) && (q < n && !(q + 3 < n && (src[q + 3] == b'"')))) && (q < n && !((q) < n && { let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd })))
 }
 
 /// Class `lf`'s bits in the 64 bytes from `p`: none past the file or before it.
@@ -2905,7 +2905,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             break 'tokens;
         }
         // a tab or a form feed in a line's indentation: in the gap and the token
-        if { let mut q = at; loop { match bfirst_in(n, base, k_t73_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t73_a(src, n, p, esc) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+        if { let mut q = at; loop { match bfirst_in(n, base, k_t73_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t73_a(src, n, p, esc) }) { Some(i) if ((i) < n && { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } }) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
             refused = true;
             break 'tokens;
         }
@@ -2943,7 +2943,7 @@ fn finish(src: &[u8], n: usize, e: &Entry, refused_io: &mut bool) {
     if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t71(src, n, p, esc, upto(p, n - 1)) }).is_some() {
         refused = true;
     }
-    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t73_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t73_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if ((i) < n && { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } }) => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
         refused = true;
     }
     if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t77(src, n, p, esc, upto(p, n - 1)) }).is_some() {
