@@ -668,9 +668,11 @@ describe("rerail scrub alongside running sessions", () => {
 
       const rows = live.$client.prepare("SELECT violations_json || failures_json FROM audits ORDER BY audit_id").pluck().all() as string[];
       expect(rows.map(row => row.includes(token))).toEqual([false, false, false, false]);
-      // Scrubbed as they are: the damaged key stays as the file left it.
-      expect(rows[2]).toContain(`"nessage":"read `);
-      expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).toContain(`"next":"remove it"`);
+      // Scrubbed as they are: the damaged key stays as the file left it, its text scrubbed, and the page keeps its fix.
+      const failures = live.$client.prepare("SELECT failures_json FROM audits WHERE audit_id = 'a3'").pluck().get() as string;
+      expect(JSON.parse(failures)).toEqual([{ clauseId: "read", code: "adapter-error", stage: "evaluate", nessage: redacted(`read ${token} failed`, token) }]);
+      const page = JSON.parse(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get() as string) as Array<{ fix?: unknown }>;
+      expect(page.map(violation => violation.fix)).toEqual([{ span: { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } }, next: "remove it" }]);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
       expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
@@ -1596,6 +1598,23 @@ describe("rerail scrub under the first of two equal keys", () => {
       expect(printed()).toMatch(/\b1 held steer file\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(after);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  // A quote a string escapes does not end it: a clean line whose text holds one before a colon holds no hidden member,
+  // so the scrub leaves it and counts nothing.
+  it("leaves as written a clean ledger line whose text holds an escaped quote before a colon, and counts no line", async () => {
+    const { ledger, live, printed } = await scrubFixture();
+    try {
+      const line = JSON.stringify({ type: "sample", item: { ref: { source: "host:event", id: "e:1" }, metadata: {}, text: 'say "a: b" and "c"' } });
+      writeFileSync(ledger, `${line}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(readFileSync(ledger, "utf8")).toBe(`${line}\n`);
+      expect(printed()).toMatch(/Scrubbed 0 lines in 0 session ledgers\b/u);
     } finally {
       live.$client.close();
     }
