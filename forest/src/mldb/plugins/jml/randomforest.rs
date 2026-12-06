@@ -472,7 +472,7 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         let max_packed_subsets = if has_subsets { total_trees * splits_pool } else { 1 };
 
         let is_cpu = rerail_gpu::vec::on(device);
-        let simd_w: i64 = if is_cpu { i64::from(rerail_gpu::vec::cpu_group()) } else { 32 };
+        let simd_w: i64 = if is_cpu { i64::from(crate::randomforest_kernels_metal::forest_cpu_group()) } else { 32 };
         let assign_threads: i64 = if is_cpu { simd_w } else { 128 };
         let upn_threads: i64 = if is_cpu { simd_w } else { 256 };
         let clear_block: i64 = if is_cpu { 1024 } else { 256 };
@@ -540,15 +540,36 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         }
 
         // Reuse UglyCL working & output buffers (KeptRooms) plus the bag decoded-rows buffer across trainings.
+        // Pop from a free-list instead of holding a mutex across execution: holding a mutex across
+        // `rerail_context::on_cores` / `cores_map` deadlocks if rayon work-steals another training job onto
+        // the same worker thread.
         #[derive(Default)]
         struct ForestKept {
             rooms: KeptRooms,
             decoded_rows: Option<(crate::device::Buffer, usize)>,
             dummy_base: Option<crate::device::Buffer>,
         }
-        static KEPT: std::sync::OnceLock<Mutex<ForestKept>> = std::sync::OnceLock::new();
-        let mut kept_guard = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
-        let ForestKept { rooms: kept_rooms, decoded_rows: kept_decoded_rows, dummy_base: kept_dummy_base } = &mut *kept_guard;
+        static KEPT: std::sync::OnceLock<Mutex<Vec<ForestKept>>> = std::sync::OnceLock::new();
+        struct KeptLease(Option<ForestKept>);
+        impl Drop for KeptLease {
+            fn drop(&mut self) {
+                if let Some(kept) = self.0.take() {
+                    let mut pool = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+                    if pool.len() < 8 {
+                        pool.push(kept);
+                    }
+                }
+            }
+        }
+        let mut kept_lease = KeptLease(Some(
+            KEPT.get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop()
+                .unwrap_or_default(),
+        ));
+        let ForestKept { rooms: kept_rooms, decoded_rows: kept_decoded_rows, dummy_base: kept_dummy_base } =
+            kept_lease.0.as_mut().unwrap();
 
         let d_all_tti = transfer_to_device_immutable(device, &all_tti);
         let d_all_bn = transfer_to_device_immutable(device, &all_bn);

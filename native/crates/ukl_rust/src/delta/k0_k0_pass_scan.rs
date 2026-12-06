@@ -30,6 +30,6 @@ pub unsafe fn k0_pass_scan_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (7, 2304, 8, true), (9, 2816, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, true), (13, 3840, 8, true), (14, 4096, 8, true), (15, 4352, 8, true), (16, 4608, 8, true), (17, 4864, 8, true), (18, 5120, 8, true), (19, 5376, 8, true), (20, 5632, 8, true), (22, 6144, 8, true), (23, 6400, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		iadb8ab29028152c5(cx);
+		i64db0df4fe9f763c(cx);
 	}
 }

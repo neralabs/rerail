@@ -1397,11 +1397,11 @@ impl L<'_> {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t.clone(), vec![arg(0), t.clone(), t])
             }
-            Builtin::AtomicInc | Builtin::AtomicDec | Builtin::AtomicLoad => {
+            Builtin::AtomicInc | Builtin::AtomicDec | Builtin::LocalAtomicInc | Builtin::LocalAtomicDec | Builtin::AtomicLoad => {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t, vec![arg(0)])
             }
-            Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicAnd | Builtin::AtomicOr | Builtin::AtomicXor | Builtin::AtomicXchg | Builtin::AtomicMin | Builtin::AtomicMax | Builtin::AtomicStore => {
+            Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::AtomicAnd | Builtin::AtomicOr | Builtin::AtomicXor | Builtin::AtomicXchg | Builtin::AtomicMin | Builtin::AtomicMax | Builtin::AtomicStore => {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t.clone(), vec![arg(0), t])
             }

@@ -3449,16 +3449,16 @@ impl<'a> FnCg<'a> {
             cg.w.get(addr_l);
             match b {
                 Builtin::AtomicXchg => cg.w.get(val_l.unwrap()),
-                Builtin::AtomicAdd => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7C } else { 0x6A }); }
-                Builtin::AtomicSub => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7D } else { 0x6B }); }
+                Builtin::AtomicAdd | Builtin::LocalAtomicAdd => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7C } else { 0x6A }); }
+                Builtin::AtomicSub | Builtin::LocalAtomicSub => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7D } else { 0x6B }); }
                 Builtin::AtomicAnd => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x83 } else { 0x71 }); }
                 Builtin::AtomicOr => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x84 } else { 0x72 }); }
                 Builtin::AtomicXor => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x85 } else { 0x73 }); }
-                Builtin::AtomicInc => {
+                Builtin::AtomicInc | Builtin::LocalAtomicInc => {
                     cg.w.get(old_l);
                     if is64 { cg.w.i64c(1); cg.w.op(0x7C); } else { cg.w.i32c(1); cg.w.op(0x6A); }
                 }
-                Builtin::AtomicDec => {
+                Builtin::AtomicDec | Builtin::LocalAtomicDec => {
                     cg.w.get(old_l);
                     if is64 { cg.w.i64c(1); cg.w.op(0x7D); } else { cg.w.i32c(1); cg.w.op(0x6B); }
                 }

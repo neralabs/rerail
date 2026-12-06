@@ -2501,7 +2501,10 @@ fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
         assert!(n >= at_least, "{n} atomics `{op}` where the kernel makes {at_least} in each function:\n{rust}");
     }
     // The store where some lanes run: of those lanes alone.
-    assert!(own.lines().any(|l| l.contains(".swap(") && l.contains("if b >> j & 1 != 0")), "no store of some lanes:\n{rust}");
+    assert!(
+        own.lines().any(|l| l.contains(".swap(") && (l.contains("if b >> j & 1 != 0") || l.contains("while b != 0"))),
+        "no store of some lanes:\n{rust}"
+    );
     let blend: Vec<&str> = own.lines().filter(|l| l.contains("bsl_r(") && l.contains("vst1q_u32(")).collect();
     assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
 }

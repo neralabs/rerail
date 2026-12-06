@@ -1090,19 +1090,34 @@ fn narrow_names(text: &str, prelude: &str) -> String {
     r
 }
 
+/// Build an `R<n>` value without `core::array::from_fn`: `core::array::try_from_fn` is `#[inline]`
+/// (not `#[inline(always)]`) and compiled without target features such as `avx512f`, so LLVM refuses
+/// to inline it inside large AVX-512 kernels and emits out-of-line calls that spill live ZMM registers.
+fn loop_regs(n: &str, body: &str) -> String {
+    if n == "1" {
+        format!("R([{{ let r = 0usize; {body} }}])")
+    } else {
+        format!("{{ let mut _o = R([Z; {n}]); let mut r = 0usize; while r < {n} {{ _o.0[r] = {body}; r += 1; }} _o }}")
+    }
+}
+
 /// The prelude's functions of a call at `NARROW` lanes (`Em::call`): chunk `c`'s registers of a value of 32 lanes (`n32`)
 /// or of 64-bit lanes (`n64`, its halves'), and the chunks' values joined (`j32`, `j64`).
 fn chunk_prelude() -> String {
     let (p, n) = (8, NARROW / 4);
     let c = 32 / NARROW;
+    let q = 2 * p;
+    let m = 2 * n;
+    let n32_b = loop_regs(&n.to_string(), &format!("a[{n} * c + r]"));
+    let n64_b = loop_regs(&m.to_string(), &format!("a[{n} * c + r % {n} + {p} * (r / {n})]"));
+    let j32_b = loop_regs(&p.to_string(), &format!("a[r / {n}][r % {n}]"));
+    let j64_b = loop_regs(&q.to_string(), &format!("a[r % {p} / {n}][r % {n} + {n} * (r / {p})]"));
     format!(
         "/// Chunk `c`'s registers of a value, at {NARROW} lanes; the chunks' values joined.\n\
-         #[inline(always)]\nunsafe fn n32(a: [uint32x4_t; {p}], c: usize) -> [uint32x4_t; {n}] {{\n\tcore::array::from_fn(|r| a[{n} * c + r])\n}}\n\
-         #[inline(always)]\nunsafe fn n64(a: [uint32x4_t; {q}], c: usize) -> [uint32x4_t; {m}] {{\n\tcore::array::from_fn(|r| a[{n} * c + r % {n} + {p} * (r / {n})])\n}}\n\
-         #[inline(always)]\nunsafe fn j32(a: [[uint32x4_t; {n}]; {c}]) -> [uint32x4_t; {p}] {{\n\tcore::array::from_fn(|r| a[r / {n}][r % {n}])\n}}\n\
-         #[inline(always)]\nunsafe fn j64(a: [[uint32x4_t; {m}]; {c}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| a[r % {p} / {n}][r % {n} + {n} * (r / {p})])\n}}\n",
-        q = 2 * p,
-        m = 2 * n
+         #[inline(always)]\nunsafe fn n32(a: [uint32x4_t; {p}], c: usize) -> [uint32x4_t; {n}] {{\n\t{n32_b}\n}}\n\
+         #[inline(always)]\nunsafe fn n64(a: [uint32x4_t; {q}], c: usize) -> [uint32x4_t; {m}] {{\n\t{n64_b}\n}}\n\
+         #[inline(always)]\nunsafe fn j32(a: [[uint32x4_t; {n}]; {c}]) -> [uint32x4_t; {p}] {{\n\t{j32_b}\n}}\n\
+         #[inline(always)]\nunsafe fn j64(a: [[uint32x4_t; {m}]; {c}]) -> [uint32x4_t; {q}] {{\n\t{j64_b}\n}}\n"
     )
 }
 
@@ -1141,10 +1156,10 @@ fn r_type(p: u32, narrow: bool) -> String {
          #[derive(Clone, Copy)]\n#[repr(transparent)]\npub(super) struct R<const K: usize>(pub(super) [uint32x4_t; K]);\n\
          impl<const K: usize> core::ops::Deref for R<K> {{\n\ttype Target = [uint32x4_t; K];\n\t#[inline(always)]\n\tfn deref(&self) -> &[uint32x4_t; K] {{\n\t\t&self.0\n\t}}\n}}\n\
          impl<const K: usize> core::ops::DerefMut for R<K> {{\n\t#[inline(always)]\n\tfn deref_mut(&mut self) -> &mut [uint32x4_t; K] {{\n\t\t&mut self.0\n\t}}\n}}\n\
-         impl<const K: usize> core::ops::Not for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn not(self) -> R<K> {{\n\t\tunsafe {{ R(core::array::from_fn(|r| vmvnq_u32(self.0[r]))) }}\n\t}}\n}}\n"
+         impl<const K: usize> core::ops::Not for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn not(self) -> R<K> {{\n\t\tunsafe {{ let mut _o = R([Z; K]); let mut r = 0usize; while r < K {{ _o.0[r] = vmvnq_u32(self.0[r]); r += 1; }} _o }}\n\t}}\n}}\n"
     );
     for (tr, f, op) in [("BitAnd", "bitand", "vandq_u32"), ("BitOr", "bitor", "vorrq_u32"), ("BitXor", "bitxor", "veorq_u32")] {
-        o.push_str(&format!("impl<const K: usize> core::ops::{tr} for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn {f}(self, b: R<K>) -> R<K> {{\n\t\tunsafe {{ R(core::array::from_fn(|r| {op}(self.0[r], b.0[r]))) }}\n\t}}\n}}\n"));
+        o.push_str(&format!("impl<const K: usize> core::ops::{tr} for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn {f}(self, b: R<K>) -> R<K> {{\n\t\tunsafe {{ let mut _o = R([Z; K]); let mut r = 0usize; while r < K {{ _o.0[r] = {op}(self.0[r], b.0[r]); r += 1; }} _o }}\n\t}}\n}}\n"));
     }
     let np = NARROW / 4;
     for (n, sfx) in [(p, "_r"), (q, "64")].into_iter().chain([(np, "_r"), (2 * np, "64_n")].into_iter().filter(|_| narrow)) {
@@ -1330,6 +1345,7 @@ fn regs_made(s: &str, p: u32, np: u32) -> String {
             let keyword = ["return", "break", "in", "else"].iter().any(|k| before.strip_suffix(k).is_some_and(|r| !r.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')));
             let index = !keyword && before.as_bytes().last().is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b']' || c == b')');
             if !index
+                && !before.ends_with("R(")
                 && register_first(&s[i + 1..])
                 && let Some(end) = closing(s, i)
             {
@@ -5133,6 +5149,10 @@ impl Em<'_> {
                     | Builtin::AtomicCmpxchg
                     | Builtin::AtomicInc
                     | Builtin::AtomicDec
+                    | Builtin::LocalAtomicAdd
+                    | Builtin::LocalAtomicSub
+                    | Builtin::LocalAtomicInc
+                    | Builtin::LocalAtomicDec
                     | Builtin::AtomicLoad
                     | Builtin::AtomicStore
             )
@@ -6088,6 +6108,10 @@ impl Em<'_> {
                     | Builtin::AtomicCmpxchg
                     | Builtin::AtomicInc
                     | Builtin::AtomicDec
+                    | Builtin::LocalAtomicAdd
+                    | Builtin::LocalAtomicSub
+                    | Builtin::LocalAtomicInc
+                    | Builtin::LocalAtomicDec
             ),
             Kind::Call => self.lane_free(self.v.w(i, 3), seen),
             _ => true,
@@ -8694,6 +8718,10 @@ impl Em<'_> {
             | Builtin::AtomicCmpxchg
             | Builtin::AtomicInc
             | Builtin::AtomicDec
+            | Builtin::LocalAtomicAdd
+            | Builtin::LocalAtomicSub
+            | Builtin::LocalAtomicInc
+            | Builtin::LocalAtomicDec
                 if m.bytes() == 4 && !m.float() =>
             {
                 let k = match &args[0] {
@@ -8717,16 +8745,16 @@ impl Em<'_> {
                 }
                 let op = |i: usize| ops.get(i).cloned().unwrap_or_default();
                 let call = match b {
-                    Builtin::AtomicAdd => format!("fetch_add({}, Relaxed)", op(0)),
-                    Builtin::AtomicSub => format!("fetch_sub({}, Relaxed)", op(0)),
+                    Builtin::AtomicAdd | Builtin::LocalAtomicAdd => format!("fetch_add({}, Relaxed)", op(0)),
+                    Builtin::AtomicSub | Builtin::LocalAtomicSub => format!("fetch_sub({}, Relaxed)", op(0)),
                     Builtin::AtomicAnd => format!("fetch_and({}, Relaxed)", op(0)),
                     Builtin::AtomicOr => format!("fetch_or({}, Relaxed)", op(0)),
                     Builtin::AtomicXor => format!("fetch_xor({}, Relaxed)", op(0)),
                     Builtin::AtomicXchg => format!("swap({}, Relaxed)", op(0)),
                     Builtin::AtomicMin => format!("fetch_min({}, Relaxed)", op(0)),
                     Builtin::AtomicMax => format!("fetch_max({}, Relaxed)", op(0)),
-                    Builtin::AtomicInc => "fetch_add(1, Relaxed)".into(),
-                    Builtin::AtomicDec => "fetch_sub(1, Relaxed)".into(),
+                    Builtin::AtomicInc | Builtin::LocalAtomicInc => "fetch_add(1, Relaxed)".into(),
+                    Builtin::AtomicDec | Builtin::LocalAtomicDec => "fetch_sub(1, Relaxed)".into(),
                     _ => format!("compare_exchange({}, {}, Relaxed, Relaxed).unwrap_or_else(|x| x)", op(0), op(1)),
                 };
                 let on = if cx.full { None } else { Some(self.mask(&V::K(cx.cur.clone()))?) };
@@ -9040,6 +9068,16 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         ("vfmaq_f32_bits", "a: uint32x4_t, b: uint32x4_t, c: uint32x4_t", "vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
         ("vfminq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vminnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
         ("vfmaxq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfcmpeqq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vceqq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))"),
+        ("vfcmpneq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vmvnq_u32(vceqq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfcmpltq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vcltq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))"),
+        ("vfcmpleq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vcleq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))"),
+        ("vfcmpgtq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vcgtq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))"),
+        ("vfcmpgeq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vcgeq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))"),
+        ("vcvtq_f32_s32_bits", "a: uint32x4_t", "vreinterpretq_u32_f32(vcvtq_f32_s32(vreinterpretq_s32_u32(a)))"),
+        ("vcvtq_f32_u32_bits", "a: uint32x4_t", "vreinterpretq_u32_f32(vcvtq_f32_u32(a))"),
+        ("vcvtq_s32_f32_bits", "a: uint32x4_t", "vreinterpretq_u32_s32(vcvtq_s32_f32(vreinterpretq_f32_u32(a)))"),
+        ("vcvtq_u32_f32_bits", "a: uint32x4_t", "vcvtq_u32_f32(vreinterpretq_f32_u32(a))"),
         ("vshuf_xor1_u32", "a: uint32x4_t", "vrev64q_u32(a)"),
         ("vshuf_xor2_u32", "a: uint32x4_t", "vextq_u32::<2>(a, a)"),
         ("vshuf_up1_u32", "prev: uint32x4_t, cur: uint32x4_t", "vextq_u32::<3>(prev, cur)"),
@@ -9065,6 +9103,16 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
                     | "vfmaq_f32_bits"
                     | "vfminq_f32_bits"
                     | "vfmaxq_f32_bits"
+                    | "vfcmpeqq_f32_bits"
+                    | "vfcmpneq_f32_bits"
+                    | "vfcmpltq_f32_bits"
+                    | "vfcmpleq_f32_bits"
+                    | "vfcmpgtq_f32_bits"
+                    | "vfcmpgeq_f32_bits"
+                    | "vcvtq_f32_s32_bits"
+                    | "vcvtq_f32_u32_bits"
+                    | "vcvtq_s32_f32_bits"
+                    | "vcvtq_u32_f32_bits"
                     | "vshuf_xor1_u32"
                     | "vshuf_xor2_u32"
                     | "vshuf_up1_u32"
@@ -9079,19 +9127,21 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
     }
     o.push_str(&format!("/// The zero register.\nconst Z: uint32x4_t = unsafe {{ core::mem::transmute::<[u32; {l}], uint32x4_t>([0; {l}]) }};\n"));
     }
+    let ps = p.to_string();
+    let qs = (2 * p).to_string();
     o.push_str(&format!("/// A value in every lane.\n#[inline(always)]\nunsafe fn splat(x: u32) -> [uint32x4_t; {p}] {{\n\t[vdupq_n_u32(x); {p}]\n}}\n"));
-    o.push_str(&format!("/// A 64-bit value in every lane: its halves.\n#[inline(always)]\nunsafe fn splat64(v: u64) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vdupq_n_u32(if r < {p} {{ v as u32 }} else {{ (v >> 32) as u32 }}))\n}}\n", q = 2 * p));
-    o.push_str(&format!("/// Lanes `f + j`.\n#[inline(always)]\nunsafe fn iota(f: u32) -> [uint32x4_t; {p}] {{\n\tcore::array::from_fn(|r| vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE[r].as_ptr())))\n}}\n"));
-    o.push_str(&format!("/// An array's first registers, and those from its {p}th (a 64-bit value's halves).\n#[inline(always)]\nunsafe fn lo<const N: usize, const M: usize>(a: [uint32x4_t; M]) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| a[r])\n}}\n#[inline(always)]\nunsafe fn hi<const N: usize, const M: usize>(a: [uint32x4_t; M]) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| a[r + {p}])\n}}\n"));
+    o.push_str(&format!("/// A 64-bit value in every lane: its halves.\n#[inline(always)]\nunsafe fn splat64(v: u64) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("vdupq_n_u32(if r < {p} {{ v as u32 }} else {{ (v >> 32) as u32 }})")), q = 2 * p));
+    o.push_str(&format!("/// Lanes `f + j`.\n#[inline(always)]\nunsafe fn iota(f: u32) -> [uint32x4_t; {p}] {{\n\t{}\n}}\n", loop_regs(&ps, "vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE[r].as_ptr()))")));
+    o.push_str(&format!("/// An array's first registers, and those from its {p}th (a 64-bit value's halves).\n#[inline(always)]\nunsafe fn lo<const N: usize, const M: usize>(a: [uint32x4_t; M]) -> [uint32x4_t; N] {{\n\t{}\n}}\n#[inline(always)]\nunsafe fn hi<const N: usize, const M: usize>(a: [uint32x4_t; M]) -> [uint32x4_t; N] {{\n\t{}\n}}\n", loop_regs("N", "a[r]"), loop_regs("N", &format!("a[r + {p}]"))));
     for (op, n) in EACH.iter().filter(|_| generic) {
         let args: Vec<String> = (0..*n).map(|k| format!("a{k}: [uint32x4_t; N]")).collect();
         let at: Vec<String> = (0..*n).map(|k| format!("a{k}[r]")).collect();
-        o.push_str(&format!("/// `{op}` over the registers.\n#[inline(always)]\nunsafe fn {}<const N: usize>({}) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| {op}({}))\n}}\n", each_name(op), args.join(", "), at.join(", ")));
+        o.push_str(&format!("/// `{op}` over the registers.\n#[inline(always)]\nunsafe fn {}<const N: usize>({}) -> [uint32x4_t; N] {{\n\t{}\n}}\n", each_name(op), args.join(", "), loop_regs("N", &format!("{op}({})", at.join(", ")))));
     }
     if t == Target::Scalar && p == 1 {
         o.push_str("/// At 1 lane, the active lane's index is `a` directly.\n#[inline(always)]\nunsafe fn ix_on(_k: [uint32x4_t; 1], a: [uint32x4_t; 1]) -> [uint32x4_t; 1] {\n\ta\n}\n");
     } else {
-        o.push_str(&format!("/// The lanes' indexes `a` where mask `k` is on, else the largest of those (a lane that does not run loads where one that does\n/// does).\n#[inline(always)]\nunsafe fn ix_on(k: [uint32x4_t; {p}], a: [uint32x4_t; {p}]) -> [uint32x4_t; {p}] {{\n\tlet s = vdupq_n_u32(maxv_on(&k, &a));\n\tcore::array::from_fn(|r| vbslq_u32(k[r], a[r], s))\n}}\n"));
+        o.push_str(&format!("/// The lanes' indexes `a` where mask `k` is on, else the largest of those (a lane that does not run loads where one that does\n/// does).\n#[inline(always)]\nunsafe fn ix_on(k: [uint32x4_t; {p}], a: [uint32x4_t; {p}]) -> [uint32x4_t; {p}] {{\n\tlet s = vdupq_n_u32(maxv_on(&k, &a));\n\t{}\n}}\n", loop_regs(&ps, "vbslq_u32(k[r], a[r], s)")));
     }
     // Each lane's element at `b` plus its index times `s`: a load a lane, into its lane (no test of whether the lanes'
     // indexes are one: a gather's are each lane's own, and its test cost more than the loads it saved).
@@ -9104,10 +9154,12 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
             o.push_str(&format!(
                 "#[inline(always)]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; 1], s: usize) -> [uint32x4_t; {n}] {{\n\tlet v = (b.add(ix[0] as usize * s) as *const {ty}).read_unaligned();\n\t{ret_expr}\n}}\n"
             ));
-        } else if name == "u32" && matches!(t, Target::Sve2 | Target::Avx2 | Target::Avx512) {
-            // P2/P3: Hardware SIMD gather when stride == 4 (compile-time constant at every u32/f32 gather).
+        } else if name == "u32" && t == Target::Sve2 {
+            // P2: Hardware SVE2 `ld1w` SIMD gather when stride == 4 (on x86-64, straight-line unrolled loads
+            // below avoid `gather_u32`'s serial `while k != 0` bit-scan chain when all lanes are active).
             o.push_str(&format!(
-                "#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tif s == 4 {{\n\t\tlet all = vdupq_n_u32(u32::MAX);\n\t\treturn core::array::from_fn(|r| gather_u32(b as *const u32, ix[r], all));\n\t}}\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n",
+                "#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tif s == 4 {{\n\t\tlet all = vdupq_n_u32(u32::MAX);\n\t\treturn {};\n\t}}\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n",
+                loop_regs(&n.to_string(), "gather_u32(b as *const u32, ix[r], all)"),
                 l * p
             ));
         } else {
@@ -9159,29 +9211,29 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
     o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tif b == 0 {{\n\t\treturn [NO_LANE.as_ptr() as usize; {w}];\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
     }
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = l * p));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vbslq_u32(k[r % {p}], a[r], b[r]))\n}}\n", q = 2 * p));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("vbslq_u32(k[r % {p}], a[r], b[r])")), q = 2 * p));
     // A 64-bit value's sum (a carry out of the low halves where their sum is below an addend), difference (a
     // borrow where the low half is below the other), order and equality in each lane, of its halves.
     let q = 2 * p;
-    o.push_str(&format!("/// Each lane's 64-bit values' sum, difference, order and equality, of their halves.\n#[inline(always)]\nunsafe fn add64(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| if r < {p} {{ vaddq_u32(a[r], b[r]) }} else {{ vadcq_u32(a[r], b[r], vcltq_u32(vaddq_u32(a[r - {p}], b[r - {p}]), a[r - {p}])) }})\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn sub64(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| if r < {p} {{ vsubq_u32(a[r], b[r]) }} else {{ vsbcq_u32(a[r], b[r], vcltq_u32(a[r - {p}], b[r - {p}])) }})\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn mul64(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| if r < {p} {{ vmulq_u32(a[r], b[r]) }} else {{ vmlaq_u32(vmlaq_u32(vmulhiq_u32(a[r - {p}], b[r - {p}]), a[r - {p}], b[r]), b[r - {p}], a[r]) }})\n}}\n"));
+    o.push_str(&format!("/// Each lane's 64-bit values' sum, difference, order and equality, of their halves.\n#[inline(always)]\nunsafe fn add64(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ vaddq_u32(a[r], b[r]) }} else {{ vadcq_u32(a[r], b[r], vcltq_u32(vaddq_u32(a[r - {p}], b[r - {p}]), a[r - {p}])) }}"))));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn sub64(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ vsubq_u32(a[r], b[r]) }} else {{ vsbcq_u32(a[r], b[r], vcltq_u32(a[r - {p}], b[r - {p}])) }}"))));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn mul64(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ vmulq_u32(a[r], b[r]) }} else {{ vmlaq_u32(vmlaq_u32(vmulhiq_u32(a[r - {p}], b[r - {p}]), a[r - {p}], b[r]), b[r - {p}], a[r]) }}"))));
     // A shift by one count `c` below 64, of NEON's shift by a signed count (a count past a half's 31 gives 0, or the
     // sign): its constant's folded where it is inlined.
-    o.push_str(&format!("#[inline(always)]\nunsafe fn shl64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet (c, d) = (vdupq_n_s32((c & 63) as i32), vdupq_n_s32((c & 63) as i32 - 32));\n\tcore::array::from_fn(|r| if r < {p} {{ vshlq_u32(a[r], c) }} else {{ vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - {p}], d)) }})\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn shr64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));\n\tcore::array::from_fn(|r| if r < {p} {{ vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + {p}], u)) }} else {{ vshlq_u32(a[r], n) }})\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn sar64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet c = c & 63;\n\tlet sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));\n\tif c >= 32 {{\n\t\treturn core::array::from_fn(|r| if r < {p} {{ sr(a[r + {p}], c as i32 - 32) }} else {{ sr(a[r], 31) }});\n\t}}\n\tcore::array::from_fn(|r| if r < {p} {{ vorrq_u32(vshlq_u32(a[r], vdupq_n_s32(-(c as i32))), vshlq_u32(a[r + {p}], vdupq_n_s32(32 - c as i32))) }} else {{ sr(a[r], c as i32) }})\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn shl64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet (c, d) = (vdupq_n_s32((c & 63) as i32), vdupq_n_s32((c & 63) as i32 - 32));\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ vshlq_u32(a[r], c) }} else {{ vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - {p}], d)) }}"))));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn shr64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + {p}], u)) }} else {{ vshlq_u32(a[r], n) }}"))));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn sar64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet c = c & 63;\n\tlet sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));\n\tif c >= 32 {{\n\t\treturn {};\n\t}}\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ sr(a[r + {p}], c as i32 - 32) }} else {{ sr(a[r], 31) }}")), loop_regs(&qs, &format!("if r < {p} {{ vorrq_u32(vshlq_u32(a[r], vdupq_n_s32(-(c as i32))), vshlq_u32(a[r + {p}], vdupq_n_s32(32 - c as i32))) }} else {{ sr(a[r], c as i32) }}"))));
     // A shift by each lane's count (below 64).
-    o.push_str(&format!("#[inline(always)]\nunsafe fn shlv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tR(core::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{ vshlq_u32(a[r], c) }} else {{ vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - {p}], vsubq_s32(c, vdupq_n_s32(32)))) }}\n\t}}))\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn shrv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tR(core::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{ vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))) }} else {{ vshlq_u32(a[r], vnegq_s32(c)) }}\n\t}}))\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn sarv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tlet sr = |x: uint32x4_t, k: int32x4_t| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vnegq_s32(k)));\n\tR(core::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{\n\t\t\tlet big = vcgeq_s32(c, vdupq_n_s32(32));\n\t\t\tvbslq_u32(big, sr(a[r + {p}], vsubq_s32(c, vdupq_n_s32(32))), vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))))\n\t\t}} else {{\n\t\t\tsr(a[r], c)\n\t\t}}\n\t}}))\n}}\n"));
-    o.push_str(&format!("/// Each lane's signed 32-bit value as 64 bits.\n#[inline(always)]\nunsafe fn sx64(a: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| if r < {p} {{ a[r] }} else {{ vreinterpretq_u32_s32(vshrq_n_s32::<31>(vreinterpretq_s32_u32(a[r - {p}]))) }})\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn shlv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tlet mut _o = R([Z; {q}]);\n\tlet mut r = 0usize;\n\twhile r < {q} {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\t_o.0[r] = if r < {p} {{ vshlq_u32(a[r], c) }} else {{ vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - {p}], vsubq_s32(c, vdupq_n_s32(32)))) }};\n\t\tr += 1;\n\t}}\n\t_o\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn shrv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tlet mut _o = R([Z; {q}]);\n\tlet mut r = 0usize;\n\twhile r < {q} {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\t_o.0[r] = if r < {p} {{ vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))) }} else {{ vshlq_u32(a[r], vnegq_s32(c)) }};\n\t\tr += 1;\n\t}}\n\t_o\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn sarv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tlet sr = |x: uint32x4_t, k: int32x4_t| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vnegq_s32(k)));\n\tlet mut _o = R([Z; {q}]);\n\tlet mut r = 0usize;\n\twhile r < {q} {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\t_o.0[r] = if r < {p} {{\n\t\t\tlet big = vcgeq_s32(c, vdupq_n_s32(32));\n\t\t\tvbslq_u32(big, sr(a[r + {p}], vsubq_s32(c, vdupq_n_s32(32))), vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))))\n\t\t}} else {{\n\t\t\tsr(a[r], c)\n\t\t}};\n\t\tr += 1;\n\t}}\n\t_o\n}}\n"));
+    o.push_str(&format!("/// Each lane's signed 32-bit value as 64 bits.\n#[inline(always)]\nunsafe fn sx64(a: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ a[r] }} else {{ vreinterpretq_u32_s32(vshrq_n_s32::<31>(vreinterpretq_s32_u32(a[r - {p}]))) }}"))));
     for (name, f, not) in [("lt64", "vlt64q_u32", false), ("lt64s", "vlt64sq_u32", false), ("ge64", "vlt64q_u32", true), ("ge64s", "vlt64sq_u32", true), ("eq64", "veq64q_u32", false), ("ne64", "veq64q_u32", true)] {
         let e = format!("{f}(a[r], a[r + {p}], b[r], b[r + {p}])");
         let e = if not { format!("vmvnq_u32({e})") } else { e };
-        o.push_str(&format!("#[inline(always)]\nunsafe fn {name}(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {p}] {{\n\tcore::array::from_fn(|r| {e})\n}}\n"));
+        o.push_str(&format!("#[inline(always)]\nunsafe fn {name}(a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {p}] {{\n\t{}\n}}\n", loop_regs(&ps, &e)));
     }
-    o.push_str(&format!("#[inline(always)]\nunsafe fn cat_w(a: [uint32x4_t; {p}], b: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| if r < {p} {{ a[r] }} else {{ b[r - {p}] }})\n}}\n", q = 2 * p));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn cat_w(a: [uint32x4_t; {p}], b: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("if r < {p} {{ a[r] }} else {{ b[r - {p}] }}")), q = 2 * p));
     o
 }
 

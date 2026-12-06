@@ -71,6 +71,17 @@ pub fn ukl_cpu_text(w: u32) -> String {
     format!("#define UKL_SIMD_WIDTH {w}u\n{}", ukl_inline_text())
 }
 
+/// The CPU SIMD group width for random-forest kernels: uses `rerail_gpu::vec::cpu_group()`
+/// (16 lanes on x86-64 AVX-512, 8 lanes on NEON/SVE2/AVX2). Set `RERAIL_FOREST_SIMD_W=8` on
+/// AVX-512 CPUs to A/B benchmark 8-lane AVX2 against 16-lane AVX-512.
+pub fn forest_cpu_group() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if std::env::var("RERAIL_FOREST_SIMD_W").is_ok_and(|v| v == "8") {
+        return 8;
+    }
+    rerail_gpu::vec::cpu_group()
+}
+
 /// The kernels' library, compiled on the shared device the first time it is asked for.
 pub fn library() -> Result<&'static ComputeFunctionLibrary, String> {
     static LIB: OnceLock<Result<ComputeFunctionLibrary, String>> = OnceLock::new();
@@ -78,7 +89,7 @@ pub fn library() -> Result<&'static ComputeFunctionLibrary, String> {
         use rerail_gpu::Preprocessing;
         let shared = crate::gpu::shared::get().ok_or("no device")?;
         if rerail_gpu::vec::on(&shared.device) {
-            let text = ukl_cpu_text(rerail_gpu::vec::cpu_group());
+            let text = ukl_cpu_text(forest_cpu_group());
             let rust = !std::env::var("RERAIL_CPU_RUST").is_ok_and(|v| v == "0");
             let lib = rerail_gpu::vec::library("randomforest_kernels", "/<forest>/randomforest_kernels_ukl.h", &text, &[])?;
             return if rust { lib.with_rust(&text, &[]) } else { Ok(lib) };

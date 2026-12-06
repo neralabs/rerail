@@ -9,7 +9,7 @@
 use crate::compute_kernel_cpu::{CpuComputeFunctionLibrary, CpuInterpreter};
 use crate::device::{ComputeFunctionLibrary, Device};
 use rerail_ukl_vec::lower::Program;
-use rerail_ukl_vec::run::Arg;
+use rerail_ukl_vec::run::ArgRef;
 use rerail_ukl_vec::ty::Ty;
 use rerail_ukl_vec::vector::Kernel;
 use std::collections::HashMap;
@@ -134,6 +134,11 @@ impl CpuInterpreter for Interpreted {
     }
 
     fn launch(&self, kernel: &str, params: &[Vec<u64>], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String> {
+        let refs: Vec<&[u64]> = params.iter().map(Vec::as_slice).collect();
+        self.launch_refs(kernel, &refs, grid, block, shared)
+    }
+
+    fn launch_refs(&self, kernel: &str, params: &[&[u64]], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String> {
         let prepared = {
             let mut map = self.kernels.lock().map_err(|_| "a kernel's vectorizing panicked".to_string())?;
             if let Some(res) = map.get(kernel) {
@@ -154,14 +159,41 @@ impl CpuInterpreter for Interpreted {
                 res?
             }
         };
-        let mut args = Vec::with_capacity(prepared.is_local.len() + 2);
-        for (at, &local) in prepared.is_local.iter().enumerate() {
-            let words = params.get(at).ok_or_else(|| format!("{kernel}: argument {at} not given"))?;
-            args.push(if local { Arg::Local(words[0]) } else { Arg::Bytes(words.iter().flat_map(|w| w.to_le_bytes()).collect()) });
-        }
-        // The entry's indirect counts (`__ukl_groups`, `__ukl_groups_at`): none, the device read them (`launch_indirect`).
-        args.push(Arg::Bytes(vec![0; 8]));
-        args.push(Arg::Bytes(vec![0; 4]));
+        const ZERO8: [u8; 8] = [0; 8];
+        const ZERO4: [u8; 4] = [0; 4];
+        const INLINE_ARGS: usize = 24;
+        let mut stack_args = [ArgRef::Bytes(&[]); INLINE_ARGS];
+        let mut heap_args = Vec::new();
+        let total = prepared.is_local.len() + 2;
+        let args: &[ArgRef<'_>] = if total <= INLINE_ARGS {
+            for (at, &local) in prepared.is_local.iter().enumerate() {
+                let words = params.get(at).ok_or_else(|| format!("{kernel}: argument {at} not given"))?;
+                stack_args[at] = if local {
+                    ArgRef::Local(words[0])
+                } else {
+                    // SAFETY: `words` is a valid slice of `u64` on little-endian CPUs, reinterpreted as its LE bytes.
+                    let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(*words)) };
+                    ArgRef::Bytes(bytes)
+                };
+            }
+            stack_args[prepared.is_local.len()] = ArgRef::Bytes(&ZERO8);
+            stack_args[prepared.is_local.len() + 1] = ArgRef::Bytes(&ZERO4);
+            &stack_args[..total]
+        } else {
+            heap_args.reserve(total);
+            for (at, &local) in prepared.is_local.iter().enumerate() {
+                let words = params.get(at).ok_or_else(|| format!("{kernel}: argument {at} not given"))?;
+                heap_args.push(if local {
+                    ArgRef::Local(words[0])
+                } else {
+                    let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(*words)) };
+                    ArgRef::Bytes(bytes)
+                });
+            }
+            heap_args.push(ArgRef::Bytes(&ZERO8));
+            heap_args.push(ArgRef::Bytes(&ZERO4));
+            &heap_args
+        };
         let vk = &prepared.vk;
         // The groups that run together: the coroutines' count (`compute_kernel_cpu::resident_groups`).
         let resident = crate::compute_kernel_cpu::resident_groups(block.iter().map(|&b| b as usize).product());
@@ -169,46 +201,46 @@ impl CpuInterpreter for Interpreted {
         if exec == rerail_ukl_vec::run::Exec::Jit {
             // Its compiled code: the store's (the bytes are the code, `jit::load`), else compiled and kept there.
             let key = rerail_device::store::key(&[self.key.as_bytes(), kernel.as_bytes(), b"jit", rerail_ukl_vec::jit::host().as_bytes()]);
-            rerail_ukl_vec::run::compiled_kept(&vk, || rerail_device::store::load("vec", &key, "jit"), |b| rerail_device::store::save("vec", &key, "jit", b)).map_err(|e| e.0)?;
+            rerail_ukl_vec::run::compiled_kept(vk, || rerail_device::store::load("vec", &key, "jit"), |b| rerail_device::store::save("vec", &key, "jit", b)).map_err(|e| e.0)?;
         }
         if exec == rerail_ukl_vec::run::Exec::Ssa {
-            // Its SSA's compiled code: keyed by the kernel's own vectorized tape and referenced globals (not the
-            // whole program's text), so a kernel unchanged by another specialization's defines hits the in-process
-            // or disk store (`cl::load` links it).
-            // The key is made only for a kernel not compiled yet on this `Kernel` (`compiled_kept` calls neither
-            // closure once it is).
-            static MEM_SSA: std::sync::OnceLock<Mutex<HashMap<String, Vec<u8>>>> = std::sync::OnceLock::new();
-            let key = || {
-                let digest = rerail_ukl_vec::exec::kernel_digest(&self.program, &vk);
-                let width = rerail_ukl_vec::exec::kept_width().to_string();
-                let budget = rerail_ukl_vec::exec::kept_inline().to_string();
-                rerail_device::store::key(&[b"ssa", digest.as_bytes(), width.as_bytes(), budget.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
-            };
-            let saved = std::cell::RefCell::new(None);
-            rerail_ukl_vec::exec::compiled_kept(
-                &self.program,
-                &vk,
-                || {
-                    let k = key();
-                    let mem = MEM_SSA.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&k).cloned());
-                    let b = mem.or_else(|| rerail_device::store::load("vec", &k, "ssa"));
-                    *saved.borrow_mut() = Some(k);
-                    b
-                },
-                |b| {
-                    let k = saved.borrow().as_ref().expect("the key, made by the load").clone();
-                    if let Ok(mut m) = MEM_SSA.get_or_init(Default::default).lock() {
-                        m.insert(k.clone(), b.to_vec());
-                    }
-                    rerail_device::store::save("vec", &k, "ssa", b);
-                },
-            )
-            .map_err(|e| e.0)?;
+            let sg_lanes = rerail_ukl_vec::exec::sg_lanes_for(block);
+            if vk.cl_slot(sg_lanes).get().is_none() {
+                static MEM_SSA: std::sync::OnceLock<Mutex<HashMap<String, Vec<u8>>>> = std::sync::OnceLock::new();
+                let key = || {
+                    let digest = rerail_ukl_vec::exec::kernel_digest(&self.program, vk);
+                    let width = rerail_ukl_vec::exec::kept_width().to_string();
+                    let sg = sg_lanes.to_string();
+                    let budget = rerail_ukl_vec::exec::kept_inline().to_string();
+                    rerail_device::store::key(&[b"ssa", digest.as_bytes(), width.as_bytes(), sg.as_bytes(), budget.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
+                };
+                let saved = std::cell::RefCell::new(None);
+                rerail_ukl_vec::exec::compiled_kept_sg(
+                    &self.program,
+                    vk,
+                    sg_lanes,
+                    || {
+                        let k = key();
+                        let mem = MEM_SSA.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&k).cloned());
+                        let b = mem.or_else(|| rerail_device::store::load("vec", &k, "ssa"));
+                        *saved.borrow_mut() = Some(k);
+                        b
+                    },
+                    |b| {
+                        let k = saved.borrow().as_ref().expect("the key, made by the load").clone();
+                        if let Ok(mut m) = MEM_SSA.get_or_init(Default::default).lock() {
+                            m.insert(k.clone(), b.to_vec());
+                        }
+                        rerail_device::store::save("vec", &k, "ssa", b);
+                    },
+                )
+                .map_err(|e| e.0)?;
+            }
         }
-        rerail_ukl_vec::run::run_with_pool(
+        rerail_ukl_vec::run::run_with_pool_ref(
             &self.program,
-            &vk,
-            &args,
+            vk,
+            args,
             rerail_ukl_vec::run::Launch { grid, block, local: shared, resident, exec },
             Some(&rerail_device::compute_kernel_cpu::cores_map),
         )

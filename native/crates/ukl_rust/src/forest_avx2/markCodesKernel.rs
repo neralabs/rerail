@@ -29,9 +29,9 @@ pub unsafe fn markCodesKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i878c89d523df78b6(cx);
+			ie47a5ad68da817f2(cx);
 		} else {
-			ib3c31541ecd2cb0e(cx, clt_r(iota(lid0), splat(n)));
+			iddd0b08ff7c7093c(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

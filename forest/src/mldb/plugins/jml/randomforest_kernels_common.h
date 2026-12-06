@@ -2240,6 +2240,8 @@ static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) { (void)lane
 static inline int32_t  rfSimdShuffleI32(int32_t v, uint16_t src)    { return metal::simd_shuffle(v, src); }
 static inline int32_t  rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return metal::simd_shuffle_down(v, d); }
 static inline float    rfSimdShuffleDownF32(float v, uint16_t d)    { return metal::simd_shuffle_down(v, d); }
+static inline int32_t  rfSimdShuffleXorI32(int32_t v, uint16_t d)   { return metal::simd_shuffle_xor(v, d); }
+static inline float    rfSimdShuffleXorF32(float v, uint16_t d)     { return metal::simd_shuffle_xor(v, d); }
 #elif defined(UKL_CUDA) && !defined(UKL_HIP)
 #define RF_HAS_WARP_SHUFFLE 1
 static __device__ __forceinline__ uint32_t rfSimdBallot(bool pred) { return __ballot_sync(0xffffffffu, pred); }
@@ -2254,6 +2256,8 @@ static __device__ __forceinline__ int32_t  rfSimdPrefixIncI32(int32_t v, uint16_
 static __device__ __forceinline__ int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return __shfl_sync(0xffffffffu, v, src); }
 static __device__ __forceinline__ int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return __shfl_down_sync(0xffffffffu, v, d); }
 static __device__ __forceinline__ float   rfSimdShuffleDownF32(float v, uint16_t d)    { return __shfl_down_sync(0xffffffffu, v, d); }
+static __device__ __forceinline__ int32_t rfSimdShuffleXorI32(int32_t v, uint16_t d)   { return __shfl_xor_sync(0xffffffffu, v, d); }
+static __device__ __forceinline__ float   rfSimdShuffleXorF32(float v, uint16_t d)     { return __shfl_xor_sync(0xffffffffu, v, d); }
 #elif defined(UKL_VEC) && RF_SIMD_W > 1u
 #define RF_HAS_WARP_SHUFFLE 1
 static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)__ukl_sg_ballot(pred); }
@@ -2273,6 +2277,8 @@ static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint32_t lane) {
 static inline int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return (int32_t)__ukl_sg_shuffle((uint32_t)v, (uint32_t)src); }
 static inline int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return (int32_t)__ukl_sg_shuffle_down((uint32_t)v, (uint32_t)d); }
 static inline float   rfSimdShuffleDownF32(float v, uint16_t d)    { return reinterpretIntAsFloat((int32_t)__ukl_sg_shuffle_down((uint32_t)reinterpretFloatAsInt(v), (uint32_t)d)); }
+static inline int32_t rfSimdShuffleXorI32(int32_t v, uint16_t d)   { return (int32_t)__ukl_sg_shuffle_xor((uint32_t)v, (uint32_t)d); }
+static inline float   rfSimdShuffleXorF32(float v, uint16_t d)     { return reinterpretIntAsFloat((int32_t)__ukl_sg_shuffle_xor((uint32_t)reinterpretFloatAsInt(v), (uint32_t)d)); }
 #else
 #define RF_HAS_WARP_SHUFFLE 0
 #endif
@@ -2343,7 +2349,7 @@ predictForest1LaneImpl) (uint32_t numItems,
                          uint16_t threadId,
                          uint16_t threadsPerGroup)
 {
-#if defined(UKL_VEC) && RF_SIMD_W == 1u
+#if defined(UKL_VEC)
     (void)lanesPerRow;
     uint32_t r = groupId * (uint32_t)threadsPerGroup + (uint32_t)threadId;
     if (r >= numItems)
@@ -2861,7 +2867,7 @@ predictValuesForest1LaneImpl) (uint32_t numItems,
                                uint16_t threadId,
                                uint16_t threadsPerGroup)
 {
-#if defined(UKL_VEC) && RF_SIMD_W == 1u
+#if defined(UKL_VEC)
     (void)lanesPerRow;
     uint32_t r = groupId * (uint32_t)threadsPerGroup + (uint32_t)threadId;
     uint32_t activeRows = columns[RB_WORDS];
@@ -3772,13 +3778,14 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             }
         }
 
-        // Zero-shared-memory log2(RF_SIMD_W)-step warp-shuffle argmin reduction with deterministic index tie-breaking.
+        // Zero-shared-memory log2(RF_SIMD_W)-step butterfly XOR argmin reduction with deterministic index tie-breaking.
+        // Uses XOR shuffle (1-instruction immediate vpshufd/vshufi32x4/vrev64 on CPU SIMD; native warp XOR on GPU).
         for (uint16_t d = (uint16_t)(RF_SIMD_W >> 1u);  d > 0u;  d >>= 1) {
-            int32_t iOther  = rfSimdShuffleDownI32(bestIdx, d);
-            float   sOther  = rfSimdShuffleDownF32(bestScore, d);
-            int32_t v0Other = rfSimdShuffleDownI32(best0, d);
-            int32_t v1Other = rfSimdShuffleDownI32(best1, d);
-            int32_t cOther  = rfSimdShuffleDownI32(bestC, d);
+            int32_t iOther  = rfSimdShuffleXorI32(bestIdx, d);
+            float   sOther  = rfSimdShuffleXorF32(bestScore, d);
+            int32_t v0Other = rfSimdShuffleXorI32(best0, d);
+            int32_t v1Other = rfSimdShuffleXorI32(best1, d);
+            int32_t cOther  = rfSimdShuffleXorI32(bestC, d);
             if (iOther >= 0 && (bestIdx < 0 || sOther < bestScore || (sOther == bestScore && iOther < bestIdx))) {
                 bestScore = sOther;
                 bestIdx = iOther;

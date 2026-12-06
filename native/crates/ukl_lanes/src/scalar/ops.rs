@@ -352,3 +352,43 @@ pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
 pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
     f32::from_bits(a).max(f32::from_bits(b)).to_bits()
 }
+#[inline(always)]
+pub unsafe fn vfcmpeqq_f32_bits(a: Reg, b: Reg) -> Reg {
+    if f32::from_bits(a) == f32::from_bits(b) { u32::MAX } else { 0 }
+}
+#[inline(always)]
+pub unsafe fn vfcmpneq_f32_bits(a: Reg, b: Reg) -> Reg {
+    if f32::from_bits(a) != f32::from_bits(b) { u32::MAX } else { 0 }
+}
+#[inline(always)]
+pub unsafe fn vfcmpltq_f32_bits(a: Reg, b: Reg) -> Reg {
+    if f32::from_bits(a) < f32::from_bits(b) { u32::MAX } else { 0 }
+}
+#[inline(always)]
+pub unsafe fn vfcmpleq_f32_bits(a: Reg, b: Reg) -> Reg {
+    if f32::from_bits(a) <= f32::from_bits(b) { u32::MAX } else { 0 }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgtq_f32_bits(a: Reg, b: Reg) -> Reg {
+    if f32::from_bits(a) > f32::from_bits(b) { u32::MAX } else { 0 }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgeq_f32_bits(a: Reg, b: Reg) -> Reg {
+    if f32::from_bits(a) >= f32::from_bits(b) { u32::MAX } else { 0 }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_s32_bits(a: Reg) -> Reg {
+    ((a as i32) as f32).to_bits()
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_u32_bits(a: Reg) -> Reg {
+    (a as f32).to_bits()
+}
+#[inline(always)]
+pub unsafe fn vcvtq_s32_f32_bits(a: Reg) -> Reg {
+    (f32::from_bits(a) as i32) as u32
+}
+#[inline(always)]
+pub unsafe fn vcvtq_u32_f32_bits(a: Reg) -> Reg {
+    f32::from_bits(a) as u32
+}

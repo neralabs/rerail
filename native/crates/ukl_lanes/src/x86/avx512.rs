@@ -383,6 +383,46 @@ pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
 pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
     unsafe { _mm512_castps_si512(_mm512_max_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
 }
+#[inline(always)]
+pub unsafe fn vfcmpeqq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { lanes(_mm512_cmp_ps_mask::<_CMP_EQ_OQ>(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpneq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { lanes(_mm512_cmp_ps_mask::<_CMP_NEQ_UQ>(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpltq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { lanes(_mm512_cmp_ps_mask::<_CMP_LT_OQ>(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpleq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { lanes(_mm512_cmp_ps_mask::<_CMP_LE_OQ>(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgtq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { lanes(_mm512_cmp_ps_mask::<_CMP_GT_OQ>(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgeq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { lanes(_mm512_cmp_ps_mask::<_CMP_GE_OQ>(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_s32_bits(a: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_cvtepi32_ps(a)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_u32_bits(a: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_cvtepu32_ps(a)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_s32_f32_bits(a: Reg) -> Reg {
+    unsafe { _mm512_cvttps_epi32(_mm512_castsi512_ps(a)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_u32_f32_bits(a: Reg) -> Reg {
+    unsafe { _mm512_cvttps_epu32(_mm512_castsi512_ps(a)) }
+}
 /// Swap adjacent 32-bit lanes (`lane ^ 1`): single `vpshufd` (0xB1).
 #[inline(always)]
 pub unsafe fn vshuf_xor1_u32(a: Reg) -> Reg {
@@ -425,7 +465,7 @@ pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
 }
 #[inline(always)]
 pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
-    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), cur) }
+    unsafe { _mm512_shuffle_i32x4::<0x90>(cur, cur) }
 }
 #[inline(always)]
 pub unsafe fn vshuf_up8_u32(prev: Reg, cur: Reg) -> Reg {
@@ -433,5 +473,5 @@ pub unsafe fn vshuf_up8_u32(prev: Reg, cur: Reg) -> Reg {
 }
 #[inline(always)]
 pub unsafe fn vshuf_up8_first_u32(cur: Reg) -> Reg {
-    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7), cur) }
+    unsafe { _mm512_shuffle_i32x4::<0x44>(cur, cur) }
 }

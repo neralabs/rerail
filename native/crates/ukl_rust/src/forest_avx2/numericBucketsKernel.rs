@@ -29,9 +29,9 @@ pub unsafe fn numericBucketsKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			iea781259d1f052ff(cx);
+			i73f5005b4a1c7301(cx);
 		} else {
-			i8fd27455c1910955(cx, clt_r(iota(lid0), splat(n)));
+			i8ad9bc95671c2e35(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

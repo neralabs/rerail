@@ -35,6 +35,13 @@ pub enum Arg {
     Local(u64),
 }
 
+/// Borrowed form of [`Arg`] for zero-allocation launches.
+#[derive(Clone, Copy, Debug)]
+pub enum ArgRef<'a> {
+    Bytes(&'a [u8]),
+    Local(u64),
+}
+
 type R<T> = Result<T, Error>;
 
 /// How a kernel's code tape runs: the interpreter's loop, or compiled (`jit`, its sections between the stops).
@@ -213,6 +220,27 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
         return r;
     }
     run_in(p, k, args, launch, par)
+}
+
+/// Zero-allocation `run_with_pool` for borrowed [`ArgRef`] arguments (fast path for `Exec::Ssa`).
+pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: Launch, par: Option<crate::exec::ParMap<'_>>) -> R<()> {
+    if launch.exec == Exec::Ssa {
+        if std::env::var_os("RERAIL_UKL_VEC_TIMES").is_some() {
+            let t = std::time::Instant::now();
+            let r = crate::exec::run_with_pool_ref(p, k, args, launch, par);
+            eprintln!("LAUNCH {} {:?} {:?}x{:?} {:.1} us", k.name, launch.exec, launch.grid, launch.block, t.elapsed().as_secs_f64() * 1e6);
+            return r;
+        }
+        return crate::exec::run_with_pool_ref(p, k, args, launch, par);
+    }
+    let owned: Vec<Arg> = args
+        .iter()
+        .map(|a| match a {
+            ArgRef::Bytes(b) => Arg::Bytes(b.to_vec()),
+            ArgRef::Local(o) => Arg::Local(*o),
+        })
+        .collect();
+    run_with_pool(p, k, &owned, launch, par)
 }
 
 fn run_in(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par: Option<crate::exec::ParMap<'_>>) -> R<()> {
@@ -539,14 +567,14 @@ impl Cx<'_> {
         // SAFETY: the caller's; the interpreter runs one lane at a time, so an atomic is its read and write.
         let old = unsafe { ops::load(m, ptr) };
         let new = match b {
-            Builtin::AtomicAdd => old.wrapping_add(x),
-            Builtin::AtomicSub => old.wrapping_sub(x),
+            Builtin::AtomicAdd | Builtin::LocalAtomicAdd => old.wrapping_add(x),
+            Builtin::AtomicSub | Builtin::LocalAtomicSub => old.wrapping_sub(x),
             Builtin::AtomicAnd => old & x,
             Builtin::AtomicOr => old | x,
             Builtin::AtomicXor => old ^ x,
             Builtin::AtomicXchg => x,
-            Builtin::AtomicInc => old.wrapping_add(1),
-            Builtin::AtomicDec => old.wrapping_sub(1),
+            Builtin::AtomicInc | Builtin::LocalAtomicInc => old.wrapping_add(1),
+            Builtin::AtomicDec | Builtin::LocalAtomicDec => old.wrapping_sub(1),
             Builtin::AtomicLoad => old,
             Builtin::AtomicStore => x,
             Builtin::AtomicMin | Builtin::AtomicMax => {

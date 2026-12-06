@@ -38,7 +38,7 @@ mod scanFlatTreesKernel;
 mod emitFlatTreesBatchKernel;
 
 /// The digest (`crate::digest` of `ukl_cpu_text(8)`, no defines) these kernels were written from.
-pub const DIGEST: u64 = 0xb32c14c57bb03abf;
+pub const DIGEST: u64 = 0xff45b8411c4103ac;
 
 /// The forest kernels of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {

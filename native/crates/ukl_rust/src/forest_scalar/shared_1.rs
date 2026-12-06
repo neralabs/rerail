@@ -9,7 +9,7 @@ use rerail_ukl_lanes::scalar::w1::*;
 use super::shared::*;
 
 /// `predictValuesForest1LaneKernel`'s chunk of some lanes.
-pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
+pub(super) unsafe fn i1ff6b8acc27b3d10(cx: Cx, k: R<1>) {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v25: R<1>;
 	let mut v26: u64;
@@ -1384,7 +1384,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 	v122 = add_r(splat(v120 as u32), v117);
 	v124 = (((v27.wrapping_add(28u64) as u64)) as *const u32).read_unaligned();
 	v125 = v77.checked_div(v79).unwrap_or(0);
-	v126 = bsl_r(v25, { let w0 = words1(v122); let w1 = words1(splat(v125 as u32)); regs1(core::array::from_fn(|j| ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 1]));
+	v126 = bsl_r(v25, { let w0 = words1(v122); let w1 = words1(splat(v125 as u32)); regs1({ let mut _o = [0u32; 1]; let mut j = 0usize; while j < 1 { _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 1]));
 	v128 = sub_r(v122, mul_r(v126, splat(v125 as u32)));
 	v129 = cge_r(v122, splat(v77 as u32));
 	v132 = orr_r(v129, cge_r(v128, splat(v124 as u32)));
@@ -1470,7 +1470,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v258 = and_r(v239, v257);
 												v259 = any(&v258);
 												if v259 {
-													v262 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v241, v242).0[r], vdupq_n_s32(-1))));
+													v262 = R([{ let r = 0usize; vshlq_u32(add_r(v241, v242).0[r], vdupq_n_s32(-1)) }]);
 													v266 = ld_u64((0u64.wrapping_add((v232 as u64))) as *const u8, ix_on(v258, v262), 8);
 													v268 = lt64s(v266, v218);
 													v269 = and_r(v258, v268);
@@ -1593,7 +1593,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v394 = and_r(v375, v393);
 												v395 = any(&v394);
 												if v395 {
-													v398 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v377, v378).0[r], vdupq_n_s32(-1))));
+													v398 = R([{ let r = 0usize; vshlq_u32(add_r(v377, v378).0[r], vdupq_n_s32(-1)) }]);
 													v402 = ld_u64((0u64.wrapping_add((v368 as u64))) as *const u8, ix_on(v394, v398), 8);
 													v404 = lt64s(v402, v354);
 													v405 = and_r(v394, v404);
@@ -1716,7 +1716,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v530 = and_r(v511, v529);
 												v531 = any(&v530);
 												if v531 {
-													v534 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v513, v514).0[r], vdupq_n_s32(-1))));
+													v534 = R([{ let r = 0usize; vshlq_u32(add_r(v513, v514).0[r], vdupq_n_s32(-1)) }]);
 													v538 = ld_u64((0u64.wrapping_add((v504 as u64))) as *const u8, ix_on(v530, v534), 8);
 													v540 = lt64s(v538, v490);
 													v541 = and_r(v530, v540);
@@ -1839,7 +1839,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v666 = and_r(v647, v665);
 												v667 = any(&v666);
 												if v667 {
-													v670 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v649, v650).0[r], vdupq_n_s32(-1))));
+													v670 = R([{ let r = 0usize; vshlq_u32(add_r(v649, v650).0[r], vdupq_n_s32(-1)) }]);
 													v674 = ld_u64((0u64.wrapping_add((v640 as u64))) as *const u8, ix_on(v666, v670), 8);
 													v676 = lt64s(v674, v626);
 													v677 = and_r(v666, v676);
@@ -1962,7 +1962,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v802 = and_r(v783, v801);
 												v803 = any(&v802);
 												if v803 {
-													v806 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v785, v786).0[r], vdupq_n_s32(-1))));
+													v806 = R([{ let r = 0usize; vshlq_u32(add_r(v785, v786).0[r], vdupq_n_s32(-1)) }]);
 													v810 = ld_u64((0u64.wrapping_add((v776 as u64))) as *const u8, ix_on(v802, v806), 8);
 													v812 = lt64s(v810, v762);
 													v813 = and_r(v802, v812);
@@ -2085,7 +2085,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v938 = and_r(v919, v937);
 												v939 = any(&v938);
 												if v939 {
-													v942 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v921, v922).0[r], vdupq_n_s32(-1))));
+													v942 = R([{ let r = 0usize; vshlq_u32(add_r(v921, v922).0[r], vdupq_n_s32(-1)) }]);
 													v946 = ld_u64((0u64.wrapping_add((v912 as u64))) as *const u8, ix_on(v938, v942), 8);
 													v948 = lt64s(v946, v898);
 													v949 = and_r(v938, v948);
@@ -2208,7 +2208,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v1074 = and_r(v1055, v1073);
 												v1075 = any(&v1074);
 												if v1075 {
-													v1078 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1057, v1058).0[r], vdupq_n_s32(-1))));
+													v1078 = R([{ let r = 0usize; vshlq_u32(add_r(v1057, v1058).0[r], vdupq_n_s32(-1)) }]);
 													v1082 = ld_u64((0u64.wrapping_add((v1048 as u64))) as *const u8, ix_on(v1074, v1078), 8);
 													v1084 = lt64s(v1082, v1034);
 													v1085 = and_r(v1074, v1084);
@@ -2331,7 +2331,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 												v1209 = and_r(v1190, v1208);
 												v1210 = any(&v1209);
 												if v1210 {
-													v1213 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1192, v1193).0[r], vdupq_n_s32(-1))));
+													v1213 = R([{ let r = 0usize; vshlq_u32(add_r(v1192, v1193).0[r], vdupq_n_s32(-1)) }]);
 													v1217 = ld_u64((0u64.wrapping_add((v1183 as u64))) as *const u8, ix_on(v1209, v1213), 8);
 													v1219 = lt64s(v1217, v1169);
 													v1220 = and_r(v1209, v1219);
@@ -2392,18 +2392,18 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 			v1242 = v1241;
 			v1243 = and_r(v134, v1242);
 			v1244 = bic_r(v134, v1242);
-			v1246 = orr_r(v149, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v285.0[r], vdupq_n_s32((((8u32 as u32) % 32) as i32))))));
-			v1248 = orr_r(v1246, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v421.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))))));
-			v1251 = bsl_r(v1243, orr_r(v1248, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v557.0[r], vdupq_n_s32((((24u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-			v1253 = orr_r(v693, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v829.0[r], vdupq_n_s32((((8u32 as u32) % 32) as i32))))));
-			v1255 = orr_r(v1253, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v965.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))))));
-			v1258 = bsl_r(v1243, orr_r(v1255, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v1101.0[r], vdupq_n_s32((((24u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
+			v1246 = orr_r(v149, R([{ let r = 0usize; vshlq_u32(v285.0[r], vdupq_n_s32((((8u32 as u32) % 32) as i32))) }]));
+			v1248 = orr_r(v1246, R([{ let r = 0usize; vshlq_u32(v421.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }]));
+			v1251 = bsl_r(v1243, orr_r(v1248, R([{ let r = 0usize; vshlq_u32(v557.0[r], vdupq_n_s32((((24u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+			v1253 = orr_r(v693, R([{ let r = 0usize; vshlq_u32(v829.0[r], vdupq_n_s32((((8u32 as u32) % 32) as i32))) }]));
+			v1255 = orr_r(v1253, R([{ let r = 0usize; vshlq_u32(v965.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }]));
+			v1258 = bsl_r(v1243, orr_r(v1255, R([{ let r = 0usize; vshlq_u32(v1101.0[r], vdupq_n_s32((((24u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
 			v1259 = any(&v1244);
 			if v1259 {
-				v1263 = bsl_r(v1244, orr_r(v149, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v285.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-				v1266 = bsl_r(v1244, orr_r(v421, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v557.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-				v1269 = bsl_r(v1244, orr_r(v693, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v829.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-				v1272 = bsl_r(v1244, orr_r(v965, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v1101.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
+				v1263 = bsl_r(v1244, orr_r(v149, R([{ let r = 0usize; vshlq_u32(v285.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+				v1266 = bsl_r(v1244, orr_r(v421, R([{ let r = 0usize; vshlq_u32(v557.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+				v1269 = bsl_r(v1244, orr_r(v693, R([{ let r = 0usize; vshlq_u32(v829.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+				v1272 = bsl_r(v1244, orr_r(v965, R([{ let r = 0usize; vshlq_u32(v1101.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
 				if ((!v139)) {
 					'b206: {
 						if ((8u32 < v81)) {
@@ -2481,7 +2481,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v1413 = and_r(v1394, v1412);
 															v1414 = any(&v1413);
 															if v1414 {
-																v1417 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1396, v1397).0[r], vdupq_n_s32(-1))));
+																v1417 = R([{ let r = 0usize; vshlq_u32(add_r(v1396, v1397).0[r], vdupq_n_s32(-1)) }]);
 																v1421 = ld_u64((0u64.wrapping_add((v1387 as u64))) as *const u8, ix_on(v1413, v1417), 8);
 																v1423 = lt64s(v1421, v1373);
 																v1424 = and_r(v1413, v1423);
@@ -2604,7 +2604,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v1549 = and_r(v1530, v1548);
 															v1550 = any(&v1549);
 															if v1550 {
-																v1553 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1532, v1533).0[r], vdupq_n_s32(-1))));
+																v1553 = R([{ let r = 0usize; vshlq_u32(add_r(v1532, v1533).0[r], vdupq_n_s32(-1)) }]);
 																v1557 = ld_u64((0u64.wrapping_add((v1523 as u64))) as *const u8, ix_on(v1549, v1553), 8);
 																v1559 = lt64s(v1557, v1509);
 																v1560 = and_r(v1549, v1559);
@@ -2727,7 +2727,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v1685 = and_r(v1666, v1684);
 															v1686 = any(&v1685);
 															if v1686 {
-																v1689 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1668, v1669).0[r], vdupq_n_s32(-1))));
+																v1689 = R([{ let r = 0usize; vshlq_u32(add_r(v1668, v1669).0[r], vdupq_n_s32(-1)) }]);
 																v1693 = ld_u64((0u64.wrapping_add((v1659 as u64))) as *const u8, ix_on(v1685, v1689), 8);
 																v1695 = lt64s(v1693, v1645);
 																v1696 = and_r(v1685, v1695);
@@ -2850,7 +2850,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v1821 = and_r(v1802, v1820);
 															v1822 = any(&v1821);
 															if v1822 {
-																v1825 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1804, v1805).0[r], vdupq_n_s32(-1))));
+																v1825 = R([{ let r = 0usize; vshlq_u32(add_r(v1804, v1805).0[r], vdupq_n_s32(-1)) }]);
 																v1829 = ld_u64((0u64.wrapping_add((v1795 as u64))) as *const u8, ix_on(v1821, v1825), 8);
 																v1831 = lt64s(v1829, v1781);
 																v1832 = and_r(v1821, v1831);
@@ -2973,7 +2973,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v1957 = and_r(v1938, v1956);
 															v1958 = any(&v1957);
 															if v1958 {
-																v1961 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v1940, v1941).0[r], vdupq_n_s32(-1))));
+																v1961 = R([{ let r = 0usize; vshlq_u32(add_r(v1940, v1941).0[r], vdupq_n_s32(-1)) }]);
 																v1965 = ld_u64((0u64.wrapping_add((v1931 as u64))) as *const u8, ix_on(v1957, v1961), 8);
 																v1967 = lt64s(v1965, v1917);
 																v1968 = and_r(v1957, v1967);
@@ -3096,7 +3096,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v2093 = and_r(v2074, v2092);
 															v2094 = any(&v2093);
 															if v2094 {
-																v2097 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v2076, v2077).0[r], vdupq_n_s32(-1))));
+																v2097 = R([{ let r = 0usize; vshlq_u32(add_r(v2076, v2077).0[r], vdupq_n_s32(-1)) }]);
 																v2101 = ld_u64((0u64.wrapping_add((v2067 as u64))) as *const u8, ix_on(v2093, v2097), 8);
 																v2103 = lt64s(v2101, v2053);
 																v2104 = and_r(v2093, v2103);
@@ -3219,7 +3219,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v2229 = and_r(v2210, v2228);
 															v2230 = any(&v2229);
 															if v2230 {
-																v2233 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v2212, v2213).0[r], vdupq_n_s32(-1))));
+																v2233 = R([{ let r = 0usize; vshlq_u32(add_r(v2212, v2213).0[r], vdupq_n_s32(-1)) }]);
 																v2237 = ld_u64((0u64.wrapping_add((v2203 as u64))) as *const u8, ix_on(v2229, v2233), 8);
 																v2239 = lt64s(v2237, v2189);
 																v2240 = and_r(v2229, v2239);
@@ -3342,7 +3342,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v2376 = and_r(v2357, v2375);
 															v2377 = any(&v2376);
 															if v2377 {
-																v2380 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(add_r(v2359, v2360).0[r], vdupq_n_s32(-1))));
+																v2380 = R([{ let r = 0usize; vshlq_u32(add_r(v2359, v2360).0[r], vdupq_n_s32(-1)) }]);
 																v2384 = ld_u64((0u64.wrapping_add((v2350 as u64))) as *const u8, ix_on(v2376, v2380), 8);
 																v2386 = lt64s(v2384, v2336);
 																v2387 = and_r(v2376, v2386);
@@ -3389,10 +3389,10 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 							break 'b421;
 						}
 					}
-					v2259 = bsl_r(v1244, orr_r(v1304, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v1440.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-					v2262 = bsl_r(v1244, orr_r(v1576, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v1712.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-					v2265 = bsl_r(v1244, orr_r(v1848, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v1984.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
-					v2268 = bsl_r(v1244, orr_r(v2120, R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2256.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32)))))), splat(0u32 as u32));
+					v2259 = bsl_r(v1244, orr_r(v1304, R([{ let r = 0usize; vshlq_u32(v1440.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+					v2262 = bsl_r(v1244, orr_r(v1576, R([{ let r = 0usize; vshlq_u32(v1712.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+					v2265 = bsl_r(v1244, orr_r(v1848, R([{ let r = 0usize; vshlq_u32(v1984.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
+					v2268 = bsl_r(v1244, orr_r(v2120, R([{ let r = 0usize; vshlq_u32(v2256.0[r], vdupq_n_s32((((16u32 as u32) % 32) as i32))) }])), splat(0u32 as u32));
 					(v1276, v1277, v1278, v1279, v1280, v1281, v1282, v1283) = (v1263, v1266, v1269, v1272, v2259, v2262, v2265, v2268);
 					break 'b188;
 				} else {
@@ -3426,7 +3426,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 										(v2422, v2423, v2424, v2425, v2426) = (v2412, v2419, v46, v2405, 0u32);
 										'l269: loop {
 											'b303: {
-												v2428 = R(core::array::from_fn::<_, 1, _>(|r| vcltq_s32(vreinterpretq_s32_u32(v2423.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r]))));
+												v2428 = R([{ let r = 0usize; vcltq_s32(vreinterpretq_s32_u32(v2423.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r])) }]);
 												v2429 = and_r(v2422, v2428);
 												v2430 = orr_r(v2424, v2429);
 												v2431 = bic_r(v2422, v2430);
@@ -3442,11 +3442,11 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 														v2454 = lo::<1, 2>(v2450);
 														v2456 = lo::<1, 2>(shr64(v2450, (32u64 as u32) % 64));
 														v2457 = and_r(v2454, splat(65535u32 as u32));
-														v2458 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2454.0[r], vdupq_n_s32(-(((24u32 as u32) % 32) as i32)))));
+														v2458 = R([{ let r = 0usize; vshlq_u32(v2454.0[r], vdupq_n_s32(-(((24u32 as u32) % 32) as i32))) }]);
 														v2460 = clt_r(v2457, splat(4u32 as u32));
 														v2461 = bic_r(v2432, v2460);
 														v2462 = bsl_r(v2461, v1258, v1251);
-														v2466 = and_r(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2462.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(and_r(v2457, splat(3u32 as u32)).0[r], vdupq_n_s32((((3u32 as u32) % 32) as i32))))).0[r], vdupq_n_u32(31))))))), splat(255u32 as u32));
+														v2466 = and_r(R([{ let r = 0usize; vshlq_u32(v2462.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(R([{ let r = 0usize; vshlq_u32(and_r(v2457, splat(3u32 as u32)).0[r], vdupq_n_s32((((3u32 as u32) % 32) as i32))) }]).0[r], vdupq_n_u32(31))))) }]), splat(255u32 as u32));
 														v2468 = ceq_r(v2458, splat(1u32 as u32));
 														v2469 = and_r(v2432, v2468);
 														v2470 = bic_r(v2432, v2468);
@@ -3464,8 +3464,8 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 																v2504 = clt_r(v2503, splat(512u32 as u32));
 																v2505 = v2504;
 																v2506 = and_r(v2482, v2505);
-																v2511 = lda_u32(add64(v2501, mul64(cat_w(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2503.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))))), R([vdupq_n_u32(0); 1])), splat64(4u64 as u64))), v2506);
-																v2517 = bsl_r(v2482, and_r(v2504, cne_r(and_r(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2511.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(and_r(v2503, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))))), splat(1u32 as u32)), splat(0u32 as u32))), v2484);
+																v2511 = lda_u32(add64(v2501, mul64(cat_w(R([{ let r = 0usize; vshlq_u32(v2503.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))) }]), R([vdupq_n_u32(0); 1])), splat64(4u64 as u64))), v2506);
+																v2517 = bsl_r(v2482, and_r(v2504, cne_r(and_r(R([{ let r = 0usize; vshlq_u32(v2511.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(and_r(v2503, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))) }]), splat(1u32 as u32)), splat(0u32 as u32))), v2484);
 																v2488 = v2517;
 																break 'b321;
 															} else {
@@ -3520,7 +3520,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 								v2437 = bic_r(v2412, v133);
 								v2438 = any(&v2437);
 								if v2438 {
-									v2529 = R(core::array::from_fn::<_, 1, _>(|r| vcgeq_s32(vreinterpretq_s32_u32(v2435.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r]))));
+									v2529 = R([{ let r = 0usize; vcgeq_s32(vreinterpretq_s32_u32(v2435.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r])) }]);
 									v2530 = and_r(v2437, v2529);
 									v2531 = f32::from_bits(2143289344u32 as u32);
 									v2532 = bsl_r(v2530, splat(v2531.to_bits()), v2406);
@@ -3534,10 +3534,10 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 										v2551 = ld_u32((0u64.wrapping_add((v36 as u64))) as *const u8, ix_on(v2536, v2403), 4);
 										v2555 = ld_u64((0u64.wrapping_add((v37 as u64))) as *const u8, ix_on(v2536, v2549), 8);
 										v2558 = ((lo::<1, 2>(v2555)));
-										v2559 = R(core::array::from_fn::<_, 1, _>(|r| vfmaq_f32_bits(v2551.0[r], v2558.0[r], v2533.0[r])));
+										v2559 = R([{ let r = 0usize; vfmaq_f32_bits(v2551.0[r], v2558.0[r], v2533.0[r]) }]);
 										v2560 = bsl_r(v2536, v2559, v2533);
 										v2564 = ((lo::<1, 2>(shr64(v2555, (32u64 as u32) % 64))));
-										v2565 = R(core::array::from_fn::<_, 1, _>(|r| vfmaq_f32_bits(v2551.0[r], v2564.0[r], v2532.0[r])));
+										v2565 = R([{ let r = 0usize; vfmaq_f32_bits(v2551.0[r], v2564.0[r], v2532.0[r]) }]);
 										v2566 = bsl_r(v2536, v2565, v2532);
 										(v2540, v2541, v2542) = (v2534, v2566, v2560);
 										break 'b287;
@@ -3593,7 +3593,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 										(v2597, v2598, v2599, v2600, v2601) = (v2587, v2594, v46, v2580, 0u32);
 										'l306: loop {
 											'b345: {
-												v2603 = R(core::array::from_fn::<_, 1, _>(|r| vcltq_s32(vreinterpretq_s32_u32(v2598.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r]))));
+												v2603 = R([{ let r = 0usize; vcltq_s32(vreinterpretq_s32_u32(v2598.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r])) }]);
 												v2604 = and_r(v2597, v2603);
 												v2605 = orr_r(v2599, v2604);
 												v2606 = bic_r(v2597, v2605);
@@ -3609,18 +3609,18 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 														v2629 = lo::<1, 2>(v2625);
 														v2631 = lo::<1, 2>(shr64(v2625, (32u64 as u32) % 64));
 														v2632 = and_r(v2629, splat(65535u32 as u32));
-														v2633 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2629.0[r], vdupq_n_s32(-(((24u32 as u32) % 32) as i32)))));
+														v2633 = R([{ let r = 0usize; vshlq_u32(v2629.0[r], vdupq_n_s32(-(((24u32 as u32) % 32) as i32))) }]);
 														if v139 {
-															v2639 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2632.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32)))));
+															v2639 = R([{ let r = 0usize; vshlq_u32(v2632.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32))) }]);
 															v2643 = and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2639, splat(0u32 as u32)), splat(1))), v1276);
 															v2648 = orr_r(v2643, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2639, splat(1u32 as u32)), splat(1))), v1277));
 															v2653 = orr_r(v2648, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2639, splat(2u32 as u32)), splat(1))), v1278));
 															v2658 = orr_r(v2653, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2639, splat(3u32 as u32)), splat(1))), v1279));
-															v2662 = and_r(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2658.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(and_r(v2632, splat(1u32 as u32)).0[r], vdupq_n_s32((((4u32 as u32) % 32) as i32))))).0[r], vdupq_n_u32(31))))))), splat(65535u32 as u32));
+															v2662 = and_r(R([{ let r = 0usize; vshlq_u32(v2658.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(R([{ let r = 0usize; vshlq_u32(and_r(v2632, splat(1u32 as u32)).0[r], vdupq_n_s32((((4u32 as u32) % 32) as i32))) }]).0[r], vdupq_n_u32(31))))) }]), splat(65535u32 as u32));
 															v2709 = v2662;
 															break 'b362;
 														} else {
-															v2664 = R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2632.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32)))));
+															v2664 = R([{ let r = 0usize; vshlq_u32(v2632.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32))) }]);
 															v2668 = and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2664, splat(0u32 as u32)), splat(1))), v1276);
 															v2673 = orr_r(v2668, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2664, splat(1u32 as u32)), splat(1))), v1277));
 															v2678 = orr_r(v2673, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2664, splat(2u32 as u32)), splat(1))), v1278));
@@ -3629,7 +3629,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 															v2693 = orr_r(v2688, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2664, splat(5u32 as u32)), splat(1))), v1281));
 															v2698 = orr_r(v2693, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2664, splat(6u32 as u32)), splat(1))), v1282));
 															v2703 = orr_r(v2698, and_r(sub_r(R([vdupq_n_u32(0); 1]), and_r(ceq_r(v2664, splat(7u32 as u32)), splat(1))), v1283));
-															v2707 = and_r(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2703.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(and_r(v2632, splat(1u32 as u32)).0[r], vdupq_n_s32((((4u32 as u32) % 32) as i32))))).0[r], vdupq_n_u32(31))))))), splat(65535u32 as u32));
+															v2707 = and_r(R([{ let r = 0usize; vshlq_u32(v2703.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(R([{ let r = 0usize; vshlq_u32(and_r(v2632, splat(1u32 as u32)).0[r], vdupq_n_s32((((4u32 as u32) % 32) as i32))) }]).0[r], vdupq_n_u32(31))))) }]), splat(65535u32 as u32));
 															v2709 = v2707;
 															break 'b362;
 														}
@@ -3652,8 +3652,8 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 																v2743 = clt_r(v2742, splat(512u32 as u32));
 																v2744 = v2743;
 																v2745 = and_r(v2721, v2744);
-																v2750 = lda_u32(add64(v2740, mul64(cat_w(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2742.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))))), R([vdupq_n_u32(0); 1])), splat64(4u64 as u64))), v2745);
-																v2756 = bsl_r(v2721, and_r(v2743, cne_r(and_r(R(core::array::from_fn::<_, 1, _>(|r| vshlq_u32(v2750.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(and_r(v2742, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))))), splat(1u32 as u32)), splat(0u32 as u32))), v2723);
+																v2750 = lda_u32(add64(v2740, mul64(cat_w(R([{ let r = 0usize; vshlq_u32(v2742.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))) }]), R([vdupq_n_u32(0); 1])), splat64(4u64 as u64))), v2745);
+																v2756 = bsl_r(v2721, and_r(v2743, cne_r(and_r(R([{ let r = 0usize; vshlq_u32(v2750.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(and_r(v2742, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))) }]), splat(1u32 as u32)), splat(0u32 as u32))), v2723);
 																v2727 = v2756;
 																break 'b395;
 															} else {
@@ -3708,7 +3708,7 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 								v2612 = bic_r(v2587, v133);
 								v2613 = any(&v2612);
 								if v2613 {
-									v2768 = R(core::array::from_fn::<_, 1, _>(|r| vcgeq_s32(vreinterpretq_s32_u32(v2610.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r]))));
+									v2768 = R([{ let r = 0usize; vcgeq_s32(vreinterpretq_s32_u32(v2610.0[r]), vreinterpretq_s32_u32(splat((0i64 as i32) as u32).0[r])) }]);
 									v2769 = and_r(v2612, v2768);
 									v2770 = f32::from_bits(2143289344u32 as u32);
 									v2771 = bsl_r(v2769, splat(v2770.to_bits()), v2581);
@@ -3722,10 +3722,10 @@ pub(super) unsafe fn i1d2fc09a9332e338(cx: Cx, k: R<1>) {
 										v2790 = ld_u32((0u64.wrapping_add((v36 as u64))) as *const u8, ix_on(v2775, v2578), 4);
 										v2794 = ld_u64((0u64.wrapping_add((v37 as u64))) as *const u8, ix_on(v2775, v2788), 8);
 										v2797 = ((lo::<1, 2>(v2794)));
-										v2798 = R(core::array::from_fn::<_, 1, _>(|r| vfmaq_f32_bits(v2790.0[r], v2797.0[r], v2772.0[r])));
+										v2798 = R([{ let r = 0usize; vfmaq_f32_bits(v2790.0[r], v2797.0[r], v2772.0[r]) }]);
 										v2799 = bsl_r(v2775, v2798, v2772);
 										v2803 = ((lo::<1, 2>(shr64(v2794, (32u64 as u32) % 64))));
-										v2804 = R(core::array::from_fn::<_, 1, _>(|r| vfmaq_f32_bits(v2790.0[r], v2803.0[r], v2771.0[r])));
+										v2804 = R([{ let r = 0usize; vfmaq_f32_bits(v2790.0[r], v2803.0[r], v2771.0[r]) }]);
 										v2805 = bsl_r(v2775, v2804, v2771);
 										(v2779, v2780, v2781) = (v2773, v2805, v2799);
 										break 'b328;

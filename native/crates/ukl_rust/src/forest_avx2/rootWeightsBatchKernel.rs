@@ -38,7 +38,7 @@ pub unsafe fn rootWeightsBatchKernel_w8(argv: *const *const u8, l: &Launch) {
 				continue;
 			}
 			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 14848), tg, argv };
-			let next = if lid0 + 8 <= n { i077c20b2330a1a72(cx, st) } else { i948f534b5d15e225(cx, clt_r(iota(lid0), splat(n)), st) };
+			let next = if lid0 + 8 <= n { i2e8f70b5e6a27cd3(cx, st) } else { i60d3b343a31635cb(cx, clt_r(iota(lid0), splat(n)), st) };
 			(st as *mut u32).write(next);
 			more |= next != 4294967295;
 		}

@@ -30,6 +30,6 @@ pub unsafe fn k0_pass_stmts_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i465f4ec946295d34(cx);
+		i494b962e502334d1(cx);
 	}
 }

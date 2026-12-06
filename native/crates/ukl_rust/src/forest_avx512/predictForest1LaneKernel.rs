@@ -1,9 +1,6 @@
 //! `predictForest1LaneKernel` at 16 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-//!
-//! Groups of one chunk: Shuffle in `predictForest1LaneKernel`.
-
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
@@ -23,19 +20,18 @@ use super::shared::*;
 pub unsafe fn predictForest1LaneKernel_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
-	assert!(n == 16, "predictForest1LaneKernel: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 32256);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 31744);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			i7d1fc533798de07d(cx);
+			i14f56eb8ec6e0fd0(cx);
 		} else {
-			i0e9170d62b28a5a1(cx, clt_r(iota(lid0), splat(n)));
+			ie727666ce32a773c(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

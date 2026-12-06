@@ -747,9 +747,8 @@ mod tests {
                 assert_eq!(ref_host.len(), ref_dev.len());
                 for (i, (h, d)) in ref_host.iter().zip(&ref_dev).enumerate() {
                     let (h, d) = (h.as_ref().expect("host prediction"), d.as_ref().expect("device prediction"));
-                    let rel_w = (h.wall - d.wall).abs() / h.wall.abs().max(1e-12);
-                    let rel_c = (h.cpu - d.cpu).abs() / h.cpu.abs().max(1e-12);
-                    assert!(rel_w < 1e-3 && rel_c < 1e-3, "parity mismatch at b={b} row={i}: host={h:?} dev={d:?}");
+                    let close = |a: f64, b: f64| a == b || (a - b).abs() / a.abs().max(1e-12) < 1e-3;
+                    assert!(close(h.wall, d.wall) && close(h.cpu, d.cpu), "parity mismatch at b={b} row={i}: host={h:?} dev={d:?}");
                 }
                 for (what, m) in [("host", &m_host), ("device", &m_dev)] {
                     // Warm up on a window before timing.

@@ -29,9 +29,9 @@ pub unsafe fn numericBucketsKernel_w16(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			i0b9e98f833494d16(cx);
+			i5d60f5cd7b9b7ee8(cx);
 		} else {
-			ia001cc1bb06c6626(cx, clt_r(iota(lid0), splat(n)));
+			ic336b00137d90646(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

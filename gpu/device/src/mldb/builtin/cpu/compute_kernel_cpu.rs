@@ -281,6 +281,11 @@ pub trait CpuInterpreter: Send + Sync {
     /// A launch of `kernel` over `grid` groups of `block` threads: each argument's words (a buffer's address, an
     /// `ARGS` row's bytes, a threadgroup row's offset in the `shared` bytes past the kernel's own).
     fn launch(&self, kernel: &str, params: &[Vec<u64>], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String>;
+    /// Zero-allocation variant of `launch`, borrowing each argument's words.
+    fn launch_refs(&self, kernel: &str, params: &[&[u64]], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String> {
+        let owned: Vec<Vec<u64>> = params.iter().map(|p| p.to_vec()).collect();
+        self.launch(kernel, &owned, grid, block, shared)
+    }
 }
 
 unsafe impl Send for CpuComputeFunctionLibrary {}
@@ -570,8 +575,8 @@ impl CpuComputeFunction {
     }
 }
 
-/// An operation of a queue, run on its root's thread.
-type Op = Box<dyn FnOnce(&mut Worker) -> Result<(), String> + Send>;
+/// An operation of a queue, run inline when no async wait is pending or on its root's thread.
+type Op = Box<dyn FnOnce(&Mutex<Worker>) -> Result<(), String> + Send>;
 
 /// Work a flush handed over, and where its completion goes.
 struct Batch {
@@ -627,18 +632,18 @@ impl Worker {
     fn new() -> Worker {
         Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8] }
     }
+}
 
-    /// The ops of a batch in order, the first error stopping them, and the seconds they took.
-    fn run(&mut self, ops: Vec<Op>) -> (Result<(), String>, f64) {
-        let t = std::time::Instant::now();
-        let mut r = Ok(());
-        for op in ops {
-            if r.is_ok() {
-                r = op(self);
-            }
+/// The ops of a batch in order, the first error stopping them, and the seconds they took.
+fn run_ops(worker: &Mutex<Worker>, ops: Vec<Op>) -> (Result<(), String>, f64) {
+    let t = std::time::Instant::now();
+    let mut r = Ok(());
+    for op in ops {
+        if r.is_ok() {
+            r = op(worker);
         }
-        (r, t.elapsed().as_secs_f64())
     }
+    (r, t.elapsed().as_secs_f64())
 }
 
 impl CpuQueueRoot {
@@ -654,7 +659,7 @@ impl CpuQueueRoot {
             .spawn(move || {
                 for b in rx {
                     let _run = b.run.map(|r| rerail_context::enter(Some(r)));
-                    let res = w_bg.lock().unwrap().run(b.ops);
+                    let res = run_ops(&w_bg, b.ops);
                     *b.done.result.lock().unwrap() = Some(res);
                     inf_bg.fetch_sub(1, Ordering::Release);
                     b.done.cv.notify_all();
@@ -713,7 +718,7 @@ impl CpuComputeQueue {
     }
 
     pub fn new_bind_context<'a>(&'a self, function: &'a CpuComputeFunction) -> CpuBindContext<'a> {
-        let direct = matches!(function.entry, Run::Host(_)) && self.can_run_direct();
+        let direct = matches!(function.entry, Run::Host(_) | Run::Interpreted(_)) && self.can_run_direct();
         CpuBindContext {
             queue: self,
             function,
@@ -725,7 +730,7 @@ impl CpuComputeQueue {
         }
     }
 
-    fn push(&self, op: impl FnOnce(&mut Worker) -> Result<(), String> + Send + 'static) {
+    fn push(&self, op: impl FnOnce(&Mutex<Worker>) -> Result<(), String> + Send + 'static) {
         self.ops.borrow_mut().push(Box::new(op));
     }
 
@@ -799,14 +804,11 @@ impl CpuComputeQueue {
         self.flushes.set(self.flushes.get() + 1);
         match &self.root.0 {
             Root::Thread { tx, worker, in_flight } => {
-                if !has_wait && in_flight.load(Ordering::Acquire) == 0
-                    && let Ok(mut w) = worker.try_lock()
-                    && in_flight.load(Ordering::Acquire) == 0
-                {
+                if !has_wait && in_flight.load(Ordering::Acquire) == 0 {
                     if let Some(e) = inline_err {
                         return CpuComputeEvent { done: EventState::Inline(Err(e), inline_secs) };
                     }
-                    let (res, secs) = w.run(ops);
+                    let (res, secs) = run_ops(worker, ops);
                     return CpuComputeEvent { done: EventState::Inline(res, inline_secs + secs) };
                 }
                 let done = Arc::new(Done::default());
@@ -1072,7 +1074,7 @@ fn run_host_kernel(
         let should_par = if on_pool {
             groups >= 2 && (groups >= 16 || groups * (threads as u64) >= 128)
         } else {
-            groups >= POOL_GROUPS
+            groups >= POOL_GROUPS && groups * (threads as u64) >= 256
         };
         if !should_par {
             run_range(0..groups as usize);
@@ -1194,21 +1196,57 @@ impl CpuBindContext<'_> {
         }
         // The launching thread's stratum (`stage_prof`, a measurement aid): the tag the threads running its groups take.
         let tag = rerail_ukl_rust::stage_prof::tag();
-        if self.direct
-            && let Run::Host(k) = f.entry
-        {
-            if self.queue.inline_err.borrow().is_none() {
-                let t0 = std::time::Instant::now();
-                let res = run_host_kernel(k, &f.name, self.params.as_slice(), &self.local_args, grid, block, self.shared, tag);
-                self.queue.inline_secs.set(self.queue.inline_secs.get() + t0.elapsed().as_secs_f64());
-                if let Err(e) = res {
-                    *self.queue.inline_err.borrow_mut() = Some(e);
+        if self.direct {
+            match &f.entry {
+                Run::Host(k) => {
+                    if self.queue.inline_err.borrow().is_none() {
+                        let t0 = std::time::Instant::now();
+                        let res = run_host_kernel(*k, &f.name, self.params.as_slice(), &self.local_args, grid, block, self.shared, tag);
+                        self.queue.inline_secs.set(self.queue.inline_secs.get() + t0.elapsed().as_secs_f64());
+                        if let Err(e) = res {
+                            *self.queue.inline_err.borrow_mut() = Some(e);
+                        }
+                    }
+                    self.params.clear_to_empty();
+                    self.local_args.clear();
+                    self.shared = 0;
+                    return Ok(());
                 }
+                Run::Interpreted(i) => {
+                    if self.queue.inline_err.borrow().is_none() {
+                        let g = match grid {
+                            Grid::Fixed(g) => g,
+                            // SAFETY: indirect counts written by prior completed work (queue is idle).
+                            Grid::Indirect(at) => unsafe { std::ptr::read_volatile(at as *const [u32; 3]) },
+                        };
+                        if !g.contains(&0) {
+                            let t0 = std::time::Instant::now();
+                            let ps = self.params.as_slice();
+                            let mut stack_refs: [&[u64]; INLINE_PARAMS] = [&[]; INLINE_PARAMS];
+                            let mut heap_refs: Vec<&[u64]> = Vec::new();
+                            let refs: &[&[u64]] = if ps.len() <= INLINE_PARAMS {
+                                for (idx, p) in ps.iter().enumerate() {
+                                    stack_refs[idx] = p.as_slice();
+                                }
+                                &stack_refs[..ps.len()]
+                            } else {
+                                heap_refs.extend(ps.iter().map(ParamVal::as_slice));
+                                &heap_refs
+                            };
+                            let res = i.launch_refs(&f.name, refs, g, block, self.shared).map_err(|e| format!("{} on the CPU: {e}", f.name));
+                            self.queue.inline_secs.set(self.queue.inline_secs.get() + t0.elapsed().as_secs_f64());
+                            if let Err(e) = res {
+                                *self.queue.inline_err.borrow_mut() = Some(e);
+                            }
+                        }
+                    }
+                    self.params.clear_to_empty();
+                    self.local_args.clear();
+                    self.shared = 0;
+                    return Ok(());
+                }
+                Run::Compiled(_) => {}
             }
-            self.params.clear_to_empty();
-            self.local_args.clear();
-            self.shared = 0;
-            return Ok(());
         }
         let threads = block.iter().map(|&b| b as usize).product::<usize>();
         let (entry, name, shared) = (f.entry.clone(), f.name.clone(), self.shared);
@@ -1229,8 +1267,18 @@ impl CpuBindContext<'_> {
                     if grid.contains(&0) {
                         return Ok(());
                     }
-                    let owned: Vec<Vec<u64>> = params.iter().map(|p| p.as_slice().to_vec()).collect();
-                    return i.launch(&name, &owned, grid, block, shared).map_err(|e| format!("{name} on the CPU: {e}"));
+                    let mut stack_refs: [&[u64]; INLINE_PARAMS] = [&[]; INLINE_PARAMS];
+                    let mut heap_refs: Vec<&[u64]> = Vec::new();
+                    let refs: &[&[u64]] = if params.len() <= INLINE_PARAMS {
+                        for (idx, p) in params.iter().enumerate() {
+                            stack_refs[idx] = p.as_slice();
+                        }
+                        &stack_refs[..params.len()]
+                    } else {
+                        heap_refs.extend(params.iter().map(ParamVal::as_slice));
+                        &heap_refs
+                    };
+                    return i.launch_refs(&name, refs, grid, block, shared).map_err(|e| format!("{name} on the CPU: {e}"));
                 }
                 Run::Host(k) => {
                     return run_host_kernel(k, &name, &params, &local_args, grid, block, shared, tag);
@@ -1248,6 +1296,7 @@ impl CpuBindContext<'_> {
             let resident = resident_groups(threads).min(groups);
             let slot = (shared as usize).div_ceil(16) * 16;
             let mut local = vec![0u128; (slot * resident).div_ceil(16).max(1)];
+            let mut w = w.lock().unwrap();
             // A stack for each thread of each resident group, and, past one group, one for each group's own coroutine.
             let (stacks, stride) = w.stacks(threads * resident + if resident > 1 { resident } else { 0 });
             let mut error = vec![0 as c_char; 1024];

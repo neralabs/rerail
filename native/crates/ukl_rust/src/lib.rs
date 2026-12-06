@@ -180,13 +180,14 @@ fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
 }
 #[cfg(target_arch = "x86_64")]
 fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
-    if x86::avx512() {
-        with_scalar_predict(forest_avx512::kernels(d))
-    } else if x86::avx2() {
-        with_scalar_predict(forest_avx2::kernels(d))
-    } else {
-        Vec::new()
+    // Dispatch by program digest: w=16 runs AVX-512 on AVX-512 CPUs, w=8 runs AVX2.
+    if x86::avx512() && d == forest_avx512::DIGEST {
+        return with_scalar_predict(forest_avx512::kernels(d));
     }
+    if x86::avx2() && d == forest_avx2::DIGEST {
+        return with_scalar_predict(forest_avx2::kernels(d));
+    }
+    Vec::new()
 }
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 fn forest_kernels(_d: u64) -> Vec<(&'static str, Kernel)> {

@@ -528,6 +528,46 @@ pub unsafe fn vfminq_f32_bits(x: Reg, y: Reg) -> Reg {
 pub unsafe fn vfmaxq_f32_bits(x: Reg, y: Reg) -> Reg {
     unsafe { a::vreinterpretq_u32_f32(a::vmaxnmq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
 }
+#[inline(always)]
+pub unsafe fn vfcmpeqq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vceqq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y)) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpneq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vmvnq_u32(a::vceqq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpltq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vcltq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y)) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpleq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vcleq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y)) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgtq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vcgtq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y)) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgeq_f32_bits(x: Reg, y: Reg) -> Reg {
+    unsafe { a::vcgeq_f32(a::vreinterpretq_f32_u32(x), a::vreinterpretq_f32_u32(y)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_s32_bits(x: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vcvtq_f32_s32(a::vreinterpretq_s32_u32(x))) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_u32_bits(x: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_f32(a::vcvtq_f32_u32(x)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_s32_f32_bits(x: Reg) -> Reg {
+    unsafe { a::vreinterpretq_u32_s32(a::vcvtq_s32_f32(a::vreinterpretq_f32_u32(x))) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_u32_f32_bits(x: Reg) -> Reg {
+    unsafe { a::vcvtq_u32_f32(a::vreinterpretq_f32_u32(x)) }
+}
 /// Swap adjacent pairs of 32-bit lanes (`lane ^ 1`): single `rev64` instruction.
 #[inline(always)]
 pub unsafe fn vshuf_xor1_u32(x: Reg) -> Reg {

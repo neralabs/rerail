@@ -38,7 +38,7 @@ pub unsafe fn predictForestKernel_w8(argv: *const *const u8, l: &Launch) {
 				continue;
 			}
 			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 29184), tg, argv };
-			let next = if lid0 + 8 <= n { ia8944977ae8111fc(cx, st) } else { i4c4a31df09c5d2d1(cx, clt_r(iota(lid0), splat(n)), st) };
+			let next = if lid0 + 8 <= n { if259529b469220aa(cx, st) } else { icea73a16a0ad91f1(cx, clt_r(iota(lid0), splat(n)), st) };
 			(st as *mut u32).write(next);
 			more |= next != 4294967295;
 		}

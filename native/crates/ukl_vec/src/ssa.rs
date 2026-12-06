@@ -5772,7 +5772,7 @@ pub fn leaves_word(f: &Func, bi: Builtin, b: V) -> bool {
     let c = f.inst(b);
     let v = crate::ops::norm(c.m, u64::from(c.a) | u64::from(c.b) << 32);
     match bi {
-        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => v == 0,
+        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::AtomicXor => v == 0,
         Builtin::AtomicAnd => v == crate::ops::norm(c.m, u64::MAX),
         _ => false,
     }

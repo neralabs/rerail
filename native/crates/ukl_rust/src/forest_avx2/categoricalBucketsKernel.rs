@@ -29,9 +29,9 @@ pub unsafe fn categoricalBucketsKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i512012e23ec71dda(cx);
+			id352cac347a5f53e(cx);
 		} else {
-			i0e0f658f5c5252dc(cx, clt_r(iota(lid0), splat(n)));
+			i44c1f3c872d7b720(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

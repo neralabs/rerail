@@ -29,9 +29,9 @@ pub unsafe fn fixupBucketsBatchKernel_w16(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			ie4c80b6cefa5c677(cx);
+			if516281054ca7189(cx);
 		} else {
-			id6a669b8cec87566(cx, clt_r(iota(lid0), splat(n)));
+			i9d64e0ba25d2c5e2(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

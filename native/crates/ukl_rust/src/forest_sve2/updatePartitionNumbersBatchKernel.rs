@@ -33,9 +33,9 @@ pub unsafe fn updatePartitionNumbersBatchKernel_w8(argv: *const *const u8, l: &L
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i264e8ea3f474bee8(cx);
+			i10b43de39221cb81(cx);
 		} else {
-			i459a09e514cc2763(cx, clt_r(iota(lid0), splat(n)));
+			i4c896dc50acbc090(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

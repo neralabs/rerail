@@ -261,6 +261,13 @@ pub enum Builtin {
     AtomicCmpxchg,
     AtomicInc,
     AtomicDec,
+    /// Workgroup-local (`RWLOCAL` / threadgroup) lane-ordered non-atomic RMWs on CPU: all lanes of a
+    /// workgroup run on one CPU thread, so no cross-thread hardware `LOCK XADD` is needed while preserving
+    /// lane-collision ordering across lanes in the same SIMD group.
+    LocalAtomicAdd,
+    LocalAtomicSub,
+    LocalAtomicInc,
+    LocalAtomicDec,
     AtomicLoad,
     AtomicStore,
     /// Bit counts, of the argument's type.
@@ -337,6 +344,10 @@ impl Builtin {
             "__ukl_atomic_cas" => Builtin::AtomicCmpxchg,
             "__ukl_atomic_inc" => Builtin::AtomicInc,
             "__ukl_atomic_dec" => Builtin::AtomicDec,
+            "__ukl_local_atomic_add" => Builtin::LocalAtomicAdd,
+            "__ukl_local_atomic_sub" => Builtin::LocalAtomicSub,
+            "__ukl_local_atomic_inc" => Builtin::LocalAtomicInc,
+            "__ukl_local_atomic_dec" => Builtin::LocalAtomicDec,
             "__ukl_atomic_load" => Builtin::AtomicLoad,
             "__ukl_atomic_store" => Builtin::AtomicStore,
             "__ukl_popcount" => Builtin::Popcount,

@@ -27,9 +27,9 @@ pub unsafe fn fixupBucketsBatchKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i2a0281bd578a0ce8(cx);
+			iab9d1543d7b647cc(cx);
 		} else {
-			ib93002ec238a2bca(cx, clt_r(iota(lid0), splat(n)));
+			i80ed774346d4b946(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

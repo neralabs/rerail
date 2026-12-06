@@ -29,9 +29,9 @@ pub unsafe fn rowBucketsKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i63c4ccabb3257ead(cx);
+			id0342ac35278d447(cx);
 		} else {
-			i7b8b5421f38572cf(cx, clt_r(iota(lid0), splat(n)));
+			i846f4b1640b331e3(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

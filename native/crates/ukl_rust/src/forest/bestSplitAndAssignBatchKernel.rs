@@ -31,9 +31,9 @@ pub unsafe fn bestSplitAndAssignBatchKernel_w8(argv: *const *const u8, l: &Launc
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			ic9bec79e930a364b(cx);
+			ib5df8c0a0835f059(cx);
 		} else {
-			ibd696a5f680ee09c(cx, clt_r(iota(lid0), splat(n)));
+			i1fefc478e39e719a(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

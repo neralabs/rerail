@@ -103,11 +103,11 @@ typedef int32_t atomic_int;
 #define atom_dec(x) __ukl_atomic_dec(x)
 #define atom_load_local atom_load
 #define atom_store_local atom_store
-#define atom_add_local atom_add
-#define atom_sub_local atom_sub
+#define atom_add_local(x, y) __ukl_local_atomic_add((x), (y))
+#define atom_sub_local(x, y) __ukl_local_atomic_sub((x), (y))
 #define atom_or_local atom_or
-#define atom_inc_local atom_inc
-#define atom_dec_local atom_dec
+#define atom_inc_local(x) __ukl_local_atomic_inc(x)
+#define atom_dec_local(x) __ukl_local_atomic_dec(x)
 
 #define ukl_vec_el(expr, el) (expr).el
 #define ukl_popcount __ukl_popcount

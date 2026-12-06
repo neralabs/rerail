@@ -17,11 +17,17 @@ static DATA: Data = Data([0, 0, 128, 78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 #[inline(always)]
 unsafe fn l64(a: R<4>) -> [u64; 8] {
 	let x = words4(a);
-	core::array::from_fn(|j| x[j] as u64 | (x[j + 8] as u64) << 32)
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = x[j] as u64 | (x[j + 8] as u64) << 32; j += 1; }
+	_o
 }
 #[inline(always)]
 unsafe fn r64(a: [u64; 8]) -> R<4> {
-	regs4(core::array::from_fn(|j| if j < 8 { a[j] as u32 } else { (a[j - 8] >> 32) as u32 }))
+	let mut _o = [0u32; 16];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = a[j] as u32; _o[j + 8] = (a[j] >> 32) as u32; j += 1; }
+	regs4(_o)
 }
 /// The first lane mask `k` has on (none: 0).
 #[inline(always)]
@@ -44,13 +50,19 @@ unsafe fn base_on(k: &R<2>, b: u64) -> *const u8 {
 #[inline(always)]
 unsafe fn at(b: u64, i: R<2>, s: u64) -> [u64; 8] {
 	let i = words2(i);
-	core::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = b.wrapping_add((i[j] as u64).wrapping_mul(s)); j += 1; }
+	_o
 }
 /// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
 /// back: the registers hold the lanes' low halves, then their high halves.
 #[inline(always)]
 unsafe fn ld64n(b: u64) -> R<4> {
-	r64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned(); j += 1; }
+	r64(_o)
 }
 #[inline(always)]
 unsafe fn st64n(b: u64, v: R<4>) {
@@ -62,7 +74,10 @@ unsafe fn st64n(b: u64, v: R<4>) {
 /// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
 #[inline(always)]
 unsafe fn fla(b: u64, s: u64) -> R<4> {
-	r64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = b.wrapping_add((j as u64).wrapping_mul(s)); j += 1; }
+	r64(_o)
 }
 /// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
 #[inline(always)]
@@ -135,8 +150,8 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 unsafe fn cpyw(t: u64, f: u64, k: &R<2>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
-		let a: R<2> = R(core::array::from_fn(|r| vld1q_u32(s.add(4 * r))));
-		let o: R<2> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let a: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32(s.add(4 * r)); r += 1; } R(_o) };
+		let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32(d.add(4 * r)); r += 1; } R(_o) };
 		let v: R<2> = bsl_r(*k, a, o);
 		for r in 0..2 {
 			vst1q_u32(d.add(4 * r), v.0[r]);
@@ -149,7 +164,7 @@ unsafe fn cpyw(t: u64, f: u64, k: &R<2>, n: usize) {
 unsafe fn zrow(t: u64, k: &R<2>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let d = (t as usize + 32 * c) as *mut u32;
-		let o: R<2> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32(d.add(4 * r)); r += 1; } R(_o) };
 		let v: R<2> = bsl_r(*k, R([vdupq_n_u32(0); 2]), o);
 		for r in 0..2 {
 			vst1q_u32(d.add(4 * r), v.0[r]);
@@ -251,10 +266,10 @@ unsafe fn b1_extract16BitRange32(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u16
 		v1 = k;
 		v11 = 0u16;
 		v13 = mul_r(splat(((a1 as u32)) as u32), a2);
-		v14 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v13.0[r], vdupq_n_s32(-5))));
+		v14 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v13.0[r], vdupq_n_s32(-5)); r += 1; } R(_o) };
 		v16 = and_r(and_r(v13, splat(31)), splat(0xffff));
 		v17 = (a1 as i32);
-		v22 = { let w0 = words2(splat(v17 as u32)); let w1 = words2(and_r(sub_r(splat((32i64 as i32) as u32), v16), splat(0xffff))); regs2(core::array::from_fn(|j| ((((w0[j] as i32)).min(((w1[j] as i32)))) as u32))) };
+		v22 = { let (_a, _b) = (splat(v17 as u32), and_r(sub_r(splat((32i64 as i32) as u32), v16), splat(0xffff))); { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vbslq_u32(vcltq_s32(vreinterpretq_s32_u32(_a.0[r]), vreinterpretq_s32_u32(_b.0[r])), _a.0[r], _b.0[r]); r += 1; } R(_o) } };
 		v23 = and_r(v22, splat(0xffff));
 		v26 = and_r(sub_r(splat(v17 as u32), v23), splat(0xffff));
 		v29 = ceq_r(v26, splat((0i64 as i32) as u32));
@@ -262,12 +277,12 @@ unsafe fn b1_extract16BitRange32(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u16
 		v31 = bic_r(v1, v29);
 		v32 = any(&v30);
 		if v32 {
-			v37 = R(core::array::from_fn::<_, 2, _>(|r| gather_u32((0u64.wrapping_add((a0 as u64))) as *const u32, v14.0[r], v30.0[r])));
+			v37 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = gather_u32((0u64.wrapping_add((a0 as u64))) as *const u32, v14.0[r], v30.0[r]); r += 1; } R(_o) };
 			v38 = v23;
-			v40 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v37.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(v16.0[r], vdupq_n_u32(31)))))));
+			v40 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v37.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(v16.0[r], vdupq_n_u32(31))))); r += 1; } R(_o) };
 			v42 = cge_r(v38, splat(32u32 as u32));
 			v43 = bic_r(v30, v42);
-			v48 = and_r(and_r(v40, bsl_r(v43, sub_r(R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(v38.0[r], vdupq_n_u32(31)))))), splat(1u32 as u32)), splat(4294967295u32 as u32))), splat(0xffff));
+			v48 = and_r(and_r(v40, bsl_r(v43, sub_r(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(v38.0[r], vdupq_n_u32(31)))); r += 1; } R(_o) }), splat(1u32 as u32)), splat(4294967295u32 as u32))), splat(0xffff));
 			v51 = v48;
 			break 'b3;
 		} else {
@@ -278,19 +293,19 @@ unsafe fn b1_extract16BitRange32(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u16
 	'b6: {
 		v52 = any(&v31);
 		if v52 {
-			v57 = R(core::array::from_fn::<_, 2, _>(|r| gather_u32((0u64.wrapping_add((a0 as u64))) as *const u32, v14.0[r], v31.0[r])));
+			v57 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = gather_u32((0u64.wrapping_add((a0 as u64))) as *const u32, v14.0[r], v31.0[r]); r += 1; } R(_o) };
 			v58 = v23;
-			v60 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v57.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(v16.0[r], vdupq_n_u32(31)))))));
+			v60 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v57.0[r], vnegq_s32(vreinterpretq_s32_u32(vandq_u32(v16.0[r], vdupq_n_u32(31))))); r += 1; } R(_o) };
 			v62 = cge_r(v58, splat(32u32 as u32));
 			v63 = bic_r(v31, v62);
-			v69 = and_r(and_r(v60, bsl_r(v63, sub_r(R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(v58.0[r], vdupq_n_u32(31)))))), splat(1u32 as u32)), splat(4294967295u32 as u32))), splat(0xffff));
+			v69 = and_r(and_r(v60, bsl_r(v63, sub_r(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(v58.0[r], vdupq_n_u32(31)))); r += 1; } R(_o) }), splat(1u32 as u32)), splat(4294967295u32 as u32))), splat(0xffff));
 			v70 = add_r(v14, splat(1u32 as u32));
-			v74 = R(core::array::from_fn::<_, 2, _>(|r| gather_u32((0u64.wrapping_add((a0 as u64))) as *const u32, v70.0[r], v31.0[r])));
+			v74 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = gather_u32((0u64.wrapping_add((a0 as u64))) as *const u32, v70.0[r], v31.0[r]); r += 1; } R(_o) };
 			v75 = v26;
-			v76 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v74.0[r], vdupq_n_s32(-(((0u32 as u32) % 32) as i32)))));
+			v76 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v74.0[r], vdupq_n_s32(-(((0u32 as u32) % 32) as i32))); r += 1; } R(_o) };
 			v78 = cge_r(v75, splat(32u32 as u32));
 			v79 = bic_r(v31, v78);
-			v87 = bsl_r(v31, and_r(orr_r(v69, R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(and_r(v76, bsl_r(v79, sub_r(R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(v75.0[r], vdupq_n_u32(31)))))), splat(1u32 as u32)), splat(4294967295u32 as u32))).0[r], vreinterpretq_s32_u32(vandq_u32(v58.0[r], vdupq_n_u32(31))))))), splat(0xffff)), v51);
+			v87 = bsl_r(v31, and_r(orr_r(v69, ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(and_r(v76, bsl_r(v79, sub_r(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(v75.0[r], vdupq_n_u32(31)))); r += 1; } R(_o) }), splat(1u32 as u32)), splat(4294967295u32 as u32))).0[r], vreinterpretq_s32_u32(vandq_u32(v58.0[r], vdupq_n_u32(31)))); r += 1; } R(_o) })), splat(0xffff)), v51);
 			v90 = v87;
 			break 'b6;
 		} else {
@@ -676,7 +691,6 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	let mut v321: f32;
 	let mut v322: R<2>;
 	let mut v323: f32;
-	let mut v324: R<2>;
 	let mut v326: R<2>;
 	let mut v318: bool;
 	let mut v330: R<2>;
@@ -690,13 +704,11 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	let mut v335: f32;
 	let mut v336: R<2>;
 	let mut v337: f32;
-	let mut v338: R<2>;
 	let mut v340: R<2>;
 	let mut v356: R<4>;
 	let mut v357: f32;
 	let mut v358: R<2>;
 	let mut v359: f32;
-	let mut v360: R<2>;
 	let mut v362: R<2>;
 	let mut v344: R<2>;
 	let mut v366: R<2>;
@@ -707,7 +719,6 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 	let mut v371: f32;
 	let mut v372: R<2>;
 	let mut v373: f32;
-	let mut v374: R<2>;
 	let mut v376: R<2>;
 	let mut v380: R<2>;
 	let mut v383: R<2>;
@@ -787,38 +798,36 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						if v307 {
 							'b15: {
 								v311 = add64(splat64(v17 as u64), mul64(cat_w(v300, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v313 = ({ let w0 = words2(v268); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v313 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v268.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v314 = and_r(v305, v313);
 								v315 = any(&v314);
 								if v315 {
 									v320 = add64(v311, splat64(0u64 as u64));
 									v321 = (((v40 as u64)) as *const f32).read_unaligned();
-									v322 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v268.0[r], splat(v321.to_bits()).0[r])));
+									v322 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v268.0[r], splat(v321.to_bits()).0[r]); r += 1; } R(_o) };
 									v323 = (((v41 as u64)) as *const f32).read_unaligned();
-									v324 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v322.0[r], splat(v323.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v17 as u64)).wrapping_add(0u64), v300, 12); let xs = words2(({ let w0 = words2(v324); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v314); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v314); if b != 0 { let _ix = words2(v300); let _ab: u64 = 0u64.wrapping_add((v17 as u64)).wrapping_add(0u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v322.0[r], splat(v323.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = { let _p = (_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12))) as *mut u32; let _o = _p.read_unaligned(); _p.write_unaligned(_o.wrapping_add((xs[j] as u32))); _o }; } } }
 									break 'b15;
 								} else {
 									break 'b15;
 								}
 							}
 							'b23: {
-								v330 = ({ let w0 = words2(v270); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v330 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v270.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v331 = and_r(v305, v330);
 								v332 = any(&v331);
 								if v332 {
 									v334 = add64(v311, splat64(4u64 as u64));
 									v335 = (((v40 as u64)) as *const f32).read_unaligned();
-									v336 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v270.0[r], splat(v335.to_bits()).0[r])));
+									v336 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v270.0[r], splat(v335.to_bits()).0[r]); r += 1; } R(_o) };
 									v337 = (((v41 as u64)) as *const f32).read_unaligned();
-									v338 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v336.0[r], splat(v337.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v17 as u64)).wrapping_add(4u64), v300, 12); let xs = words2(({ let w0 = words2(v338); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v331); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v331); if b != 0 { let _ix = words2(v300); let _ab: u64 = 0u64.wrapping_add((v17 as u64)).wrapping_add(4u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v336.0[r], splat(v337.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = { let _p = (_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12))) as *mut u32; let _o = _p.read_unaligned(); _p.write_unaligned(_o.wrapping_add((xs[j] as u32))); _o }; } } }
 									break 'b23;
 								} else {
 									break 'b23;
 								}
 							}
-							{ let a = at(0u64.wrapping_add((v17 as u64)).wrapping_add(8u64), v300, 12); let xs = [0; 8]; let ys = [0; 8]; let b = bits(&v305); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add(1, Relaxed) as _; } } regs2(o) };
+							{ let mut b = bits(&v305); if b != 0 { let _ix = words2(v300); let _ab: u64 = 0u64.wrapping_add((v17 as u64)).wrapping_add(8u64);   while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = { let _p = (_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12))) as *mut u32; let _o = _p.read_unaligned(); _p.write_unaligned(_o.wrapping_add(1)); _o }; } } }
 							break 'b14;
 						} else {
 							break 'b14;
@@ -829,42 +838,40 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						if v318 {
 							'b24: {
 								v348 = add64(splat64(v204 as u64), mul64(cat_w(v301, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v350 = ({ let w0 = words2(v268); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v350 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v268.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v351 = and_r(v306, v350);
 								v352 = any(&v351);
 								if v352 {
 									v356 = add64(v348, splat64(0u64 as u64));
 									v357 = (((v40 as u64)) as *const f32).read_unaligned();
-									v358 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v268.0[r], splat(v357.to_bits()).0[r])));
+									v358 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v268.0[r], splat(v357.to_bits()).0[r]); r += 1; } R(_o) };
 									v359 = (((v41 as u64)) as *const f32).read_unaligned();
-									v360 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v358.0[r], splat(v359.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(0u64), v301, 12); let xs = words2(({ let w0 = words2(v360); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v351); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v351); if b != 0 { let _ix = words2(v301); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(0u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v358.0[r], splat(v359.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 									break 'b24;
 								} else {
 									break 'b24;
 								}
 							}
 							'b29: {
-								v366 = ({ let w0 = words2(v270); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v366 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v270.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v367 = and_r(v306, v366);
 								v368 = any(&v367);
 								if v368 {
 									v370 = add64(v348, splat64(4u64 as u64));
 									v371 = (((v40 as u64)) as *const f32).read_unaligned();
-									v372 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v270.0[r], splat(v371.to_bits()).0[r])));
+									v372 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v270.0[r], splat(v371.to_bits()).0[r]); r += 1; } R(_o) };
 									v373 = (((v41 as u64)) as *const f32).read_unaligned();
-									v374 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v372.0[r], splat(v373.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(4u64), v301, 12); let xs = words2(({ let w0 = words2(v374); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v367); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v367); if b != 0 { let _ix = words2(v301); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(4u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v372.0[r], splat(v373.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 									break 'b29;
 								} else {
 									break 'b29;
 								}
 							}
-							{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(8u64), v301, 12); let xs = [0; 8]; let ys = [0; 8]; let b = bits(&v306); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add(1, Relaxed) as _; } } regs2(o) };
+							{ let mut b = bits(&v306); if b != 0 { let _ix = words2(v301); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(8u64);   while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add(1, Relaxed); } } }
 							if v172 {
-								v383 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(add_r(splat(v205 as u32), v302).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-								v384 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v383.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-								v386 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v383, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))));
+								v383 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(add_r(splat(v205 as u32), v302).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+								v384 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v383.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+								v386 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v383, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))); r += 1; } R(_o) };
 								v391 = add64(splat64(v158 as u64), mul64(cat_w(mul_r(v264, splat(v56 as u32)), R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 								v394 = add64(v391, mul64(cat_w(v384, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 								v395 = lda_u32(v394, v306);
@@ -872,7 +879,7 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 								v399 = and_r(v306, v398);
 								v400 = any(&v399);
 								if v400 {
-									{ let a = l64(v394); let xs = words2(v386); let ys = [0; 8]; let b = bits(&v399); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v399); if b != 0 { let a = l64(v394); let xs = words2(v386);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed); } } }
 									break 'b22;
 								} else {
 									break 'b22;
@@ -1062,7 +1069,7 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 									if v474 {
 										v477 = add64(v441, splat64(0u64 as u64));
 										v478 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(0u64)) as *const u8, ix_on(v473, v410), 12);
-										{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(0u64), v438, 12); let xs = words2(v478); let ys = [0; 8]; let b = bits(&v473); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+										{ let mut b = bits(&v473); if b != 0 { let _ix = words2(v438); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(0u64); let xs = words2(v478);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 										break 'b22;
 									} else {
 										break 'b22;
@@ -1077,7 +1084,7 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 									if v487 {
 										v489 = add64(v441, splat64(4u64 as u64));
 										v490 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(4u64)) as *const u8, ix_on(v486, v410), 12);
-										{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(4u64), v438, 12); let xs = words2(v490); let ys = [0; 8]; let b = bits(&v486); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+										{ let mut b = bits(&v486); if b != 0 { let _ix = words2(v438); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(4u64); let xs = words2(v490);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 										break 'b30;
 									} else {
 										break 'b30;
@@ -1085,15 +1092,15 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 								}
 								v494 = add64(v441, splat64(8u64 as u64));
 								v495 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v446, v410), 12);
-								{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(8u64), v438, 12); let xs = words2(v495); let ys = [0; 8]; let b = bits(&v446); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+								{ let mut b = bits(&v446); if b != 0 { let _ix = words2(v438); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(8u64); let xs = words2(v495);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 								break 'b10;
 							} else {
 								break 'b10;
 							}
 						} else {
 							'b21: {
-								v449 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2(core::array::from_fn(|j| ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 2]));
-								v450 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2(core::array::from_fn(|j| ((((w0[j] as u32)).checked_rem(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 2]));
+								v449 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2({ let mut _o = [0u32; 8]; let mut j = 0usize; while j < 8 { _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 2]));
+								v450 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2({ let mut _o = [0u32; 8]; let mut j = 0usize; while j < 8 { _o[j] = ((((w0[j] as u32)).checked_rem(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 2]));
 								v451 = add_r(v449, splat(1u32 as u32));
 								v455 = ld_u16((0u64.wrapping_add((v162 as u64))) as *const u8, ix_on(v426, v451), 2);
 								v456 = v455;
@@ -1114,7 +1121,7 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 										if v503 {
 											v525 = add64(v461, splat64(0u64 as u64));
 											v526 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(0u64)) as *const u8, ix_on(v502, v410), 12);
-											{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(0u64), v458, 12); let xs = words2(v526); let ys = [0; 8]; let b = bits(&v502); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+											{ let mut b = bits(&v502); if b != 0 { let _ix = words2(v458); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(0u64); let xs = words2(v526);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 											break 'b23;
 										} else {
 											break 'b23;
@@ -1129,7 +1136,7 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 										if v535 {
 											v537 = add64(v461, splat64(4u64 as u64));
 											v538 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(4u64)) as *const u8, ix_on(v534, v410), 12);
-											{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(4u64), v458, 12); let xs = words2(v538); let ys = [0; 8]; let b = bits(&v534); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+											{ let mut b = bits(&v534); if b != 0 { let _ix = words2(v458); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(4u64); let xs = words2(v538);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 											break 'b31;
 										} else {
 											break 'b31;
@@ -1137,15 +1144,15 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 									}
 									v542 = add64(v461, splat64(8u64 as u64));
 									v543 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v466, v410), 12);
-									{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(8u64), v458, 12); let xs = words2(v543); let ys = [0; 8]; let b = bits(&v466); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v466); if b != 0 { let _ix = words2(v458); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(8u64); let xs = words2(v543);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 									break 'b21;
 								} else {
 									break 'b21;
 								}
 							}
-							v507 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(add_r(splat(v205 as u32), v450).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-							v508 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v507.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-							v510 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v507, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))));
+							v507 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(add_r(splat(v205 as u32), v450).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+							v508 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v507.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+							v510 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v507, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))); r += 1; } R(_o) };
 							v514 = add64(splat64(v158 as u64), mul64(cat_w(mul_r(v456, splat(v56 as u32)), R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v517 = add64(v514, mul64(cat_w(v508, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v518 = lda_u32(v517, v426);
@@ -1153,7 +1160,7 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 							v522 = and_r(v426, v521);
 							v523 = any(&v522);
 							if v523 {
-								{ let a = l64(v517); let xs = words2(v510); let ys = [0; 8]; let b = bits(&v522); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+								{ let mut b = bits(&v522); if b != 0 { let a = l64(v517); let xs = words2(v510);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed); } } }
 								break 'b10;
 							} else {
 								break 'b10;
@@ -1565,7 +1572,6 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 	let mut v321: f32;
 	let mut v322: R<2>;
 	let mut v323: f32;
-	let mut v324: R<2>;
 	let mut v326: R<2>;
 	let mut v318: bool;
 	let mut v330: R<2>;
@@ -1579,13 +1585,11 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 	let mut v335: f32;
 	let mut v336: R<2>;
 	let mut v337: f32;
-	let mut v338: R<2>;
 	let mut v340: R<2>;
 	let mut v356: R<4>;
 	let mut v357: f32;
 	let mut v358: R<2>;
 	let mut v359: f32;
-	let mut v360: R<2>;
 	let mut v362: R<2>;
 	let mut v344: R<2>;
 	let mut v366: R<2>;
@@ -1596,7 +1600,6 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 	let mut v371: f32;
 	let mut v372: R<2>;
 	let mut v373: f32;
-	let mut v374: R<2>;
 	let mut v376: R<2>;
 	let mut v380: R<2>;
 	let mut v383: R<2>;
@@ -1676,38 +1679,36 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 						if v307 {
 							'b15: {
 								v311 = add64(splat64(v17 as u64), mul64(cat_w(v300, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v313 = ({ let w0 = words2(v268); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v313 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v268.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v314 = and_r(v305, v313);
 								v315 = any(&v314);
 								if v315 {
 									v320 = add64(v311, splat64(0u64 as u64));
 									v321 = (((v40 as u64)) as *const f32).read_unaligned();
-									v322 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v268.0[r], splat(v321.to_bits()).0[r])));
+									v322 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v268.0[r], splat(v321.to_bits()).0[r]); r += 1; } R(_o) };
 									v323 = (((v41 as u64)) as *const f32).read_unaligned();
-									v324 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v322.0[r], splat(v323.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v17 as u64)).wrapping_add(0u64), v300, 12); let xs = words2(({ let w0 = words2(v324); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v314); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v314); if b != 0 { let _ix = words2(v300); let _ab: u64 = 0u64.wrapping_add((v17 as u64)).wrapping_add(0u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v322.0[r], splat(v323.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = { let _p = (_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12))) as *mut u32; let _o = _p.read_unaligned(); _p.write_unaligned(_o.wrapping_add((xs[j] as u32))); _o }; } } }
 									break 'b15;
 								} else {
 									break 'b15;
 								}
 							}
 							'b23: {
-								v330 = ({ let w0 = words2(v270); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v330 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v270.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v331 = and_r(v305, v330);
 								v332 = any(&v331);
 								if v332 {
 									v334 = add64(v311, splat64(4u64 as u64));
 									v335 = (((v40 as u64)) as *const f32).read_unaligned();
-									v336 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v270.0[r], splat(v335.to_bits()).0[r])));
+									v336 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v270.0[r], splat(v335.to_bits()).0[r]); r += 1; } R(_o) };
 									v337 = (((v41 as u64)) as *const f32).read_unaligned();
-									v338 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v336.0[r], splat(v337.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v17 as u64)).wrapping_add(4u64), v300, 12); let xs = words2(({ let w0 = words2(v338); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v331); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v331); if b != 0 { let _ix = words2(v300); let _ab: u64 = 0u64.wrapping_add((v17 as u64)).wrapping_add(4u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v336.0[r], splat(v337.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = { let _p = (_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12))) as *mut u32; let _o = _p.read_unaligned(); _p.write_unaligned(_o.wrapping_add((xs[j] as u32))); _o }; } } }
 									break 'b23;
 								} else {
 									break 'b23;
 								}
 							}
-							{ let a = at(0u64.wrapping_add((v17 as u64)).wrapping_add(8u64), v300, 12); let xs = [0; 8]; let ys = [0; 8]; let b = bits(&v305); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add(1, Relaxed) as _; } } regs2(o) };
+							{ let mut b = bits(&v305); if b != 0 { let _ix = words2(v300); let _ab: u64 = 0u64.wrapping_add((v17 as u64)).wrapping_add(8u64);   while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = { let _p = (_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12))) as *mut u32; let _o = _p.read_unaligned(); _p.write_unaligned(_o.wrapping_add(1)); _o }; } } }
 							break 'b14;
 						} else {
 							break 'b14;
@@ -1718,42 +1719,40 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 						if v318 {
 							'b24: {
 								v348 = add64(splat64(v204 as u64), mul64(cat_w(v301, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v350 = ({ let w0 = words2(v268); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v350 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v268.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v351 = and_r(v306, v350);
 								v352 = any(&v351);
 								if v352 {
 									v356 = add64(v348, splat64(0u64 as u64));
 									v357 = (((v40 as u64)) as *const f32).read_unaligned();
-									v358 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v268.0[r], splat(v357.to_bits()).0[r])));
+									v358 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v268.0[r], splat(v357.to_bits()).0[r]); r += 1; } R(_o) };
 									v359 = (((v41 as u64)) as *const f32).read_unaligned();
-									v360 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v358.0[r], splat(v359.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(0u64), v301, 12); let xs = words2(({ let w0 = words2(v360); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v351); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v351); if b != 0 { let _ix = words2(v301); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(0u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v358.0[r], splat(v359.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 									break 'b24;
 								} else {
 									break 'b24;
 								}
 							}
 							'b29: {
-								v366 = ({ let w0 = words2(v270); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
+								v366 = ({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfcmpneq_f32_bits(v270.0[r], splat(f32::from_bits(0u32).to_bits()).0[r]); r += 1; } R(_o) });
 								v367 = and_r(v306, v366);
 								v368 = any(&v367);
 								if v368 {
 									v370 = add64(v348, splat64(4u64 as u64));
 									v371 = (((v40 as u64)) as *const f32).read_unaligned();
-									v372 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v270.0[r], splat(v371.to_bits()).0[r])));
+									v372 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfaddq_f32_bits(v270.0[r], splat(v371.to_bits()).0[r]); r += 1; } R(_o) };
 									v373 = (((v41 as u64)) as *const f32).read_unaligned();
-									v374 = R(core::array::from_fn::<_, 2, _>(|r| vfmulq_f32_bits(v372.0[r], splat(v373.to_bits()).0[r])));
-									{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(4u64), v301, 12); let xs = words2(({ let w0 = words2(v374); regs2(core::array::from_fn(|j| (((f32::from_bits(w0[j] as u32)) as i32) as u32))) })); let ys = [0; 8]; let b = bits(&v367); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v367); if b != 0 { let _ix = words2(v301); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(4u64); let xs = words2(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vcvtq_s32_f32_bits(({ let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vfmulq_f32_bits(v372.0[r], splat(v373.to_bits()).0[r]); r += 1; } R(_o) }).0[r]); r += 1; } R(_o) }));  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 									break 'b29;
 								} else {
 									break 'b29;
 								}
 							}
-							{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(8u64), v301, 12); let xs = [0; 8]; let ys = [0; 8]; let b = bits(&v306); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add(1, Relaxed) as _; } } regs2(o) };
+							{ let mut b = bits(&v306); if b != 0 { let _ix = words2(v301); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(8u64);   while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add(1, Relaxed); } } }
 							if v172 {
-								v383 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(add_r(splat(v205 as u32), v302).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-								v384 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v383.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-								v386 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v383, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))));
+								v383 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(add_r(splat(v205 as u32), v302).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+								v384 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v383.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+								v386 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v383, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))); r += 1; } R(_o) };
 								v391 = add64(splat64(v158 as u64), mul64(cat_w(mul_r(v264, splat(v56 as u32)), R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 								v394 = add64(v391, mul64(cat_w(v384, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 								v395 = lda_u32(v394, v306);
@@ -1761,7 +1760,7 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 								v399 = and_r(v306, v398);
 								v400 = any(&v399);
 								if v400 {
-									{ let a = l64(v394); let xs = words2(v386); let ys = [0; 8]; let b = bits(&v399); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v399); if b != 0 { let a = l64(v394); let xs = words2(v386);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed); } } }
 									break 'b22;
 								} else {
 									break 'b22;
@@ -1950,7 +1949,7 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 									if v474 {
 										v477 = add64(v441, splat64(0u64 as u64));
 										v478 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(0u64)) as *const u8, ix_on(v473, v410), 12);
-										{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(0u64), v438, 12); let xs = words2(v478); let ys = [0; 8]; let b = bits(&v473); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+										{ let mut b = bits(&v473); if b != 0 { let _ix = words2(v438); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(0u64); let xs = words2(v478);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 										break 'b22;
 									} else {
 										break 'b22;
@@ -1965,7 +1964,7 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 									if v487 {
 										v489 = add64(v441, splat64(4u64 as u64));
 										v490 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(4u64)) as *const u8, ix_on(v486, v410), 12);
-										{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(4u64), v438, 12); let xs = words2(v490); let ys = [0; 8]; let b = bits(&v486); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+										{ let mut b = bits(&v486); if b != 0 { let _ix = words2(v438); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(4u64); let xs = words2(v490);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 										break 'b30;
 									} else {
 										break 'b30;
@@ -1973,15 +1972,15 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 								}
 								v494 = add64(v441, splat64(8u64 as u64));
 								v495 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v446, v410), 12);
-								{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(8u64), v438, 12); let xs = words2(v495); let ys = [0; 8]; let b = bits(&v446); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+								{ let mut b = bits(&v446); if b != 0 { let _ix = words2(v438); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(8u64); let xs = words2(v495);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 								break 'b10;
 							} else {
 								break 'b10;
 							}
 						} else {
 							'b21: {
-								v449 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2(core::array::from_fn(|j| ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 2]));
-								v450 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2(core::array::from_fn(|j| ((((w0[j] as u32)).checked_rem(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 2]));
+								v449 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2({ let mut _o = [0u32; 8]; let mut j = 0usize; while j < 8 { _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 2]));
+								v450 = bsl_r(v426, { let w0 = words2(v410); let w1 = words2(splat(v201 as u32)); regs2({ let mut _o = [0u32; 8]; let mut j = 0usize; while j < 8 { _o[j] = ((((w0[j] as u32)).checked_rem(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 2]));
 								v451 = add_r(v449, splat(1u32 as u32));
 								v455 = ld_u16((0u64.wrapping_add((v162 as u64))) as *const u8, ix_on(v426, v451), 2);
 								v456 = v455;
@@ -2002,7 +2001,7 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 										if v503 {
 											v525 = add64(v461, splat64(0u64 as u64));
 											v526 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(0u64)) as *const u8, ix_on(v502, v410), 12);
-											{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(0u64), v458, 12); let xs = words2(v526); let ys = [0; 8]; let b = bits(&v502); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+											{ let mut b = bits(&v502); if b != 0 { let _ix = words2(v458); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(0u64); let xs = words2(v526);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 											break 'b23;
 										} else {
 											break 'b23;
@@ -2017,7 +2016,7 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 										if v535 {
 											v537 = add64(v461, splat64(4u64 as u64));
 											v538 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(4u64)) as *const u8, ix_on(v534, v410), 12);
-											{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(4u64), v458, 12); let xs = words2(v538); let ys = [0; 8]; let b = bits(&v534); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+											{ let mut b = bits(&v534); if b != 0 { let _ix = words2(v458); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(4u64); let xs = words2(v538);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 											break 'b31;
 										} else {
 											break 'b31;
@@ -2025,15 +2024,15 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 									}
 									v542 = add64(v461, splat64(8u64 as u64));
 									v543 = ld_u32((0u64.wrapping_add((v17 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v466, v410), 12);
-									{ let a = at(0u64.wrapping_add((v204 as u64)).wrapping_add(8u64), v458, 12); let xs = words2(v543); let ys = [0; 8]; let b = bits(&v466); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+									{ let mut b = bits(&v466); if b != 0 { let _ix = words2(v458); let _ab: u64 = 0u64.wrapping_add((v204 as u64)).wrapping_add(8u64); let xs = words2(v543);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(12)) as *mut u32).fetch_add((xs[j] as u32), Relaxed); } } }
 									break 'b21;
 								} else {
 									break 'b21;
 								}
 							}
-							v507 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(add_r(splat(v205 as u32), v450).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-							v508 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v507.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-							v510 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v507, splat(31u32 as u32)).0[r], vdupq_n_u32(31))))));
+							v507 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(add_r(splat(v205 as u32), v450).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+							v508 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(v507.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32))); r += 1; } R(_o) };
+							v510 = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v507, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))); r += 1; } R(_o) };
 							v514 = add64(splat64(v158 as u64), mul64(cat_w(mul_r(v456, splat(v56 as u32)), R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v517 = add64(v514, mul64(cat_w(v508, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v518 = lda_u32(v517, v426);
@@ -2041,7 +2040,7 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 							v522 = and_r(v426, v521);
 							v523 = any(&v522);
 							if v523 {
-								{ let a = l64(v517); let xs = words2(v510); let ys = [0; 8]; let b = bits(&v522); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed) as _; } } regs2(o) };
+								{ let mut b = bits(&v522); if b != 0 { let a = l64(v517); let xs = words2(v510);  while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; let _ = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed); } } }
 								break 'b10;
 							} else {
 								break 'b10;
