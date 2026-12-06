@@ -1418,6 +1418,7 @@ fn combine_linked_spliced_parsed<P: link::Part>(programs: &[&str], parsed_files:
         kinds_of: BTreeMap<String, Vec<String>>,
     }
     let mut prepped: Vec<MergePrep<P>> = Vec::with_capacity(prepped_cap);
+    let mut globs_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (unit, part) in units {
         let i = unit.unwrap_or(usize::MAX);
         let prog = part.head();
@@ -1434,7 +1435,7 @@ fn combine_linked_spliced_parsed<P: link::Part>(programs: &[&str], parsed_files:
         };
         let globs = prog.text_globs();
         for g in &globs {
-            if !all.text_globs.contains(g) {
+            if globs_seen.insert(g.clone()) {
                 all.text_globs.push(g.clone());
             }
         }
@@ -1462,80 +1463,76 @@ fn combine_linked_spliced_parsed<P: link::Part>(programs: &[&str], parsed_files:
         let names = link::Names { i, own, request, set_of };
         prepped.push(MergePrep { unit, part, names, policy_idx, globs, kinds_of });
     }
-    // Pass 2 (parallel across cores): rename each program's rules (`into_parts`) and compute kept-link interfaces!
+    // Extract the library part first (when present) so every rule part can skip redundant library declarations, inputs,
+    // and settings during parallel header extraction.
+    let mut lib_first: Option<(link::ExtractedHeader, P::Rules)> = None;
+    let lib_seen: Option<link::LibrarySeen> = if prepped.first().is_some_and(|mp| mp.unit.is_none()) {
+        let mp = prepped.remove(0);
+        let (header, renamed) = mp.part.into_parts(&mp.names);
+        let extracted = link::Merged::extract(P::header_fields(&header), &mp.names, None);
+        let seen = link::LibrarySeen::from_extracted(&extracted);
+        lib_first = Some((extracted, renamed));
+        Some(seen)
+    } else {
+        None
+    };
+    // Pass 2 (parallel across cores): extract & rename each part's header fields, rename rules (`into_parts`), and compute kept-link interfaces!
     let want_interfaces = keeping.is_some();
     let policies_ref = &policies;
     let guests_ref = &guests_of;
     let asked_ref = &asked;
-    let transformed: Vec<(P::Header, P::Rules, link::Names, Option<kept_link::Interface>)> = if prepped.len() > 1 {
+    let lib_seen_ref = lib_seen.as_ref();
+    let extract_part = |mp: MergePrep<P>| {
+        let core_rules = if want_interfaces && mp.unit.is_some() { mp.part.shown(core) } else { Vec::new() };
+        let (header, renamed) = mp.part.into_parts(&mp.names);
+        let iface = if want_interfaces && let Some(u) = mp.unit {
+            let pol = mp.policy_idx.map(|idx| &policies_ref[idx]);
+            Some(kept_link::interface(&[
+                &u,
+                &hiding::BOUND,
+                &guests_ref[u],
+                &asked_ref[u],
+                &pol,
+                &mp.globs,
+                &mp.kinds_of,
+                &mp.names.set_of,
+                &mp.names.own,
+                &mp.names.request,
+                &crate::code_rule_dsl::logic::program_image::fields::Shown(P::header_fields(&header)),
+                &core_rules,
+            ]))
+        } else {
+            None
+        };
+        let extracted = link::Merged::extract(P::header_fields(&header), &mp.names, lib_seen_ref);
+        (extracted, renamed, iface)
+    };
+    let transformed: Vec<(link::ExtractedHeader, P::Rules, Option<kept_link::Interface>)> = if prepped.len() > 1 {
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             prepped
                 .into_par_iter()
                 .carried()
                 .map(|mp| {
                     let _in = carry.enter();
-                    let core_rules = if want_interfaces && mp.unit.is_some() { mp.part.shown(core) } else { Vec::new() };
-                    let (header, renamed) = mp.part.into_parts(&mp.names);
-                    let iface = if want_interfaces && let Some(u) = mp.unit {
-                        let pol = mp.policy_idx.map(|idx| &policies_ref[idx]);
-                        Some(kept_link::interface(&[
-                            &u,
-                            &hiding::BOUND,
-                            &guests_ref[u],
-                            &asked_ref[u],
-                            &pol,
-                            &mp.globs,
-                            &mp.kinds_of,
-                            &mp.names.set_of,
-                            &mp.names.own,
-                            &mp.names.request,
-                            &crate::code_rule_dsl::logic::program_image::fields::Shown(P::header_fields(&header)),
-                            &core_rules,
-                        ]))
-                    } else {
-                        None
-                    };
-                    (header, renamed, mp.names, iface)
+                    extract_part(mp)
                 })
                 .collect()
         })
     } else {
-        prepped
-            .into_iter()
-            .map(|mp| {
-                let core_rules = if want_interfaces && mp.unit.is_some() { mp.part.shown(core) } else { Vec::new() };
-                let (header, renamed) = mp.part.into_parts(&mp.names);
-                let iface = if want_interfaces && let Some(u) = mp.unit {
-                    let pol = mp.policy_idx.map(|idx| &policies_ref[idx]);
-                    Some(kept_link::interface(&[
-                        &u,
-                        &hiding::BOUND,
-                        &guests_ref[u],
-                        &asked_ref[u],
-                        &pol,
-                        &mp.globs,
-                        &mp.kinds_of,
-                        &mp.names.set_of,
-                        &mp.names.own,
-                        &mp.names.request,
-                        &crate::code_rule_dsl::logic::program_image::fields::Shown(P::header_fields(&header)),
-                        &core_rules,
-                    ]))
-                } else {
-                    None
-                };
-                (header, renamed, mp.names, iface)
-            })
-            .collect()
+        prepped.into_iter().map(extract_part).collect()
     };
-    let mut rules: Vec<P::Rules> = Vec::with_capacity(transformed.len());
+    let mut rules: Vec<P::Rules> = Vec::with_capacity(transformed.len() + usize::from(lib_first.is_some()));
     let mut interfaces: Vec<kept_link::Interface> = Vec::new();
-    for (header, renamed, names, iface) in transformed {
+    if let Some((extracted, renamed)) = lib_first {
+        rules.push(renamed);
+        all.merge_extracted(extracted);
+    }
+    for (extracted, renamed, iface) in transformed {
         if let Some(f) = iface {
             interfaces.push(f);
         }
         rules.push(renamed);
-        all.merge(P::header_fields(&header), &names);
+        all.merge_extracted(extracted);
     }
     let (all, counts) = P::link_counted(all.finish(), rules, core)?;
     let hide = (shared && makes_guests).then_some(hiding::BOUND);

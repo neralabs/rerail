@@ -1692,9 +1692,17 @@ impl<'v> Program<'v> {
         // native reads, and one whose native reads nothing reads its document's tape (a pass's `kind`, `node`). The greatest such set: what it cannot show reads no
         // document is taken to read one.
         let mut native_reads: Vec<Option<Vec<u32>>> = vec![None; n];
+        let mut native_readers: Vec<Vec<u32>> = vec![Vec::new(); n];
         for x in self.f.natives().iter() {
-            if let Some(at) = native_reads.get_mut(x.rel.0 as usize) {
-                at.get_or_insert_with(Vec::new).extend(x.reads.iter().map(|y| y.0));
+            let r = x.rel.0 as usize;
+            if let Some(at) = native_reads.get_mut(r) {
+                let dst = at.get_or_insert_with(Vec::new);
+                for y in x.reads.iter() {
+                    dst.push(y.0);
+                    if let Some(nr) = native_readers.get_mut(y.0 as usize) {
+                        nr.push(x.rel.0);
+                    }
+                }
             }
         }
         // A split carried from one by id finds these fixpoints over its scope alone, each relation outside it as the
@@ -1708,25 +1716,42 @@ impl<'v> Program<'v> {
                 None => rels.is_derived(r as u32) && match &native_reads[r] { Some(x) => !x.is_empty(), None => !rels.rules[r].is_empty() },
             })
             .collect();
-        loop {
-            let leaving: Vec<usize> = (0..n)
-                .filter(|&r| run_only[r] && moves(r))
+        let mut round: Vector<u32> = (0..n as u32).filter(|&r| run_only[r as usize] && moves(r as usize)).collect();
+        while !round.is_empty() {
+            let leaving: Vector<u32> = round
+                .iter()
+                .copied()
                 .filter(|&r| {
+                    let r = r as usize;
+                    if !run_only[r] || !moves(r) {
+                        return false;
+                    }
                     let off = |x: u32| !placeless[x as usize] && if rels.is_derived(x) { !run_only[x as usize] } else { !rels.base_locs[x as usize].is_empty() };
-                    native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y))) ||
-                    rels.rules[r].iter().any(|&k| {
-                        forms.get(k).lits.iter().any(|l| match l {
-                            Lit::Read { rel: x, .. } => off(*x),
-                            Lit::Ast(_) | Lit::Nearest(..) => true,
-                            _ => false,
+                    native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y)))
+                        || rels.rules[r].iter().any(|&k| {
+                            forms.get(k).lits.iter().any(|l| match l {
+                                Lit::Read { rel: x, .. } => off(*x),
+                                Lit::Ast(_) | Lit::Nearest(..) => true,
+                                _ => false,
+                            })
                         })
-                    })
                 })
                 .collect();
             if leaving.is_empty() {
                 break;
             }
-            leaving.into_iter().for_each(|r| run_only[r] = false);
+            for &r in &leaving {
+                run_only[r as usize] = false;
+            }
+            let mut next = rels.heads_reading(leaving.iter().copied(), |h| run_only[h as usize] && moves(h as usize));
+            for &r in &leaving {
+                for &nr in &native_readers[r as usize] {
+                    if run_only[nr as usize] && moves(nr as usize) {
+                        next.push(nr);
+                    }
+                }
+            }
+            round = next;
         }
         // A rule of the run's values alone is a run constant, folded before any part runs; one that joins them with a
         // document's rows (a read of no run value, an AST pattern) breaks rule 3 (RR323).
@@ -1745,6 +1770,9 @@ impl<'v> Program<'v> {
         let callables = self.made.callables.get_or_init(|| {
             crate::code_rule_dsl::logic::program_image::fields::ProgramFields::setting_values(self.v, "callable").iter().filter_map(|t| t.split_whitespace().next().map(|r| format!("{r}__call"))).collect()
         });
+        // Precompute `cross_native` and `lowered` once per derived relation (avoiding 3x recomputation & reader vec allocs).
+        let is_cross_native: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && cross_native(self.name(r))).collect();
+        let is_lowered: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && lowered(self.name(r))).collect();
         // What rule 3 asks no declaration of: a relation whose placement is declared, lowered or native, a staged one,
         // a callable's request and a stage's probe (decision 0709 §3: the values a file's reader of a stage fixes, its
         // route).
@@ -1754,9 +1782,9 @@ impl<'v> Program<'v> {
                 && in_scope[r as usize]
                 && !filtering[r as usize]
                 && !constant[r as usize]
-                && !cross_native(rel)
+                && !is_cross_native[r as usize]
                 && !declared(rel)
-                && !lowered(rel)
+                && !is_lowered[r as usize]
                 && !self.f.qualified(rel, super::STAGED)
                 && !callables.contains(rel)
                 && !rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
@@ -1776,10 +1804,16 @@ impl<'v> Program<'v> {
         // configuration's rows) are no document's. An output of constants alone is so too: the cross part derives and
         // writes it (`run_values`).
         let mut of_run: Vec<bool> = (0..n).map(|r| kept(r).map_or(run_only[r], |e| e.of_run[r])).collect();
-        loop {
-            let leaving: Vec<usize> = (0..n)
-                .filter(|&r| of_run[r] && moves(r))
+        let mut round: Vector<u32> = (0..n as u32).filter(|&r| of_run[r as usize] && moves(r as usize)).collect();
+        while !round.is_empty() {
+            let leaving: Vector<u32> = round
+                .iter()
+                .copied()
                 .filter(|&r| {
+                    let r = r as usize;
+                    if !of_run[r] || !moves(r) {
+                        return false;
+                    }
                     let off = |x: u32| if rels.is_derived(x) { !of_run[x as usize] } else { rels.text[x as usize].is_some() };
                     native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y)))
                         || rels.rules[r].iter().any(|&k| forms.get(k).lits.iter().any(|l| matches!(l, Lit::Read { rel: x, .. } if off(*x))))
@@ -1788,7 +1822,18 @@ impl<'v> Program<'v> {
             if leaving.is_empty() {
                 break;
             }
-            leaving.into_iter().for_each(|r| of_run[r] = false);
+            for &r in &leaving {
+                of_run[r as usize] = false;
+            }
+            let mut next = rels.heads_reading(leaving.iter().copied(), |h| of_run[h as usize] && moves(h as usize));
+            for &r in &leaving {
+                for &nr in &native_readers[r as usize] {
+                    if of_run[nr as usize] && moves(nr as usize) {
+                        next.push(nr);
+                    }
+                }
+            }
+            round = next;
         }
         let run_output = |r: usize| rels.is_derived(r as u32) && rels.output[r] && of_run[r] && !rels.rules[r].is_empty();
         let mut local_now: Vec<bool> = (0..n)
@@ -1797,7 +1842,7 @@ impl<'v> Program<'v> {
                 rels.is_derived(r as u32)
                     && match was(r) {
                         Some(p) => p.local[r],
-                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r) && !run_output(r),
+                        None => !is_cross_native[r] && !declared(rel) && !is_lowered[r] && !stated(r) && !run_output(r),
                     }
             })
             .collect();
@@ -1809,11 +1854,11 @@ impl<'v> Program<'v> {
                 let rel = self.name(r);
                 match was(r as usize) {
                     Some(p) => p.causes[r as usize].clone(),
-                    None if cross_native(rel) => Some("made natively".to_owned()),
+                    None if is_cross_native[r as usize] => Some("made natively".to_owned()),
                     None if self.f.qualified(rel, super::READ_LOCATED) => Some("read back from its located form (`locate`)".to_owned()),
                     None if self.f.qualified(rel, super::CROSS_FILE) => Some("declared `cross_file`".to_owned()),
                     None if request(rel) => Some("a request, asked in the cross part's fixpoint (decision 0065 §2a)".to_owned()),
-                    None if lowered(rel) => Some("made by the lowering of a relation declared `cross_file`".to_owned()),
+                    None if is_lowered[r as usize] => Some("made by the lowering of a relation declared `cross_file`".to_owned()),
                     None if stated(r as usize) => Some("its stated facts name no document".to_owned()),
                     None if run_output(r as usize) => Some("an output that reads no document: the run's, made once".to_owned()),
                     None => None,

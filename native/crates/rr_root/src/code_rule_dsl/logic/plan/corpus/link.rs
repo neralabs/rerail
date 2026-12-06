@@ -8,7 +8,8 @@ use crate::code_rule_dsl::logic::front;
 use crate::code_rule_dsl::logic::program_image::build::Rewrite;
 use crate::code_rule_dsl::logic::program_image::fields::{FieldsMut, ProgramFields};
 use crate::code_rule_dsl::logic::program_image::{AtomId, AtomRef, Builder, Version};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, crate::code_rule_dsl::logic::plan::Error>;
@@ -149,14 +150,14 @@ pub(super) struct Names {
 }
 
 impl Names {
-    pub(super) fn rename(&self, rel: &str) -> String {
+    pub(super) fn rename_cow<'a>(&self, rel: &'a str) -> Cow<'a, str> {
         if let Some((k, held)) = &self.request
             && held.contains(rel)
         {
-            return format!("q{k}_{rel}");
+            return Cow::Owned(format!("q{k}_{rel}"));
         }
         if self.own.contains(rel) {
-            return format!("p{}_{rel}", self.i);
+            return Cow::Owned(format!("p{}_{rel}", self.i));
         }
         // Both axes name their set: `inside`'s (`rr_inside_<set>`) and `has`'s (`rr_has_<set>`). A `has` left on its
         // own name kept a set the merge renamed, so guest hiding could not name it in the guest's grammar, and
@@ -165,12 +166,16 @@ impl Names {
         // on its own name, its set was none the merge kept, it had no kinds, and a Vue slot's parameters were declared by
         // none once two Vue policies ran together.
         if let Some(shared) = front::near_child(rel).and_then(|set| self.set_of.get(set)) {
-            return format!("{}{shared}", front::NEAREST_CHILD);
+            return Cow::Owned(format!("{}{shared}", front::NEAREST_CHILD));
         }
         match front::axis(rel).and_then(|(set, has)| self.set_of.get(set).map(|s| (s, has))) {
-            Some((shared, has)) => format!("{}{shared}", if has { front::DESCENDANTS } else { front::AXIS }),
-            None => rel.to_owned(),
+            Some((shared, has)) => Cow::Owned(format!("{}{shared}", if has { front::DESCENDANTS } else { front::AXIS })),
+            None => Cow::Borrowed(rel),
         }
+    }
+
+    pub(super) fn rename(&self, rel: &str) -> String {
+        self.rename_cow(rel).into_owned()
     }
 }
 
@@ -184,6 +189,45 @@ fn renamed_pass(text: &str, rename: &dyn Fn(&str) -> String) -> String {
     out.join(" ").replace(" , ", ", ")
 }
 
+/// Pre-extracted, renamed header fields of one part, computed in parallel across cores before `Merged::merge_extracted`.
+pub(super) struct ExtractedHeader {
+    nullary: Vec<String>,
+    declared: Vec<(String, Vec<(String, String)>)>,
+    lattice: Vec<(String, front::ast::LatticeDecl)>,
+    facts: Vec<(String, Vec<front::List<front::Value>>)>,
+    qualifiers: Vec<(String, BTreeSet<String>)>,
+    tapes: Vec<(String, BTreeSet<usize>)>,
+    column_types: Vec<(String, BTreeMap<usize, String>)>,
+    natives: Vec<(String, front::ast::Native)>,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    demand: Vec<String>,
+    policies: Vec<serde_json::Value>,
+    layouts: Vec<(String, Vec<front::LayoutFact>)>,
+    shapes: Vec<front::ast::Shape>,
+    rx_spans: BTreeSet<(front::ast::SpanIn, String)>,
+    ast_patterns: BTreeSet<String>,
+    settings: Vec<(String, String)>,
+}
+
+/// Shared library header keys already emitted by the library part, so rule parts can skip redundant column/setting work.
+#[derive(Default)]
+pub(super) struct LibrarySeen {
+    pub(super) declared: HashSet<String>,
+    pub(super) inputs: HashSet<String>,
+    pub(super) settings: HashSet<(String, String)>,
+}
+
+impl LibrarySeen {
+    pub(super) fn from_extracted(h: &ExtractedHeader) -> Self {
+        LibrarySeen {
+            declared: h.declared.iter().map(|(to, _)| to.clone()).collect(),
+            inputs: h.inputs.iter().cloned().collect(),
+            settings: h.settings.iter().cloned().collect(),
+        }
+    }
+}
+
 /// The parts' fields merged (`merge`) into the linked program's (`all`), each part's relations renamed by its
 /// names: declarations, rows, inputs and outputs stated on `all` as they come, the fields of lists and maps gathered
 /// and stated once (`finish`). The combine states the documents read, the text globs and the shared kind sets.
@@ -192,6 +236,11 @@ pub(super) struct Merged {
     pub(super) doc_scopes: Option<Vec<(Vec<String>, Vec<String>)>>,
     pub(super) text_globs: Vec<String>,
     pub(super) kindsets: BTreeMap<String, Vec<String>>,
+    declared_seen: HashSet<String>,
+    inputs_seen: HashSet<String>,
+    outputs_seen: HashSet<String>,
+    demand_seen: HashSet<String>,
+    settings_seen: HashSet<(String, String)>,
     nullary: BTreeSet<String>,
     lattice: BTreeMap<String, front::ast::LatticeDecl>,
     qualifiers: BTreeMap<String, BTreeSet<String>>,
@@ -214,6 +263,11 @@ impl Merged {
             doc_scopes: None,
             text_globs: Vec::new(),
             kindsets: BTreeMap::new(),
+            declared_seen: HashSet::new(),
+            inputs_seen: HashSet::new(),
+            outputs_seen: HashSet::new(),
+            demand_seen: HashSet::new(),
+            settings_seen: HashSet::new(),
             nullary: BTreeSet::new(),
             lattice: BTreeMap::new(),
             qualifiers: BTreeMap::new(),
@@ -230,71 +284,78 @@ impl Merged {
         }
     }
 
-    /// A part's fields `prog` merged, its relations renamed by `names`. Its documents read, text globs, kind sets and
-    /// globals (`front::GLOBAL` settings) are the combine's, not merged.
-    pub(super) fn merge(&mut self, prog: &dyn ProgramFields, names: &Names) {
+    /// Extracts and renames one part's fields (safe to run in parallel across parts). When `lib_seen` is `Some`,
+    /// skips declarations, inputs, and settings already contributed by the library part.
+    pub(super) fn extract(prog: &dyn ProgramFields, names: &Names, lib_seen: Option<&LibrarySeen>) -> ExtractedHeader {
         let rename = |rel: &str| names.rename(rel);
-        self.nullary.extend(prog.nullary().iter().map(|rel| rename(rel)));
+        let nullary = prog.nullary().iter().map(|rel| rename(rel)).collect();
+        let mut declared = Vec::new();
         for rel in prog.declared_names() {
-            let to = rename(&rel);
-            if !ProgramFields::declares(&self.all, &to) {
-                let cols = prog.columns_of(&rel).unwrap_or_default();
-                let pairs: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-                self.all.fields().declare(&to, &pairs);
+            let to = names.rename_cow(&rel);
+            if lib_seen.is_some_and(|ls| ls.declared.contains(to.as_ref())) {
+                continue;
             }
+            let cols = prog.columns_of(&rel).unwrap_or_default();
+            declared.push((to.into_owned(), cols));
         }
-        for (rel, decl) in prog.lattice() {
-            self.lattice.insert(rename(&rel), decl);
-        }
-        for rel in prog.fact_names() {
-            let rows = prog.fact_rows(&rel);
-            self.all.fields().set_facts(&rename(&rel), &rows);
-        }
-        for (rel, words) in prog.qualifiers() {
-            self.qualifiers.entry(rename(&rel)).or_default().extend(words);
-        }
-        for (rel, cols) in prog.tapes() {
-            self.tapes.entry(rename(&rel)).or_default().extend(cols);
-        }
-        for (rel, cols) in prog.column_types() {
-            self.column_types.entry(rename(&rel)).or_default().extend(cols);
-        }
-        for (rel, mut native) in prog.natives() {
-            native.rename_reads(rename);
-            self.natives.insert(rename(&rel), native);
-        }
-        for rel in prog.input_names() {
-            self.all.fields().add_input(&rename(&rel));
-        }
-        for rel in prog.output_names() {
-            self.all.fields().add_output(&rename(&rel));
-        }
-        for rel in prog.demand() {
-            let rel = rename(&rel);
-            if !self.demand.contains(&rel) {
-                self.demand.push(rel);
-            }
-        }
-        self.policies.extend(prog.policies());
-        // Its relations' layouts (decision 0361), as renamed.
-        for (rel, mut facts) in prog.layouts() {
-            facts.iter_mut().for_each(|f| f.rename(&rename));
-            front::add_layout(self.layouts.entry(rename(&rel)).or_default(), facts);
-        }
-        // Its join shape directives, on its relations as renamed (O-join-shape-directives).
-        for mut shape in prog.shapes() {
-            shape.head = rename(&shape.head);
-            shape.lit = rename(&shape.lit);
-            if let front::ShapeWait::After(a) = &mut shape.wait {
-                *a = rename(a);
-            }
-            if !self.shapes.contains(&shape) {
-                self.shapes.push(shape);
-            }
-        }
-        // What the batch makes for the program's rules: its regexes over spans, its AST patterns.
-        self.rx_spans.extend(prog.rx_spans());
-        self.ast_patterns.extend(prog.ast_patterns());
+        let lattice = prog.lattice().into_iter().map(|(rel, decl)| (rename(&rel), decl)).collect();
+        let facts = prog
+            .fact_names()
+            .into_iter()
+            .map(|rel| {
+                let rows = prog.fact_rows(&rel);
+                (rename(&rel), rows)
+            })
+            .collect();
+        let qualifiers = prog.qualifiers().into_iter().map(|(rel, words)| (rename(&rel), words)).collect();
+        let tapes = prog.tapes().into_iter().map(|(rel, cols)| (rename(&rel), cols)).collect();
+        let column_types = prog.column_types().into_iter().map(|(rel, cols)| (rename(&rel), cols)).collect();
+        let natives = prog
+            .natives()
+            .into_iter()
+            .map(|(rel, mut native)| {
+                native.rename_reads(rename);
+                (rename(&rel), native)
+            })
+            .collect();
+        let inputs = prog
+            .input_names()
+            .into_iter()
+            .filter_map(|rel| {
+                let to = names.rename_cow(&rel);
+                if lib_seen.is_some_and(|ls| ls.inputs.contains(to.as_ref())) {
+                    None
+                } else {
+                    Some(to.into_owned())
+                }
+            })
+            .collect();
+        let outputs = prog.output_names().into_iter().map(|rel| rename(&rel)).collect();
+        let demand = prog.demand().into_iter().map(|rel| rename(&rel)).collect();
+        let policies = prog.policies();
+        let layouts = prog
+            .layouts()
+            .into_iter()
+            .map(|(rel, mut facts)| {
+                facts.iter_mut().for_each(|f| f.rename(&rename));
+                (rename(&rel), facts)
+            })
+            .collect();
+        let shapes = prog
+            .shapes()
+            .into_iter()
+            .map(|mut shape| {
+                shape.head = rename(&shape.head);
+                shape.lit = rename(&shape.lit);
+                if let front::ShapeWait::After(a) = &mut shape.wait {
+                    *a = rename(a);
+                }
+                shape
+            })
+            .collect();
+        let rx_spans = prog.rx_spans();
+        let ast_patterns = prog.ast_patterns();
+        let mut settings = Vec::new();
         for mut setting in prog.settings() {
             if setting.0 == front::GLOBAL {
                 continue;
@@ -302,17 +363,106 @@ impl Merged {
             if matches!(setting.0.as_str(), "input" | "output")
                 && let Some((rel, params)) = setting.1.split_once('(')
             {
-                setting.1 = format!("{}({params}", rename(rel));
+                let to = names.rename_cow(rel);
+                if matches!(to, Cow::Owned(_)) {
+                    setting.1 = format!("{to}({params}");
+                }
             }
-            // A made pass names the relations of its part (decision 0597): its roots and what it reads, renamed as the
-            // part's relations are (`p<i>_quoted_root`); its exports are names, their instances renamed as relations.
             if setting.0 == "pass" {
                 setting.1 = renamed_pass(&setting.1, &rename);
             }
-            if !self.settings.contains(&setting) {
+            if lib_seen.is_some_and(|ls| ls.settings.contains(&setting)) {
+                continue;
+            }
+            settings.push(setting);
+        }
+        ExtractedHeader {
+            nullary,
+            declared,
+            lattice,
+            facts,
+            qualifiers,
+            tapes,
+            column_types,
+            natives,
+            inputs,
+            outputs,
+            demand,
+            policies,
+            layouts,
+            shapes,
+            rx_spans,
+            ast_patterns,
+            settings,
+        }
+    }
+
+    /// Merges a pre-extracted header using O(1) hash-set deduplication while preserving exact insertion order.
+    pub(super) fn merge_extracted(&mut self, h: ExtractedHeader) {
+        self.nullary.extend(h.nullary);
+        for (to, cols) in h.declared {
+            if self.declared_seen.insert(to.clone()) {
+                let pairs: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
+                self.all.fields().declare(&to, &pairs);
+            }
+        }
+        for (rel, decl) in h.lattice {
+            self.lattice.insert(rel, decl);
+        }
+        for (rel, rows) in h.facts {
+            self.all.fields().set_facts(&rel, &rows);
+        }
+        for (rel, words) in h.qualifiers {
+            self.qualifiers.entry(rel).or_default().extend(words);
+        }
+        for (rel, cols) in h.tapes {
+            self.tapes.entry(rel).or_default().extend(cols);
+        }
+        for (rel, cols) in h.column_types {
+            self.column_types.entry(rel).or_default().extend(cols);
+        }
+        for (rel, native) in h.natives {
+            self.natives.insert(rel, native);
+        }
+        for rel in h.inputs {
+            if self.inputs_seen.insert(rel.clone()) {
+                self.all.fields().add_input(&rel);
+            }
+        }
+        for rel in h.outputs {
+            if self.outputs_seen.insert(rel.clone()) {
+                self.all.fields().add_output(&rel);
+            }
+        }
+        for rel in h.demand {
+            if self.demand_seen.insert(rel.clone()) {
+                self.demand.push(rel);
+            }
+        }
+        self.policies.extend(h.policies);
+        for (rel, facts) in h.layouts {
+            front::add_layout(self.layouts.entry(rel).or_default(), facts);
+        }
+        for shape in h.shapes {
+            if !self.shapes.contains(&shape) {
+                self.shapes.push(shape);
+            }
+        }
+        self.rx_spans.extend(h.rx_spans);
+        self.ast_patterns.extend(h.ast_patterns);
+        for setting in h.settings {
+            if self.settings_seen.insert(setting.clone()) {
                 self.settings.push(setting);
             }
         }
+    }
+
+    /// A part's fields `prog` merged, its relations renamed by `names`. Its documents read, text globs, kind sets and
+    /// globals (`front::GLOBAL` settings) are the combine's, not merged.
+    #[allow(dead_code)]
+    pub(super) fn merge(&mut self, prog: &dyn ProgramFields, names: &Names) {
+        let extracted = Self::extract(prog, names, None);
+        self.merge_extracted(extracted);
     }
 
     /// The linked fields, every gathered one stated.
@@ -411,11 +561,17 @@ struct Renaming<'a> {
 impl Rewrite for Renaming<'_> {
     fn head_as(&mut self, a: AtomRef<'_>) -> Option<String> {
         let rel = self.v.rel_name(a.rel());
-        Some(self.names.rename(rel)).filter(|r| r != rel)
+        match self.names.rename_cow(rel) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(s) => Some(s),
+        }
     }
     fn atom_as(&mut self, a: AtomRef<'_>) -> Option<(String, bool, bool)> {
         let rel = self.v.rel_name(a.rel());
-        Some(self.names.rename(rel)).filter(|r| r != rel).map(|r| (r, a.neg(), a.gated()))
+        match self.names.rename_cow(rel) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(s) => Some((s, a.neg(), a.gated())),
+        }
     }
     fn kindset(&mut self, set: AtomId) -> Option<String> {
         self.names.set_of.get(self.v.text(set)).cloned()

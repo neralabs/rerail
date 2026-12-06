@@ -17,7 +17,7 @@
 use crate::code_rule_dsl::logic::plan::fields::{Fields, FieldsData};
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
 use crate::code_rule_dsl::logic::program_image::{AtomRef, CmpOp, Lit as L, Rewrite, RuleRef, Slot, T, TermRef, Version};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The document variable of a keyed rule, and the column a keyed relation leads with.
 pub const DOC: &str = "rr_dk";
@@ -158,22 +158,37 @@ fn document_facts(f: &Fields<'_>, rel: &str) -> bool {
     crate::code_rule_dsl::typing::file_local::document_column(rel).is_some() || (f.declared(rel) && f.types(rel).iter().any(|t| is_place(t)))
 }
 
+/// Relations referenced by name from a native (precomputed once per `DocKey::run` to avoid O(R * N) rescans).
+fn native_named_outside<'a>(v: &'a Version, f: &Fields<'_>) -> HashSet<&'a str> {
+    use crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec;
+    let mut out = HashSet::new();
+    for n in f.natives().iter() {
+        match &n.spec {
+            ArchivedNativeSpec::Form { reads, demand, within, .. } => {
+                for &r in &n.reads {
+                    let name = v.rel_name(r);
+                    if !reads.iter().chain(within.iter()).any(|&x| v.rel_name(x) == name) || demand.iter().any(|&x| v.rel_name(x) == name) {
+                        out.insert(name);
+                    }
+                }
+            }
+            _ => {
+                for &r in &n.reads {
+                    out.insert(v.rel_name(r));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The keyed relations read by name from outside the rules: each keeps its name, read from its keyed form. A Rust
 /// form's read or `within` is not one: the form reads the keyed form in place, past its document
 /// (`NativeSpec::Form::skip`, `within_skip`).
-fn named_outside(v: &Version, f: &Fields<'_>, rel: &str) -> bool {
-    use crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec;
+fn named_outside(f: &Fields<'_>, native_named: &HashSet<&str>, rel: &str) -> bool {
     f.is_output(rel)
         || f.qualifiers_of(rel).iter().any(|q| q.starts_with("part:") || *q == crate::code_rule_dsl::logic::plan::fields::BY_NAME || *q == "extensible")
-        || f.natives().iter().any(|n| {
-            n.reads.iter().any(|&r| v.rel_name(r) == rel)
-                && match &n.spec {
-                    ArchivedNativeSpec::Form { reads, demand, within, .. } => {
-                        !reads.iter().chain(within.iter()).any(|&r| v.rel_name(r) == rel) || demand.iter().any(|&r| v.rel_name(r) == rel)
-                    }
-                    _ => true,
-                }
-        })
+        || native_named.contains(rel)
         || f.demanded_or_gate(rel)
         || !f.tapes_of(rel).is_empty()
 }
@@ -181,10 +196,11 @@ fn named_outside(v: &Version, f: &Fields<'_>, rel: &str) -> bool {
 /// The rewrite of one rule: the keyed atoms renamed and read at the document (`inside`, a keyed rule) or at any
 /// (`_`); in a keyed rule, the document columns `ties` names (body literal, column) written as the document.
 struct Each<'k> {
-    keyed: &'k BTreeSet<String>,
+    v: &'k Version,
+    keyed: &'k HashSet<&'k str>,
     /// The keyed relations that name their document already (a `doc` column, decision 0729 rule 1): that column is
     /// the key; each keeps its name and its columns.
-    own: &'k BTreeMap<String, usize>,
+    own: &'k HashMap<&'k str, usize>,
     inside: bool,
     head: Option<String>,
     ties: BTreeSet<(u32, usize)>,
@@ -192,7 +208,6 @@ struct Each<'k> {
     apart: BTreeSet<u32>,
     /// The place columns left `_` that a tie names (body literal, column, the variable's name).
     named: BTreeMap<(u32, usize), &'static str>,
-    names: &'k dyn Fn(AtomRef<'_>) -> String,
     /// A run-level rule's head (`run_level`): a keyed relation's, written by its name, with no document column.
     kept_head: Option<u32>,
     /// The `docof` reads the key answers (`Ties::known`), left out.
@@ -204,16 +219,16 @@ impl Rewrite for Each<'_> {
         !self.known.contains(&l.node())
     }
     fn head_as(&mut self, a: AtomRef<'_>) -> Option<String> {
-        let rel = (self.names)(a);
-        (self.inside && self.keyed.contains(&rel) && !self.own.contains_key(&rel)).then(|| self.head.clone().unwrap_or_else(|| keyed_name(&rel)))
+        let rel = self.v.rel_name(a.rel());
+        (self.inside && self.keyed.contains(rel) && !self.own.contains_key(rel)).then(|| self.head.clone().unwrap_or_else(|| keyed_name(rel)))
     }
     fn atom_as(&mut self, a: AtomRef<'_>) -> Option<(String, bool, bool)> {
-        let rel = (self.names)(a);
-        (self.keyed.contains(&rel) && !self.own.contains_key(&rel)).then(|| (keyed_name(&rel), a.neg(), a.gated()))
+        let rel = self.v.rel_name(a.rel());
+        (self.keyed.contains(rel) && !self.own.contains_key(rel)).then(|| (keyed_name(rel), a.neg(), a.gated()))
     }
     fn prefix(&mut self, a: AtomRef<'_>, out: &mut Vec<T<'static>>) {
-        let rel = (self.names)(a);
-        if self.keyed.contains(&rel) && !self.own.contains_key(&rel) && self.kept_head != Some(a.node()) {
+        let rel = self.v.rel_name(a.rel());
+        if self.keyed.contains(rel) && !self.own.contains_key(rel) && self.kept_head != Some(a.node()) {
             out.push(if self.inside && !self.apart.contains(&a.node()) { T::Var(DOC) } else { T::Wild });
         }
     }
@@ -221,7 +236,7 @@ impl Rewrite for Each<'_> {
         if !self.inside || !matches!(t, TermRef::Wild) || self.apart.contains(&a.node()) {
             return None;
         }
-        if self.ties.contains(&(a.node(), c)) || self.own.get(&(self.names)(a)) == Some(&c) {
+        if self.ties.contains(&(a.node(), c)) || self.own.get(self.v.rel_name(a.rel())) == Some(&c) {
             return Some(T::Var(DOC));
         }
         self.named.get(&(a.node(), c)).map(|n| T::Var(n))
@@ -254,23 +269,60 @@ struct Ties {
 /// guest's document, which no row of the host's part is keyed by: tied to it, the rule made none. A fixpoint: a
 /// reader of such a column passes it on to its own head.
 fn far_columns(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<String, usize>) -> BTreeMap<String, BTreeSet<usize>> {
-    let mut far: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    loop {
-        let mut now: BTreeMap<String, Option<BTreeSet<usize>>> = BTreeMap::new();
-        for r in v.rules() {
-            let head = v.rel_name(r.head().rel());
-            if !keyed.contains(head) {
-                continue;
-            }
-            let t = ties(v, f, keyed, own, &far, r);
-            let e = now.entry(head.to_owned()).or_insert_with(|| Some(t.far_head.clone()));
-            if let Some(cols) = e {
-                cols.retain(|c| t.far_head.contains(c));
+    // Only rules that positively read a link relation (`LINKS`) or a relation already in `far` can ever produce a
+    // non-empty `far_head`. Index keyed rules by head and track readers so the fixpoint only touches reachable heads
+    // instead of running `ties()` over all thousands of rules on every round.
+    let mut by_head: HashMap<&str, Vec<RuleRef<'_>>> = HashMap::new();
+    let mut readers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut link_heads: HashSet<&str> = HashSet::new();
+    for r in v.rules() {
+        let head = v.rel_name(r.head().rel());
+        if !keyed.contains(head) {
+            continue;
+        }
+        by_head.entry(head).or_default().push(r);
+        for l in r.body() {
+            if let L::Atom(a) = l.view() && !a.neg() {
+                let rel = v.rel_name(a.rel());
+                if LINKS.iter().any(|(n, _)| *n == rel) {
+                    link_heads.insert(head);
+                } else if keyed.contains(rel) {
+                    readers.entry(rel).or_default().push(head);
+                }
             }
         }
-        let next: BTreeMap<String, BTreeSet<usize>> = now.into_iter().filter_map(|(k, c)| c.filter(|c| !c.is_empty()).map(|c| (k, c))).collect();
+    }
+    if link_heads.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut far: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut candidates: HashSet<&str> = link_heads;
+    loop {
+        let mut next: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for &head in &candidates {
+            let Some(rules) = by_head.get(head) else { continue };
+            let mut cols: Option<BTreeSet<usize>> = None;
+            for &r in rules {
+                let t = ties(v, f, keyed, own, &far, r);
+                match &mut cols {
+                    None => cols = Some(t.far_head),
+                    Some(c) => c.retain(|x| t.far_head.contains(x)),
+                }
+                if cols.as_ref().is_some_and(BTreeSet::is_empty) {
+                    break;
+                }
+            }
+            if let Some(c) = cols && !c.is_empty() {
+                next.insert(head.to_owned(), c);
+            }
+        }
         if next == far {
             return far;
+        }
+        for k in next.keys() {
+            if let Some(rs) = readers.get(k.as_str()) {
+                candidates.extend(rs.iter().copied());
+            }
         }
         far = next;
     }
@@ -530,9 +582,11 @@ impl ProgramPass for DocKey {
         if keyed.is_empty() {
             return Ok(());
         }
-        let names = |a: AtomRef<'_>| v.rel_name(a.rel()).to_owned();
+        let keyed_set: HashSet<&str> = keyed.iter().map(String::as_str).collect();
+        let native_named = native_named_outside(v, &f);
         let docs = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(&**v);
         let own: BTreeMap<String, usize> = keyed.iter().filter_map(|r| docs.get(r).and_then(|c| c.first()).map(|&c| (r.clone(), c))).collect();
+        let own_ref: HashMap<&str, usize> = own.iter().map(|(k, &c)| (k.as_str(), c)).collect();
         // The program's own type of a document (core's `doc`; a program in T's shape declares its own, `number`).
         let doc_type = f.column_type("doc", 0).or_else(|| f.column_type("node", 0)).or_else(|| f.column_type("docof", 1)).unwrap_or("int").to_owned();
         let node_type = f.column_type("node", 1).unwrap_or("node").to_owned();
@@ -542,7 +596,7 @@ impl ProgramPass for DocKey {
         let mut made: Vec<(RuleRef<'_>, Ties)> = Vec::new();
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
-            if keyed.contains(head) {
+            if keyed_set.contains(head) {
                 let t = ties(v, &f, &keyed, &own, &far, r);
                 if !t.through.is_empty() {
                     needs.insert("docof");
@@ -564,24 +618,29 @@ impl ProgramPass for DocKey {
                 b.fields().add_input(x);
             }
         }
-        let mut ties_of: BTreeMap<u32, &Ties> = made.iter().map(|(r, t)| (r.id().0, t)).collect();
+        let mut ties_of: HashMap<u32, &Ties> = made.iter().map(|(r, t)| (r.id().0, t)).collect();
         // A rule of an output no rule reads that binds no document and reads no keyed relation but negated (a finding of
         // the run's facts alone, `violation :- rr_place_FILE_LENGTH(p, …), !rr_scope_drop(p)`): it writes the output
         // itself, not each document's copy of its rows, and reads a negated keyed relation at any document, as it is
         // written. Each document's copy read the drop of `p` at that document, which only `p`'s holds: every other kept
         // the finding, and the rule was the cross part's in each (a `cross_file` finding's places).
-        let read_by_rules: BTreeSet<&str> = v.rules().flat_map(|r| r.reads().map(|a| v.rel_name(a.rel())).collect::<Vec<_>>()).collect();
+        let mut read_by_rules: HashSet<&str> = HashSet::new();
+        for r in v.rules() {
+            for a in r.reads() {
+                read_by_rules.insert(v.rel_name(a.rel()));
+            }
+        }
         let run_level = |r: RuleRef<'_>, t: &Ties| {
             let h = v.rel_name(r.head().rel());
-            t.every && named_outside(v, &f, h) && !read_by_rules.contains(h) && !r.reads().any(|a| keyed.contains(v.rel_name(a.rel())) && !a.neg())
+            t.every && named_outside(&f, &native_named, h) && !read_by_rules.contains(h) && !r.reads().any(|a| keyed_set.contains(v.rel_name(a.rel())) && !a.neg())
         };
-        let by_id: BTreeMap<u32, RuleRef<'_>> = made.iter().map(|(r, _)| (r.id().0, *r)).collect();
+        let by_id: HashMap<u32, RuleRef<'_>> = made.iter().map(|(r, _)| (r.id().0, *r)).collect();
         ties_of.retain(|id, t| !run_level(by_id[id], t));
         let doc_width = f.columns("doc").map_or(3, |c| c.len());
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             if let Some(t) = ties_of.remove(&r.id().0) {
-                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names, kept_head: None, known: t.known.clone() };
+                let mut each = Each { v, keyed: &keyed_set, own: &own_ref, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), kept_head: None, known: t.known.clone() };
                 let mut rb = b.rewrite(v, r, &mut each);
                 for x in &t.equal {
                     rb = rb.cmp(T::Var(DOC), CmpOp::Eq, T::Var(x.as_str()));
@@ -602,13 +661,13 @@ impl ProgramPass for DocKey {
             // A Rust form's rule (its order, `forms::ordering_rule`) reads the keyed forms at any document, as the form
             // reads them (below).
             let form = f.native(head).is_some_and(|n| n.kind == crate::code_rule_dsl::logic::program_image::NativeKind::Form);
-            if !r.reads().any(|a| keyed.contains(v.rel_name(a.rel()))) || (f.native(head).is_some() && !form) {
+            if !r.reads().any(|a| keyed_set.contains(v.rel_name(a.rel()))) || (f.native(head).is_some() && !form) {
                 b.keep(v, r);
                 continue;
             }
             // A run-level rule's head is its keyed relation's own name (`run_level`).
-            let kept_head = keyed.contains(head).then(|| r.head().node());
-            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head, known: BTreeSet::new() };
+            let kept_head = keyed_set.contains(head).then(|| r.head().node());
+            let mut each = Each { v, keyed: &keyed_set, own: &own_ref, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), kept_head, known: BTreeSet::new() };
             b.rewrite(v, r, &mut each).finish()?;
         }
         // Each keyed relation's layout (decision 0361) is its keyed form's, its columns one place on: `.layout start
@@ -619,7 +678,7 @@ impl ProgramPass for DocKey {
             if let Some(facts) = layouts.get(rel.as_str()).cloned() {
                 let facts = facts.iter().map(|x| x.shifted(1)).collect::<Result<Vec<_>, _>>()?;
                 layouts.insert(keyed_name(rel), facts);
-                if !named_outside(v, &f, rel) {
+                if !named_outside(&f, &native_named, rel) {
                     layouts.remove(rel.as_str());
                 }
                 relaid = true;
@@ -657,7 +716,7 @@ impl ProgramPass for DocKey {
             let pairs: Vec<(&str, &str)> = std::iter::once((DOC, doc_type.as_str())).chain(cols.iter().copied()).collect();
             b.fields().declare(&k, &pairs);
             qualifiers.extend(f.qualifiers_of(rel).into_iter().filter(|q| !q.starts_with("part:")).map(|q| (k.clone(), q.to_owned())));
-            if named_outside(v, &f, rel) {
+            if named_outside(&f, &native_named, rel) {
                 let row: Vec<String> = (0..cols.len()).map(|i| format!("rr_c{i}")).collect();
                 let head: Vec<T<'_>> = row.iter().map(|s| T::Var(s.as_str())).collect();
                 // Read at its document, named: the projection is its document's rows, per file (the split places a

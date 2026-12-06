@@ -1831,31 +1831,8 @@ fn probe_source<R: RunAt + ?Sized>(
             false
         }
         ProbeSrc::HeadDelta(h) => {
-            let hashed = form == Form::SearchHashLed;
-            let in_rec = ctx.in_recursive;
             if let Some(loc) = ctx.locals.get_mut(h) {
-                let delta = loc.delta;
-                if delta.0 >= delta.1 {
-                    return false;
-                }
-                if key_cols.is_empty() {
-                    matches.extend(delta.0..delta.1);
-                } else {
-                    let limit = if in_rec { loc.round_start } else { loc.len() };
-                    let oi = loc.ensure_order_upto(key_cols, hashed, limit);
-                    let ord_cols = &loc.orders[oi].cols[..key_cols.len()];
-                    let mut reordered = [0i64; 8];
-                    let kv: &[i64] = if ord_cols == key_cols {
-                        key_vals
-                    } else {
-                        for (pos, &oc) in ord_cols.iter().enumerate() {
-                            let src_pos = key_cols.iter().position(|&c| c == oc).unwrap_or(0);
-                            reordered[pos] = key_vals[src_pos];
-                        }
-                        &reordered[..key_cols.len()]
-                    };
-                    loc.orders[oi].probe(&loc.rows, kv, Some(delta), matches);
-                }
+                loc.probe_delta(key_cols, key_vals, matches);
                 if loc.ndead > 0 {
                     matches.retain(|&id| !loc.is_dead(id));
                 }
