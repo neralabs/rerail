@@ -54,6 +54,8 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
       const result = await tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key)
         .catch((error: unknown) => error);
       expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining(place.pipe) });
+      // The start reports an exit only once the OS says its child ended; a child left in its FIFO open never does.
+      expect(result).toMatchObject({ stderr: expect.stringContaining("Rerail daemon exited with code 1 before it was ready") });
       expect(existsSync(holderFile(place.home))).toBe(false);
       expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
     } finally {
