@@ -78,49 +78,145 @@ pub struct PlacementDecision {
     pub est_gpu_cost: u64,
 }
 
-/// Pure flat-array cost & placement planner over `PlanOpDesc` slices (identical logic on CPU or GPU planning kernel).
-pub fn choose_placement(
+/// Measured/learned cost-model parameters for `choose_placement_with` (B3 / C2): replaces hardcoded linear constants
+/// (`16_384`, `2_048`, `step_work / 8`) with live wall-time, host-CPU, device-latency, wave-amortization, and
+/// machine-load pricing aligned with `rerail_accel::price::Prices::choose_host` and `rerail_forest::cost_model::CostModel`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacementModel {
+    /// Fixed GPU command-buffer submission wall latency in microseconds (e.g. ~200 µs on Metal; amortized across
+    /// `wave_batch_size` cones when batched via `GpuConeWave`).
+    pub gpu_dispatch_us: f64,
+    /// Host CPU time consumed by submitting a GPU command buffer, in microseconds (e.g. ~85 µs on Metal).
+    pub host_cpu_dispatch_us: f64,
+    /// Predicted CPU wall nanoseconds per operator work unit (scaled by `machine_load`).
+    pub cpu_ns_per_unit: f64,
+    /// Predicted GPU device nanoseconds per operator work unit.
+    pub gpu_ns_per_unit: f64,
+    /// Live host CPU slowdown factor (`load / cores`, >= 1.0): shifts hybrid split toward GPU under load.
+    pub machine_load: f64,
+    /// Weight on host CPU time relative to wall time (`Qos::Utility` / `choose_host` pressure).
+    pub host_cpu_weight: f64,
+    /// Number of independent cones batched into the same GPU wave (`Pass`) to amortize `gpu_dispatch_us`.
+    pub wave_batch_size: u32,
+    /// Minimum root scan rows before splitting a cone across simultaneous CPU+GPU workers.
+    pub hybrid_min_rows: u32,
+}
+
+impl Default for PlacementModel {
+    fn default() -> Self {
+        Self {
+            // Calibrated to Metal release measurements (`accel/src/price.rs:36`): 200 µs wall, 85 µs host CPU.
+            gpu_dispatch_us: 200.0,
+            host_cpu_dispatch_us: 85.0,
+            cpu_ns_per_unit: 12.0,
+            gpu_ns_per_unit: 1.5,
+            machine_load: 1.0,
+            host_cpu_weight: 0.25,
+            wave_batch_size: 1,
+            hybrid_min_rows: 2_048,
+        }
+    }
+}
+
+impl PlacementModel {
+    /// Constructs a `PlacementModel` directly from `CostModel` / `Prices` predicted CPU and GPU wall/host-CPU times
+    /// (in seconds) for a reference workload of `ref_units` work units under live `machine_load`.
+    pub fn from_predictions(
+        cpu_wall_s: f64,
+        gpu_wall_s: f64,
+        gpu_host_cpu_s: f64,
+        ref_units: f64,
+        machine_load: f64,
+        wave_batch_size: u32,
+    ) -> Self {
+        let units = ref_units.max(1.0);
+        let load = machine_load.max(1.0);
+        let dispatch_us = (gpu_wall_s * 1e6).min(200.0).max(8.0);
+        let gpu_work_us = (gpu_wall_s * 1e6 - dispatch_us).max(1.0);
+        Self {
+            gpu_dispatch_us: dispatch_us,
+            host_cpu_dispatch_us: (gpu_host_cpu_s * 1e6).clamp(1.0, 500.0),
+            cpu_ns_per_unit: ((cpu_wall_s * 1e9) / (units * load)).max(0.05),
+            gpu_ns_per_unit: ((gpu_work_us * 1e3) / units).max(0.01),
+            machine_load: load,
+            host_cpu_weight: 0.25,
+            wave_batch_size: wave_batch_size.max(1),
+            hybrid_min_rows: 2_048,
+        }
+    }
+
+    /// Computes the equilibrium GPU share `alpha in (0, 1)` where simultaneous CPU+GPU execution finishes both halves
+    /// at the same wall time: `dispatch_eff + alpha * gpu_work == (1 - alpha) * cpu_work`.
+    pub fn equilibrium_gpu_fraction(&self, total_work_units: f64) -> f32 {
+        let batch = f64::from(self.wave_batch_size.max(1));
+        let dispatch_us = self.gpu_dispatch_us / batch;
+        let cpu_us = total_work_units * self.cpu_ns_per_unit * self.machine_load.max(1.0) * 1e-3;
+        let gpu_us = total_work_units * self.gpu_ns_per_unit * 1e-3;
+        if cpu_us <= dispatch_us || (cpu_us + gpu_us) <= 0.0 {
+            return 0.0;
+        }
+        ((cpu_us - dispatch_us) / (cpu_us + gpu_us)).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Pure flat-array cost & placement planner over `PlanOpDesc` slices parameterized by a live `PlacementModel` (B3/C2).
+/// When `gpu_fraction_override` is `None`, dynamically picks CPU, GPU, or the exact equilibrium Hybrid CPU+GPU split!
+pub fn choose_placement_with(
     descs: &[PlanOpDesc],
     total_rows: u32,
     gpu_available: bool,
-    gpu_fraction: f32,
+    gpu_fraction_override: Option<f32>,
+    model: &PlacementModel,
 ) -> PlacementDecision {
-    const GPU_DISPATCH_OVERHEAD: u64 = 16_384;
-    const HYBRID_MIN_ROWS: u32 = 2_048;
-
     let mut cur_rows = u64::from(total_rows);
-    let mut cpu_cost = 0u64;
-    let mut gpu_cost = GPU_DISPATCH_OVERHEAD;
+    let mut work_units = 0u64;
     let mut all_gpu = !descs.is_empty();
     for d in descs {
         if d.gpu_capable == 0 {
             all_gpu = false;
         }
         let step_work = cur_rows.saturating_mul(d.cost_weight.max(1));
-        cpu_cost = cpu_cost.saturating_add(step_work);
-        // GPU amortizes parallel work across SIMD groups/warps (~8x throughput above launch overhead).
-        gpu_cost = gpu_cost.saturating_add((step_work / 8).max(1));
+        work_units = work_units.saturating_add(step_work);
         cur_rows = cur_rows.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
         if cur_rows == 0 && total_rows > 0 {
             cur_rows = 1;
         }
     }
+    let batch = f64::from(model.wave_batch_size.max(1));
+    let load = model.machine_load.max(1.0);
+    // Express predicted costs in nanoseconds (wall + weighted host CPU) as integer C-ABI `u64`s.
+    let cpu_wall_ns = (work_units as f64) * model.cpu_ns_per_unit * load;
+    let gpu_dispatch_ns = (model.gpu_dispatch_us * 1e3) / batch;
+    let gpu_host_ns = (model.host_cpu_dispatch_us * 1e3) / batch;
+    let gpu_wall_ns = gpu_dispatch_ns + (work_units as f64) * model.gpu_ns_per_unit;
+    let cpu_obj = cpu_wall_ns * (1.0 + model.host_cpu_weight);
+    let gpu_obj = gpu_wall_ns + gpu_host_ns * model.host_cpu_weight;
+    let cpu_cost = cpu_obj.round().max(0.0) as u64;
+    let gpu_cost = gpu_obj.round().max(1.0) as u64;
+
     if !gpu_available || !all_gpu || total_rows == 0 {
         return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
     }
-    let frac = gpu_fraction.clamp(0.0, 1.0);
+    let frac = match gpu_fraction_override {
+        Some(f) => f.clamp(0.0, 1.0),
+        None => {
+            if gpu_cost >= cpu_cost {
+                0.0
+            } else if total_rows < model.hybrid_min_rows {
+                1.0
+            } else {
+                model.equilibrium_gpu_fraction(work_units as f64)
+            }
+        }
+    };
     if frac <= 0.0 {
         return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
     }
     if frac >= 0.999 {
-        return PlacementDecision {
-            target: PLACEMENT_GPU,
-            split: total_rows,
-            est_cpu_cost: cpu_cost,
-            est_gpu_cost: gpu_cost,
-        };
+        return PlacementDecision { target: PLACEMENT_GPU, split: total_rows, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
     }
-    if total_rows < HYBRID_MIN_ROWS {
+    if total_rows < model.hybrid_min_rows {
         let target = if gpu_cost < cpu_cost { PLACEMENT_GPU } else { PLACEMENT_CPU };
         let split = if target == PLACEMENT_GPU { total_rows } else { 0 };
         return PlacementDecision { target, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
@@ -128,6 +224,16 @@ pub fn choose_placement(
     let split = ((total_rows as f64) * f64::from(frac)).round() as u32;
     let split = split.clamp(1, total_rows.saturating_sub(1));
     PlacementDecision { target: PLACEMENT_HYBRID, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost }
+}
+
+/// Pure flat-array cost & placement planner over `PlanOpDesc` slices (identical logic on CPU or GPU planning kernel).
+pub fn choose_placement(
+    descs: &[PlanOpDesc],
+    total_rows: u32,
+    gpu_available: bool,
+    gpu_fraction: f32,
+) -> PlacementDecision {
+    choose_placement_with(descs, total_rows, gpu_available, Some(gpu_fraction), &PlacementModel::default())
 }
 
 /// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.

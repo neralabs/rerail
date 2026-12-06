@@ -69,7 +69,7 @@ def statement_end(text, mask, p):
 
 def is_test(path):
     name = os.path.basename(path)
-    return "/tests/" in path or "/examples/" in path or "/benches/" in path or name in ("tests.rs", "test.rs") or name.endswith(("_tests.rs", "_bench.rs")) or name.startswith("test_")
+    return "/tests/" in path or "/crates/tests_" in path or "/examples/" in path or "/benches/" in path or name in ("tests.rs", "test.rs") or name.endswith(("_tests.rs", "_bench.rs")) or name.startswith("test_")
 
 
 def code_mask(text):

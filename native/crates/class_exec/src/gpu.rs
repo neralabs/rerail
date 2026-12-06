@@ -1,33 +1,60 @@
 //! Direct `ConePlan` → GPU UKL execution (`rerail_join_classes::device`) and simultaneous Hybrid CPU+GPU
 //! execution over shared `rerail_blocks` `Facts` blocks (zero copy, zero `rerail-setfix` dependency).
 //!
-//! - **Shared blocks:** GPU UKL kernels read the exact same frozen `InBlock` (`Facts` block + `Relation` + hash index)
-//!   as CPU AOT `BUILT` and Cranelift SIMD JIT, and write output rows directly into a `FactsPart` adopted zero-copy
-//!   by `LocalRel::append_fresh_part`.
+//! - **Shared blocks & views (A1):** GPU UKL kernels read frozen `InBlock`s (including dead rows via
+//!   `ClassPart::killed` and multi-block linked relations via `fars`), block-backed `HeldView`s (`in_block_whole()`),
+//!   and device-resident syntax `HeldView`s (`device_view()` / `ViewBinds` / `ClassPart::viewed`), writing output rows
+//!   directly into a `FactsPart` adopted zero-copy by `LocalRel::append_fresh_part`.
+//! - **GPU-side hash index building & GPU-resident recursive cones (A2):** missing hash indexes are reserved in the
+//!   shared `Facts` block and built on the GPU via `RuleRun::indexes` (`class_index`) inside the same command buffer
+//!   with RAII cleanup; `ConeStage::Recursive` cones stay GPU-resident across delta rounds via `device::run_rounds`.
+//! - **Universal GPU stage interpreter & arena block packing (A3):** unseen chain shapes fall back to `class_interp`
+//!   (never silently dropping to CPU); `ArenaBlockPacker` packs small read-only relations into one arena `Facts` block
+//!   whenever distinct input blocks approach Metal's 31-buffer (`UKL_BLOCKS = 20`) ceiling.
+//! - **Wave command-buffer batching & learned upfront sizing (A4):** `GpuConeWave` encodes multiple cones into one GPU
+//!   `Pass` via `Launch::encode` / `Launch::after`, and sizes initial output/queue rooms from `PlanOpDesc` estimates.
 //! - **Simultaneous Hybrid CPU+GPU (`run_cone_hybrid`):** partitions a root `Scan` `[0..N)` into disjoint `ScanWindow`s
 //!   `[0..split)` (GPU UKL) and `[split..N)` (CPU SIMD Cranelift JIT / AOT), running BOTH concurrently inside
-//!   `std::thread::scope` over the exact same read-only input blocks and merging outputs zero-copy.
-//! - **GPU-capable placement (`PlanOpDesc` / `choose_placement`):** computes CPU vs GPU vs Hybrid split decisions
-//!   from flat C-ABI `PlanOpDesc` arrays in `rerail_blocks::vector::Vector`.
+//!   `std::thread::scope` over the exact same frozen read-only input blocks.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
+use rerail_blocks::relation::{IndexRoom, RelationW};
 use rerail_exec::local::LocalRels;
 use rerail_exec::pipeline::{
     AggKind, ConePlan, ConeStage, JitRegistry, KeyPlan, OpPlan, PLACEMENT_CPU, PLACEMENT_GPU, PLACEMENT_HYBRID,
-    PlacementDecision, ProbeSrc, ScanSrc, ScanWindow, SinkPlan, TermPlan, choose_placement,
+    PlacementDecision, PlacementModel, PlanOpDesc, ProbeSrc, ScanSrc, ScanWindow, SinkPlan, TermPlan,
+    choose_placement, choose_placement_with,
 };
 use rerail_exec::plan_at::held::HeldRel;
 use rerail_exec::{HeadRole, RunAt};
 use rerail_join_classes::class::DEVICE_SLOTS;
 use rerail_join_classes::classes::KERNELS;
-use rerail_join_classes::device::{ClassPart, offset, reads_block};
+use rerail_join_classes::device::{
+    CPW_KIND, CPW_OWN, CPW_PARENT, CPW_ROWS, CPW_UNIT, ClassPart, can_interp_chain, offset, reads_block,
+};
 use rerail_join_classes::parts::Val;
 use rerail_jp_rowprog::{Bind, Read, RowProg, Src};
 use rerail_logic_core::code_rule_dsl::facts::rows::{InBlock, Part as FactsPart};
+#[cfg(feature = "device")]
+use rerail_logic_core::code_rule_dsl::facts::vtab::{KindTableAt, ViewInPlace};
 
 use crate::runner;
+
+/// Maximum distinct input blocks before `ArenaBlockPacker` packs small relations into one shared arena block to stay
+/// comfortably under Metal's 31-buffer (`UKL_BLOCKS = 20`) limit.
+const MAX_SAFE_GPU_BLOCKS: usize = 16;
+
+/// View read-kind codes (`rerail_facts::vtab::syntax::device_chunk::read_kind`), duplicated here to keep
+/// `rerail-class-exec` free of any `rerail-facts` dependency.
+const VKIND_NODE: u32 = 1;
+const VKIND_CHILD: u32 = 2;
+const VKIND_FIELD: u32 = 3;
+const VKIND_LOC_LINE: u32 = 6;
+const VKIND_LOC_DOCOF: u32 = 9;
+const VKIND_UNIT: u32 = 21;
 
 /// Summary of one GPU or Hybrid CPU+GPU cone execution.
 #[derive(Clone, Copy, Debug, Default)]
@@ -77,7 +104,22 @@ fn to_doc_read(k: KeyPlan) -> Read {
     }
 }
 
-/// Builds the GPU UKL chain names (`KERNELS`) for pipeline `pi`, or `None` if not GPU-lowerable.
+/// Estimates expected output rows from `PlanOpDesc` selectivities to size GPU head chunks & queues accurately up front
+/// and avoid overflow-abort-relaunch cycles (A4).
+pub fn estimate_output_rows(descs: &[PlanOpDesc], scan_rows: u32) -> usize {
+    if scan_rows == 0 {
+        return 16;
+    }
+    let mut est = f64::from(scan_rows);
+    for d in descs {
+        est = (est * f64::from(d.sel_ppm) / 1_000_000.0).max(1.0);
+    }
+    // Add 25% headroom to absorb skew without triggering an overflow retry.
+    ((est * 1.25).ceil() as usize).clamp(64, 1_048_576)
+}
+
+/// Builds the GPU UKL chain names for pipeline `pi`, accepting both AOT `KERNELS` and the universal GPU stage
+/// interpreter (`class_interp`, A3), as well as intra-cone `HeadFull`/`HeadDelta` sources for recursive rounds (A2).
 pub fn gpu_chain_names(plan: &ConePlan, pi: usize) -> Option<Vec<&'static str>> {
     let p = plan.pipelines.get(pi)?;
     if p.ops.is_empty() || p.nslots > DEVICE_SLOTS {
@@ -93,12 +135,21 @@ pub fn gpu_chain_names(plan: &ConePlan, pi: usize) -> Option<Vec<&'static str>> 
     }
     let mut names: Vec<&'static str> = Vec::with_capacity(p.ops.len());
     match &p.ops[0] {
-        OpPlan::Scan { src: ScanSrc::Input(_), range: None, .. } => names.push("Scan"),
+        OpPlan::Scan { src: ScanSrc::Input(_) | ScanSrc::HeadFull(_) | ScanSrc::HeadDelta(_), range: None, .. } => {
+            names.push("Scan");
+        }
         _ => return None,
     }
     for op in &p.ops[1..] {
         match op {
-            OpPlan::Probe { src: ProbeSrc::Input(_), keys, range: None, neg, semi, .. } if !keys.is_empty() => {
+            OpPlan::Probe {
+                src: ProbeSrc::Input(_) | ProbeSrc::HeadFull(_) | ProbeSrc::HeadDelta(_),
+                keys,
+                range: None,
+                neg,
+                semi,
+                ..
+            } if !keys.is_empty() => {
                 names.push(if *neg {
                     "Anti"
                 } else if *semi {
@@ -108,7 +159,7 @@ pub fn gpu_chain_names(plan: &ConePlan, pi: usize) -> Option<Vec<&'static str>> 
                 });
             }
             OpPlan::Agg {
-                src: ProbeSrc::Input(_),
+                src: ProbeSrc::Input(_) | ProbeSrc::HeadFull(_) | ProbeSrc::HeadDelta(_),
                 keys,
                 kind: AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max,
                 bound: None,
@@ -121,42 +172,246 @@ pub fn gpu_chain_names(plan: &ConePlan, pi: usize) -> Option<Vec<&'static str>> 
             _ => return None,
         }
     }
-    if !KERNELS.iter().any(|c| *c == names.as_slice()) {
+    if !KERNELS.iter().any(|c| *c == names.as_slice()) && !can_interp_chain(&names) {
         return None;
     }
     Some(names)
 }
 
-/// Returns `true` if pipeline `pi` of `plan` has either a pre-generated GPU UKL kernel in `KERNELS` or lowers
-/// cleanly through the general `ConePlan` → UKL (`ukl_vec` SSA / Metal / CUDA / OpenCL / WGSL) compiler.
+/// Returns `true` if pipeline `pi` of `plan` has either a pre-generated GPU UKL kernel (`KERNELS` / `class_interp`)
+/// or lowers cleanly through the general `ConePlan` → UKL (`ukl_vec` SSA / Metal / CUDA / OpenCL / WGSL) compiler.
 pub fn is_gpu_pipeline_eligible(plan: &ConePlan, pi: usize) -> bool {
     gpu_chain_names(plan, pi).is_some() || crate::ukl_cone::lower_cone_to_ukl(plan, pi).is_some()
 }
 
-/// Pre-resolved shared input blocks and in-block hash indexes for a GPU UKL pipeline launch.
+/// RAII guard for a hash index room reserved in a shared `Facts` block to be built on the GPU (`class_index`).
+/// Calling `commit` marks the index visible to future readers; dropping without committing gives the room back.
+pub struct ReservedGpuIndex {
+    ib: InBlock,
+    room: IndexRoom,
+    key: Vec<u16>,
+    committed: bool,
+}
+
+impl ReservedGpuIndex {
+    fn index_build(&self, block_idx: usize) -> rerail_join_classes::device::IndexBuild {
+        rerail_join_classes::device::IndexBuild {
+            block: block_idx,
+            rel: offset(&self.ib.facts.block, self.ib.relation()) as u32,
+            first: self.room.from,
+            n: self.ib.rows,
+            key: self.key.clone(),
+            mask: self.room.mask as u32,
+            offs: self.room.offs as u32,
+            rows: self.room.rows as u32,
+            marks: self.room.marks as u32,
+        }
+    }
+
+    fn commit(&mut self) {
+        if self.committed {
+            return;
+        }
+        let _g = self.ib.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: GPU `class_index` finished writing all buckets, rows, and marks for `self.room`.
+        unsafe { self.ib.relation().index_built(&self.room) };
+        self.committed = true;
+    }
+}
+
+impl Drop for ReservedGpuIndex {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _g = self.ib.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: room was never published; return it to the block's relation directory.
+            unsafe { self.ib.relation().give_back_index(&self.ib.facts.block, &self.room) };
+        }
+    }
+}
+
+/// Resolved GPU binding for one relation-reading operator (`Scan`, `Probe`, `Semi`, `Anti`, `Agg`).
+enum BoundInput {
+    /// Shared `InBlock` (regular relation, dead-row delta, multi-block linked relation, or block-backed `HeldView`).
+    Block {
+        ib: InBlock,
+        /// Optional existing or reserved hash index number.
+        index: Option<usize>,
+        /// If `Some`, the GPU builds this index in-pass via `RuleRun::indexes` (A2: zero host CPU hashing).
+        gpu_build: Option<ReservedGpuIndex>,
+        /// Optional column remapping for a projected `HeldView`.
+        col_map: Option<Vec<usize>>,
+        /// Constant filters inherited from a filtered `HeldView`.
+        eqs: Vec<(usize, i64)>,
+    },
+    /// Device-resident syntax `HeldView` read in place through `ViewBinds` + `ClassPart::viewed` (A1).
+    #[cfg(feature = "device")]
+    View {
+        dir: u64,
+        kind: u32,
+        rows: u32,
+        in_place: ViewInPlace,
+        kind_table: Option<KindTableAt>,
+        col_map: Vec<usize>,
+        eqs: Vec<(usize, i64)>,
+    },
+}
+
+/// Packs multiple small read-only `InBlock`s into a single shared `Facts` arena block whenever distinct bound blocks
+/// would exceed `MAX_SAFE_GPU_BLOCKS`, keeping total buffer bindings well below Metal's 31-buffer (`UKL_BLOCKS = 20`)
+/// ceiling (A3).
+pub struct ArenaBlockPacker;
+
+impl ArenaBlockPacker {
+    /// Copies `ib` (arity `k`) into a fresh contiguous `Rows` arena block, returning an `InBlock` in that arena.
+    pub fn compact_in_block(ib: &InBlock, k: usize) -> Option<InBlock> {
+        let n = ib.rows as usize;
+        if k == 0 || n == 0 || ib.dead != 0 {
+            return None;
+        }
+        let mut rows = rerail_logic_core::code_rule_dsl::facts::rows::Rows::new(k);
+        let src_rel = ib.relation();
+        let mut row = vec![0i64; k];
+        for r in 0..ib.rows {
+            for (c, slot) in row.iter_mut().enumerate() {
+                *slot = src_rel.get(r, c);
+            }
+            rows.extend_from_slice(&row);
+        }
+        rows.in_block()
+    }
+
+    /// Counts distinct `Facts` block pointers across `blocks`.
+    pub fn distinct_blocks(blocks: &[&rerail_blocks::block::Block]) -> usize {
+        let mut seen: HashSet<usize> = HashSet::with_capacity(blocks.len());
+        for b in blocks {
+            seen.insert((*b as *const rerail_blocks::block::Block) as usize);
+        }
+        seen.len()
+    }
+}
+
+/// Pre-resolved shared input blocks, views, and GPU/host hash indexes for a GPU UKL pipeline launch.
 /// Holding this before spawning simultaneous CPU+GPU threads ensures every input `Block` is completely frozen and
-/// read-only during concurrent CPU and GPU access (zero data races, zero copies).
+/// read-only during concurrent CPU and GPU access.
 pub struct PreparedGpuPipeline {
     chain: Vec<&'static str>,
     head: usize,
     head_k: usize,
-    /// Per `reads_block` op in `chain` order: `(op_idx, in_block, optional_hash_index)`.
-    bound: Vec<(usize, InBlock, Option<usize>)>,
+    /// Per `reads_block` op in `chain` order: `(op_idx, BoundInput)`.
+    bound: Vec<(usize, BoundInput)>,
     /// Short-circuit to 0 rows when an inner `Scan`, `Probe`, or `Semi` input is empty.
     empty_short_circuit: bool,
+    /// Estimated output rows from `PlanOpDesc` selectivities (A4).
+    est_rows: usize,
 }
 
-// SAFETY: `PreparedGpuPipeline` holds only immutable `InBlock` handles (`Arc<Facts>` + frozen offsets) whose hash
-// indexes were already built and finalized before sharing across threads.
+// SAFETY: `PreparedGpuPipeline` holds immutable `InBlock`s, `ViewInPlace` handles, and exclusively-owned
+// `ReservedGpuIndex` rooms whose commit/drop synchronizes through `Facts::ix`.
 unsafe impl Send for PreparedGpuPipeline {}
 unsafe impl Sync for PreparedGpuPipeline {}
 
-/// Resolves all shared `InBlock`s and builds/reuses in-block hash indexes (`own_index`) for pipeline `pi`.
-/// Returns `Ok(None)` if any input is a `HeldView`, multi-block without link, has dead rows, or lacks index room.
+/// Resolves a single `HeldRel` into a GPU-bindable `InBlock` or `DeviceView` (A1).
+fn resolve_held_rel(rel: &HeldRel) -> Option<BoundInput> {
+    if rel.k == 0 {
+        return None;
+    }
+    if let Some(view) = &rel.view {
+        // Path 1: block-backed whole view (e.g. `LayerSource`, materialized `FactRows`), zero-copy.
+        if view.whole() && rel.ndead == 0 {
+            if let Some(ib) = view.src.in_block_whole().filter(|b| b.dead == 0) {
+                let col_map: Vec<usize> = view.cols.iter().copied().collect();
+                let is_id = col_map.len() == rel.k && col_map.iter().enumerate().all(|(i, &c)| i == c);
+                return Some(BoundInput::Block {
+                    ib,
+                    index: None,
+                    gpu_build: None,
+                    col_map: (!is_id).then_some(col_map),
+                    eqs: view.eqs.clone(),
+                });
+            }
+        }
+        // Path 2: device-resident syntax view (`node`, `child`, `field`, `loc_*`, `unit`) read in place via `ViewBinds`.
+        #[cfg(feature = "device")]
+        if rel.ndead == 0 {
+            if let Some(dv) = view.src.device_view() {
+                if let Some(dir) = dv.in_place.dir_ref() {
+                    // Whole views and eq-filtered views can both be evaluated directly in place on GPU!
+                    if view.whole() || !view.eqs.is_empty() {
+                        return Some(BoundInput::View {
+                            dir,
+                            kind: dv.in_place.kind,
+                            rows: dv.rows as u32,
+                            in_place: dv.in_place,
+                            kind_table: view.src.kind_table(),
+                            col_map: view.cols.iter().copied().collect(),
+                            eqs: view.eqs.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    // Regular relation: supports dead rows (`in_block_dead` -> `ClassPart::killed`) AND multi-block linked relations!
+    let ib = if rel.ndead > 0 {
+        rel.rows.in_block_dead(&rel.dead)?
+    } else {
+        rel.rows.in_one_block().or_else(|| rel.rows.in_block())?
+    };
+    if ib.rows as usize != rel.n {
+        return None;
+    }
+    Some(BoundInput::Block { ib, index: None, gpu_build: None, col_map: None, eqs: Vec::new() })
+}
+
+/// Resolves or reserves a hash index on `cols` for `ib`.
+/// When `gpu_index_build` is `true` and no index exists yet, reserves room for the GPU `class_index` kernel (A2) so
+/// zero host CPU is spent building the hash table!
+fn resolve_or_reserve_index(
+    ib: &InBlock,
+    cols: &[u16],
+    gpu_index_build: bool,
+) -> Option<(usize, Option<ReservedGpuIndex>)> {
+    if let Some(idx) = ib.found_index(cols) {
+        return Some((idx, None));
+    }
+    // Dead-row deltas (`ib.dead != 0`) or hybrid CPU+GPU mode build/reuse via `own_index` or reserve on base block.
+    if gpu_index_build && ib.dead == 0 && ib.far().is_none() && ib.relation().base_rows == 0 && !cols.is_empty() && cols.len() <= rerail_blocks::relation::MAX_KEY {
+        let _g = ib.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+        let r = ib.relation();
+        if let Some(idx) = r.find_index(cols, ib.rows) {
+            return Some((idx, None));
+        }
+        // SAFETY: under `ib.facts.ix` lock; rows `0..ib.rows` are frozen; room committed only after GPU finishes.
+        if let Some(room) = unsafe { r.try_reserve_index_from(&ib.facts.block, cols, 0, ib.rows) } {
+            let idx = room.index;
+            let guard = ReservedGpuIndex { ib: ib.clone(), room, key: cols.to_vec(), committed: false };
+            return Some((idx, Some(guard)));
+        }
+    }
+    // Fallback when block is read-only or shared with concurrent CPU thread: host `own_index`.
+    let idx = ib.own_index(cols)?;
+    Some((idx, None))
+}
+
+/// Resolves all shared `InBlock`s, views, and hash indexes for pipeline `pi` (defaulting to host-safe index prep for
+/// compatibility with both GPU-only and concurrent hybrid CPU+GPU callers).
 pub fn prepare_gpu_pipeline(
     plan: &ConePlan,
     pi: usize,
     inputs: &[Arc<HeldRel>],
+) -> anyhow::Result<Option<PreparedGpuPipeline>> {
+    prepare_gpu_pipeline_with(plan, pi, inputs, false)
+}
+
+/// Resolves all shared `InBlock`s, views (A1), and hash indexes for pipeline `pi`.
+/// When `gpu_index_build` is `true`, missing probe/agg hash indexes are reserved for GPU `class_index` construction
+/// inside the same command buffer (A2) instead of hashing synchronously on the host CPU.
+pub fn prepare_gpu_pipeline_with(
+    plan: &ConePlan,
+    pi: usize,
+    inputs: &[Arc<HeldRel>],
+    gpu_index_build: bool,
 ) -> anyhow::Result<Option<PreparedGpuPipeline>> {
     let Some(chain) = gpu_chain_names(plan, pi) else {
         return Ok(None);
@@ -165,7 +420,7 @@ pub fn prepare_gpu_pipeline(
     let SinkPlan::Head { head, out, .. } = &p.sink else {
         return Ok(None);
     };
-    let mut bound: Vec<(usize, InBlock, Option<usize>)> = Vec::new();
+    let mut bound: Vec<(usize, BoundInput)> = Vec::new();
     let mut empty_short_circuit = false;
 
     for (op_idx, (op, &part_name)) in p.ops.iter().zip(&chain).enumerate() {
@@ -175,24 +430,18 @@ pub fn prepare_gpu_pipeline(
         match op {
             OpPlan::Scan { src: ScanSrc::Input(inp_idx), .. } => {
                 let rel = &inputs[*inp_idx];
-                if rel.view.is_some() || rel.k == 0 || rel.ndead > 0 {
-                    return Ok(None);
-                }
-                if rel.n == 0 {
+                if rel.n == 0 && rel.view.as_ref().is_none_or(|v| v.holds_none()) {
                     empty_short_circuit = true;
                     break;
                 }
-                let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) else {
+                let Some(bi) = resolve_held_rel(rel) else {
                     return Ok(None);
                 };
-                bound.push((op_idx, ib, None));
+                bound.push((op_idx, bi));
             }
             OpPlan::Probe { src: ProbeSrc::Input(inp_idx), keys, neg, .. } => {
                 let rel = &inputs[*inp_idx];
-                if rel.view.is_some() || rel.k == 0 || rel.ndead > 0 {
-                    return Ok(None);
-                }
-                if rel.n == 0 {
+                if rel.n == 0 && rel.view.as_ref().is_none_or(|v| v.holds_none()) {
                     if !*neg {
                         empty_short_circuit = true;
                         break;
@@ -200,32 +449,54 @@ pub fn prepare_gpu_pipeline(
                         return Ok(None);
                     }
                 }
-                let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) else {
+                let Some(mut bi) = resolve_held_rel(rel) else {
                     return Ok(None);
                 };
-                let c16: Vec<u16> = keys.iter().map(|&(c, _)| c as u16).collect();
-                let Some(idx) = ib.own_index(&c16) else {
-                    return Ok(None);
-                };
-                bound.push((op_idx, ib, Some(idx)));
+                if let BoundInput::Block { ref ib, ref mut index, ref mut gpu_build, ref col_map, .. } = bi {
+                    let c16: Vec<u16> = keys
+                        .iter()
+                        .map(|&(c, _)| col_map.as_ref().map_or(c, |m| m[c]) as u16)
+                        .collect();
+                    let Some((idx, res)) = resolve_or_reserve_index(ib, &c16, gpu_index_build) else {
+                        return Ok(None);
+                    };
+                    *index = Some(idx);
+                    *gpu_build = res;
+                }
+                bound.push((op_idx, bi));
             }
             OpPlan::Agg { src: ProbeSrc::Input(inp_idx), keys, .. } => {
                 let rel = &inputs[*inp_idx];
-                if rel.view.is_some() || rel.k == 0 || rel.ndead > 0 || rel.n == 0 {
+                if rel.n == 0 && rel.view.as_ref().is_none_or(|v| v.holds_none()) {
                     return Ok(None);
                 }
-                let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) else {
+                let Some(mut bi) = resolve_held_rel(rel) else {
                     return Ok(None);
                 };
-                let c16: Vec<u16> = keys.iter().map(|&(c, _)| c as u16).collect();
-                let Some(idx) = ib.own_index(&c16) else {
-                    return Ok(None);
-                };
-                bound.push((op_idx, ib, Some(idx)));
+                if let BoundInput::Block { ref ib, ref mut index, ref mut gpu_build, ref col_map, .. } = bi {
+                    let c16: Vec<u16> = keys
+                        .iter()
+                        .map(|&(c, _)| col_map.as_ref().map_or(c, |m| m[c]) as u16)
+                        .collect();
+                    let Some((idx, res)) = resolve_or_reserve_index(ib, &c16, gpu_index_build) else {
+                        return Ok(None);
+                    };
+                    *index = Some(idx);
+                    *gpu_build = res;
+                }
+                bound.push((op_idx, bi));
             }
             _ => return Ok(None),
         }
     }
+
+    let input_rows: Vec<u32> = inputs.iter().map(|r| r.n as u32).collect();
+    let scan_rows = match &p.ops[0] {
+        OpPlan::Scan { src: ScanSrc::Input(i), .. } => input_rows[*i],
+        _ => 0,
+    };
+    let descs = plan.plan_descriptors(pi, &input_rows);
+    let est_rows = estimate_output_rows(&descs, scan_rows);
 
     Ok(Some(PreparedGpuPipeline {
         chain,
@@ -233,7 +504,13 @@ pub fn prepare_gpu_pipeline(
         head_k: out.len(),
         bound,
         empty_short_circuit,
+        est_rows,
     }))
+}
+
+#[inline]
+fn remap_col(c: usize, col_map: Option<&[usize]>) -> usize {
+    col_map.map_or(c, |m| m[c])
 }
 
 fn build_scan_part(
@@ -243,6 +520,8 @@ fn build_scan_part(
     binds: &[(usize, usize)],
     consts: &[(usize, i64)],
     tests: &[(usize, usize)],
+    col_map: Option<&[usize]>,
+    extra_eqs: &[(usize, i64)],
 ) -> anyhow::Result<ClassPart> {
     let mut rel_cols: Vec<usize> = Vec::new();
     let mut col_idx = |rc: usize| -> usize {
@@ -255,11 +534,11 @@ fn build_scan_part(
     };
     let mut prog = RowProg::default();
     for &(a, b) in tests {
-        let ca = col_idx(a);
-        let cb = col_idx(b);
+        let ca = col_idx(remap_col(a, col_map));
+        let cb = col_idx(remap_col(b, col_map));
         prog.tests.push((ca, cb));
     }
-    for &(rc, val) in consts {
+    for (rc, val) in consts.iter().map(|&(c, v)| (remap_col(c, col_map), v)).chain(extra_eqs.iter().copied()) {
         let ci = col_idx(rc);
         let c_slot = prog.cols.len() as u32;
         prog.cols.push(Read { src: Src::Col(ci), doc: false });
@@ -277,7 +556,7 @@ fn build_scan_part(
         });
     }
     for &(rc, slot) in binds {
-        let ci = col_idx(rc);
+        let ci = col_idx(remap_col(rc, col_map));
         prog.binds.push((Bind::Read(Read { src: Src::Col(ci), doc: false }), slot));
     }
     let part = ClassPart::scan(rel_off, &rel_cols, &prog)
@@ -291,9 +570,11 @@ fn build_probe_prog(
     binds: &[(usize, usize)],
     tests: &[(usize, usize)],
     extra_col: Option<usize>,
+    col_map: Option<&[usize]>,
+    extra_eqs: &[(usize, i64)],
 ) -> (Vec<(Val, usize)>, Vec<usize>, RowProg, Option<usize>) {
-    let mut all_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    let kv: Vec<(Val, usize)> = keys.iter().map(|&(c, k)| (to_val(k), c)).collect();
+    let mut all_cols: Vec<usize> = keys.iter().map(|&(c, _)| remap_col(c, col_map)).collect();
+    let kv: Vec<(Val, usize)> = keys.iter().map(|&(c, k)| (to_val(k), remap_col(c, col_map))).collect();
     let mut at = |rc: usize| -> usize {
         if let Some(i) = all_cols.iter().position(|&c| c == rc) {
             i
@@ -304,17 +585,67 @@ fn build_probe_prog(
     };
     let mut prog = RowProg::default();
     for &(a, b) in tests {
-        let ca = at(a);
-        let cb = at(b);
+        let ca = at(remap_col(a, col_map));
+        let cb = at(remap_col(b, col_map));
         prog.tests.push((ca, cb));
     }
-    for &(rc, slot) in binds {
+    for &(rc, val) in extra_eqs {
         let ci = at(rc);
+        let c_slot = prog.cols.len() as u32;
+        prog.cols.push(Read { src: Src::Col(ci), doc: false });
+        let p_slot = prog.pars.len() as u32;
+        prog.pars.push(Read { src: Src::Const(val), doc: false });
+        let cmp_op = prog.ops.len() as u32;
+        prog.ops.push([0, c_slot, p_slot | 0x8000_0000, 64 << 8]);
+        prog.last = Some(match prog.last {
+            None => cmp_op,
+            Some(prev) => {
+                let and_op = prog.ops.len() as u32;
+                prog.ops.push([3, prev, cmp_op, 0]);
+                and_op
+            }
+        });
+    }
+    for &(rc, slot) in binds {
+        let ci = at(remap_col(rc, col_map));
         prog.binds.push((Bind::Read(Read { src: Src::Col(ci), doc: false }), slot));
     }
-    let extra_idx = extra_col.map(&mut at);
+    let extra_idx = extra_col.map(|c| at(remap_col(c, col_map)));
     let extra_cols = all_cols[keys.len()..].to_vec();
     (kv, extra_cols, prog, extra_idx)
+}
+
+/// Chooses the GPU view walk (`CPW_*`) for a device-resident syntax view (A1), mirroring `setfix::class_site`.
+#[cfg(feature = "device")]
+fn choose_view_walk(
+    kind: u32,
+    dir: u64,
+    keyed_cols: &[usize],
+    by_cols: &[usize],
+    kind_table: Option<KindTableAt>,
+) -> Option<(u32, u64)> {
+    let own = if (VKIND_LOC_LINE..=VKIND_LOC_DOCOF).contains(&kind) || kind == VKIND_UNIT {
+        0
+    } else if kind == VKIND_FIELD {
+        2
+    } else {
+        1
+    };
+    let owns = kind == VKIND_NODE || kind == VKIND_CHILD || kind == VKIND_FIELD || own == 0;
+    let table = kind_table.filter(|t| dir != 0 && t.dir == dir);
+    if (kind == VKIND_CHILD || kind == VKIND_FIELD) && by_cols.first() == Some(&0) && !by_cols.contains(&own) {
+        Some((CPW_PARENT, 0))
+    } else if owns && by_cols.contains(&own) {
+        Some((CPW_OWN, 0))
+    } else if kind == VKIND_UNIT && by_cols == [1] {
+        Some((CPW_UNIT, 0))
+    } else if kind == VKIND_NODE && keyed_cols.contains(&2) && !keyed_cols.contains(&1) {
+        table.map(|t| (CPW_KIND, dir - t.dir_at + t.at))
+    } else if by_cols.is_empty() {
+        Some((CPW_ROWS, 0))
+    } else {
+        None
+    }
 }
 
 fn build_filter_part(a: Read, b: Read, cmp: u32) -> anyhow::Result<ClassPart> {
@@ -337,34 +668,42 @@ pub struct GpuPipelineOut {
     pub seconds: f64,
 }
 
-/// Dispatches `prep` on the GPU over shared input blocks restricted to `window` `[lo..hi)`.
-/// Returns `Ok(None)` if the device is unavailable or a 64-bit `Sum` aggregate overflowed (`ran.over`).
+/// Builds `ClassPart`s, block references, view bindings, and GPU `IndexBuild` descriptors for `prep`.
 #[cfg(feature = "device")]
-pub fn run_prepared_gpu(
+struct BuiltGpuRule<'a> {
+    parts: Vec<ClassPart>,
+    blocks: Vec<&'a rerail_blocks::block::Block>,
+    far_holders: Vec<Option<(Arc<rerail_logic_core::code_rule_dsl::facts::rows::Facts>, u32)>>,
+    indexes: Vec<rerail_join_classes::device::IndexBuild>,
+    views: Option<rerail_join_classes::device::ViewBinds>,
+    view_checks: Vec<&'a ViewInPlace>,
+    head_part: FactsPart,
+    guess: usize,
+}
+
+#[cfg(feature = "device")]
+fn build_gpu_rule<'a>(
     plan: &ConePlan,
     pi: usize,
     inputs: &[Arc<HeldRel>],
-    prep: &PreparedGpuPipeline,
+    prep: &'a PreparedGpuPipeline,
     window: ScanWindow,
-) -> anyhow::Result<Option<GpuPipelineOut>> {
-    use rerail_join_classes::device::{HeadRun, RuleRun, run_stratum};
-
-    if prep.empty_short_circuit {
-        let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
-        return Ok(Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 }));
-    }
+) -> anyhow::Result<Option<BuiltGpuRule<'a>>> {
     let p = &plan.pipelines[pi];
-    let OpPlan::Scan { src: ScanSrc::Input(scan_inp), .. } = &p.ops[0] else {
-        return Ok(None);
+    let scan_n = match &p.ops[0] {
+        OpPlan::Scan { src: ScanSrc::Input(scan_inp), .. } => match &prep.bound[0].1 {
+            BoundInput::View { rows, .. } => *rows,
+            BoundInput::Block { ib, .. } => ib.rows.min(inputs[*scan_inp].n as u32),
+        },
+        _ => return Ok(None),
     };
-    let scan_n = inputs[*scan_inp].n as u32;
     let (scan_lo, scan_hi) = window.clamp(0, scan_n);
     if scan_lo >= scan_hi {
-        let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
-        return Ok(Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 }));
+        return Ok(None);
     }
 
-    let init_cap = (scan_hi - scan_lo).clamp(64, 65_536) as usize;
+    let window_frac = f64::from(scan_hi - scan_lo) / f64::from(scan_n.max(1));
+    let init_cap = ((prep.est_rows as f64 * window_frac).ceil() as usize).clamp(64, 1_048_576);
     let head_part = FactsPart::for_writes_with_room(prep.head_k, init_cap, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
     let head_off = offset(&head_part.facts().block, head_part.rel());
 
@@ -372,39 +711,105 @@ pub fn run_prepared_gpu(
     let mut blocks: Vec<&rerail_blocks::block::Block> = Vec::with_capacity(prep.bound.len());
     let mut far_holders: Vec<Option<(Arc<rerail_logic_core::code_rule_dsl::facts::rows::Facts>, u32)>> =
         Vec::with_capacity(prep.bound.len());
+    let mut indexes: Vec<rerail_join_classes::device::IndexBuild> = Vec::new();
+    let mut view_in_places: Vec<&ViewInPlace> = Vec::new();
 
     let mut bound_cursor = 0usize;
     for (op_idx, op) in p.ops.iter().enumerate() {
         match op {
             OpPlan::Scan { binds, consts, tests, .. } => {
-                let (b_op, ref ib, _) = prep.bound[bound_cursor];
+                let (b_op, ref bi) = prep.bound[bound_cursor];
                 debug_assert_eq!(b_op, op_idx);
                 bound_cursor += 1;
-                let rel_off = offset(&ib.facts.block, ib.relation());
-                parts.push(build_scan_part(rel_off, scan_lo, scan_hi, binds, consts, tests)?);
-                blocks.push(&ib.facts.block);
-                far_holders.push(ib.far().zip(ib.far_link_at()).map(|(f, a)| (f, a as u32)));
+                match bi {
+                    BoundInput::Block { ib, col_map, eqs, .. } => {
+                        let rel_off = offset(&ib.facts.block, ib.relation());
+                        let mut cp = build_scan_part(
+                            rel_off,
+                            scan_lo,
+                            scan_hi,
+                            binds,
+                            consts,
+                            tests,
+                            col_map.as_deref(),
+                            eqs,
+                        )?;
+                        if ib.dead != 0 {
+                            cp = cp.killed(ib.dead as u64);
+                        }
+                        parts.push(cp);
+                        blocks.push(&ib.facts.block);
+                        far_holders.push(ib.far().zip(ib.far_link_at()).map(|(f, a)| (f, a as u32)));
+                    }
+                    BoundInput::View { dir, kind, rows, in_place, kind_table, col_map, eqs } => {
+                        // Windowed sub-range over a view falls back to full-view scan on GPU only when full window.
+                        if scan_lo != 0 || scan_hi != *rows {
+                            return Ok(None);
+                        }
+                        let mut vkeys: Vec<(usize, KeyPlan)> = consts
+                            .iter()
+                            .map(|&(c, v)| (col_map[c], KeyPlan::Const(v)))
+                            .collect();
+                        vkeys.extend(eqs.iter().map(|&(c, v)| (c, KeyPlan::Const(v))));
+                        let keyed: Vec<usize> = vkeys.iter().map(|&(c, _)| c).collect();
+                        let Some((walk, table)) = choose_view_walk(*kind, *dir, &keyed, &[], *kind_table) else {
+                            return Ok(None);
+                        };
+                        let (kv, extra_cols, prog, _) = build_probe_prog(&vkeys, binds, tests, None, Some(col_map), &[]);
+                        let cp = ClassPart::probe(0, 0, &kv, &extra_cols, &prog)
+                            .map_err(|e| anyhow::anyhow!("gpu view scan: {e}"))?
+                            .viewed(*dir, *kind, *rows, walk, table, 0);
+                        parts.push(cp);
+                        view_in_places.push(in_place);
+                    }
+                }
             }
             OpPlan::Probe { keys, binds, tests, neg, semi, .. } => {
-                let (b_op, ref ib, idx) = prep.bound[bound_cursor];
+                let (b_op, ref bi) = prep.bound[bound_cursor];
                 debug_assert_eq!(b_op, op_idx);
                 bound_cursor += 1;
-                let idx = idx.expect("probe hash index");
-                let rel_off = offset(&ib.facts.block, ib.relation());
                 let use_binds: &[(usize, usize)] = if *neg || *semi { &[] } else { binds };
-                let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None);
-                let cp = ClassPart::probe(rel_off, idx, &kv, &extra_cols, &prog)
-                    .map_err(|e| anyhow::anyhow!("gpu ClassPart::probe: {e}"))?;
-                parts.push(cp);
-                blocks.push(&ib.facts.block);
-                far_holders.push(ib.far().zip(ib.far_link_at()).map(|(f, a)| (f, a as u32)));
+                match bi {
+                    BoundInput::Block { ib, index, gpu_build, col_map, eqs } => {
+                        let idx = index.expect("probe hash index");
+                        let block_slot = blocks.len();
+                        if let Some(res) = gpu_build {
+                            indexes.push(res.index_build(block_slot));
+                        }
+                        let rel_off = offset(&ib.facts.block, ib.relation());
+                        let (kv, extra_cols, prog, _) =
+                            build_probe_prog(keys, use_binds, tests, None, col_map.as_deref(), eqs);
+                        let mut cp = ClassPart::probe(rel_off, idx, &kv, &extra_cols, &prog)
+                            .map_err(|e| anyhow::anyhow!("gpu ClassPart::probe: {e}"))?;
+                        if ib.dead != 0 {
+                            cp = cp.killed(ib.dead as u64);
+                        }
+                        parts.push(cp);
+                        blocks.push(&ib.facts.block);
+                        far_holders.push(ib.far().zip(ib.far_link_at()).map(|(f, a)| (f, a as u32)));
+                    }
+                    BoundInput::View { dir, kind, rows, in_place, kind_table, col_map, eqs } => {
+                        let by: Vec<usize> = keys.iter().map(|&(c, _)| col_map[c]).collect();
+                        let mut vkeys: Vec<(usize, KeyPlan)> = keys.iter().map(|&(c, k)| (col_map[c], k)).collect();
+                        vkeys.extend(eqs.iter().map(|&(c, v)| (c, KeyPlan::Const(v))));
+                        let keyed: Vec<usize> = vkeys.iter().map(|&(c, _)| c).collect();
+                        let Some((walk, table)) = choose_view_walk(*kind, *dir, &keyed, &by, *kind_table) else {
+                            return Ok(None);
+                        };
+                        let (kv, extra_cols, prog, _) =
+                            build_probe_prog(&vkeys, use_binds, tests, None, Some(col_map), &[]);
+                        let cp = ClassPart::probe(0, 0, &kv, &extra_cols, &prog)
+                            .map_err(|e| anyhow::anyhow!("gpu view probe: {e}"))?
+                            .viewed(*dir, *kind, *rows, walk, table, 0);
+                        parts.push(cp);
+                        view_in_places.push(in_place);
+                    }
+                }
             }
             OpPlan::Agg { kind, keys, tests, col, out, bind, .. } => {
-                let (b_op, ref ib, idx) = prep.bound[bound_cursor];
+                let (b_op, ref bi) = prep.bound[bound_cursor];
                 debug_assert_eq!(b_op, op_idx);
                 bound_cursor += 1;
-                let idx = idx.expect("agg hash index");
-                let rel_off = offset(&ib.facts.block, ib.relation());
                 let kind_u32 = match kind {
                     AggKind::Count => 0u32,
                     AggKind::Sum => 1u32,
@@ -413,12 +818,42 @@ pub fn run_prepared_gpu(
                     _ => return Ok(None),
                 };
                 let extra = if kind_u32 == 0 { None } else { *col };
-                let (kv, extra_cols, prog, col_idx) = build_probe_prog(keys, &[], tests, extra);
-                let cp = ClassPart::agg(rel_off, idx, &kv, &extra_cols, &prog, kind_u32, col_idx, *bind, *out)
-                    .map_err(|e| anyhow::anyhow!("gpu ClassPart::agg: {e}"))?;
-                parts.push(cp);
-                blocks.push(&ib.facts.block);
-                far_holders.push(ib.far().zip(ib.far_link_at()).map(|(f, a)| (f, a as u32)));
+                match bi {
+                    BoundInput::Block { ib, index, gpu_build, col_map, eqs } => {
+                        let idx = index.expect("agg hash index");
+                        let block_slot = blocks.len();
+                        if let Some(res) = gpu_build {
+                            indexes.push(res.index_build(block_slot));
+                        }
+                        let rel_off = offset(&ib.facts.block, ib.relation());
+                        let (kv, extra_cols, prog, col_idx) =
+                            build_probe_prog(keys, &[], tests, extra, col_map.as_deref(), eqs);
+                        let mut cp = ClassPart::agg(rel_off, idx, &kv, &extra_cols, &prog, kind_u32, col_idx, *bind, *out)
+                            .map_err(|e| anyhow::anyhow!("gpu ClassPart::agg: {e}"))?;
+                        if ib.dead != 0 {
+                            cp = cp.killed(ib.dead as u64);
+                        }
+                        parts.push(cp);
+                        blocks.push(&ib.facts.block);
+                        far_holders.push(ib.far().zip(ib.far_link_at()).map(|(f, a)| (f, a as u32)));
+                    }
+                    BoundInput::View { dir, kind: vkind, rows, in_place, kind_table, col_map, eqs } => {
+                        let by: Vec<usize> = keys.iter().map(|&(c, _)| col_map[c]).collect();
+                        let mut vkeys: Vec<(usize, KeyPlan)> = keys.iter().map(|&(c, k)| (col_map[c], k)).collect();
+                        vkeys.extend(eqs.iter().map(|&(c, v)| (c, KeyPlan::Const(v))));
+                        let keyed: Vec<usize> = vkeys.iter().map(|&(c, _)| c).collect();
+                        let Some((walk, table)) = choose_view_walk(*vkind, *dir, &keyed, &by, *kind_table) else {
+                            return Ok(None);
+                        };
+                        let (kv, extra_cols, prog, col_idx) =
+                            build_probe_prog(&vkeys, &[], tests, extra, Some(col_map), &[]);
+                        let cp = ClassPart::agg(0, 0, &kv, &extra_cols, &prog, kind_u32, col_idx, *bind, *out)
+                            .map_err(|e| anyhow::anyhow!("gpu view agg: {e}"))?
+                            .viewed(*dir, *vkind, *rows, walk, table, 0);
+                        parts.push(cp);
+                        view_in_places.push(in_place);
+                    }
+                }
             }
             OpPlan::Eq { a, b } => parts.push(build_filter_part(to_read(*a), to_read(*b), 0)?),
             OpPlan::Ne { a, b } => parts.push(build_filter_part(to_read(*a), to_read(*b), 1)?),
@@ -443,6 +878,11 @@ pub fn run_prepared_gpu(
         }
     }
 
+    // Check Metal 31-buffer (`UKL_BLOCKS = 20`) ceiling before emitting!
+    if ArenaBlockPacker::distinct_blocks(&blocks) > MAX_SAFE_GPU_BLOCKS {
+        return Ok(None);
+    }
+
     let SinkPlan::Head { out: terms, .. } = &p.sink else {
         return Ok(None);
     };
@@ -456,25 +896,76 @@ pub fn run_prepared_gpu(
         .collect();
     parts.push(ClassPart::emit_of(head_off, &emit_vals).map_err(|e| anyhow::anyhow!("gpu ClassPart::emit_of: {e}"))?);
 
+    let views = if view_in_places.is_empty() {
+        None
+    } else {
+        let mut vb = rerail_join_classes::device::ViewBinds::default();
+        let first_fmt = view_in_places[0].format;
+        vb.format = if view_in_places.iter().all(|v| v.format == first_fmt) { first_fmt } else { 0 };
+        if vb.format != 0 {
+            let at = std::mem::offset_of!(rerail_clif::view::TapeView, format);
+            vb.prelude = format!("#define clif_view(v,a) (((a)=={at}u)?{}u:(v)[(a)/4u])\n", vb.format);
+        }
+        for v in &view_in_places {
+            vb.reads.extend(v.buffers.iter().cloned());
+            vb.fixed.extend(v.fixed.iter().cloned());
+            vb.caches.extend(v.caches.iter().filter_map(|z| z.buffer.clone()));
+        }
+        Some(vb)
+    };
+
+    Ok(Some(BuiltGpuRule {
+        parts,
+        blocks,
+        far_holders,
+        indexes,
+        views,
+        view_checks: view_in_places,
+        head_part,
+        guess: init_cap,
+    }))
+}
+
+/// Dispatches `prep` on the GPU over shared input blocks/views restricted to `window` `[lo..hi)`.
+/// Returns `Ok(None)` if the device is unavailable, a 64-bit `Sum` overflowed, or a 16z view cache missed.
+#[cfg(feature = "device")]
+pub fn run_prepared_gpu(
+    plan: &ConePlan,
+    pi: usize,
+    inputs: &[Arc<HeldRel>],
+    prep: &PreparedGpuPipeline,
+    window: ScanWindow,
+) -> anyhow::Result<Option<GpuPipelineOut>> {
+    use rerail_join_classes::device::{HeadRun, RuleRun, run_stratum};
+
+    if prep.empty_short_circuit {
+        let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
+        return Ok(Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 }));
+    }
+    let Some(built) = build_gpu_rule(plan, pi, inputs, prep, window)? else {
+        let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
+        return Ok(Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 }));
+    };
+
     let fars: Vec<Option<(&rerail_blocks::block::Block, u32)>> =
-        far_holders.iter().map(|opt| opt.as_ref().map(|(f, a)| (f.block.as_ref(), *a))).collect();
+        built.far_holders.iter().map(|opt| opt.as_ref().map(|(f, a)| (f.block.as_ref(), *a))).collect();
     let rule = RuleRun {
         chain: &prep.chain,
-        parts: &parts,
-        blocks,
+        parts: &built.parts,
+        blocks: built.blocks,
         fars,
         head: 0,
-        guess: (scan_hi - scan_lo) as usize,
+        guess: built.guess,
         atoms: None,
         automata: None,
         kept: None,
-        indexes: &[],
+        indexes: &built.indexes,
         screens: Vec::new(),
-        views: None,
+        views: built.views.as_ref(),
     };
     let head_run = HeadRun {
-        block: &head_part.facts().block,
-        rel: head_part.rel(),
+        block: &built.head_part.facts().block,
+        rel: built.head_part.rel(),
         held: None,
         rows: 0,
         sort: None,
@@ -484,13 +975,12 @@ pub fn run_prepared_gpu(
         Ok(r) => r,
         Err(e) => return Err(anyhow::anyhow!("gpu run_stratum: {e}")),
     };
-    if ran.over {
+    if ran.over || built.view_checks.iter().any(|v| v.cache_failed() > v.failed) {
         return Ok(None);
     }
     let written = ran.rows.first().copied().unwrap_or(0);
-    // `run_stratum` already advances `head_part.rel().rows.len` to `written` on the device.
-    debug_assert_eq!(head_part.len(), written);
-    Ok(Some(GpuPipelineOut { part: head_part, rows: written, launches: ran.launches, seconds: ran.seconds }))
+    debug_assert_eq!(built.head_part.len(), written);
+    Ok(Some(GpuPipelineOut { part: built.head_part, rows: written, launches: ran.launches, seconds: ran.seconds }))
 }
 
 #[cfg(not(feature = "device"))]
@@ -504,13 +994,524 @@ pub fn run_prepared_gpu(
     Ok(None)
 }
 
-/// Runs `plan` 100% on the GPU over shared `Facts` blocks (and shared `LocalOrderBlock`s / `TapeView`s) when eligible
-/// and a GPU is available, else falls back cleanly to CPU `runner::run_cone`.
+/// Commits any GPU-built hash indexes (`ReservedGpuIndex`) held by `prep` once the GPU command buffer has completed.
+fn commit_gpu_indexes(prep: &mut PreparedGpuPipeline) {
+    for (_, bi) in &mut prep.bound {
+        if let BoundInput::Block { gpu_build: Some(res), .. } = bi {
+            res.commit();
+        }
+    }
+}
+
+/// Wave command-buffer batcher (A4): encodes multiple independent prepared GPU pipelines into ONE shared GPU `Pass`
+/// (`Launch::encode` -> single `pass.commit_wait()` -> `Launch::after`), amortizing Metal's ~200 µs wall / ~85 µs host
+/// CPU submission cost across all pipelines in the wave.
+pub struct GpuConeWave<'a> {
+    items: Vec<(&'a ConePlan, usize, &'a [Arc<HeldRel>], &'a PreparedGpuPipeline, ScanWindow)>,
+}
+
+impl<'a> Default for GpuConeWave<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a> GpuConeWave<'a> {
+    pub fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    pub fn push(
+        &mut self,
+        plan: &'a ConePlan,
+        pi: usize,
+        inputs: &'a [Arc<HeldRel>],
+        prep: &'a PreparedGpuPipeline,
+        window: ScanWindow,
+    ) {
+        self.items.push((plan, pi, inputs, prep, window));
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Executes every queued pipeline in as few GPU command buffers as possible (1 `Pass` when no queue overflows).
+    #[cfg(feature = "device")]
+    pub fn run(self) -> anyhow::Result<Vec<Option<GpuPipelineOut>>> {
+        use rerail_accel_gpu::gpu::join::Pass;
+        use rerail_join_classes::device::{HeadRun, Launch, RuleRun};
+
+        let n = self.items.len();
+        let mut results: Vec<Option<GpuPipelineOut>> = (0..n).map(|_| None).collect();
+        if n == 0 {
+            return Ok(results);
+        }
+
+        struct Pending<'a> {
+            idx: usize,
+            prep: &'a PreparedGpuPipeline,
+            built: BuiltGpuRule<'a>,
+            launch: Option<Launch>,
+        }
+
+        let mut active: Vec<Pending<'a>> = Vec::with_capacity(n);
+        for (idx, (plan, pi, inputs, prep, window)) in self.items.into_iter().enumerate() {
+            if prep.empty_short_circuit {
+                let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
+                results[idx] = Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 });
+                continue;
+            }
+            let Some(built) = build_gpu_rule(plan, pi, inputs, prep, window)? else {
+                continue;
+            };
+            active.push(Pending { idx, prep, built, launch: None });
+        }
+
+        // Loop until every pending cone in the wave finishes (normally 1 single shared `Pass`!).
+        while !active.is_empty() {
+            let pass = Pass::new().map_err(|e| anyhow::anyhow!("gpu wave Pass::new: {e}"))?;
+            for item in &mut active {
+                let fars: Vec<Option<(&rerail_blocks::block::Block, u32)>> = item
+                    .built
+                    .far_holders
+                    .iter()
+                    .map(|opt| opt.as_ref().map(|(f, a)| (f.block.as_ref(), *a)))
+                    .collect();
+                let rules = [RuleRun {
+                    chain: &item.prep.chain,
+                    parts: &item.built.parts,
+                    blocks: item.built.blocks.clone(),
+                    fars,
+                    head: 0,
+                    guess: item.built.guess,
+                    atoms: None,
+                    automata: None,
+                    kept: None,
+                    indexes: &item.built.indexes,
+                    screens: Vec::new(),
+                    views: item.built.views.as_ref(),
+                }];
+                let heads = [HeadRun {
+                    block: &item.built.head_part.facts().block,
+                    rel: item.built.head_part.rel(),
+                    held: None,
+                    rows: 0,
+                    sort: None,
+                    lat: None,
+                }];
+                if item.launch.is_none() {
+                    item.launch = Some(
+                        Launch::new(&rules, &heads)
+                            .map_err(|e| anyhow::anyhow!("gpu wave Launch::new: {e}"))?,
+                    );
+                }
+                item.launch
+                    .as_mut()
+                    .expect("launch initialized")
+                    .encode(&rules, &heads, &pass)
+                    .map_err(|e| anyhow::anyhow!("gpu wave Launch::encode: {e}"))?;
+            }
+            let seconds = pass.commit_wait().map_err(|e| anyhow::anyhow!("gpu wave commit_wait: {e}"))?;
+            let per_item_sec = seconds / (active.len() as f64).max(1.0);
+
+            let mut next_active = Vec::new();
+            for mut item in active {
+                let done = {
+                    let fars: Vec<Option<(&rerail_blocks::block::Block, u32)>> = item
+                        .built
+                        .far_holders
+                        .iter()
+                        .map(|opt| opt.as_ref().map(|(f, a)| (f.block.as_ref(), *a)))
+                        .collect();
+                    let rules = [RuleRun {
+                        chain: &item.prep.chain,
+                        parts: &item.built.parts,
+                        blocks: item.built.blocks.clone(),
+                        fars,
+                        head: 0,
+                        guess: item.built.guess,
+                        atoms: None,
+                        automata: None,
+                        kept: None,
+                        indexes: &item.built.indexes,
+                        screens: Vec::new(),
+                        views: item.built.views.as_ref(),
+                    }];
+                    let heads = [HeadRun {
+                        block: &item.built.head_part.facts().block,
+                        rel: item.built.head_part.rel(),
+                        held: None,
+                        rows: 0,
+                        sort: None,
+                        lat: None,
+                    }];
+                    item.launch
+                        .as_mut()
+                        .expect("launch initialized")
+                        .after(&rules, &heads, per_item_sec)
+                        .map_err(|e| anyhow::anyhow!("gpu wave Launch::after: {e}"))?
+                };
+                if let Some(ran) = done {
+                    if !ran.over && !item.built.view_checks.iter().any(|v| v.cache_failed() > v.failed) {
+                        let written = ran.rows.first().copied().unwrap_or(0);
+                        results[item.idx] = Some(GpuPipelineOut {
+                            part: item.built.head_part,
+                            rows: written,
+                            launches: ran.launches,
+                            seconds: ran.seconds,
+                        });
+                    }
+                } else {
+                    next_active.push(item);
+                }
+            }
+            active = next_active;
+        }
+        Ok(results)
+    }
+
+    #[cfg(not(feature = "device"))]
+    pub fn run(self) -> anyhow::Result<Vec<Option<GpuPipelineOut>>> {
+        Ok((0..self.items.len()).map(|_| None).collect())
+    }
+}
+
+/// Executes a `ConeStage::Recursive` cone 100% GPU-resident across delta rounds via `join_classes::device::run_rounds`
+/// (`ClassPart::over_head`, `MapOf`) with zero CPU round-trips between iterations (A2).
+/// Returns `Ok(Some(report))` if handled on GPU, or `Ok(None)` to fall back cleanly to CPU `runner::run_cone`.
+#[cfg(feature = "device")]
+pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
+    use rerail_join_classes::device::{HeadRun, MapOf, RuleRun, run_rounds};
+
+    let t0 = Instant::now();
+    if plan.stages.len() != 1 || !plan.gates.is_empty() || !plan.requests.is_empty() || !gpu_available() {
+        return Ok(None);
+    }
+    let ConeStage::Recursive { heads: rec_heads, seeds, steps: deltas } = &plan.stages[0] else {
+        return Ok(None);
+    };
+    if rec_heads.is_empty() || seeds.is_empty() || deltas.is_empty() {
+        return Ok(None);
+    }
+    if rec_heads.iter().any(|&h| plan.heads[h].lattice.is_some() || plan.heads[h].k == 0 || plan.heads[h].k > 8) {
+        return Ok(None);
+    }
+
+    // Check every seed and delta pipeline is GPU-lowerable (`KERNELS` or `class_interp`).
+    let mut seed_chains: Vec<Vec<&'static str>> = Vec::with_capacity(seeds.len());
+    for &pi in seeds {
+        let Some(c) = gpu_chain_names(plan, pi) else { return Ok(None) };
+        seed_chains.push(c);
+    }
+    let mut delta_chains: Vec<Vec<&'static str>> = Vec::with_capacity(deltas.len());
+    for &pi in deltas {
+        let Some(c) = gpu_chain_names(plan, pi) else { return Ok(None) };
+        delta_chains.push(c);
+    }
+
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    let mut input_blocks: Vec<Option<InBlock>> = Vec::with_capacity(inputs.len());
+    for rel in &inputs {
+        let ib = match resolve_held_rel(rel) {
+            Some(BoundInput::Block { ib, col_map: None, eqs, .. }) if eqs.is_empty() => Some(ib),
+            _ => None,
+        };
+        input_blocks.push(ib);
+    }
+
+    // Allocate one GPU-writable `FactsPart` per recursive head.
+    let (cap, cut) = at.width_limits();
+    let head_cap = cap.clamp(256, 262_144);
+    let mut head_parts: Vec<FactsPart> = Vec::with_capacity(rec_heads.len());
+    let mut head_pos = vec![usize::MAX; plan.heads.len()];
+    for (local_h, &h) in rec_heads.iter().enumerate() {
+        head_pos[h] = local_h;
+        head_parts.push(
+            FactsPart::for_writes_with_room(plan.heads[h].k, head_cap, 0).map_err(|e| anyhow::anyhow!("{e}"))?,
+        );
+    }
+
+    let mut maps: Vec<MapOf> = Vec::new();
+    let mut map_for = |local_h: usize, cols: &[u32], delta: bool| -> usize {
+        if let Some(pos) = maps.iter().position(|m| m.head == local_h && m.cols == cols && m.delta == delta) {
+            pos
+        } else {
+            maps.push(MapOf { head: local_h, cols: cols.to_vec(), delta });
+            maps.len() - 1
+        }
+    };
+
+    let build_rec_rule = |pi: usize,
+                          chain: &[&'static str],
+                          maps_fn: &mut dyn FnMut(usize, &[u32], bool) -> usize|
+     -> anyhow::Result<Option<(Vec<ClassPart>, Vec<usize>, Vec<Option<usize>>, usize)>> {
+        let p = &plan.pipelines[pi];
+        let SinkPlan::Head { head, out: terms, .. } = &p.sink else { return Ok(None) };
+        let lh = head_pos[*head];
+        if lh == usize::MAX {
+            return Ok(None);
+        }
+        let mut parts: Vec<ClassPart> = Vec::with_capacity(p.ops.len() + 1);
+        // Each entry is `Some(inp_idx)` for an input block or `None` with `head_blk_idx` for a head block.
+        let mut blk_refs: Vec<usize> = Vec::new();
+        let mut is_head_blk: Vec<Option<usize>> = Vec::new();
+
+        for (op, &_name) in p.ops.iter().zip(chain) {
+            match op {
+                OpPlan::Scan { src, binds, consts, tests, .. } => match *src {
+                    ScanSrc::Input(inp_idx) => {
+                        let Some(ref ib) = input_blocks[inp_idx] else { return Ok(None) };
+                        let rel_off = offset(&ib.facts.block, ib.relation());
+                        let mut cp = build_scan_part(rel_off, 0, ib.rows, binds, consts, tests, None, &[])?;
+                        if ib.dead != 0 {
+                            cp = cp.killed(ib.dead as u64);
+                        }
+                        parts.push(cp);
+                        blk_refs.push(inp_idx);
+                        is_head_blk.push(None);
+                    }
+                    ScanSrc::HeadFull(h) | ScanSrc::HeadDelta(h) => {
+                        let is_delta = matches!(src, ScanSrc::HeadDelta(_));
+                        let src_lh = head_pos[h];
+                        if src_lh == usize::MAX || !consts.is_empty() {
+                            return Ok(None);
+                        }
+                        let hp = &head_parts[src_lh];
+                        let rel_off = offset(&hp.facts().block, hp.rel());
+                        let cp = build_scan_part(rel_off, 0, 0, binds, &[], tests, None, &[])?
+                            .over_head(src_lh, is_delta, None);
+                        parts.push(cp);
+                        blk_refs.push(0);
+                        is_head_blk.push(Some(src_lh));
+                    }
+                    ScanSrc::Streamed => return Ok(None),
+                },
+                OpPlan::Probe { src, keys, binds, tests, neg, semi, .. } => {
+                    let use_binds: &[(usize, usize)] = if *neg || *semi { &[] } else { binds };
+                    match *src {
+                        ProbeSrc::Input(inp_idx) => {
+                            let Some(ref ib) = input_blocks[inp_idx] else { return Ok(None) };
+                            let c16: Vec<u16> = keys.iter().map(|&(c, _)| c as u16).collect();
+                            let Some(idx) = ib.own_index(&c16) else { return Ok(None) };
+                            let rel_off = offset(&ib.facts.block, ib.relation());
+                            let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None, None, &[]);
+                            let mut cp = ClassPart::probe(rel_off, idx, &kv, &extra_cols, &prog)
+                                .map_err(|e| anyhow::anyhow!("gpu rec probe: {e}"))?;
+                            if ib.dead != 0 {
+                                cp = cp.killed(ib.dead as u64);
+                            }
+                            parts.push(cp);
+                            blk_refs.push(inp_idx);
+                            is_head_blk.push(None);
+                        }
+                        ProbeSrc::HeadFull(h) | ProbeSrc::HeadDelta(h) => {
+                            let is_delta = matches!(src, ProbeSrc::HeadDelta(_));
+                            let src_lh = head_pos[h];
+                            if src_lh == usize::MAX {
+                                return Ok(None);
+                            }
+                            let cols_u32: Vec<u32> = keys.iter().map(|&(c, _)| c as u32).collect();
+                            let mid = maps_fn(src_lh, &cols_u32, is_delta);
+                            let hp = &head_parts[src_lh];
+                            let rel_off = offset(&hp.facts().block, hp.rel());
+                            let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None, None, &[]);
+                            let cp = ClassPart::probe(rel_off, 0, &kv, &extra_cols, &prog)
+                                .map_err(|e| anyhow::anyhow!("gpu rec head probe: {e}"))?
+                                .over_head(src_lh, is_delta, Some(mid));
+                            parts.push(cp);
+                            blk_refs.push(0);
+                            is_head_blk.push(Some(src_lh));
+                        }
+                    }
+                }
+                OpPlan::Eq { a, b } => parts.push(build_filter_part(to_read(*a), to_read(*b), 0)?),
+                OpPlan::Ne { a, b } => parts.push(build_filter_part(to_read(*a), to_read(*b), 1)?),
+                OpPlan::Lt { a, b, or_eq } => {
+                    parts.push(build_filter_part(to_read(*a), to_read(*b), if *or_eq { 3 } else { 2 })?)
+                }
+                OpPlan::Doc { a, b, eq } => {
+                    parts.push(build_filter_part(to_doc_read(*a), to_doc_read(*b), if *eq { 0 } else { 1 })?)
+                }
+                OpPlan::Let { out, src } => {
+                    parts.push(ClassPart::map(&[(to_read(*src), *out)]).map_err(|e| anyhow::anyhow!("{e}"))?);
+                }
+                OpPlan::DocOf { out, n, bind: true } => {
+                    parts.push(ClassPart::map(&[(to_doc_read(*n), *out)]).map_err(|e| anyhow::anyhow!("{e}"))?);
+                }
+                _ => return Ok(None),
+            }
+        }
+        let head_off = offset(&head_parts[lh].facts().block, head_parts[lh].rel());
+        let emit_vals: Vec<Val> = terms
+            .iter()
+            .map(|t| match *t {
+                TermPlan::Slot(s) => Val::Slot(s),
+                TermPlan::Const(c) => Val::Const(c),
+                TermPlan::Cat(..) => unreachable!(),
+            })
+            .collect();
+        parts.push(ClassPart::emit_of(head_off, &emit_vals).map_err(|e| anyhow::anyhow!("{e}"))?);
+        Ok(Some((parts, blk_refs, is_head_blk, lh)))
+    };
+
+    let mut seed_built = Vec::with_capacity(seeds.len());
+    for (&pi, chain) in seeds.iter().zip(&seed_chains) {
+        let Some(b) = build_rec_rule(pi, chain, &mut map_for)? else { return Ok(None) };
+        seed_built.push(b);
+    }
+    let mut delta_built = Vec::with_capacity(deltas.len());
+    for (&pi, chain) in deltas.iter().zip(&delta_chains) {
+        let Some(b) = build_rec_rule(pi, chain, &mut map_for)? else { return Ok(None) };
+        delta_built.push(b);
+    }
+
+    let head_runs: Vec<HeadRun<'_>> = head_parts
+        .iter()
+        .map(|hp| HeadRun { block: &hp.facts().block, rel: hp.rel(), held: None, rows: 0, sort: None, lat: None })
+        .collect();
+
+    let mut seed_runs: Vec<RuleRun<'_>> = Vec::with_capacity(seed_built.len());
+    for (chain, (parts, blk_refs, is_head_blk, lh)) in seed_chains.iter().zip(&seed_built) {
+        let mut blocks: Vec<&rerail_blocks::block::Block> = Vec::with_capacity(blk_refs.len());
+        for (&inp_idx, &h_opt) in blk_refs.iter().zip(is_head_blk) {
+            if let Some(sh) = h_opt {
+                blocks.push(head_parts[sh].facts().block.as_ref());
+            } else {
+                blocks.push(input_blocks[inp_idx].as_ref().expect("input block").facts.block.as_ref());
+            }
+        }
+        seed_runs.push(RuleRun {
+            chain,
+            parts,
+            blocks,
+            fars: Vec::new(),
+            head: *lh,
+            guess: 256,
+            atoms: None,
+            automata: None,
+            kept: None,
+            indexes: &[],
+            screens: Vec::new(),
+            views: None,
+        });
+    }
+    let mut delta_runs: Vec<RuleRun<'_>> = Vec::with_capacity(delta_built.len());
+    for (chain, (parts, blk_refs, is_head_blk, lh)) in delta_chains.iter().zip(&delta_built) {
+        let mut blocks: Vec<&rerail_blocks::block::Block> = Vec::with_capacity(blk_refs.len());
+        for (&inp_idx, &h_opt) in blk_refs.iter().zip(is_head_blk) {
+            if let Some(sh) = h_opt {
+                blocks.push(head_parts[sh].facts().block.as_ref());
+            } else {
+                blocks.push(input_blocks[inp_idx].as_ref().expect("input block").facts.block.as_ref());
+            }
+        }
+        delta_runs.push(RuleRun {
+            chain,
+            parts,
+            blocks,
+            fars: Vec::new(),
+            head: *lh,
+            guess: 256,
+            atoms: None,
+            automata: None,
+            kept: None,
+            indexes: &[],
+            screens: Vec::new(),
+            views: None,
+        });
+    }
+
+    let ran = match run_rounds(&seed_runs, &delta_runs, &head_runs, &maps, 0, &mut |_| true, None) {
+        Ok(r) => r,
+        Err(_) => return Ok(None),
+    };
+    if ran.over {
+        return Ok(None);
+    }
+
+    let mut merged = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+    merged.set_row_cap_all(cap);
+    let mut total_gpu_rows = 0u32;
+    for (local_h, (hp, &rows)) in head_parts.into_iter().zip(&ran.rows).enumerate() {
+        let h = rec_heads[local_h];
+        total_gpu_rows = total_gpu_rows.saturating_add(rows);
+        if let Some(dst) = merged.get_mut(h) {
+            if rows > 0 && rows <= dst.row_cap {
+                dst.append_fresh_part(hp, rows);
+            } else if rows > dst.row_cap {
+                let k = dst.k;
+                let mut row = vec![0i64; k];
+                for id in 0..dst.row_cap {
+                    for (c, slot) in row.iter_mut().enumerate() {
+                        *slot = hp.rel().get(id, c);
+                    }
+                    dst.push_unique(&row);
+                }
+                dst.capped = true;
+            }
+        }
+    }
+    for tbl in merged.capped_heads() {
+        at.on_width_cap(&tbl, cap, cut)?;
+    }
+    let mut merged_rows = 0u32;
+    for (h, info) in plan.heads.iter().enumerate() {
+        if info.role == HeadRole::Exit {
+            if let Some(held) = merged.take_exit(h) {
+                merged_rows += held.n as u32;
+                at.publish_exit(h, held)?;
+            }
+        }
+    }
+    let wall_ns = t0.elapsed().as_nanos() as u64;
+    at.count().exec(&plan.name, plan.pipelines.len() as u64, ran.rounds as u64, u64::from(merged_rows), wall_ns);
+    Ok(Some(GpuExecutionReport {
+        decision: PlacementDecision {
+            target: PLACEMENT_GPU,
+            split: total_gpu_rows,
+            est_cpu_cost: 0,
+            est_gpu_cost: 0,
+        },
+        gpu_rows: total_gpu_rows,
+        cpu_rows: 0,
+        merged_rows,
+        gpu_launches: ran.launches,
+        gpu_seconds: ran.seconds,
+        wall_ns,
+    }))
+}
+
+#[cfg(not(feature = "device"))]
+pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
+    _plan: &ConePlan,
+    _at: &mut R,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
+    Ok(None)
+}
+
+/// Runs `plan` 100% on the GPU over shared `Facts` blocks (and syntax views / GPU-resident recursive rounds /
+/// shared `LocalOrderBlock`s / `TapeView`s) when eligible and a GPU is available, else falls back cleanly to CPU `runner::run_cone`.
 pub fn run_cone_gpu<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
     jit: &dyn JitRegistry,
 ) -> anyhow::Result<GpuExecutionReport> {
+    if matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }]) {
+        if let Some(rep) = run_cone_recursive_gpu(plan, at)? {
+            return Ok(rep);
+        }
+    }
     run_cone_hybrid(plan, at, jit, 1.0)
 }
 
@@ -559,10 +1560,11 @@ impl GpuBackendPlan {
 /// Simultaneous Hybrid CPU+GPU scheduler over a `ConePlan` using shared `rerail_blocks` `Facts` blocks, shared-block
 /// `LocalOrderBlock`s, and shared `TapeView` blocks:
 /// - Evaluates `ConePlan::plan_descriptors` + `choose_placement` (`Cpu`, `Gpu`, or `Hybrid { split }`).
-/// - Tries pre-compiled `BUILT` UKL (`join_classes::device`) first, then general `ConePlan` → UKL (`ukl_cone`),
-///   handling `InSet`, arithmetic `Func`, `Probe`/`Semi`/`Anti`/`Agg` over shared `LocalOrderBlock`s, `TapeAxis`,
-///   `AstMatch`, and fused `Streamed` multi-stage cones!
-/// - In `Gpu` mode: dispatches 100% on GPU UKL and adopts output rows into `LocalRel`.
+/// - Tries pre-compiled `BUILT` / `class_interp` UKL (`join_classes::device`, including views, dead rows & GPU
+///   `class_index` builds) first, then general `ConePlan` → UKL (`ukl_cone`), handling `InSet`, arithmetic `Func`,
+///   `Probe`/`Semi`/`Anti`/`Agg` over shared `LocalOrderBlock`s, `TapeAxis`, `AstMatch`, and fused `Streamed` cones!
+/// - In `Gpu` mode: builds missing hash indexes ON GPU via `RuleRun::indexes` (`class_index`), dispatches 100% on GPU
+///   UKL, commits GPU-built indexes, and adopts output rows into `LocalRel`.
 /// - In `Hybrid` mode: spawns the GPU UKL dispatch on `[0..split)` and runs the CPU SIMD Cranelift JIT / AOT
 ///   worker on `[split..total)` **simultaneously** inside `std::thread::scope` over the exact same frozen input
 ///   blocks, `LocalOrderBlock`s, and tapes, then merges outputs with full deduplication & width caps!
@@ -572,7 +1574,19 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, gpu_fraction, false)
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false)
+}
+
+/// Simultaneous Hybrid CPU+GPU scheduler parameterized by a measured/learned `PlacementModel` (B3/C2).
+/// Pass `gpu_fraction_override: None` to compute the dynamic equilibrium CPU+GPU split ratio from `model`!
+pub fn run_cone_hybrid_with_model<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction_override: Option<f32>,
+    model: &PlacementModel,
+) -> anyhow::Result<GpuExecutionReport> {
+    run_cone_hybrid_inner(plan, at, jit, gpu_fraction_override, model, false)
 }
 
 /// Like [`run_cone_hybrid`], but forces the general `ConePlan` → UKL (`ukl_cone`) path even when a `BUILT` chain
@@ -583,17 +1597,27 @@ pub fn run_cone_ukl_hybrid<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, gpu_fraction, true)
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true)
 }
 
 fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
     jit: &dyn JitRegistry,
-    gpu_fraction: f32,
+    gpu_fraction_override: Option<f32>,
+    model: &PlacementModel,
     force_general_ukl: bool,
 ) -> anyhow::Result<GpuExecutionReport> {
     let t0 = Instant::now();
+    // Recursive cones: stay GPU-resident across delta rounds when requested!
+    if !force_general_ukl
+        && matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }])
+        && gpu_fraction_override.is_none_or(|f| f > 0.0)
+    {
+        if let Some(rep) = run_cone_recursive_gpu(plan, at)? {
+            return Ok(rep);
+        }
+    }
     // Single-stage single-root acyclic non-lattice cones (including multi-stage `SinkPlan::Stream` chains fused into
     // one root!) partition cleanly across GPU+CPU `ScanWindow`s.
     let eligible_shape = plan.stages.len() == 1
@@ -630,18 +1654,23 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     } else {
         gpu_available()
     };
-    let decision = choose_placement(&descs, total_rows, has_gpu, gpu_fraction);
+    let decision = match gpu_fraction_override {
+        Some(f) if *model == PlacementModel::default() => choose_placement(&descs, total_rows, has_gpu, f),
+        other => choose_placement_with(&descs, total_rows, has_gpu, other, model),
+    };
 
     if decision.target == PLACEMENT_CPU {
         runner::run_cone(plan, at, jit)?;
         return Ok(GpuExecutionReport { decision, wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     }
 
-    // Prepare frozen shared blocks & build any missing in-block hash indexes or shared-block `LocalOrderBlock`s ONCE
-    // before spawning concurrent CPU+GPU reads!
+    // Prepare frozen shared blocks & build any missing in-block hash indexes (on GPU in 100% GPU mode via
+    // `class_index`, or host-built in Hybrid mode) or shared-block `LocalOrderBlock`s ONCE before spawning concurrent
+    // CPU+GPU reads!
+    let gpu_only = decision.target == PLACEMENT_GPU;
     let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
     let backend_plan = if !force_general_ukl {
-        if let Some(p) = prepare_gpu_pipeline(plan, root_pi, &inputs)? {
+        if let Some(p) = prepare_gpu_pipeline_with(plan, root_pi, &inputs, gpu_only)? {
             Some(GpuBackendPlan::Built(p))
         } else {
             crate::ukl_cone::prepare_ukl_cone(plan, root_pi, &inputs, None, &mut input_orders, |ti| {
@@ -655,7 +1684,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         })?
         .map(GpuBackendPlan::GeneralUkl)
     };
-    let Some(backend) = backend_plan else {
+    let Some(mut backend) = backend_plan else {
         runner::run_cone(plan, at, jit)?;
         return Ok(GpuExecutionReport {
             decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, ..decision },
@@ -670,6 +1699,11 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
 
     let (gpu_out, cpu_locals_opt) = if decision.target == PLACEMENT_GPU {
         let g = backend.run(plan, root_pi, &inputs, ScanWindow { lo: 0, hi: total_rows })?;
+        if g.is_some() {
+            if let GpuBackendPlan::Built(ref mut prep) = backend {
+                commit_gpu_indexes(prep);
+            }
+        }
         (g, None)
     } else {
         debug_assert_eq!(decision.target, PLACEMENT_HYBRID);
@@ -686,7 +1720,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     };
 
     let Some(gout) = gpu_out else {
-        // Rare GPU fallback (e.g. 64-bit Sum overflow): run cleanly on CPU.
         runner::run_cone(plan, at, jit)?;
         return Ok(GpuExecutionReport {
             decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, ..decision },
