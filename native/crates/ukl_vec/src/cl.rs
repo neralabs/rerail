@@ -1587,7 +1587,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let pure = matches!(
                     i.op,
                     O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
-                        | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
+                        | O::First | O::LanesAllEqual | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
                         | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp
                 );
                 if !pure && i.op != O::Store {
@@ -3371,7 +3371,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             let pure = matches!(
                 iy.op,
                 O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
-                    | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
+                    | O::First | O::LanesAllEqual | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
                     | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp | O::Load
             );
             if !pure {
@@ -6003,6 +6003,17 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let t = self.helper(H_CLOCK, 0, 1, &[])[0];
                 Rp::U(norm_u(&mut self.b, i.m, t))
             }
+            O::Prefetch => Rp::None,
+            O::LanesAllEqual => match self.rp(i.a) {
+                Rp::U(_) => Rp::U(self.b.ins().iconst(I64, 1)),
+                Rp::L(p) => {
+                    let lo = self.reduce_lanes(Builtin::SubGroupReduceMin, M::U32, i.b, p.clone());
+                    let hi = self.reduce_lanes(Builtin::SubGroupReduceMax, M::U32, i.b, p);
+                    let eq = self.b.ins().icmp(IntCC::Equal, lo, hi);
+                    Rp::U(self.b.ins().uextend(I64, eq))
+                }
+                r => return Err(Error(format!("all_equal of {r:?}"))),
+            },
             O::Call => {
                 let callee = &self.ssa.funcs[i.a as usize];
                 // The frame's advance: past the body the call is in (the extra word after its arguments).

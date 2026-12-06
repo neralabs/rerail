@@ -352,6 +352,27 @@ pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
         }
         let mut ixs = [0u32; 16];
         _mm512_storeu_si512(ixs.as_mut_ptr().cast(), idx);
+        if k == u16::MAX {
+            // Full-mask unrolled fast path: break serial tzcnt/blsr dependency chain so all 16 loads overlap in OOO pipes.
+            return _mm512_setr_epi32(
+                *base.add(ixs[0] as usize) as i32,
+                *base.add(ixs[1] as usize) as i32,
+                *base.add(ixs[2] as usize) as i32,
+                *base.add(ixs[3] as usize) as i32,
+                *base.add(ixs[4] as usize) as i32,
+                *base.add(ixs[5] as usize) as i32,
+                *base.add(ixs[6] as usize) as i32,
+                *base.add(ixs[7] as usize) as i32,
+                *base.add(ixs[8] as usize) as i32,
+                *base.add(ixs[9] as usize) as i32,
+                *base.add(ixs[10] as usize) as i32,
+                *base.add(ixs[11] as usize) as i32,
+                *base.add(ixs[12] as usize) as i32,
+                *base.add(ixs[13] as usize) as i32,
+                *base.add(ixs[14] as usize) as i32,
+                *base.add(ixs[15] as usize) as i32,
+            );
+        }
         let mut out = [0u32; 16];
         while k != 0 {
             let j = k.trailing_zeros() as usize;
@@ -376,6 +397,13 @@ pub unsafe fn scatter_u32(base: *mut u32, idx: Reg, val: Reg, mask: Reg) {
         let mut vs = [0u32; 16];
         _mm512_storeu_si512(ixs.as_mut_ptr().cast(), idx);
         _mm512_storeu_si512(vs.as_mut_ptr().cast(), val);
+        if k == u16::MAX {
+            // Full-mask unrolled fast path: break serial tzcnt/blsr dependency chain for store-pipe overlap.
+            for j in 0..16 {
+                *base.add(ixs[j] as usize) = vs[j];
+            }
+            return;
+        }
         while k != 0 {
             let j = k.trailing_zeros() as usize;
             k &= k - 1;
@@ -538,4 +566,53 @@ pub unsafe fn vshuf_up8_u32(prev: Reg, cur: Reg) -> Reg {
 #[inline(always)]
 pub unsafe fn vshuf_up8_first_u32(cur: Reg) -> Reg {
     unsafe { _mm512_shuffle_i32x4::<0x44>(cur, cur) }
+}
+
+/// SIMD-zip 16 lanes of `(lo, hi)` 32-bit halves into 16 lane-ordered 64-bit addresses, substituting
+/// `fallback` (`NO_LANE`) for lanes where `k == 0`. Replaces a ~100-instruction scalar branch/shift loop.
+#[inline(always)]
+pub unsafe fn vzip_addrs_u64(lo: Reg, hi: Reg, k: Reg, fallback: u64) -> [usize; 16] {
+    unsafe {
+        let idx0 = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+        let idx1 = _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
+        let km = _mm512_test_epi32_mask(k, k);
+        let z = _mm512_set1_epi64(fallback as i64);
+        let v0 = _mm512_mask_blend_epi64(km as u8, z, _mm512_permutex2var_epi32(lo, idx0, hi));
+        let v1 = _mm512_mask_blend_epi64((km >> 8) as u8, z, _mm512_permutex2var_epi32(lo, idx1, hi));
+        let mut out = [0usize; 16];
+        _mm512_storeu_si512(out.as_mut_ptr().cast(), v0);
+        _mm512_storeu_si512(out.as_mut_ptr().add(8).cast(), v1);
+        out
+    }
+}
+
+/// Returns `(true, addr0)` when all 16 lanes share the exact same 64-bit `(lo, hi)` value.
+#[inline(always)]
+pub unsafe fn vpair_all_eq(lo: Reg, hi: Reg) -> (bool, u64) {
+    unsafe {
+        let l0 = _mm_cvtsi128_si32(_mm512_castsi512_si128(lo));
+        let h0 = _mm_cvtsi128_si32(_mm512_castsi512_si128(hi));
+        let ne = _mm512_cmpneq_epi32_mask(lo, _mm512_set1_epi32(l0))
+            | _mm512_cmpneq_epi32_mask(hi, _mm512_set1_epi32(h0));
+        (ne == 0, ((h0 as u32 as u64) << 32) | (l0 as u32 as u64))
+    }
+}
+
+/// Pack 16 scalar `u32` values into a ZMM register in-register (avoiding 16×4B-store → 64B-load STLF stalls).
+#[inline(always)]
+pub unsafe fn vpack16_u32(v: [u32; 16]) -> Reg {
+    unsafe {
+        _mm512_setr_epi32(
+            v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32,
+            v[4] as i32, v[5] as i32, v[6] as i32, v[7] as i32,
+            v[8] as i32, v[9] as i32, v[10] as i32, v[11] as i32,
+            v[12] as i32, v[13] as i32, v[14] as i32, v[15] as i32,
+        )
+    }
+}
+
+/// Software L1 prefetch hint (`prefetcht0`).
+#[inline(always)]
+pub unsafe fn vprefetch_t0(p: *const u8) {
+    unsafe { _mm_prefetch::<_MM_HINT_T0>(p.cast()) }
 }

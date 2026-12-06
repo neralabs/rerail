@@ -2305,6 +2305,25 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Bar | O::SgBar => {}
             O::Yield => return err("a poll"),
             O::Clock => return err("the device's clock"),
+            O::Prefetch => {
+                if self.inst(i.a).shape == Shape::Uniform {
+                    let p = self.n(i.a);
+                    self.line(format!("prefetch_u(({p}) as *const u8);"));
+                } else {
+                    let a = self.lanes(i.a, M::PTR);
+                    let k = self.mask(i.b);
+                    self.line(format!("prefetch_w({a}, {k});"));
+                }
+            }
+            O::LanesAllEqual => {
+                if self.inst(i.a).shape == Shape::Uniform {
+                    self.def(x, "true");
+                } else {
+                    let v = self.lanes(i.a, M::U32);
+                    let k = self.mask(i.b);
+                    self.def(x, format!("all_eq_r(&{v}, &{k})"));
+                }
+            }
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];

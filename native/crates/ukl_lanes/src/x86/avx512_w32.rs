@@ -417,6 +417,14 @@ pub unsafe fn ldj_u8(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn lda_u8(a: R<4>, k: R<2>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const u8).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_u8(|j| at[j] as *const u8)
 }
@@ -426,6 +434,11 @@ pub unsafe fn lda_u8_o(a: R<4>, k: R<2>) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn ldaf_u8(a: R<4>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u8).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 2]));
 	ldj_u8(|j| at[j] as *const u8)
 }
@@ -507,6 +520,14 @@ pub unsafe fn ldj_i8(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn lda_i8(a: R<4>, k: R<2>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const i8).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_i8(|j| at[j] as *const u8)
 }
@@ -516,6 +537,11 @@ pub unsafe fn lda_i8_o(a: R<4>, k: R<2>) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn ldaf_i8(a: R<4>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const i8).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 2]));
 	ldj_i8(|j| at[j] as *const u8)
 }
@@ -543,6 +569,14 @@ pub unsafe fn ldj_u16(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn lda_u16(a: R<4>, k: R<2>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const u16).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_u16(|j| at[j] as *const u8)
 }
@@ -552,6 +586,11 @@ pub unsafe fn lda_u16_o(a: R<4>, k: R<2>) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn ldaf_u16(a: R<4>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u16).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 2]));
 	ldj_u16(|j| at[j] as *const u8)
 }
@@ -633,6 +672,14 @@ pub unsafe fn ldj_i16(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn lda_i16(a: R<4>, k: R<2>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const i16).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_i16(|j| at[j] as *const u8)
 }
@@ -642,6 +689,11 @@ pub unsafe fn lda_i16_o(a: R<4>, k: R<2>) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn ldaf_i16(a: R<4>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const i16).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 2]));
 	ldj_i16(|j| at[j] as *const u8)
 }
@@ -669,6 +721,14 @@ pub unsafe fn ldj_u32(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn lda_u32(a: R<4>, k: R<2>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const u32).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_u32(|j| at[j] as *const u8)
 }
@@ -678,6 +738,11 @@ pub unsafe fn lda_u32_o(a: R<4>, k: R<2>) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn ldaf_u32(a: R<4>) -> R<2> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u32).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 2]));
 	ldj_u32(|j| at[j] as *const u8)
 }
@@ -760,6 +825,14 @@ pub unsafe fn ldj_u64(mut at: impl FnMut(usize) -> *const u8) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn lda_u64(a: R<4>, k: R<2>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat64(0);
+		}
+		let v = (p0 as *const u64).read_unaligned();
+		return splat64(v);
+	}
 	let at = addrs_w(a, k);
 	ldj_u64(|j| at[j] as *const u8)
 }
@@ -769,6 +842,11 @@ pub unsafe fn lda_u64_o(a: R<4>, k: R<2>) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn ldaf_u64(a: R<4>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u64).read_unaligned();
+		return splat64(v);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 2]));
 	ldj_u64(|j| at[j] as *const u8)
 }
@@ -841,25 +919,64 @@ pub unsafe fn stgf_u64_o(b: *mut u8, ix: R<2>, s: usize, v: R<4>) {
 /// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
 /// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
 pub static NO_LANE: [u8; 4096] = [0; 4096];
-/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
+/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.
 #[inline(always)]
 pub unsafe fn addrs(lo: R<2>, hi: R<2>, k: R<2>) -> [usize; 32] {
-	let (l, h, b) = (words2(lo), words2(hi), bits(&k));
-	if b == 0 {
-		return [NO_LANE.as_ptr() as usize; 32];
-	}
-	let f = b.trailing_zeros() as usize % 32;
 	let mut a = [0usize; 32];
-	for j in 0..32 {
-		let i = if b >> j & 1 != 0 { j } else { f };
-		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	let fb = NO_LANE.as_ptr() as u64;
+	for r in 0..2 {
+		let part = vzip_addrs_u64(lo[r], hi[r], k[r], fb);
+		for j in 0..16 {
+			a[16 * r + j] = part[j];
+		}
 	}
 	a
+}
+/// Whether every lane of 64-bit address vector `a` holds the same pointer, and lane 0's address.
+#[inline(always)]
+pub unsafe fn all_eq_w(a: R<4>) -> (bool, u64) {
+	let (mut eq, p0) = vpair_all_eq(a[0], a[2]);
+	for r in 1..2 {
+		let (er, pr) = vpair_all_eq(a[r], a[r + 2]);
+		eq &= er && pr == p0;
+	}
+	(eq, p0)
+}
+/// Software L1 prefetch of a uniform pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_u(p: *const u8) {
+	vprefetch_t0(p);
+}
+/// Software L1 prefetch of each active lane's 64-bit pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_w(a: R<4>, k: R<2>) {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if any(&k) { vprefetch_t0(p0 as *const u8); }
+		return;
+	}
+	let at = addrs_w(a, k);
+	for j in 0..32 { vprefetch_t0(at[j] as *const u8); }
 }
 /// Each lane's address of its 64-bit value `a`'s halves `addrs`.
 #[inline(always)]
 pub unsafe fn addrs_w(a: R<4>, k: R<2>) -> [usize; 32] {
 	addrs(lo(a), hi(a), k)
+}
+/// Whether every active lane of `k` holds the same `u32` value in `v` (empty mask: `true`).
+#[inline(always)]
+pub unsafe fn all_eq_r(v: &R<2>, k: &R<2>) -> bool {
+	let b = bits(k);
+	if b == 0 {
+		return true;
+	}
+	let f = b.trailing_zeros() as usize % 32;
+	let v0 = vdupq_n_u32(words2(*v)[f]);
+	let mut diff = Z2;
+	for r in 0..2 {
+		diff[r] = vandq_u32(k[r], veorq_u32(v[r], v0));
+	}
+	!any(&diff)
 }
 #[inline(always)]
 pub unsafe fn bsl_w(k: R<2>, a: R<4>, b: R<4>) -> R<4> {

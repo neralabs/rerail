@@ -16,11 +16,12 @@ pub type Reg2 = a::uint32x4x2_t;
 
 // Re-export the 1-cycle shared-register unsigned operations directly from `core::arch::aarch64`.
 pub use a::{
-    vaddq_u32, vaddvq_u32, vandq_u32, vbicq_u32, vbslq_u32, vceqq_u32, vceqzq_u32, vcgeq_u32,
-    vcgtq_u32, vcleq_u32, vcltq_u32, vclzq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vld1_u16,
-    vld1q_lane_u32, vld1q_u32, vld2q_u32, vmaxq_u32, vmaxvq_u32, vminq_u32, vminvq_u32, vmlaq_u32,
-    vmovl_u16, vmovn_u32, vmulq_u32, vmvnq_u32, vorrq_u32, vsetq_lane_u32, vshlq_n_u32, vst1_u16,
-    vst1q_lane_u32, vst1q_u32, vst2q_u32, vsubq_u32, vtstq_u32, vuzp1q_u32, vuzp2q_u32,
+    vaddq_u32, vaddvq_u32, vandq_u32, vbicq_u32, vbslq_u32, vbslq_u64, vceqq_u32, vceqzq_u32,
+    vcgeq_u32, vcgtq_u32, vcleq_u32, vcltq_u32, vclzq_u32, vdupq_n_u32, vdupq_n_u64, veorq_u32,
+    vgetq_lane_u32, vgetq_lane_u64, vld1_u16, vld1q_lane_u32, vld1q_u32, vld2q_u32, vmaxq_u32,
+    vmaxvq_u32, vminq_u32, vminvq_u32, vmlaq_u32, vmovl_u16, vmovn_u32, vmulq_u32, vmvnq_u32,
+    vorrq_u32, vreinterpretq_u64_u32, vsetq_lane_u32, vshlq_n_u32, vst1_u16, vst1q_lane_u32,
+    vst1q_u32, vst2q_u32, vsubq_u32, vtstq_u32, vuzp1q_u32, vuzp2q_u32, vzip1q_u32, vzip2q_u32,
 };
 
 #[inline(always)]

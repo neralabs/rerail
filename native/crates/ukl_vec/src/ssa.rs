@@ -149,6 +149,10 @@ pub enum O {
     Yield,
     /// The device's clock (`Builtin::ClockNs`), of `m`: the SIMD group's one read, each its own.
     Clock,
+    /// `[ptr, mask]`: software L1 prefetch hint (`Builtin::Prefetch`), uniform or per-lane pointer.
+    Prefetch,
+    /// `[x, mask]`: chunk-local uniformity check (`Builtin::LanesAllEqual`, `Shape::Uniform`, `M::B`).
+    LanesAllEqual,
     /// A SIMD group barrier: what its lanes wrote before it, each lane reads after it (cross-lane: a chunk of fewer
     /// lanes than the group's ends at it).
     SgBar,
@@ -213,7 +217,7 @@ impl Inst {
             O::MAnd | O::MOr | O::MAndNot => [Some(a), Some(b), None, None],
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo => [Some(a), None, None, None],
             O::Select | O::Store => [Some(a), Some(b), Some(c), None],
-            O::First | O::Load | O::Zero | O::Reduce => [Some(a), Some(b), None, None],
+            O::First | O::Load | O::Zero | O::Reduce | O::Prefetch | O::LanesAllEqual => [Some(a), Some(b), None, None],
             O::Copy | O::Shuffle => [Some(a), Some(b), Some(c), None],
             O::LaneOp => [Some(a), Some(b), Some(d), None],
             O::Atomic => [Some(a), Some(b), Some(c), Some(d)],
@@ -232,7 +236,7 @@ impl Inst {
         let v: Vec<&mut u32> = match op {
             O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::Clock | O::SgBar | O::Jump | O::Halt => vec![],
             O::Bin => vec![a, b, c],
-            O::MAnd | O::MOr | O::MAndNot | O::First | O::Load | O::Zero | O::Reduce => vec![a, b],
+            O::MAnd | O::MOr | O::MAndNot | O::First | O::Load | O::Zero | O::Reduce | O::Prefetch | O::LanesAllEqual => vec![a, b],
             O::LaneOp => vec![a, b, d],
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo | O::Ret => vec![a],
             O::Br | O::Switch => vec![a, d],
@@ -2398,7 +2402,7 @@ impl<'a, 't> Fb<'a, 't> {
     /// Whether instruction `i` is uniform whatever any block parameter turns out to be.
     fn stable_of(&self, i: &Inst) -> bool {
         match i.op {
-            O::Const | O::Global | O::Shared | O::GroupInfo | O::Clock | O::Any | O::AnyGroup | O::Bits | O::Reduce | O::First | O::Agree => true,
+            O::Const | O::Global | O::Shared | O::GroupInfo | O::Clock | O::Any | O::AnyGroup | O::Bits | O::Reduce | O::First | O::LanesAllEqual | O::Agree => true,
             // A variable one for the lanes (`ones`): its first lane's place. A call's result: its version's, chosen as
             // it is made (by its arguments' `is_uniform`).
             O::Arg | O::Atomic | O::FrameAddr | O::Call => i.shape == Shape::Uniform,
@@ -3592,12 +3596,12 @@ impl<'a, 't> Fb<'a, 't> {
         if self.only_exit(kids[1]) {
             self.stmt(kids[1])?;
         } else {
-            let pays = self.guard_pays(&kids[1..2], hint == crate::k::IF_UNLIKELY);
+            let pays = self.guard_pays(&kids[1..2], hint & crate::k::IF_UNLIKELY != 0);
             self.guarded_if(pays, |g| g.stmt(kids[1]))?;
         }
         if kids.len() > 2 {
             self.set_cur(e);
-            let pays = self.guard_pays(&kids[2..3], hint == crate::k::IF_LIKELY);
+            let pays = self.guard_pays(&kids[2..3], hint & crate::k::IF_LIKELY != 0);
             self.guarded_if(pays, |g| g.stmt(kids[2]))?;
         }
         self.set_cur(s0);
@@ -3776,35 +3780,52 @@ impl<'a, 't> Fb<'a, 't> {
                 self.loop_test(cond, first, exit)?;
             }
             self.switch_to(first);
-            let si = self.cur();
-            self.within_mask.insert(si, sl);
-            self.loop_scope.last_mut().expect("a loop").1.push(si);
-            self.write(CONT, none);
-            let step = self.block();
-            self.loops.push(Some((si, exit, step)));
-            let r = self.stmt(body);
-            self.loops.pop();
-            r?;
-            self.jump(step);
-            self.seal(step);
-            self.switch_to(step);
-            { let rv = self.rv; self.rejoin(si, &[BRK, rv, END]); }
-            let at_step = self.cur();
-            self.loop_scope.last_mut().expect("a loop").1.push(at_step);
-            if k == Kind::For && v.kind(kids[2]) != Kind::Empty {
-                match self.any_cur() {
-                    None => self.stmt(kids[2])?,
-                    Some(a) => {
-                        let (go, out) = self.br(a);
-                        self.switch_to(out);
-                        self.jump(exit);
-                        self.switch_to(go);
-                        self.stmt(kids[2])?;
+            let unroll = if v.w(n, 1) & crate::k::LOOP_UNROLL_4 != 0 {
+                4usize
+            } else if v.w(n, 1) & crate::k::LOOP_UNROLL_2 != 0 {
+                2usize
+            } else {
+                1usize
+            };
+            let mut back = self.cur();
+            for iter in 0..unroll {
+                let si = self.cur();
+                self.within_mask.insert(si, sl);
+                self.loop_scope.last_mut().expect("a loop").1.push(si);
+                self.write(CONT, none);
+                let step = self.block();
+                self.loops.push(Some((si, exit, step)));
+                let r = self.stmt(body);
+                self.loops.pop();
+                r?;
+                self.jump(step);
+                self.seal(step);
+                self.switch_to(step);
+                { let rv = self.rv; self.rejoin(si, &[BRK, rv, END]); }
+                let at_step = self.cur();
+                self.loop_scope.last_mut().expect("a loop").1.push(at_step);
+                if k == Kind::For && v.kind(kids[2]) != Kind::Empty {
+                    match self.any_cur() {
+                        None => self.stmt(kids[2])?,
+                        Some(a) => {
+                            let (go, out) = self.br(a);
+                            self.switch_to(out);
+                            self.jump(exit);
+                            self.switch_to(go);
+                            self.stmt(kids[2])?;
+                        }
                     }
                 }
+                if iter + 1 < unroll {
+                    let next_iter = self.block();
+                    self.loop_test(cond, next_iter, exit)?;
+                    self.seal(next_iter);
+                    self.switch_to(next_iter);
+                } else {
+                    back = self.cur();
+                    self.loop_test(cond, first, exit)?;
+                }
             }
-            let back = self.cur();
-            self.loop_test(cond, first, exit)?;
             self.seal(first);
             if opt {
                 if self.splits != splits {
@@ -4600,6 +4621,32 @@ impl<'a, 't> Fb<'a, 't> {
                 let r = self.ins(O::Clock, m, 0, 0, 0, 0);
                 set(self, r, Shape::Uniform)
             }
+            Builtin::Prefetch => {
+                let p = self.fit(args[0], M::PTR);
+                let c = self.cur();
+                self.ins(O::Prefetch, M::VOID, p, c, 0, 0);
+                return Ok(None);
+            }
+            Builtin::LanesAllEqual => {
+                let x = self.fit(args[0], M::U32);
+                if self.is_uniform(x) {
+                    self.konst(M::B, 1)
+                } else {
+                    let c = self.cur();
+                    let r = self.ins(O::LanesAllEqual, M::B, x, c, 0, 0);
+                    set(self, r, Shape::Uniform)
+                }
+            }
+            Builtin::LanesFirst => {
+                let x = self.fit(args[0], M::U32);
+                if self.is_uniform(x) {
+                    x
+                } else {
+                    let c = self.cur();
+                    let r = self.ins(O::First, M::U32, x, c, 0, 0);
+                    set(self, r, Shape::Uniform)
+                }
+            }
             Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups => {
                 let dim = self.scalar(args[0]);
                 let r = self.ins_sub(O::GroupInfo, b as u32, m, [dim, 0, 0, 0]);
@@ -5325,7 +5372,7 @@ impl<'a, 't> Fb<'a, 't> {
             stack.extend(succ);
         }
         // Uses, to drop the dead: an instruction with no effect and no use.
-        let pure = |op: O| matches!(op, O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp | O::Load);
+        let pure = |op: O| matches!(op, O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select | O::First | O::LanesAllEqual | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp | O::Load);
         let mut used = vec![false; self.insts.len()];
         let mut work: Vec<V> = Vec::new();
         for (blk, _) in self.blocks.iter().zip(&reach).filter(|(_, r)| **r) {

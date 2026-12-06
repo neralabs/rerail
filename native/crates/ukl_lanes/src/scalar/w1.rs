@@ -756,10 +756,21 @@ pub static NO_LANE: [u8; 4096] = [0; 4096];
 pub unsafe fn addrs(lo: R<1>, hi: R<1>, k: R<1>) -> [usize; 1] {
 	[if k[0] != 0 { ((hi[0] as u64) << 32 | lo[0] as u64) as usize } else { NO_LANE.as_ptr() as usize }]
 }
+/// Software L1 prefetch of a uniform pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_u(_p: *const u8) {}
+/// Software L1 prefetch of each active lane's 64-bit pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_w(_a: R<2>, _k: R<1>) {}
 /// Each lane's address of its 64-bit value `a`'s halves `addrs`.
 #[inline(always)]
 pub unsafe fn addrs_w(a: R<2>, k: R<1>) -> [usize; 1] {
 	addrs(lo(a), hi(a), k)
+}
+/// Whether every active lane of `k` holds the same `u32` value in `v` (1 lane: always true).
+#[inline(always)]
+pub unsafe fn all_eq_r(_v: &R<1>, _k: &R<1>) -> bool {
+	true
 }
 #[inline(always)]
 pub unsafe fn bsl_w(k: R<1>, a: R<2>, b: R<2>) -> R<2> {

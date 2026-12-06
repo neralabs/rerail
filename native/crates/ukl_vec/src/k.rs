@@ -168,6 +168,8 @@ pub const NO_SLOT: u32 = u32::MAX;
 /// A loop's `UKL_LIKELY`: its lanes go on together, so rounds where all do are worth a test.
 pub const IF_LIKELY: u32 = 1;
 pub const IF_UNLIKELY: u32 = 2;
+pub const LOOP_UNROLL_2: u32 = 4;
+pub const LOOP_UNROLL_4: u32 = 8;
 
 impl Kind {
     pub const LAST: u16 = Kind::Case as u16;
@@ -290,12 +292,20 @@ pub enum Builtin {
     /// The device's clock in nanoseconds (`__ukl_clock_ns`, `ukl_clock_ns`'s for a trace): the host's monotonic
     /// clock (`crate::clock_ns`), read once by the SIMD group where it is reached. Each read its own (an effect).
     ClockNs,
+    /// Software L1 prefetch hint (`__ukl_prefetch`, `ukl_prefetch(ptr)`): decouples address generation from
+    /// indirect loads on CPU AOT without forcing cross-lane synchronization.
+    Prefetch,
+    /// Chunk-local uniformity test (`__ukl_lanes_all_equal`): true iff every active lane in the current SIMD chunk
+    /// holds the same `u32` value (statically `Shape::Uniform`, zero cross-chunk sync).
+    LanesAllEqual,
+    /// First active lane's `u32` value in the current SIMD chunk (`__ukl_lanes_first`): statically `Shape::Uniform`.
+    LanesFirst,
 }
 
 impl Builtin {
     pub fn of(w: u32) -> Builtin {
-        assert!(w <= Builtin::ClockNs as u32, "a builtin: {w}");
-        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `ClockNs` in order.
+        assert!(w <= Builtin::LanesFirst as u32, "a builtin: {w}");
+        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `LanesFirst` in order.
         unsafe { std::mem::transmute::<u32, Builtin>(w) }
     }
 
@@ -360,6 +370,9 @@ impl Builtin {
             "__ukl_likely" => Builtin::Likely,
             "__ukl_unlikely" => Builtin::Unlikely,
             "__ukl_clock_ns" => Builtin::ClockNs,
+            "__ukl_prefetch" => Builtin::Prefetch,
+            "__ukl_lanes_all_equal" => Builtin::LanesAllEqual,
+            "__ukl_lanes_first" => Builtin::LanesFirst,
             _ if as_type(name).is_some() => Builtin::As,
             _ => return None,
         })

@@ -4072,7 +4072,7 @@ impl Em<'_> {
                     let next = continues.then(|| format!("'{}", self.tmp()));
                     let round = Cx { looped: Some(n), next: next.clone(), ..cx.clone() };
                     let c = self.expr(cond, &round)?;
-                    let together = self.v.w(n, 1) == crate::k::IF_LIKELY;
+                    let together = self.v.w(n, 1) & crate::k::IF_LIKELY != 0;
                     let test = match &c {
                         V::S(c, _) => Some(format!("!({})", truth(c, M::B))),
                         V::Cmp { .. } => Some(self.mask(&c)?),
@@ -4335,7 +4335,7 @@ impl Em<'_> {
             }
             Kind::Builtin => {
                 let b = Builtin::of(self.v.w(i, 0));
-                matches!(b, Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::MemFence) || (b as u32 >= Builtin::Popcount as u32 && b != Builtin::ClockNs)
+                matches!(b, Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::MemFence) || (b as u32 >= Builtin::Popcount as u32 && !matches!(b, Builtin::ClockNs | Builtin::Prefetch))
             }
             _ => true,
         })
@@ -4801,7 +4801,7 @@ impl Em<'_> {
         let hint = self.v.w(n, 1);
         if cx.full && hint != 0 && !self.exits(n) {
             // A chunk whose lanes all go the way the hint says runs that side unmasked; another, both masked.
-            let (test, side) = if hint == crate::k::IF_LIKELY { (self.all(&k), Some(kids[1])) } else { (format!("!{}", self.any(&k)), kids.get(2).copied()) };
+            let (test, side) = if hint & crate::k::IF_LIKELY != 0 { (self.all(&k), Some(kids[1])) } else { (format!("!{}", self.any(&k)), kids.get(2).copied()) };
             self.line(format!("if {test} {{"));
             self.ind += 1;
             if let Some(side) = side {
@@ -4829,11 +4829,11 @@ impl Em<'_> {
         let rejoins = !self.exits(n);
         let t = if cx.full { k.to_string() } else { self.map(|r| format!("vandq_u32({cur}[{r}], {k}[{r}])")) };
         let hint = self.v.w(n, 1);
-        let inner = Cx { cur: t.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[1]), cold: cx.cold || one || hint == crate::k::IF_UNLIKELY, ..cx.clone() };
+        let inner = Cx { cur: t.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[1]), cold: cx.cold || one || hint & crate::k::IF_UNLIKELY != 0, ..cx.clone() };
         self.side(kids[1], &t, &inner, rejoins)?;
         if kids.len() > 2 {
             let e = if cx.full { self.map(|r| format!("vmvnq_u32({k}[{r}])")) } else { self.map(|r| format!("vbicq_u32({cur}[{r}], {k}[{r}])")) };
-            let inner = Cx { cur: e.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[2]), cold: cx.cold || hint == crate::k::IF_LIKELY, ..cx.clone() };
+            let inner = Cx { cur: e.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[2]), cold: cx.cold || hint & crate::k::IF_LIKELY != 0, ..cx.clone() };
             self.side(kids[2], &e, &inner, rejoins)?;
         }
         Ok(())
@@ -8557,6 +8557,25 @@ impl Em<'_> {
             Builtin::Yield => V::None,
             // A trace's clock: the JIT's and the interpreter's only (a kernel's Rust has none to read).
             Builtin::ClockNs => return err("the device's clock"),
+            Builtin::Prefetch => V::None,
+            Builtin::LanesAllEqual => {
+                if let V::S(_, _) = &args[0] {
+                    V::S("true".into(), M::B)
+                } else {
+                    let v = self.lanes(&args[0], M::U32)?;
+                    let k = &cx.cur;
+                    V::S(format!("all_eq_r(&{v}, &{k})"), M::B)
+                }
+            }
+            Builtin::LanesFirst => {
+                if let V::S(s, _) = &args[0] {
+                    V::S(s.clone(), M::U32)
+                } else {
+                    let v = self.lanes(&args[0], M::U32)?;
+                    let k = &cx.cur;
+                    V::S(format!("words{}({v})[first(&{k})]", self.p), M::U32)
+                }
+            }
             // A group of one chunk: its threads in step.
             Builtin::Barrier | Builtin::SubGroupBarrier if self.one => V::None,
             // The thread's lane in its SIMD group of 32: its chunk's lanes from `lid0`'s (a chunk lies in one group).
@@ -9165,12 +9184,19 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
                 loop_regs(&n.to_string(), "gather_u32(b as *const u32, ix[r], all)"),
                 l * p
             ));
+        } else if !wide && p == 1 && matches!(t, Target::Avx512 | Target::Avx2) {
+            let pack = if t == Target::Avx512 { "vpack16_u32" } else { "vpack8_u32" };
+            o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tR([{pack}(g)])\n}}\n", l * p));
+        } else if wide && p == 1 && matches!(t, Target::Avx512 | Target::Avx2) {
+            let pack = if t == Target::Avx512 { "vpack16_u32" } else { "vpack8_u32" };
+            o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet a = words{p}(ix);\n\tlet (mut gl, mut gh) = ([0u32; {l}], [0u32; {l}]);\n\tfor j in 0..{l} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\tgl[j] = v as u32;\n\t\tgh[j] = (v >> 32) as u32;\n\t}}\n\tR([{pack}(gl), {pack}(gh)])\n}}\n"));
         } else {
             o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
         }
     }
     // Each lane's element at its address (`at(j)`, lane `j`'s), and stores there: in the lanes mask `k` has on (a
     // lane off writes a word of the stack's, no branch: its address opaque, so the select stays one), or in all.
+    let has_all_eq = matches!(t, Target::Avx512 | Target::Avx2 | Target::Neon | Target::Sve2);
     for (name, ty, ext) in [("u8", "u8", ""), ("i8", "i8", " as i32"), ("u16", "u16", ""), ("i16", "i16", " as i32"), ("u32", "u32", ""), ("u64", "u64", "")] {
         let wide = ty == "u64";
         let (n, w) = if wide { (2 * p, 2 * l * p) } else { (p, l * p) };
@@ -9178,11 +9204,29 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         if t == Target::Scalar && p == 1 {
             let ret_expr = if wide { "regs2([v as u32, (v >> 32) as u32])".to_string() } else { format!("regs1([v{ext} as u32])") };
             o.push_str(&format!("#[inline(always)]\nunsafe fn ldj_{name}(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; {n}] {{\n\tlet v = (at(0) as *const {ty}).read_unaligned();\n\t{ret_expr}\n}}\n"));
+        } else if !wide && p == 1 && matches!(t, Target::Avx512 | Target::Avx2) {
+            let pack = if t == Target::Avx512 { "vpack16_u32" } else { "vpack8_u32" };
+            o.push_str(&format!("#[inline]\nunsafe fn ldj_{name}(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; {n}] {{\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (at(j) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tR([{pack}(g)])\n}}\n", l * p));
+        } else if wide && p == 1 && matches!(t, Target::Avx512 | Target::Avx2) {
+            let pack = if t == Target::Avx512 { "vpack16_u32" } else { "vpack8_u32" };
+            o.push_str(&format!("#[inline]\nunsafe fn ldj_{name}(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; {n}] {{\n\tlet (mut gl, mut gh) = ([0u32; {l}], [0u32; {l}]);\n\tfor j in 0..{l} {{\n\t\tlet v = (at(j) as *const {ty}).read_unaligned();\n\t\tgl[j] = v as u32;\n\t\tgh[j] = (v >> 32) as u32;\n\t}}\n\tR([{pack}(gl), {pack}(gh)])\n}}\n"));
         } else {
             o.push_str(&format!("#[inline]\nunsafe fn ldj_{name}(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; {n}] {{\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (at(j) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
         }
-        called(&mut o, t, &format!("lda_{name}"), &[("a", 2 * p, None), ("k", p, None)], Some(n), &format!("let at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)"));
-        called(&mut o, t, &format!("ldaf_{name}"), &[("a", 2 * p, None)], Some(n), &format!("let at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tldj_{name}(|j| at[j] as *const u8)"));
+        let splat_ret = if wide { "splat64(v)".to_string() } else { format!("splat(v{ext} as u32)") };
+        let zero_ret = if wide { "splat64(0)".to_string() } else { "splat(0)".to_string() };
+        let lda_body = if has_all_eq {
+            format!("let (eq, p0) = all_eq_w(a);\n\tif eq {{\n\t\tif !any(&k) {{\n\t\t\treturn {zero_ret};\n\t\t}}\n\t\tlet v = (p0 as *const {ty}).read_unaligned();\n\t\treturn {splat_ret};\n\t}}\n\tlet at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)")
+        } else {
+            format!("let at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)")
+        };
+        let ldaf_body = if has_all_eq {
+            format!("let (eq, p0) = all_eq_w(a);\n\tif eq {{\n\t\tlet v = (p0 as *const {ty}).read_unaligned();\n\t\treturn {splat_ret};\n\t}}\n\tlet at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tldj_{name}(|j| at[j] as *const u8)")
+        } else {
+            format!("let at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tldj_{name}(|j| at[j] as *const u8)")
+        };
+        called(&mut o, t, &format!("lda_{name}"), &[("a", 2 * p, None), ("k", p, None)], Some(n), &lda_body);
+        called(&mut o, t, &format!("ldaf_{name}"), &[("a", 2 * p, None)], Some(n), &ldaf_body);
         called(&mut o, t, &format!("ldg_{name}"), &[("b", 0, Some("*const u8")), ("ix", p, None), ("s", 0, Some("usize"))], Some(n), &format!("ld_{name}(b, ix, s)"));
         if ext.is_empty() {
             let val = if wide { format!("(x[{} + j] as u64) << 32 | x[j] as u64", l * p) } else { format!("x[j] as {ty}") };
@@ -9205,15 +9249,47 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
     }
     if t == Target::Scalar && p == 1 {
         o.push_str("/// The lane's address of its halves `lo` and `hi`; when mask `k` is off, `NO_LANE`'s.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; 1], hi: [uint32x4_t; 1], k: [uint32x4_t; 1]) -> [usize; 1] {\n\t[if k[0] != 0 { ((hi[0] as u64) << 32 | lo[0] as u64) as usize } else { NO_LANE.as_ptr() as usize }]\n}\n");
-    } else if t == Target::Neon {
+    } else if matches!(t, Target::Neon | Target::Sve2) {
         // Each pair of lanes' halves zipped into 64-bit lanes, a lane that does not run `NO_LANE`'s by a select, each
         // lane's address one move: an index of the first lane that runs read the halves through the stack, 47
         // instructions a gather of 8 lanes, 11% of the delta library's code.
         o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet z = vdupq_n_u64(NO_LANE.as_ptr() as u64);\n\tlet mut a = [0usize; {w}];\n\tfor r in 0..{p} {{\n\t\tlet (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));\n\t\tlet (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));\n\t\tlet v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);\n\t\tlet v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);\n\t\ta[4 * r] = vgetq_lane_u64::<0>(v0) as usize;\n\t\ta[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;\n\t\ta[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;\n\t\ta[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
+    } else if matches!(t, Target::Avx512 | Target::Avx2) {
+        if p == 1 {
+            o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; 1], hi: [uint32x4_t; 1], k: [uint32x4_t; 1]) -> [usize; {l}] {{\n\tvzip_addrs_u64(lo[0], hi[0], k[0], NO_LANE.as_ptr() as u64)\n}}\n"));
+        } else {
+            o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet mut a = [0usize; {w}];\n\tlet fb = NO_LANE.as_ptr() as u64;\n\tfor r in 0..{p} {{\n\t\tlet part = vzip_addrs_u64(lo[r], hi[r], k[r], fb);\n\t\tfor j in 0..{l} {{\n\t\t\ta[{l} * r + j] = part[j];\n\t\t}}\n\t}}\n\ta\n}}\n", w = l * p));
+        }
     } else {
     o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tif b == 0 {{\n\t\treturn [NO_LANE.as_ptr() as usize; {w}];\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
     }
+    if matches!(t, Target::Avx512 | Target::Avx2) {
+        let q = 2 * p;
+        if p == 1 {
+            o.push_str(&format!("/// Whether every lane of 64-bit address vector `a` holds the same pointer, and lane 0's address.\n#[inline(always)]\nunsafe fn all_eq_w(a: [uint32x4_t; {q}]) -> (bool, u64) {{\n\tvpair_all_eq(a[0], a[1])\n}}\n"));
+        } else {
+            o.push_str(&format!("/// Whether every lane of 64-bit address vector `a` holds the same pointer, and lane 0's address.\n#[inline(always)]\nunsafe fn all_eq_w(a: [uint32x4_t; {q}]) -> (bool, u64) {{\n\tlet (mut eq, p0) = vpair_all_eq(a[0], a[{p}]);\n\tfor r in 1..{p} {{\n\t\tlet (er, pr) = vpair_all_eq(a[r], a[r + {p}]);\n\t\teq &= er && pr == p0;\n\t}}\n\t(eq, p0)\n}}\n"));
+        }
+    } else if matches!(t, Target::Neon | Target::Sve2) {
+        let q = 2 * p;
+        o.push_str(&format!("/// Whether every lane of 64-bit address vector `a` holds the same pointer, and lane 0's address.\n#[inline(always)]\nunsafe fn all_eq_w(a: [uint32x4_t; {q}]) -> (bool, u64) {{\n\tlet (l0, h0) = (vgetq_lane_u32::<0>(a[0]), vgetq_lane_u32::<0>(a[{p}]));\n\tlet (vl, vh) = (vdupq_n_u32(l0), vdupq_n_u32(h0));\n\tlet mut eq = vandq_u32(vceqq_u32(a[0], vl), vceqq_u32(a[{p}], vh));\n\tfor r in 1..{p} {{\n\t\teq = vandq_u32(eq, vandq_u32(vceqq_u32(a[r], vl), vceqq_u32(a[r + {p}], vh)));\n\t}}\n\t(vminvq_u32(eq) != 0, ((h0 as u64) << 32) | (l0 as u64))\n}}\n"));
+    }
+    if matches!(t, Target::Avx512 | Target::Avx2) {
+        let q = 2 * p;
+        let w = l * p;
+        o.push_str("/// Software L1 prefetch of a uniform pointer (`ukl_prefetch`).\n#[inline(always)]\nunsafe fn prefetch_u(p: *const u8) {\n\tvprefetch_t0(p);\n}\n");
+        o.push_str(&format!("/// Software L1 prefetch of each active lane's 64-bit pointer (`ukl_prefetch`).\n#[inline(always)]\nunsafe fn prefetch_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) {{\n\tlet (eq, p0) = all_eq_w(a);\n\tif eq {{\n\t\tif any(&k) {{ vprefetch_t0(p0 as *const u8); }}\n\t\treturn;\n\t}}\n\tlet at = addrs_w(a, k);\n\tfor j in 0..{w} {{ vprefetch_t0(at[j] as *const u8); }}\n}}\n"));
+    } else {
+        let q = 2 * p;
+        o.push_str("/// Software L1 prefetch of a uniform pointer (`ukl_prefetch`).\n#[inline(always)]\nunsafe fn prefetch_u(_p: *const u8) {}\n");
+        o.push_str(&format!("/// Software L1 prefetch of each active lane's 64-bit pointer (`ukl_prefetch`).\n#[inline(always)]\nunsafe fn prefetch_w(_a: [uint32x4_t; {q}], _k: [uint32x4_t; {p}]) {{}}\n"));
+    }
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = l * p));
+    if t == Target::Scalar && p == 1 {
+        o.push_str("/// Whether every active lane of `k` holds the same `u32` value in `v` (1 lane: always true).\n#[inline(always)]\nunsafe fn all_eq_r(_v: &[uint32x4_t; 1], _k: &[uint32x4_t; 1]) -> bool {\n\ttrue\n}\n");
+    } else {
+        o.push_str(&format!("/// Whether every active lane of `k` holds the same `u32` value in `v` (empty mask: `true`).\n#[inline(always)]\nunsafe fn all_eq_r(v: &[uint32x4_t; {p}], k: &[uint32x4_t; {p}]) -> bool {{\n\tlet b = bits(k);\n\tif b == 0 {{\n\t\treturn true;\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet v0 = vdupq_n_u32(words{p}(*v)[f]);\n\tlet mut diff = [Z; {p}];\n\tfor r in 0..{p} {{\n\t\tdiff[r] = vandq_u32(k[r], veorq_u32(v[r], v0));\n\t}}\n\t!any(&diff)\n}}\n", w = l * p));
+    }
     o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\t{}\n}}\n", loop_regs(&qs, &format!("vbslq_u32(k[r % {p}], a[r], b[r])")), q = 2 * p));
     // A 64-bit value's sum (a carry out of the low halves where their sum is below an addend), difference (a
     // borrow where the low half is below the other), product, shifts, order and equality in each lane, of its halves.

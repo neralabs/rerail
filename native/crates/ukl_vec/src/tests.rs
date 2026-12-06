@@ -3280,3 +3280,85 @@ fn a_row_each_lane_chooses_is_passed_in_lanes() {
         assert!(versions.iter().any(|l| l.contains("a1_0: uint32x4_t")), "no version of `pr` takes the row in lanes:\n{rust}");
     }
 }
+
+/// Compiler hints for scatter/gather-bound kernels: `ukl_prefetch`, `ukl_lanes_all_equal` + `ukl_lanes_first`
+/// (chunk-local uniformity specialization without cross-chunk sync), and `UKL_UNROLL_2` / `UKL_UNROLL_4`
+/// (SSA loop unrolling for memory-level parallelism).
+#[test]
+fn compiler_hints_prefetch_uniform_and_unroll_lower_and_match_scalar() {
+    let src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, hinted_gather,
+                  ROBUFFER, uint32_t, keys, "[64]",
+                  ROBUFFER, uint32_t, vals, "[64]",
+                  RWBUFFER, uint32_t, out,  "[64]",
+                  ARGS,     uint32_t, n,    ,
+                  LID0,     uint32_t, lid,  )
+{
+    uint32_t base = keys[lid];
+    uint32_t acc = 0u;
+    if (UKL_LIKELY(ukl_lanes_all_equal(base))) {
+        uint32_t ub = ukl_lanes_first(base);
+        for (uint32_t k = 0u; UKL_UNROLL_4(k < n); k++) {
+            ukl_prefetch(&vals[(ub + k) & 63u]);
+            acc += vals[(ub + k) & 63u] + k;
+        }
+    } else {
+        for (uint32_t k = 0u; UKL_UNROLL_2(k < n); k++) {
+            uint32_t idx = (base + k) & 63u;
+            ukl_prefetch(&vals[idx]);
+            acc += vals[idx] + k;
+        }
+    }
+    out[lid] = acc;
+}
+"#;
+    let s = super::source("/<test>/hinted_gather.uglykl", src, &[]).unwrap();
+    let t = super::c_tape(&s).unwrap();
+    let p = super::lower::lower(&s, &t).unwrap();
+    let k = super::vector::vectorize(&p, p.kernel("hinted_gather").unwrap()).unwrap();
+    let ssa = super::rsa::jit_ssa(&p, &k, super::exec::kept_inline()).unwrap();
+    assert!(!ssa.funcs[0].cross, "chunk-local hints must not force cross-lane chunking");
+
+    // Verify AOT Rust codegen emits `all_eq_r`, `prefetch_u`, `prefetch_w`, and unrolled loop bodies (AVX-512 w=16).
+    let rust = super::rsa::kernel_for(&p, &k, 16, super::rs::Target::Avx512).unwrap();
+    assert!(rust.contains("all_eq_r("), "missing chunk-local `all_eq_r`:\n{rust}");
+    assert!(rust.contains("prefetch_u("), "missing uniform `prefetch_u`:\n{rust}");
+    assert!(rust.contains("prefetch_w("), "missing varying `prefetch_w`:\n{rust}");
+    assert!(rust.matches("prefetch_u(").count() >= 4, "UKL_UNROLL_4 should unroll uniform loop 4x:\n{rust}");
+    assert!(rust.matches("prefetch_w(").count() >= 2, "UKL_UNROLL_2 should unroll varying loop 2x:\n{rust}");
+
+    // Verify live Cranelift JIT + interpreter parity on both uniform (`all_equal == true`) and divergent keys.
+    let vals: Vec<u32> = (0..64u32).map(|i| i.wrapping_mul(17) ^ 0x55aa).collect();
+    for (label, keys) in [
+        ("uniform_keys", vec![7u32; 64]),
+        ("divergent_keys", (0..64u32).map(|i| i & 15).collect::<Vec<_>>()),
+    ] {
+        for n in [0u32, 1, 3, 4, 7, 10] {
+            let mut out_jit = vec![0u32; 64];
+            let mut out_interp = vec![0u32; 64];
+            let mk_args = |out: &mut Vec<u32>| {
+                vec![
+                    super::run::Arg::Bytes((keys.as_ptr() as u64).to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes((vals.as_ptr() as u64).to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes((out.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes(n.to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes(vec![0; 8]),
+                    super::run::Arg::Bytes(vec![0; 4]),
+                ]
+            };
+            let launch = super::run::Launch { grid: [1, 1, 1], block: [50, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa };
+            super::exec::run(&p, &k, &mk_args(&mut out_jit), launch).unwrap();
+            super::run::run(&p, &k, &mk_args(&mut out_interp), launch).unwrap();
+            assert_eq!(out_jit, out_interp, "{label} n={n}: JIT vs interpreter mismatch");
+            for i in 0..50usize {
+                let mut want = 0u32;
+                for kk in 0..n {
+                    want = want.wrapping_add(vals[((keys[i] + kk) & 63) as usize]).wrapping_add(kk);
+                }
+                assert_eq!(out_jit[i], want, "{label} n={n} lane {i}");
+            }
+        }
+    }
+}

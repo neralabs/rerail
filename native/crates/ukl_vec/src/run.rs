@@ -1168,6 +1168,14 @@ unsafe fn exec_in<const ONE: bool>(cx: &Cx, sg: &mut Sg) -> R<Stop> {
 
 /// A SIMD-group reduction (`b`) of type `m` over the running lanes' values `xs`.
 fn reduce(b: Builtin, m: M, xs: impl Iterator<Item = u64>) -> u64 {
+    if b == Builtin::LanesFirst {
+        return xs.into_iter().next().unwrap_or(0);
+    }
+    if b == Builtin::LanesAllEqual {
+        let mut it = xs.into_iter();
+        let Some(first) = it.next() else { return 1 };
+        return u64::from(it.all(|x| x == first));
+    }
     let mut out: Option<u64> = None;
     for x in xs {
         out = Some(match out {

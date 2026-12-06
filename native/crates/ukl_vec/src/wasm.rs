@@ -1686,10 +1686,20 @@ impl<'a> FnCg<'a> {
                     self.w.set(dst[0]);
                 }
             }
-            O::Bar | O::SgBar | O::Yield => {}
+            O::Bar | O::SgBar | O::Yield | O::Prefetch => {}
             O::Clock => {
                 self.w.i64c(0);
                 self.w.set(dst[0]);
+            }
+            O::LanesAllEqual => {
+                if self.f.inst(i.a).shape == Shape::Uniform {
+                    self.w.i32c(1);
+                    self.w.set(dst[0]);
+                } else {
+                    // Conservative chunk-local hint on WASM: false unless statically uniform.
+                    self.w.i32c(0);
+                    self.w.set(dst[0]);
+                }
             }
             O::Call => self.emit_call(x, i)?,
             O::Jump | O::Br | O::Switch | O::Ret | O::Halt => unreachable!(),

@@ -1407,6 +1407,9 @@ impl L<'_> {
             }
             Builtin::Popcount | Builtin::Clz | Builtin::Sqrt | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
             Builtin::ClockNs => (U64, vec![]),
+            Builtin::Prefetch => (Ty::Void, vec![arg(0)]),
+            Builtin::LanesAllEqual => (Ty::Bool, vec![U32]),
+            Builtin::LanesFirst => (U32, vec![U32]),
             Builtin::MulHi | Builtin::Min | Builtin::Max => {
                 let t = Ty::common(&arg(0), &arg(1));
                 (t.clone(), vec![t.clone(), t])
@@ -1466,21 +1469,32 @@ impl L<'_> {
 
     // Expressions' nodes.
 
-    /// Condition `e`'s hint (`IF_LIKELY`, `IF_UNLIKELY`, else 0) and the condition it hints.
-    fn hinted(&self, e: usize) -> R<(u32, usize)> {
-        let x = if self.c.kind(e) == "parenthesized_expression" { self.inner(e)? } else { e };
-        if self.c.kind(x) == "call_expression"
-            && let Some(f) = self.c.child(x, "function")
-            && let Some(a) = self.c.child(x, "arguments")
-            && let [arg] = self.named(a).as_slice()
-        {
-            match self.c.text(f) {
-                "__ukl_likely" => return Ok((crate::k::IF_LIKELY, *arg)),
-                "__ukl_unlikely" => return Ok((crate::k::IF_UNLIKELY, *arg)),
-                _ => {}
+    /// Condition `e`'s hints (`IF_LIKELY`, `IF_UNLIKELY`, `LOOP_UNROLL_2`, `LOOP_UNROLL_4`, else 0) and the condition it hints.
+    fn hinted(&self, mut e: usize) -> R<(u32, usize)> {
+        let mut bits = 0u32;
+        loop {
+            let x = if self.c.kind(e) == "parenthesized_expression" { self.inner(e)? } else { e };
+            if self.c.kind(x) == "call_expression"
+                && let Some(f) = self.c.child(x, "function")
+                && let Some(a) = self.c.child(x, "arguments")
+                && let [arg] = self.named(a).as_slice()
+            {
+                let b = match self.c.text(f) {
+                    "__ukl_likely" => crate::k::IF_LIKELY,
+                    "__ukl_unlikely" => crate::k::IF_UNLIKELY,
+                    "__ukl_unroll2" => crate::k::LOOP_UNROLL_2,
+                    "__ukl_unroll4" => crate::k::LOOP_UNROLL_4,
+                    _ => 0,
+                };
+                if b != 0 {
+                    bits |= b;
+                    e = *arg;
+                    continue;
+                }
             }
+            break;
         }
-        Ok((0, e))
+        Ok((bits, e))
     }
 
     /// A condition: `e` as a `bool`.
