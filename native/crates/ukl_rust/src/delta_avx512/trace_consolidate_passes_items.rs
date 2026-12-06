@@ -27,8 +27,8 @@ pub unsafe fn consolidate_passes_items_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(0).read_unaligned(), fp.add(0 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
+		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i8f290c2833b6dcdc(cx);
+		i1cce365a8de83e33(cx);
 	}
 }

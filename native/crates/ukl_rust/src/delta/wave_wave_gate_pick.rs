@@ -25,8 +25,8 @@ pub unsafe fn wave_gate_pick_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(0).read_unaligned(), fp.add(0 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
+		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ib238b6e218e44716(cx);
+		i6fd1ba4dbbfde7c0(cx);
 	}
 }

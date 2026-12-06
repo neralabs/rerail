@@ -174,6 +174,23 @@ pub(super) unsafe fn zrowg(t: [u64; 16], k: &R<1>, n: usize) {
 		}
 	}
 }
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..16 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]

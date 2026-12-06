@@ -27,8 +27,8 @@ pub unsafe fn k0_pass_header_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(0).read_unaligned(), fp.add(0 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
+		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i176d6a58ddc9feb5(cx);
+		i6daef284b7c251c4(cx);
 	}
 }

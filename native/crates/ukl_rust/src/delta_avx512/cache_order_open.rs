@@ -27,8 +27,8 @@ pub unsafe fn order_open_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(0).read_unaligned(), fp.add(0 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(6912 + lane * 8), 8); } 
+		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (20, 5632, 8, false), (22, 6144, 8, true), (25, 6912, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5d51c462f86d8204(cx);
+		i1b2342ad8ba49e08(cx);
 	}
 }

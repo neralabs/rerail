@@ -27,8 +27,8 @@ pub unsafe fn delta_batch_out_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(0).read_unaligned(), fp.add(0 + lane * 16), 16); } 
+		fill(fp, argv, &[(0, 0, 16, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i19674eef9c732995(cx);
+		i2b5bb7326039e065(cx);
 	}
 }

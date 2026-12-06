@@ -168,6 +168,21 @@ unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..8 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -181,7 +196,7 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe fn b1_clif_f16_get(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<2>) -> R<4> {
+unsafe fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<2>) -> R<4> {
 	let mut v8: R<2>;
 	let mut v16: u32;
 	let mut v24: u64;
@@ -583,6 +598,7 @@ unsafe fn b1_clif_f16_get(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u32, a
 
 /// `parent_step`'s chunk of some lanes.
 unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<2>;
 	let mut v5: u64;
 	let mut v6: u64;
@@ -687,7 +703,7 @@ unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
 			v60 = any(&v59);
 			if v60 {
 				v63 = sub_r(v48, splat(1u32 as u32));
-				v64 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(8704), ..cx }, v59, v5, v6, v5, 0u32, v63);
+				v64 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v59, v5, v6, v5, 0u32, v63);
 				v67 = eq64(and_r(v64, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v68 = and_r(v59, v67);
 				v70 = bsl_w(v68, cat_w(v63, R([vdupq_n_u32(0); 2])), splat64(v58 as u64));
@@ -744,6 +760,7 @@ unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
 
 /// `parent_step`'s chunk of every lane.
 unsafe fn b0_parent_step_f(cx: Cx) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<2>;
 	let mut v5: u64;
 	let mut v6: u64;
@@ -846,7 +863,7 @@ unsafe fn b0_parent_step_f(cx: Cx) {
 			v59 = any(&v58);
 			if v59 {
 				v62 = sub_r(v48, splat(1u32 as u32));
-				v63 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(8704), ..cx }, v58, v5, v6, v5, 0u32, v62);
+				v63 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v58, v5, v6, v5, 0u32, v62);
 				v66 = eq64(and_r(v63, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v67 = and_r(v58, v66);
 				v69 = bsl_w(v67, cat_w(v62, R([vdupq_n_u32(0); 2])), splat64(v57 as u64));
