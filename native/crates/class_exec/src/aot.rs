@@ -15,7 +15,6 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use rerail_exec::local::LocalOrder;
 use rerail_exec::pipeline::{
     AggKind, CHUNK, ChunkBuf, JitRegistry, KeyPlan, OpPlan, ProbeSrc, RangePlan, ScanSrc, SinkPlan, TermPlan,
 };
@@ -296,21 +295,9 @@ fn plan_probe<R: RunAt + ?Sized>(
             }) {
                 oi
             } else {
-                let mut cols = key_cols.to_vec();
-                if let Some(rc) = range_col {
-                    if !cols.contains(&rc) {
-                        cols.push(rc);
-                    } else {
-                        return Ok(None);
-                    }
-                }
-                for c in 0..rel.k {
-                    if !cols.contains(&c) {
-                        cols.push(c);
-                    }
-                }
-                let mut o = LocalOrder::key_led_with_keys(cols, key_cols.len());
-                o.sync(&rel.rows, rel.k, rel.n as u32);
+                let Some(o) = rel.get_or_build_order(key_cols, range_col, false) else {
+                    return Ok(None);
+                };
                 orders.push(o);
                 orders.len() - 1
             };

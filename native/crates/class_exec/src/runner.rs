@@ -162,6 +162,8 @@ type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
 /// Lazy hash index built on demand when probing a `HeldView` whose underlying `vtab::Source` does not expose an
 /// index on any probe key column (e.g., cross-file export tables), turning O(N) per-probe scans into O(1) lookups.
 pub enum ViewHashMap {
+    /// Accumulating rejected candidate reads before promoting to a full hash index.
+    Counting(usize),
     One(FastMap<i64, Vec<u32>>),
     Two(FastMap<[i64; 2], Vec<u32>>),
     Many(FastMap<Vec<i64>, Vec<u32>>),
@@ -173,6 +175,10 @@ pub struct ViewHashIndex {
 }
 
 impl ViewHashIndex {
+    #[inline]
+    fn is_built(&self) -> bool {
+        !matches!(self.map, ViewHashMap::Counting(_))
+    }
     /// Builds a hash index mapping `key_cols` values to **`src_row: u32`** (source row indices, already filtered by
     /// `is_dead` and `view.eqs`). Uses `for_rows` on whole/unindexed views so documents are walked once instead of
     /// point-read row by row, and avoids forcing `view.ids()` when `eqs` has no indexed column.
@@ -243,12 +249,45 @@ impl ViewHashIndex {
     #[inline]
     fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
         let hit: Option<&Vec<u32>> = match &self.map {
+            ViewHashMap::Counting(_) => None,
             ViewHashMap::One(m) => m.get(&key_vals[0]),
             ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
             ViewHashMap::Many(m) => m.get(key_vals),
         };
         if let Some(ids) = hit {
             matches.extend_from_slice(ids);
+        }
+    }
+}
+
+/// 2-competitive online switch: tracks rejected candidates from filtered index lookups and promotes to a
+/// `ViewHashIndex` once cumulative wasted reads exceed one pass over the view, eliminating O(N²) blowups.
+#[inline]
+fn note_rejected_view(
+    rel: &HeldRel,
+    view: &HeldView,
+    view_indexes: &mut Vec<ViewHashIndex>,
+    key_cols: &[usize],
+    rejected: usize,
+) {
+    if rejected < 64 {
+        return;
+    }
+    let view_len = view.src.len();
+    if view_len > 2_000_000 {
+        return;
+    }
+    let threshold = view_len.max(4096);
+    let pos = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
+        pos
+    } else {
+        view_indexes.push(ViewHashIndex { cols: key_cols.to_vec(), map: ViewHashMap::Counting(0) });
+        view_indexes.len() - 1
+    };
+    if let ViewHashMap::Counting(total) = &mut view_indexes[pos].map {
+        *total = total.saturating_add(rejected);
+        if *total >= threshold {
+            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
         }
     }
 }
@@ -268,8 +307,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub plan: &'a ConePlan,
     pub at: &'a mut R,
     pub inputs: Vec<Arc<HeldRel>>,
-    /// Lazy fallback `LocalOrder` cache per input (only built if an input probe has no in-block index or `lying` order).
-    pub input_orders: Vec<Vec<LocalOrder>>,
+    /// Cached `Arc<LocalOrder>` handles per input (backed by `HeldRel::shared_orders` across chunks/cones).
+    pub input_orders: Vec<Vec<Arc<LocalOrder>>>,
     /// Lazy per-input `lying`-run fence arrays (`FENCE = 64` stride over each run's leading column) for fast binary search.
     pub input_lying_fences: Vec<Vec<Vec<i64>>>,
     /// Lazy per-input hash indexes for unindexed `HeldView` inputs (e.g. cross-file export tables).
@@ -1686,18 +1725,9 @@ fn probe_source<R: RunAt + ?Sized>(
                         return;
                     }
                 }
-                let mut cols = key_cols.to_vec();
-                for c in 0..rel.k {
-                    if !cols.contains(&c) {
-                        cols.push(c);
-                    }
-                }
-                let mut o = if hashed {
-                    LocalOrder::hash_led(cols, key_cols.len())
-                } else {
-                    LocalOrder::key_led_with_keys(cols, key_cols.len())
+                let Some(o) = rel.get_or_build_order(key_cols, None, hashed) else {
+                    return;
                 };
-                o.sync(&rel.rows, rel.k, rel.n as u32);
                 orders.push(o);
                 orders.len() - 1
             };
@@ -1990,6 +2020,9 @@ fn lookup_view_hash<'a>(
     key_cols: &[usize],
 ) -> &'a ViewHashIndex {
     let idx = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
+        if !view_indexes[pos].is_built() {
+            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
+        }
         pos
     } else {
         view_indexes.push(ViewHashIndex::build(rel, view, key_cols));
@@ -2323,7 +2356,7 @@ fn exec_semi_or_anti_view(
                 let skew_promote = nk >= 2 && !view.src.made_on_lookup();
                 if decided.is_none()
                     && let Some(lead) = plan.lead
-                    && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols))
+                    && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
                 {
                     let max_cands = if skew_promote { 8 } else { usize::MAX };
                     let rbuf: &mut [i64] = if plan.read_src.len() <= 16 {
@@ -2608,12 +2641,13 @@ fn view_probe_collect_lane(
     }
 
     // 3) Indexed `sorted_range` / `sorted_rows` / `lookup` fallback (compact `read_src`, persistent `memo`,
-    //    and adaptive promotion to `ViewHashIndex` when a multi-key probe hits a skewed hub key).
+    //    2-competitive `note_rejected_view`, and adaptive promotion on skewed multi-key hub keys).
     let skew_promote = nk >= 2 && !view.src.made_on_lookup();
     if let Some(lead) = plan.lead
-        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols))
+        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
         let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if plan.direct_src {
                 if !plan.read_src.is_empty() {
@@ -2621,6 +2655,8 @@ fn view_probe_collect_lane(
                 }
                 if plan.row_passes(row_buf, key_vals, chunk, lane, true, true) {
                     push_binds!(row_buf);
+                } else {
+                    rejected += 1;
                 }
             } else if let Some(ids) = view.ids() {
                 if let Ok(idx) = ids.binary_search(&(r as u32))
@@ -2644,7 +2680,12 @@ fn view_probe_collect_lane(
             true
         };
         match for_sorted_lead_cands(&*view.src, plan.lead_src, key_vals[lead], max_cands, &mut handle_cand) {
-            SortedLead::Handled => return emitted,
+            SortedLead::Handled => {
+                if plan.direct_src {
+                    note_rejected_view(rel, view, view_indexes, key_cols, rejected);
+                }
+                return emitted;
+            }
             SortedLead::Skewed => {}
             SortedLead::None => {
                 if let Some(cands) = view.src.lookup(plan.lead_src, &[key_vals[lead]])
@@ -2652,6 +2693,9 @@ fn view_probe_collect_lane(
                 {
                     for r in cands {
                         handle_cand(r);
+                    }
+                    if plan.direct_src {
+                        note_rejected_view(rel, view, view_indexes, key_cols, rejected);
                     }
                     return emitted;
                 }
@@ -2810,9 +2854,10 @@ fn probe_held_view(
 
     let skew_promote = nk >= 2 && !view.src.made_on_lookup();
     if let Some(lead) = plan.lead
-        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols))
+        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
         let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if direct_src {
                 if !plan.read_src.is_empty() {
@@ -2822,6 +2867,8 @@ fn probe_held_view(
                     && plan.eq_pos.iter().all(|&(p, ev)| rbuf[p] == ev)
                 {
                     matches.push(r as u32);
+                } else {
+                    rejected += 1;
                 }
             } else if let Some(ids) = view.ids() {
                 if let Ok(idx) = ids.binary_search(&(r as u32))
@@ -2845,7 +2892,12 @@ fn probe_held_view(
             true
         };
         match for_sorted_lead_cands(&*view.src, plan.lead_src, key_vals[lead], max_cands, &mut handle_cand) {
-            SortedLead::Handled => return,
+            SortedLead::Handled => {
+                if direct_src {
+                    note_rejected_view(rel, view, view_indexes, key_cols, rejected);
+                }
+                return;
+            }
             SortedLead::Skewed => {}
             SortedLead::None => {
                 if let Some(cands) = view.src.lookup(plan.lead_src, &[key_vals[lead]])
@@ -2853,6 +2905,9 @@ fn probe_held_view(
                 {
                     for r in cands {
                         handle_cand(r);
+                    }
+                    if direct_src {
+                        note_rejected_view(rel, view, view_indexes, key_cols, rejected);
                     }
                     return;
                 }

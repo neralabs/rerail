@@ -1608,6 +1608,7 @@ impl LocalRel {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: std::sync::Arc::default(),
         }
     }
 }
