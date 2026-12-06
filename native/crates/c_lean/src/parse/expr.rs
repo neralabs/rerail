@@ -762,6 +762,11 @@ impl<'a> P<'a> {
             }
         }
         self.close(n);
+        // A name touching the end of a concatenated string (`""not_eq`) is a C++ user-defined
+        // literal suffix on the last string in tree-sitter-cpp, not an operator after the concat.
+        if self.cpp && self.peek() == T::Name && self.tok().start == self.last_end {
+            return self.refuse();
+        }
         Ok(n)
     }
 

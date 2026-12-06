@@ -1277,6 +1277,12 @@ impl<'a> P<'a> {
         self.close(p);
         if self.peek() == T::Arrow {
             self.bump();
+            if self.peek() == T::Newline {
+                // `def f() ->\n    x: T`: a missing return type before newline must not join the
+                // next statement's line into the function header.
+                self.no_join = true;
+                return self.refuse();
+            }
             self.ty(f::RETURN_TYPE)?;
         }
         self.colon_suite(f::BODY)?;
