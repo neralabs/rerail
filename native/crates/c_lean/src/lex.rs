@@ -961,12 +961,12 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     let hexd = |c: u8| c.is_ascii_hexdigit();
     let dec = |c: u8| c.is_ascii_digit();
     let (c0, c1) = (at(s), at(s + 1));
-    // C++: `0x` with no digit after is `0` and a user-defined literal's suffix `x`
-    // (tree-sitter-cpp's longest match).
+    // `0x`/`0b` with no digit after: in C++, `0` and a user-defined literal's suffix (tree-sitter-cpp's
+    // longest match); in C, `0` followed by a word byte (refused below).
     let mut i = if c0 == b'0' && matches!(c1, b'x' | b'X') {
-        digits(src, s + 2, hexd).unwrap_or(if cpp && at(s + 2) != b'.' { s + 1 } else { s + 2 })
+        digits(src, s + 2, hexd).unwrap_or(if at(s + 2) == b'.' && hexd(at(s + 3)) { s + 2 } else { s + 1 })
     } else if c0 == b'0' && matches!(c1, b'b' | b'B') {
-        digits(src, s + 2, dec).unwrap_or(if cpp { s + 1 } else { s + 2 })
+        digits(src, s + 2, dec).unwrap_or(s + 1)
     } else if c0 == b'.' {
         s
     } else {
@@ -985,6 +985,7 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
             i = e;
         }
     }
+    let suffix_start = i;
     while if cpp {
         matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'f' | b'F' | b'z' | b'Z')
     } else {
@@ -992,10 +993,14 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     } {
         i += 1;
     }
-    // A name's byte right after a number is no token tree-sitter reads apart (in C++, a
-    // user-defined literal's suffix, which the parser does not read yet).
-    if !cpp && (block::is_word(at(i)) || at(i) >= 0x80) {
-        return Err(Refusal::Lex(i as u32));
+    // A name's byte right after a number is no token tree-sitter reads apart: refused in C; in C++,
+    // the entire trailing identifier is a `literal_suffix` (`5fexplicit` is `5` + `fexplicit`).
+    if block::is_word(at(i)) || at(i) >= 0x80 {
+        if cpp {
+            i = suffix_start;
+        } else {
+            return Err(Refusal::Lex(i as u32));
+        }
     }
     Ok(i)
 }

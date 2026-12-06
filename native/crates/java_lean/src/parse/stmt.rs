@@ -211,6 +211,9 @@ impl<'a> P<'a> {
     pub(super) fn local_variable_declaration(&mut self, s: Slot) -> R<N> {
         let n = self.open_in(K::LocalVariableDeclaration, s);
         self.modifiers()?;
+        if self.is_word(w::SEALED) {
+            return self.refuse();
+        }
         self.unannotated(slot(f::TYPE, Ctx::UType), true)?;
         self.declarators(K::LocalVariableDeclaration)?;
         self.punct_tk(K::LocalVariableDeclaration, T::Semi, false)?;

@@ -140,6 +140,8 @@ struct P<'a> {
     depth: u32,
     /// The text to be lexed again: the parse stops (`Relex`).
     relex: Option<Relex>,
+    /// Set when refusing a valid construct whose trailing NEWLINE must not be joined.
+    no_join: bool,
     /// The line ends joined, in order.
     joins: &'a [u32],
     budget: &'a dyn Fn() -> bool,
@@ -186,6 +188,7 @@ pub fn parse_from<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, f
                 last_end: 0,
                 depth: 0,
                 relex: None,
+                no_join: false,
                 joins,
                 budget: &budget,
                 ticks: 0,
@@ -461,6 +464,9 @@ impl<'a> P<'a> {
     /// A statement failed at the next token: the line end to join there, if any.
     #[cold]
     fn joinable(&self) -> Option<Relex> {
+        if self.no_join {
+            return None;
+        }
         let t = self.tok();
         let dedent = self.toks.get(self.i + 1).is_some_and(|n| n.kind == T::Dedent);
         (t.kind == T::Newline && !dedent).then_some(Relex::Join(t.start))
@@ -884,6 +890,7 @@ impl<'a> P<'a> {
             _ => {
                 if let Some(comma) = trailing {
                     if first.kind == K::ListSplat {
+                        self.no_join = true;
                         return self.refuse();
                     }
                     self.leaf_of(comma, K::TComma);
@@ -904,6 +911,7 @@ impl<'a> P<'a> {
         if e.kind == K::ExpressionList && self.splat_in_collection(from) {
             // `a, b = [], [c, *d]`: tree-sitter's parse of the list as a `pattern_list` lives on,
             // and is taken where a statement follows; refused.
+            self.no_join = true;
             return self.refuse();
         }
         let t = self.peek();
