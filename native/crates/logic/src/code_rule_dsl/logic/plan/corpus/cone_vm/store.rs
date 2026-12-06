@@ -499,7 +499,7 @@ pub struct RelStore {
     pub head_indexed: bool,
     pub next_row: Vec<u32>,
     /// Nodes whose `head_by_node[n]` is non-empty, enabling O(|touched|) sparse reset across documents!
-    touched_nodes: Vec<u32>,
+    pub touched_nodes: Vec<u32>,
     /// Lazy overflow dedup table for `NodeIndexed` (only allocated if a single node's chain exceeds 16 rows)
     /// and zero-alloc dedup table for `Table` with `width >= 4` (stores `row_id` indexing into `self.rows`).
     dedup_rows: hashbrown::HashTable<u32>,

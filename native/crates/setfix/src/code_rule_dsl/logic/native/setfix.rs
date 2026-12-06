@@ -12243,8 +12243,82 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
     if k == 0 || n == 0 {
         return runs::Sorted::no_rows();
     }
-    let laid = rerail_blocks::order::Laid::stated(n as u32, rerail_blocks::order::Order::every(k), &|r, c| rows.value(r, k, c));
-    sorted_into_block(runs::Sorted::of_laid(&laid), rows, n)
+    // Walk segment-by-segment in column-0 windows instead of `Laid::stated` + `rows.value` (which binary-searched
+    // segments on every cell and cloned `Order` per run). Produces the exact same `(start, end, 0..k)` runs.
+    const WINDOW: usize = 256;
+    let cols: Arc<[usize]> = (0..k).collect::<Vec<_>>().into();
+    let mut own: Vec<(u32, u32, Arc<[usize]>)> = Vec::new();
+    let mut col0 = [0i64; WINDOW];
+    let mut prev_tail: Vec<i64> = if k > 1 { vec![0; k] } else { Vec::new() };
+    let mut cur_tail: Vec<i64> = if k > 1 { vec![0; k] } else { Vec::new() };
+    let mut has_prev = false;
+    let mut prev0 = 0i64;
+    let mut prev_tail_loaded = false;
+    let mut run_start = 0u32;
+    rows.each_run(0, n as u32, |part, lo, hi, first| {
+        let mut at = lo;
+        while at < hi {
+            let m = ((hi - at) as usize).min(WINDOW);
+            part.read_range(0, at, &mut col0[..m]);
+            for j in 0..m {
+                let c0 = col0[j];
+                let r = first + (at - lo) + j as u32;
+                if has_prev {
+                    if c0 < prev0 {
+                        own.push((run_start, r, Arc::clone(&cols)));
+                        run_start = r;
+                        prev_tail_loaded = false;
+                    } else if c0 > prev0 {
+                        prev_tail_loaded = false;
+                    } else if k > 1 {
+                        let cur_in_part = at + j as u32;
+                        if !prev_tail_loaded {
+                            // `prev` is immediately before `cur_in_part` within this segment (segment boundaries
+                            // eagerly populate `prev_tail` below).
+                            let prev_in_part = cur_in_part - 1;
+                            for c in 1..k {
+                                prev_tail[c] = part.get(prev_in_part, c);
+                            }
+                        }
+                        for c in 1..k {
+                            cur_tail[c] = part.get(cur_in_part, c);
+                        }
+                        let mut gt = false;
+                        for c in 1..k {
+                            match prev_tail[c].cmp(&cur_tail[c]) {
+                                std::cmp::Ordering::Greater => {
+                                    gt = true;
+                                    break;
+                                }
+                                std::cmp::Ordering::Less => break,
+                                std::cmp::Ordering::Equal => {}
+                            }
+                        }
+                        if gt {
+                            own.push((run_start, r, Arc::clone(&cols)));
+                            run_start = r;
+                        }
+                        std::mem::swap(&mut prev_tail, &mut cur_tail);
+                        prev_tail_loaded = true;
+                    }
+                }
+                prev0 = c0;
+                has_prev = true;
+            }
+            at += m as u32;
+        }
+        if hi > lo && k > 1 && !prev_tail_loaded {
+            let last = hi - 1;
+            for c in 1..k {
+                prev_tail[c] = part.get(last, c);
+            }
+            prev_tail_loaded = true;
+        }
+    });
+    if has_prev {
+        own.push((run_start, n as u32, cols));
+    }
+    sorted_into_block(runs::Sorted::from_own(own), rows, n)
 }
 
 /// `sorted`, the record of rows `0..n` of `rows`, written in their block (decision 0478 step 5c) where they are one

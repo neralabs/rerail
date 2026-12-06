@@ -2183,18 +2183,14 @@ fn run_observed_within(
     // staging, the program was combined again from its texts, unstaged, and its staged relations' readers were the
     // cross part's (`gives`, read by `type_of`, which holds a node: decision 0677). A run's files are listed here as
     // its listing lists them (`scoped`): their imports name the summaries a site demands.
+    let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     let mut typed = TypingReport::default();
     let mut declared = BTreeMap::new();
     if v.declares("declared_ret") && (!typing.declarations.is_empty() || typing.site.is_some()) {
-        let files: Vec<String> = match (typing.site.is_some(), options.get("inputFiles").and_then(|f| f.as_array())) {
-            (false, _) => Vec::new(),
-            (true, Some(supplied)) => supplied.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect(),
-            (true, None) => {
-                let language = v.setting_values("language").into_iter().next().map(|value| value.trim_matches('"').to_owned());
-                let found = scoped(corpus_files(root)?, &*v, options);
-                let label = corpus_language(language.as_deref(), typing, &found);
-                found.of(label).into_iter().filter(|p| !text_document(root, p, label)).collect()
-            }
+        let files: Vec<String> = if typing.site.is_some() {
+            declaration_files(&v, root, t_facts, typing, options, git_metadata_only)?
+        } else {
+            Vec::new()
         };
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
@@ -2206,7 +2202,6 @@ fn run_observed_within(
     }
     // The phases' programs read beside the stages' cut, kept for the plan of the run's phases (below).
     let phases_read = (!nested).then(|| phases::read_ahead(&v, &shape, options)).flatten();
-    let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     drop(combining);
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
@@ -2214,21 +2209,6 @@ fn run_observed_within(
     let reader_keys = phases::reader_keys(&v, options);
     let reader_keys_digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(format!("{reader_keys:?}").as_bytes()).into();
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(reader_keys);
-    // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), read from the run's files
-    // (`declaration_files`), and the program combined again with them, before it is cut into its stages: a stage reads
-    // them (workload.rerail's `gives`, below the staged `gives_at`). Combined again after the cut, the run read the
-    // program whole, its staged relations made in its cross part.
-    let mut typed = TypingReport::default();
-    let mut declared = BTreeMap::new();
-    if v.declares("declared_ret") {
-        let files = declaration_files(&v, root, t_facts, typing, options, git_metadata_only)?;
-        let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
-        if !facts.is_empty() {
-            added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
-        }
-        declared = d;
-    }
     // The cone baseline lab's capture: this run's own (`setfix::cone_capture::run`), until it returns.
     let _capture = crate::code_rule_dsl::logic::native::setfix::cone_capture::run();
     cones_report(&v, programs)?;
@@ -4284,8 +4264,13 @@ fn run_observed_within(
         BTreeSet::new()
     };
     let memo_whole = memo::plan_digest(&memo::with_unpackaged(memo::with_modules(memo::with_tree_demand(memo_program, memo_tree_stats), &renamed_modules), &unpackaged_folders));
-    // The documents' table's tag (`retain::table_tag`): the memo plan's and, when entries are kept under settings, theirs.
-    let table_tag = retain::table_tag(&memo_whole, (!settings_scopes.is_empty()).then(|| settings.all()));
+    let has_own_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::OwnFile);
+    let has_all_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::All);
+    // The documents' table's tag (`retain::table_tag`): the memo plan's and, when entries are kept under whole-run
+    // (`All`) settings, theirs. Per-file (`OwnFile`) settings are verified per document via `loaded_memo_layer`
+    // (which snapshots the immediately preceding run's exact per-file setting hashes), so multi-round phases with
+    // `OwnFile` asks keep their kept inputs and `same_docs` across rounds instead of decoding every unchanged hit whole.
+    let table_tag = retain::table_tag(&memo_whole, has_all_settings.then(|| settings.all()));
     // The frames' space: the plan without the program (decision 0225 §2), so an entry made before a rule's edit is
     // read for the relations the edit did not reach (`memo_ids`).
     let memo_program = memo::with_unpackaged(memo::with_modules(memo::with_tree_demand(memo_space, memo_tree_stats), &renamed_modules), &unpackaged_folders);
@@ -4574,8 +4559,6 @@ fn run_observed_within(
         && stored.is_empty()
         && shared_plans.iter().all(Option::is_none)
         && std::env::var("RERAIL_MEMO_LAYER").map_or(true, |v| v != "off");
-    let has_own_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::OwnFile);
-    let has_all_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::All);
     let own_file_rels: BTreeSet<String> = settings_scopes
         .iter()
         .filter_map(|(r, s)| (*s == memo::SettingsScope::OwnFile).then(|| r.clone()))
@@ -4604,6 +4587,7 @@ fn run_observed_within(
     } else {
         None
     };
+    let had_loaded_memo_layer = loaded_memo_layer.is_some();
     let loaded_partial_layer: Option<memo_layer::LoadedMemoLayer> = if loaded_memo_layer.is_none()
         && let (Some(key), Some(s_tag)) = (memo_layer_key, memo_layer_settings_tag)
     {
@@ -5211,15 +5195,40 @@ fn run_observed_within(
             {
                 let refs: Vec<&str> = changed.iter().map(|(p, _, _)| p.as_str()).collect();
                 let atoms = store.intern_atoms(&refs).ok();
-                for (idx, (p, c, k_doc)) in changed.into_iter().enumerate() {
-                    let from_layer = atoms
-                        .as_ref()
-                        .and_then(|a| a.get(idx).copied())
-                        .and_then(|pa| ml.full_entry_for_doc(k_doc, i64::from(pa), &store_atoms));
-                    if let Some(entry) = from_layer {
-                        map.insert(p, Some(CountedBefore::Entry(entry)));
-                    } else {
-                        missing.push((p, c));
+                if changed.len() > 64 {
+                    use rayon::prelude::*;
+                    let resolved: Vec<(String, memo::Content, Option<memo::Entry>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+                        changed
+                            .into_par_iter()
+                            .enumerate()
+                            .carried()
+                            .map(|(idx, (p, c, k_doc))| {
+                                let from_layer = atoms
+                                    .as_ref()
+                                    .and_then(|a| a.get(idx).copied())
+                                    .and_then(|pa| ml.rows_entry_for_doc(k_doc, i64::from(pa)));
+                                (p, c, from_layer)
+                            })
+                            .collect()
+                    });
+                    for (p, c, from_layer) in resolved {
+                        if let Some(entry) = from_layer {
+                            map.insert(p, Some(CountedBefore::Entry(entry)));
+                        } else {
+                            missing.push((p, c));
+                        }
+                    }
+                } else {
+                    for (idx, (p, c, k_doc)) in changed.into_iter().enumerate() {
+                        let from_layer = atoms
+                            .as_ref()
+                            .and_then(|a| a.get(idx).copied())
+                            .and_then(|pa| ml.rows_entry_for_doc(k_doc, i64::from(pa)));
+                        if let Some(entry) = from_layer {
+                            map.insert(p, Some(CountedBefore::Entry(entry)));
+                        } else {
+                            missing.push((p, c));
+                        }
                     }
                 }
             } else {
@@ -10351,6 +10360,12 @@ fn run_observed_within(
                 if base_table_plan.get() != Some(Some(table_tag)) {
                     return Err("the kept inputs are of another memo plan than this run's".to_owned());
                 }
+                // When entries are keyed by per-file (`OwnFile`) settings, kept inputs are sound iff every
+                // kept hit matched the immediately preceding run's `loaded_memo_layer` snapshot (not a stale
+                // SQLite `RRIM` entry from an older run with different per-file settings).
+                if has_own_settings && (loaded_memo_layer.is_none() || kept_hits.values().any(|(_, _, f)| f.is_some())) {
+                    return Err("the kept inputs are of another run's per-file settings".to_owned());
+                }
                 let maintained = match early_maintained.take() {
                     Some(m) => m,
                     None => maintained_cross_of(shared_maintained, &cross).map_err(|e| e.to_string())?,
@@ -10437,32 +10452,61 @@ fn run_observed_within(
                 // The memo hits' documents: not evaluated, their rows the kept ones (`patch_owners`).
                 let hit_keys: rustc_hash::FxHashSet<i64> = kept_hits.values().map(|(_, key, _)| *key).collect();
                 // `RERAIL_STATS_KEEP_TRACE`: what the patches read, by input.
-                let mut read_trace: Option<Vec<(usize, usize, usize, String)>> = std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some().then(Vec::new);
-                for (rel, g, old, new) in staged {
+                let want_read_trace = std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some();
+                let want_kept_trace = std::env::var_os("RERAIL_KEPT_INPUTS_TRACE").is_some();
+                let atoms = store.atoms_handle();
+                let work: Vec<_> = staged
+                    .into_iter()
+                    .map(|(rel, g, old, new)| {
+                        let width = fields.width(rel);
+                        let cells = retain::cells_of(&atoms, prog, &maintained.domains, rel, width);
+                        let holders = keeper.as_ref().and_then(|k| k.holders(rel)).unwrap_or(&no_holders);
+                        let reb = rebuilt.get(rel);
+                        (rel, width, g, old, new, cells, holders, reb)
+                    })
+                    .collect();
+                let patch_one = |(rel, width, g, old, new, cells, holders, reb): (
+                    &String,
+                    usize,
+                    usize,
+                    Vec<&[i64]>,
+                    Vec<i64>,
+                    _,
+                    &rustc_hash::FxHashMap<i64, i64>,
+                    Option<&rustc_hash::FxHashSet<i64>>,
+                )| -> std::result::Result<_, String> {
                     let k = &kept[rel];
-                    let width = fields.width(rel);
-                    let holders = keeper.as_ref().and_then(|k| k.holders(rel)).unwrap_or(&no_holders);
-                    // `RERAIL_KEPT_INPUTS_TRACE`: each input's old and new rows of the changed files, and its patch.
-                    let trace_rows = std::env::var_os("RERAIL_KEPT_INPUTS_TRACE").is_some().then(|| (old.clone(), new.clone()));
-                    let atoms = store.atoms_handle();
-                    let cells = retain::cells_of(&atoms, prog, &maintained.domains, rel, width);
-                    let mut patch = patch_owners(rel, k, g, holders, &evaluated, &old, &new, &cells, rebuilt.get(rel), &|d| hit_keys.contains(&d))?;
-                    if let Some(t) = read_trace.as_mut() {
-                        t.push((patch.read.1, patch.read.0, patch.read.2, rel.clone()));
-                    }
+                    let trace_rows = want_kept_trace.then(|| (old.clone(), new.clone()));
+                    let mut patch = patch_owners(rel, k, g, holders, &evaluated, &old, &new, &cells, reb, &|d| hit_keys.contains(&d))?;
+                    let read_stat = want_read_trace.then(|| (patch.read.1, patch.read.0, patch.read.2, rel.clone()));
                     if let Some((o, n)) = trace_rows.filter(|(o, n)| !o.iter().all(|v| v.is_empty()) || !n.is_empty() || !patch.changed.is_empty()) {
                         eprintln!("rerail: kept input {rel} (owner column {g}, {} kept rows): old {o:?}; new {n:?}; owners changed {:?}; minus {:?}; plus {:?}", k.source.len(), patch.changed.iter().map(|(o, r)| (*o, r.len())).collect::<Vec<_>>(), patch.minus, patch.plus);
                     }
                     let bound: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
-                    let (source, added): (Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, _) = if patch.changed.is_empty() {
-                        (retain::renamed(Arc::clone(&k.source), bound.clone()), None)
+                    let (source, added, did_change): (Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, _, bool) = if patch.changed.is_empty() {
+                        (retain::renamed(Arc::clone(&k.source), bound.clone()), None, false)
                     } else {
-                        changed += 1;
                         let layered = retain::Layered::new(bound.clone(), Arc::clone(&k.source), Arc::clone(k.ranges()?), std::mem::take(&mut patch.changed));
                         let added = Arc::clone(layered.added());
-                        (Arc::new(layered), Some(added))
+                        (Arc::new(layered), Some(added), true)
                     };
-                    results.push((rel.clone(), width, bound, source, patch, added));
+                    Ok(((rel.clone(), width, bound, source, patch, added), did_change, read_stat))
+                };
+                let patched: std::result::Result<Vec<_>, String> = if work.len() > 1 {
+                    use rayon::prelude::*;
+                    crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().map(patch_one).collect())
+                } else {
+                    work.into_iter().map(patch_one).collect()
+                };
+                let mut read_trace: Option<Vec<(usize, usize, usize, String)>> = want_read_trace.then(Vec::new);
+                for (res, did_change, stat) in patched? {
+                    if did_change {
+                        changed += 1;
+                    }
+                    if let (Some(t), Some(s)) = (read_trace.as_mut(), stat) {
+                        t.push(s);
+                    }
+                    results.push(res);
                 }
                 if let Some(mut t) = read_trace {
                     let real = evaluated.len();
@@ -11406,8 +11450,16 @@ fn run_observed_within(
                                     match base_table_plan.get() { Some(Some(p)) if p == plan_now => "this run's", Some(Some(_)) => "another", Some(None) => "none", None => "not read" }
                                 );
                             }
-                            changed.filter(|_| base_table_plan.get() == Some(Some(plan_now))).map(|changed| {
-                                now.iter().filter(|(p, _)| !changed.contains(*p) && (!keyed_beyond_content || hit.contains(*p))).map(|(_, (_, d))| *d).collect()
+                            let own_settings_ok = !has_own_settings || had_loaded_memo_layer;
+                            changed.filter(|_| own_settings_ok && base_table_plan.get() == Some(Some(plan_now))).map(|changed| {
+                                now.iter()
+                                    .filter(|(p, (_, d))| {
+                                        !changed.contains(*p)
+                                            && (!keyed_beyond_content || hit.contains(*p))
+                                            && (!has_own_settings || layer_hit_keys.contains(d))
+                                    })
+                                    .map(|(_, (_, d))| *d)
+                                    .collect()
                             })
                         }
                         None => None,

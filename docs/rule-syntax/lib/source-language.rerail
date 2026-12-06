@@ -41,10 +41,10 @@ source_language_classification(k, g) :-
 // tested 28 paths against 46 suffixes (decision 0094 §8).
 .decl sl_suffix_length(length: number) staged
 sl_suffix_length(strlen(s)) :- sl_suffix(s, _, _, _).
-.decl sl_cut(path: symbol, suffix: symbol, length: number) staged
-sl_cut(p, substr(name, strlen(name) - n, n), n) :- sl_basename(p, name), sl_suffix_length(n), n < strlen(name).
 .decl sl_match(path: symbol, suffix: symbol, length: number) staged
-sl_match(p, s, n) :- sl_cut(p, s, n), sl_suffix(s, _, _, _), !sl_named(p, _, _).
+sl_match(p, s, n) :-
+    sl_basename(p, name), !sl_named(p, _, _), sl_suffix_length(n), n < strlen(name),
+    s = substr(name, strlen(name) - n, n), sl_suffix(s, _, _, _).
 
 .decl sl_placement(path: symbol, kind: symbol, selector: symbol) staged
 sl_placement(p, "name", name) :- sl_named(p, name, _).

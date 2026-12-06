@@ -90,24 +90,33 @@ py_qlast(q, pt, x) :- py_want(q), split_dot(q, m, x), h = @head(q), r = substr(m
 // py_want_top(q, h, x): an outside module q wanted, its top package h and that package's stub file name x.
 .decl py_want_top(q: symbol, h: symbol, x: symbol) staged
 py_want_top(q, h, x) :- py_want(q), !py_workspace(q), h = @head(q), x = cat(h, ".pyi").
+// py_want_head(h, x): each distinct outside top-level package name h wanted (and its `h.pyi` file name).
+// Probing `dir_entry` per distinct top package instead of per submodule q avoids crossing thousands of submodules
+// against every site / typeshed distribution directory (~50x fewer `ask_dir_entry_bbb` rows on large Python repos).
+.decl py_want_head(h: symbol, x: symbol) staged
+py_want_head(h, x) :- py_want_top(_, h, x).
 // py_stub_dir(b): a distribution's directory in typeshed's third-party stubs.
 .decl py_stub_dir(b: symbol)
 py_stub_dir(b) :- py_stubs(r), dir_entry(r, w, 1), b = cat(r, "/", w).
 
+.decl py_stub_pkg_hit(s: symbol, h: symbol, n: symbol) staged
+py_stub_pkg_hit(s, h, n) :- py_want_head(h, _), py_site(s), n = cat(h, "-stubs"), dir_entry(s, n, 1).
+.decl py_typed_pkg_hit(s: symbol, h: symbol) staged
+py_typed_pkg_hit(s, h) :- py_want_head(h, _), py_site(s), dir_entry(s, h, 1), d = cat(s, "/", h),
+    dir_entry(d, "py.typed", 0).
+.decl py_stubs_hit(b: symbol, h: symbol) staged
+py_stubs_hit(b, h) :- py_want_head(h, _), dir_entry(b, h, 1), py_stub_dir(b).
+py_stubs_hit(b, h) :- py_want_head(h, x), dir_entry(b, x, 0), py_stub_dir(b).
+
 // py_try(q, layer, b, top): in that layer, q's top package is the directory or file `top` in directory b (`top` is
 // `a-stubs` for a stub package of `a`).
 .decl py_try(q: symbol, layer: symbol, b: symbol, top: symbol) staged
-py_try(q, "declarations", d, h) :- py_want(q), !py_workspace(q), env("python.declarations", d), h = @head(q).
-py_try(q, "stub package", s, n) :- py_want(q), !py_workspace(q), py_site(s), h = @head(q), n = cat(h, "-stubs"), dir_entry(s, n, 1).
-py_try(q, "typed package", s, h) :- py_want(q), !py_workspace(q), py_site(s), h = @head(q), dir_entry(s, h, 1), d = cat(s, "/", h),
-    dir_entry(d, "py.typed", 0).
-py_try(q, "stdlib", r, h) :- py_want(q), !py_workspace(q), py_admitted(q), py_stdlib(r), h = @head(q).
-// The stubs layer: one directory per distribution, the top package a directory or a `.pyi` in it. The wanted tops and
-// the distributions' directories are relations of their own, so each top is looked up by its name, not every entry of
-// every distribution joined with every want.
-py_try(q, "stubs", b, h) :- py_want_top(q, h, _), dir_entry(b, h, 1), py_stub_dir(b).
-py_try(q, "stubs", b, h) :- py_want_top(q, h, x), dir_entry(b, x, 0), py_stub_dir(b).
-py_try(q, "untyped", s, h) :- env("python.untyped", "read"), py_want(q), !py_workspace(q), py_site(s), h = @head(q).
+py_try(q, "declarations", d, h) :- py_want_top(q, h, _), env("python.declarations", d).
+py_try(q, "stub package", s, n) :- py_want_top(q, h, _), py_stub_pkg_hit(s, h, n).
+py_try(q, "typed package", s, h) :- py_want_top(q, h, _), py_typed_pkg_hit(s, h).
+py_try(q, "stdlib", r, h) :- py_want_top(q, h, _), py_admitted(q), py_stdlib(r).
+py_try(q, "stubs", b, h) :- py_want_top(q, h, _), py_stubs_hit(b, h).
+py_try(q, "untyped", s, h) :- env("python.untyped", "read"), py_want_top(q, h, _), py_site(s).
 // The layers whose packages are sources: a `.py` file is read where no `.pyi` is.
 .decl py_source_layer(l: symbol)
 py_source_layer("typed package"). py_source_layer("untyped").
