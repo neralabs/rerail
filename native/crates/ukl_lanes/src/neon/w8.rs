@@ -168,6 +168,46 @@ pub unsafe fn vmulhiq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 	vuzp2q_u32(vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a), vget_low_u32(b))), vreinterpretq_u32_u64(vmull_high_u32(a, b)))
 }
 #[inline(always)]
+pub unsafe fn vpopcntq_u32(a: uint32x4_t) -> uint32x4_t {
+	vpaddlq_u16(vpaddlq_u8(vcntq_u8(vreinterpretq_u8_u32(a))))
+}
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vaddq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vsubq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vdivq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vminnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: uint32x4_t) -> uint32x4_t {
+	vrev64q_u32(a)
+}
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<2>(a, a)
+}
+#[inline(always)]
 pub unsafe fn vadcq_u32(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
 	vsubq_u32(vaddq_u32(a, b), c)
 }

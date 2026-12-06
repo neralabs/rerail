@@ -166,12 +166,17 @@ pub unsafe fn all(k: &R<8>) -> bool {
 /// Mask `k`'s lanes as bits, lane `j` bit `j`.
 #[inline(always)]
 pub unsafe fn bits(k: &R<8>) -> u32 {
-    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());
-    let mut b = 0u32;
-    for r in 0..8 {
-        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);
-    }
-    b
+    let u0 = vuzp1q_u16(vreinterpretq_u16_u32(k[0]), vreinterpretq_u16_u32(k[1]));
+let u1 = vuzp1q_u16(vreinterpretq_u16_u32(k[2]), vreinterpretq_u16_u32(k[3]));
+let u2 = vuzp1q_u16(vreinterpretq_u16_u32(k[4]), vreinterpretq_u16_u32(k[5]));
+let u3 = vuzp1q_u16(vreinterpretq_u16_u32(k[6]), vreinterpretq_u16_u32(k[7]));
+let b0 = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));
+let b1 = vuzp1q_u8(vreinterpretq_u8_u16(u2), vreinterpretq_u8_u16(u3));
+let w = vld1q_u8([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+let p0 = vpaddq_u8(vandq_u8(b0, w), vandq_u8(b1, w));
+let p1 = vpaddq_u8(p0, p0);
+let p2 = vpaddq_u8(p1, p1);
+vgetq_lane_u32(vreinterpretq_u32_u8(p2), 0)
 }
 
 /// The largest and the least of the lanes of `a`; the largest of those mask `k` has on (0 for one off).
@@ -210,6 +215,46 @@ pub unsafe fn vcneq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 #[inline(always)]
 pub unsafe fn vmulhiq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 	vuzp2q_u32(vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a), vget_low_u32(b))), vreinterpretq_u32_u64(vmull_high_u32(a, b)))
+}
+#[inline(always)]
+pub unsafe fn vpopcntq_u32(a: uint32x4_t) -> uint32x4_t {
+	vpaddlq_u16(vpaddlq_u8(vcntq_u8(vreinterpretq_u8_u32(a))))
+}
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vaddq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vsubq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vdivq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vminnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: uint32x4_t) -> uint32x4_t {
+	vrev64q_u32(a)
+}
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<2>(a, a)
 }
 #[inline(always)]
 pub unsafe fn vadcq_u32(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {

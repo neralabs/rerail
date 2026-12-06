@@ -232,3 +232,52 @@ pub unsafe fn vmovn_u32(a: Reg) -> Half {
 pub unsafe fn vst1_u16(p: *mut u16, a: Half) {
     unsafe { v128_store64_lane::<0>(a, p as *mut u64) }
 }
+
+/// Per-lane 32-bit popcount (`i8x16.popcnt` + 2× `extadd_pairwise`).
+#[inline(always)]
+pub unsafe fn vpopcntq_u32(a: Reg) -> Reg {
+    unsafe { vpaddlq_u16(vpaddlq_u8(vcntq_u8(a))) }
+}
+
+// ============================================================================
+// P9: Native SIMD128 f32 arithmetic/FMA & intra-register shuffles
+// ============================================================================
+
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_add(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_sub(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_mul(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_div(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
+    f32x4_add(f32x4_mul(a, b), c)
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_pmin(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_pmax(a, b)
+}
+/// Swap adjacent 32-bit lanes (`lane ^ 1`): single `i8x16.shuffle`.
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: Reg) -> Reg {
+    i32x4_shuffle::<1, 0, 3, 2>(a, a)
+}
+/// Swap 64-bit halves (`lane ^ 2`): single `i8x16.shuffle`.
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
+    i32x4_shuffle::<2, 3, 0, 1>(a, a)
+}
