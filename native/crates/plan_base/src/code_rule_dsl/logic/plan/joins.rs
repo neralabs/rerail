@@ -1156,9 +1156,14 @@ fn choose_with(round: &mut [Choice], predicted: Option<&Vec<Vector<f64>>>, memo:
         }
         let price = |i: usize| predicted.and_then(|p| p.get(k)?.get(i).copied()).unwrap_or(c.candidates[i].est);
         let note = memo.and_then(|m| m.note(&c.key));
+        let tried_0 = note.is_some_and(|n| n.tried(&steps(&c.candidates[0].order)).is_some());
         let corrected = |i: usize| {
             let ratio = note.and_then(|n| n.tried(&steps(&c.candidates[i].order))).map_or(1.0, |t| t.ratio);
-            price(i) * ratio
+            // Do not let a downward ratio (< 1.0) on a worse-priced candidate undercut an unmeasured search-best
+            // (`candidates[0]`): without measuring `candidates[0]` first, an overestimated order (`est 333k, work 16k`,
+            // ratio 0.048) permanently starves a cheaper unmeasured order (`est 20k, actual work 3.3k`).
+            let eff_ratio = if i != 0 && !tried_0 { ratio.max(1.0) } else { ratio };
+            price(i) * eff_ratio
         };
         let mut costs: Vector<f64> = (0..c.candidates.len()).map(corrected).collect();
         // Decision 0245: an order the background walked and no run measured is costed in the walks' units, against

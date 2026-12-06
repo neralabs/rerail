@@ -4038,10 +4038,10 @@ fn run_observed_within(
     // types holding a tenth of its nodes or more (`chunk_mix`), so a chunk of TypeScript after chunks of Python is
     // measured again, and a stray file is not a new mix.
     let mut own_once: HashMap<String, (usize, Own)> = HashMap::new();
-    // Each measure with its chunk's documents, a later chunk's scale where its source knows no count, and its scan's
-    // cost (`Source::scan_cost`: a text test's strings a passing row, read off the same sample).
+    // Each measure with its chunk's nodes and documents, a later chunk's scale where its source knows no count, and its
+    // scan's cost (`Source::scan_cost`: a text test's strings a passing row, read off the same sample).
     let mut constants_measured = 0usize;
-    let measured_once: HashMap<(String, String), Once<(usize, Vec<(String, i64, i64, i64, i64)>, f64)>> = HashMap::new();
+    let measured_once: HashMap<(String, String), Once<(usize, usize, Vec<(String, i64, i64, i64, i64)>, f64)>> = HashMap::new();
     // `x` is the run's scratch (deleted at the start of the next): no journal and no syncs, since a run that stops
     // leaves nothing to recover. The browser build keeps it in memory, where its in-memory filesystem is anyway, so
     // its pages skip the filesystem's calls; so are the temp tables the strata make.
@@ -7198,19 +7198,28 @@ fn run_observed_within(
             let key = (mix.clone(), rel.clone());
             let once = measured_once.lock().get(&key).filter(|o| once_seen(o.0)).map(|o| (o.1, o.2.clone()));
             // This chunk's rows of it: a kept measure's are its source's where known with no row made (`known_len`),
-            // else the measured chunk's per document. Its `estimated_len` made a sample of each chunk's batch, a
-            // matcher wave of its own before the wave that made the rest; and a measure of no rows was made again in
-            // each chunk, its sample's wave too. One of no rows scales to none, unless its source knows of rows. Its
-            // scan's cost is the kept measure's: a text test's, asked here, made the sample too.
-            let kept = once.and_then(|(first, (docs, measured, scan))| {
+            // else the measured chunk's scaled by its AST node count (matching `own_once`, falling back to documents
+            // only if node counts are unavailable). Scaling syntax relations like `rr_ast_*` by document count instead
+            // of node count inflates estimates by >10x on chunks of small files, causing joins to invert onto `docof`.
+            let kept = once.and_then(|(first, (nodes, docs, measured, scan))| {
                 let known = source.known_len();
-                let rows = known.unwrap_or_else(|| (first as u128 * chunk_docs_n as u128 / docs.max(1) as u128) as usize);
+                let by_nodes = known.is_none() && chunk_nodes_built > 0 && nodes > 0;
+                let rows = known.unwrap_or_else(|| {
+                    let scaled = if by_nodes {
+                        (first as u128 * chunk_nodes_built as u128 / nodes as u128) as usize
+                    } else {
+                        (first as u128 * chunk_docs_n as u128 / docs.max(1) as u128) as usize
+                    };
+                    if first > 0 { scaled.max(1) } else { scaled }
+                });
                 let scaled = match (first, rows) {
                     (0, 0) => measured,
                     (0, _) => return None,
                     _ => syntax::scaled_statistics(&measured, first, rows),
                 };
-                crate::code_rule_dsl::logic::profile::decision("a kept measure scaled to a chunk (Q88)", || format!("{rel}: {}", if known.is_some() { "by its rows, known with none made" } else { "by its documents" }));
+                crate::code_rule_dsl::logic::profile::decision("a kept measure scaled to a chunk (Q88)", || {
+                    format!("{rel}: {}", if known.is_some() { "by its rows, known with none made" } else if by_nodes { "by its nodes" } else { "by its documents" })
+                });
                 Some((scaled, rows, scan))
             });
             let (measured, rows, scan) = match kept {
@@ -7219,7 +7228,7 @@ fn run_observed_within(
                     let _measure = crate::code_rule_dsl::logic::profile::span(|| format!("measure {rel} ({mix})"));
                     let measured = sampled_statistics_unanswered(&rel, source.as_ref(), &super::shapes::Shapes::for_run(std::sync::Arc::clone(&base_shapes)), stats.counts());
                     let (rows, scan) = (source.estimated_len(), source.scan_cost());
-                    once_keep(&mut measured_once.lock(), key, Once(seq, rows, (chunk_docs_n, measured.clone(), scan)));
+                    once_keep(&mut measured_once.lock(), key, Once(seq, rows, (chunk_nodes_built, chunk_docs_n, measured.clone(), scan)));
                     (measured, rows, scan)
                 }
             };
