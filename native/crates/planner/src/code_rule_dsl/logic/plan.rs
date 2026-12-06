@@ -1288,7 +1288,31 @@ impl<'a> Run<'a, '_> {
         };
         let mut held = Vec::with_capacity(reads.len());
         for (r, skip) in reads {
-            let source = if self.native_rels.contains(r) { component::derived(self.db, r) } else if self.fields().is_input(r) { vtab::bound_source(self.db, r) } else { None };
+            let source = if self.native_rels.contains(r) {
+                component::derived(self.db, r)
+            } else if self.fields().is_input(r) {
+                vtab::bound_source(self.db, r)
+            } else {
+                let types: Vec<u8> = self
+                    .fields()
+                    .types(r)
+                    .iter()
+                    .map(|t| if *t == "sym" || *t == "symbol" { b's' } else { b'i' })
+                    .collect();
+                if !types.is_empty() {
+                    match component::retain_sql_table(self.db, r, types.clone())? {
+                        Some(s) => Some(s),
+                        None => {
+                            // A pure-global derived relation that was statically folded to empty has no SQLite table
+                            // or native_rels entry; materialize it as an empty native source so forms read 0 rows.
+                            component::hold_empty(self.db, r, types);
+                            component::derived(self.db, r)
+                        }
+                    }
+                } else {
+                    None
+                }
+            };
             let source = source.ok_or_else(|| Error::Plan(format!("{rel}: form {name} reads {r}, which the run does not hold")))?;
             // A per-file relation's keyed form, read where it lies past its document (`NativeSpec::Form::skip`).
             held.push(if *skip == 0 { source } else { Arc::new(Past { of: source, skip: *skip }) });

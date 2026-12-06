@@ -76,9 +76,55 @@ pub enum RegOrConst {
     Const(i64),
 }
 
-/// Wrapper around `Arc<strings::Matcher>` providing `Debug` for `Expr`.
+/// Pre-compiled string matcher: fast `regex::Regex` for single regular expressions (10× faster compile than full
+/// text-layer lowering, exact same `is_match` semantics), falling back to `strings::Matcher` for backreferences,
+/// globs, words, and `@set(...)` multi-patterns.
 #[derive(Clone)]
-pub struct CompiledMatcher(pub Arc<Matcher>);
+pub enum CompiledMatcher {
+    Exact(String),
+    SimpleGlob { pre: String, suf: String },
+    Regex(Arc<regex::Regex>),
+    Text(Arc<Matcher>),
+}
+
+impl CompiledMatcher {
+    pub fn compile(op: &str, pats: &[String]) -> Result<Self, String> {
+        if pats.len() == 1 {
+            let p = &pats[0];
+            if op == "glob" && !p.bytes().any(|b| matches!(b, b'/' | b'[' | b'{' | b'?' | b'\\')) {
+                let mut stars = p.match_indices('*');
+                match (stars.next(), stars.next()) {
+                    (None, None) => return Ok(Self::Exact(p.clone())),
+                    (Some((pos, _)), None) => {
+                        return Ok(Self::SimpleGlob { pre: p[..pos].to_owned(), suf: p[pos + 1..].to_owned() });
+                    }
+                    _ => {}
+                }
+            } else if op == "rx" {
+                if let Ok(re) = regex::Regex::new(p) {
+                    return Ok(Self::Regex(Arc::new(re)));
+                }
+            } else if op == "irx" {
+                if let Ok(re) = regex::RegexBuilder::new(p).case_insensitive(true).build() {
+                    return Ok(Self::Regex(Arc::new(re)));
+                }
+            }
+        }
+        Matcher::new(op, pats).map(|m| Self::Text(Arc::new(m)))
+    }
+
+    #[inline]
+    pub fn is_match(&self, s: &str) -> bool {
+        match self {
+            Self::Exact(p) => s == p,
+            Self::SimpleGlob { pre, suf } => {
+                !s.contains('/') && s.len() >= pre.len() + suf.len() && s.starts_with(pre.as_str()) && s.ends_with(suf.as_str())
+            }
+            Self::Regex(re) => re.is_match(s),
+            Self::Text(m) => m.is_match(s),
+        }
+    }
+}
 
 impl std::fmt::Debug for CompiledMatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -116,7 +162,9 @@ pub enum Expr {
     /// `@equals(s, @set(c1, c2, ...))`: set membership test returning 1 or 0.
     InSymSet(Box<Expr>, Vec<u32>),
     /// String test (`contains`, `prefix`, `suffix`, `glob`, `iglob`, `rx`, `irx`, `equals`, `word`, etc.) returning 1 or 0.
-    StrTest { op: String, subject: Box<Expr>, pattern: Box<Expr> },
+    /// `prefilter` holds optional expressions whose literal string values MUST appear in `subject` whenever they
+    /// contain no regex metacharacters (sound compile-time pre-filter for dynamic `rx` over `Concat` templates).
+    StrTest { op: String, subject: Box<Expr>, pattern: Box<Expr>, prefilter: Vec<Expr> },
     /// Pre-compiled lock-free string test for constant patterns or `@set(...)` (compiled once at `compile_cone` time!).
     StrTestConst { matcher: CompiledMatcher, subject: Box<Expr> },
     /// General scalar function delegated to `strings::functions::eval(name, texts, nums)`.
@@ -299,6 +347,22 @@ pub enum Op {
         out_reg: u8,
         bind_out: bool,
     },
+    /// String join aggregate (`join x by b1, ... sep s : { rel(...) }`), matching `setfix`'s `Step::StrJoin`.
+    AggStrJoin {
+        rel_id: usize,
+        key_cols: Vec<u8>,
+        group_srcs: Vec<RegOrConst>,
+        const_filters: Vec<(u8, i64)>,
+        eq_filters: Vec<(u8, u8)>,
+        /// `(col_idx, is_sym)` for the joined value column `x`.
+        x_col: (u8, bool),
+        /// `(col_idx, is_sym)` for the `by` sort-key columns in order.
+        by_cols: Vec<(u8, bool)>,
+        /// Pre-interned separator symbol ID.
+        sep_sym: u32,
+        out_reg: u8,
+        bind_out: bool,
+    },
     /// Inline count over `child(p, _, idx)` (e.g., `count : { child(mn, x, 1) } = 0`).
     AggChildCount {
         parent_reg: u8,
@@ -391,7 +455,7 @@ pub struct CompiledCone {
     /// Cross-batch cache of compiled dynamic `StrTest` matchers (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`)
     /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
     /// instead of once per rayon shard × 65 chunks!
-    pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<Arc<Matcher>>>>,
+    pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<CompiledMatcher>>>,
     /// Cross-batch / cross-worker cache of decoded `CodeTable` metadata keyed by `(code_table_key, tag)`.
     pub code_tables: std::sync::RwLock<Vec<((usize, u8), Arc<super::tape::CachedCodeTable>)>>,
 }

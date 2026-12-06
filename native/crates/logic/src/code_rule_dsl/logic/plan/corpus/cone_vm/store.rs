@@ -16,7 +16,7 @@ fn hash_str(s: &str) -> u64 {
 pub struct SymInterner {
     pub syms: Vec<String>,
     of: hashbrown::HashTable<u32>,
-    pub dyn_matchers: FxHashMap<(u8, u32), Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>>>,
+    pub dyn_matchers: FxHashMap<(u8, u32), Option<super::ir::CompiledMatcher>>,
 }
 
 impl Default for SymInterner {

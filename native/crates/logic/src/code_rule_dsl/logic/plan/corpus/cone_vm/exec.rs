@@ -46,7 +46,7 @@ fn eval_dynamic_str_test(cone: &CompiledCone, op: &str, sid: u32, pid: u32, syms
             Some(opt) => opt,
             None => {
                 let pats: Vec<String> = pat.split(strings::SET_SEP).map(str::to_owned).collect();
-                let m = strings::Matcher::new(op, &pats).ok().map(Arc::new);
+                let m = CompiledMatcher::compile(op, &pats).ok();
                 let mut guard = cone.dyn_matchers.write().unwrap();
                 if guard.len() < 4096 {
                     guard.insert((op_tag, pat.to_owned()), m.clone());
@@ -660,6 +660,19 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
             Op::AggRel { rel_id, index_key, .. } => {
                 stores[*rel_id].ensure_agg_index(index_key);
             }
+            Op::AggStrJoin { rel_id, key_cols, .. } => {
+                let st = &mut stores[*rel_id];
+                if st.is_empty() || key_cols.is_empty() {
+                    continue;
+                }
+                if st.kind == StoreKind::NodeIndexed
+                    && key_cols.first() == Some(&0)
+                    && (key_cols.len() == 1 || !st.is_node_overflow())
+                {
+                    continue;
+                }
+                st.ensure_index(key_cols);
+            }
             _ => {}
         }
     }
@@ -855,8 +868,39 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             let id = eval_expr(cone, subj, tape, regs, syms)? as u32;
             Some(i64::from(set.contains(&id)))
         }
-        Expr::StrTest { op, subject, pattern } => {
+        Expr::StrTest { op, subject, pattern, prefilter } => {
             let sid = eval_expr(cone, subject, tape, regs, syms)? as u32;
+            if !prefilter.is_empty() {
+                for pf in prefilter {
+                    let Some(pf_id) = eval_expr(cone, pf, tape, regs, syms) else {
+                        return Some(0);
+                    };
+                    let pf_s = syms.get(pf_id as u32);
+                    if !pf_s.is_empty()
+                        && !pf_s.bytes().any(|b| {
+                            matches!(
+                                b,
+                                b'.' | b'?'
+                                    | b'*'
+                                    | b'+'
+                                    | b'('
+                                    | b')'
+                                    | b'['
+                                    | b']'
+                                    | b'{'
+                                    | b'}'
+                                    | b'|'
+                                    | b'^'
+                                    | b'$'
+                                    | b'\\'
+                            )
+                        })
+                        && !syms.get(sid).contains(pf_s)
+                    {
+                        return Some(0);
+                    }
+                }
+            }
             let pid = eval_expr(cone, pattern, tape, regs, syms)? as u32;
             let hit = if op == "equals" {
                 sid == pid
@@ -867,7 +911,7 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
         }
         Expr::StrTestConst { matcher, subject } => {
             let sid = eval_expr(cone, subject, tape, regs, syms)? as u32;
-            Some(i64::from(matcher.0.is_match(syms.get(sid))))
+            Some(i64::from(matcher.is_match(syms.get(sid))))
         }
         Expr::Call { name, args, ret } => {
             let mut text_ids = [0u32; 8];
@@ -1990,6 +2034,103 @@ fn eval_step(
                 regs[*out_reg as usize] = val;
                 eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
             } else if regs[*out_reg as usize] == val {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AggStrJoin {
+            rel_id,
+            key_cols,
+            group_srcs,
+            const_filters,
+            eq_filters,
+            x_col,
+            by_cols,
+            sep_sym,
+            out_reg,
+            bind_out,
+        } => {
+            #[derive(PartialEq, Eq, PartialOrd, Ord)]
+            enum Sortable {
+                Number(i64),
+                Text(String),
+            }
+            let st = &stores[*rel_id];
+            let mut got: Vec<(Vec<Sortable>, String)> = Vec::new();
+            if !st.is_empty() {
+                let w = st.width;
+                let mut push_row = |row: &[i64]| {
+                    for &(c, v) in const_filters {
+                        if row[c as usize] != v {
+                            return;
+                        }
+                    }
+                    for &(a, b) in eq_filters {
+                        if row[a as usize] != row[b as usize] {
+                            return;
+                        }
+                    }
+                    let val_s = if x_col.1 {
+                        syms.get(row[x_col.0 as usize] as u32).to_owned()
+                    } else {
+                        row[x_col.0 as usize].to_string()
+                    };
+                    let mut sk = Vec::with_capacity(by_cols.len() + 1);
+                    for &(bc, is_sym) in by_cols.iter().chain(std::iter::once(x_col)) {
+                        let v = row[bc as usize];
+                        sk.push(if is_sym {
+                            Sortable::Text(syms.get(v as u32).to_owned())
+                        } else {
+                            Sortable::Number(v)
+                        });
+                    }
+                    got.push((sk, val_s));
+                };
+                if key_cols.is_empty() {
+                    for r in 0..st.len() {
+                        push_row(&st.rows[r * w..(r + 1) * w]);
+                    }
+                } else if st.kind == StoreKind::NodeIndexed
+                    && key_cols.first() == Some(&0)
+                    && (key_cols.len() == 1 || !st.is_node_overflow())
+                {
+                    let ni = read_rc(group_srcs[0], regs) as u32 as usize;
+                    if ni < st.head_by_node.len() {
+                        let mut cur = st.head_by_node[ni];
+                        while cur != u32::MAX {
+                            let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
+                            if key_cols.iter().zip(group_srcs.iter()).skip(1).all(|(&kc, &gs)| row[kc as usize] == read_rc(gs, regs)) {
+                                push_row(row);
+                            }
+                            cur = st.next_row[cur as usize];
+                        }
+                    }
+                } else if let Some(ix) = st.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
+                    let key = make_small_key(group_srcs, regs);
+                    for &ri in ix.probe(&key) {
+                        push_row(&st.rows[ri as usize * w..(ri as usize + 1) * w]);
+                    }
+                }
+            }
+            got.sort();
+            got.dedup();
+            let joined = if got.is_empty() {
+                String::new()
+            } else {
+                let sep = syms.get(*sep_sym);
+                let mut buf = String::new();
+                for (i, (_, v)) in got.into_iter().enumerate() {
+                    if i > 0 {
+                        buf.push_str(sep);
+                    }
+                    buf.push_str(&v);
+                }
+                buf
+            };
+            let out_id = i64::from(syms.intern(&joined));
+            if *bind_out {
+                regs[*out_reg as usize] = out_id;
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            } else if regs[*out_reg as usize] == out_id {
                 eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
             }
         }

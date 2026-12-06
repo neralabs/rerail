@@ -262,11 +262,11 @@ fn rule_supported(v: &Version, r: RuleRef<'_>, kind_sets: &FxHashMap<String, Vec
                     return false;
                 }
                 let aname = v.rel_name(atom.rel());
-                if is_tape_pred(aname) && aname != "child" {
+                if is_tape_pred(aname) && (aname != "child" || matches!(op, AggRef::Join { .. })) {
                     return false;
                 }
                 match op {
-                    AggRef::Count | AggRef::Min | AggRef::Max | AggRef::Sum | AggRef::Bounded { .. } => {}
+                    AggRef::Count | AggRef::Min | AggRef::Max | AggRef::Sum | AggRef::Bounded { .. } | AggRef::Join { .. } => {}
                     _ => return false,
                 }
                 if !atom.args().all(|t| term_supported(v, t)) {
@@ -658,8 +658,103 @@ pub fn discover_per_file_cones(
         node_cols <= 1
     };
 
+    // Compute purely global (0-node, 0-doc), non-tape derived relations (e.g. `targets`, `py_version`, `py_platform`)
+    // whose entire transitive dependency closure touches ZERO tape predicates, ZERO `node`/`doc`/`place` columns,
+    // and ZERO answers/requests/natives/lattices/existing_cone_forms. Because they never depend on any tape relation,
+    // excluding them from `eligible_rel` and admitting them as `ExternalRead` global inputs guarantees zero cycles
+    // while pulling downstream per-file rules (`late_annotation` -> `builtin_at` -> `p92_C417`, `py_dead_at` -> `pt_rdefn`)
+    // cleanly into `cone_vm`!
+    let mut tape_or_doc_tainted: FxHashSet<RelId> = FxHashSet::default();
+    for scc in &strata.sccs {
+        for &r in scc {
+            let name = v.rel_name(r);
+            let bad_base = is_tape_pred(name)
+                || already_taken.contains(&r)
+                || natives.contains(&r)
+                || existing_cone_forms.contains(name)
+                || lattices.contains(name)
+                || answers.contains(name)
+                || requests.contains(name)
+                || crate::code_rule_dsl::logic::rr::is_request(name)
+                || is_qual(name, "read_located")
+                || name.starts_with("staged_")
+                || name.starts_with("rr_embed_")
+                || name.contains("ann_host")
+                || name.contains("ann_parse")
+                || doc_pins.get(name).is_some_and(|cols| !cols.is_empty())
+                || crate::code_rule_dsl::typing::file_local::document_column(name).is_some();
+            if bad_base {
+                tape_or_doc_tainted.insert(r);
+            }
+        }
+    }
+    let mut taint_changed = true;
+    while taint_changed {
+        taint_changed = false;
+        for (&r, rs) in &rules_by_head {
+            if tape_or_doc_tainted.contains(&r) {
+                continue;
+            }
+            let hit = rs.iter().any(|rule| {
+                rule.body().any(|l| match l.view() {
+                    Lit::Nearest { .. } | Lit::Ast { .. } => true,
+                    Lit::Atom(a) | Lit::Agg { atom: a, .. } => {
+                        let dep = a.rel();
+                        let dn = v.rel_name(dep);
+                        tape_or_doc_tainted.contains(&dep)
+                            || is_tape_pred(dn)
+                            || answers.contains(dn)
+                            || requests.contains(dn)
+                            || existing_cone_forms.contains(dn)
+                            || doc_pins.get(dn).is_some_and(|cols| !cols.is_empty())
+                            || crate::code_rule_dsl::typing::file_local::document_column(dn).is_some()
+                            || matches!(
+                                dn,
+                                "doc"
+                                    | "pkg"
+                                    | "unpackaged"
+                                    | "tape_error"
+                                    | "path_part"
+                                    | "file_name"
+                                    | "syntax_error"
+                                    | "line_count"
+                                    | "doc_grammar"
+                                    | "op"
+                            )
+                    }
+                    _ => false,
+                })
+            });
+            if hit {
+                tape_or_doc_tainted.insert(r);
+                taint_changed = true;
+            }
+        }
+    }
+    let mut pure_global_derived: FxHashSet<String> = FxHashSet::default();
+    for scc in &strata.sccs {
+        if scc.iter().any(|r| tape_or_doc_tainted.contains(r)) {
+            continue;
+        }
+        for &r in scc {
+            let name = v.rel_name(r);
+            if inputs.contains(name) || !rules_by_head.contains_key(&r) {
+                continue;
+            }
+            if let Some(decl) = v.decl_of(name) {
+                let cols: Vec<_> = decl.cols().collect();
+                if !cols.is_empty()
+                    && cols.iter().all(|(_, ct)| matches!(v.text(*ct), "int" | "sym" | "number" | "symbol"))
+                {
+                    pure_global_derived.insert(name.to_owned());
+                }
+            }
+        }
+    }
+
     let is_global_const = |name: &str| -> bool {
         (has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
+            || pure_global_derived.contains(name)
             || name.starts_with("strtest_")
             || matches!(
                 name,
@@ -720,6 +815,8 @@ pub fn discover_per_file_cones(
             }
             let reason: Option<String> = if already_taken.contains(&r) {
                 Some("already_taken".into())
+            } else if pure_global_derived.contains(name) {
+                Some("pure_global_derived".into())
             } else if is_tape_pred(name) {
                 Some("tape_pred".into())
             } else if inputs.contains(name) {
@@ -1593,6 +1690,10 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             }
         }
     }
+    // Attach sound required-substring pre-filters for hoisted dynamic `@concat(...)` -> `@rx(subj, pat_reg)` tests
+    // (e.g., `dj_bare_super`'s `$p = @concat("...", $x, "..."), @rx($t, $p) = 1`).
+    attach_concat_rx_prefilters(&mut strata_plans, &const_strs);
+
     let const_sym_kind_id: Vec<u16> = const_strs
         .iter()
         .map(|s| tape_schema.kind_index.get(s).copied().unwrap_or(super::tape::NO_ID))
@@ -1615,7 +1716,11 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             | Expr::InSymSet(x, _) => expr_uses_node_order(x),
             Expr::DotCat(a, b) | Expr::NodeOpAt(a, b) => expr_uses_node_order(a) || expr_uses_node_order(b),
             Expr::Concat(xs) => xs.iter().any(expr_uses_node_order),
-            Expr::StrTest { subject, pattern, .. } => expr_uses_node_order(subject) || expr_uses_node_order(pattern),
+            Expr::StrTest { subject, pattern, prefilter, .. } => {
+                expr_uses_node_order(subject)
+                    || expr_uses_node_order(pattern)
+                    || prefilter.iter().any(expr_uses_node_order)
+            }
             Expr::StrTestConst { subject, .. } => expr_uses_node_order(subject),
             Expr::Call { args, .. } => args.iter().any(|(a, _)| expr_uses_node_order(a)),
             Expr::Reg(_) | Expr::ConstInt(_) | Expr::ConstSym(_) | Expr::DocOf => false,
@@ -1780,7 +1885,8 @@ fn compute_stratum_req_rels(rels: &[RelMeta], strata: &[StratumPlan]) -> Vec<Vec
                 Op::ScanRel { rel_id, .. }
                 | Op::ProbeRel { rel_id, .. }
                 | Op::AntiRel { rel_id, .. }
-                | Op::AggRel { rel_id, .. } => {
+                | Op::AggRel { rel_id, .. }
+                | Op::AggStrJoin { rel_id, .. } => {
                     if !all_reads.contains(rel_id) {
                         all_reads.push(*rel_id);
                     }
@@ -1963,7 +2069,8 @@ fn compute_stratum_req_kinds(rels: &[RelMeta], strata: &[StratumPlan]) -> Vec<Ve
                 Op::ScanRel { rel_id, .. }
                 | Op::ProbeRel { rel_id, .. }
                 | Op::AntiRel { rel_id, .. }
-                | Op::AggRel { rel_id, .. } => Some(*rel_id),
+                | Op::AggRel { rel_id, .. }
+                | Op::AggStrJoin { rel_id, .. } => Some(*rel_id),
                 _ => None,
             };
             if let Some(rid) = rid {
@@ -2283,6 +2390,7 @@ fn infer_slot_types(v: &Version, rule: RuleRef<'_>, rels: &[RelMeta], rel_id_of:
                 mark_atom(atom, &mut map);
                 match op {
                     AggRef::Count => { map.insert(var, ColType::Int); }
+                    AggRef::Join { .. } => { map.insert(var, ColType::Sym); }
                     _ => { map.entry(var).or_insert(ColType::Int); }
                 }
             }
@@ -2323,6 +2431,267 @@ fn collect_term_vars(t: TermRef<'_>, out: &mut FxHashSet<Slot>) {
         }
         _ => {}
     }
+}
+
+fn flatten_concat_expr(e: &Expr, concats: &FxHashMap<u8, Vec<Expr>>, out: &mut Vec<Expr>) {
+    match e {
+        Expr::Concat(parts) => {
+            for p in parts {
+                flatten_concat_expr(p, concats, out);
+            }
+        }
+        Expr::Reg(r) => {
+            if let Some(sub) = concats.get(r) {
+                for p in sub {
+                    flatten_concat_expr(p, concats, out);
+                }
+            } else {
+                out.push(e.clone());
+            }
+        }
+        _ => out.push(e.clone()),
+    }
+}
+
+fn attach_concat_rx_prefilters(strata: &mut [StratumPlan], const_strs: &[String]) {
+    fn patch_expr(e: &mut Expr, concats: &FxHashMap<u8, Vec<Expr>>, const_strs: &[String]) {
+        match e {
+            Expr::StrTest { op, subject, pattern, prefilter } => {
+                patch_expr(subject, concats, const_strs);
+                patch_expr(pattern, concats, const_strs);
+                if op == "rx" && prefilter.is_empty() {
+                    let mut flat = Vec::new();
+                    flatten_concat_expr(pattern, concats, &mut flat);
+                    if flat.len() > 1 {
+                        *prefilter = extract_required_rx_parts_from_exprs(&flat, const_strs);
+                    }
+                }
+            }
+            Expr::TextLen(x)
+            | Expr::NodeText(x)
+            | Expr::NodeName(x)
+            | Expr::NodeStr(x)
+            | Expr::NodeValue(x)
+            | Expr::NodeOrder(x)
+            | Expr::InSymSet(x, _)
+            | Expr::StrTestConst { subject: x, .. } => patch_expr(x, concats, const_strs),
+            Expr::DotCat(a, b) | Expr::NodeOpAt(a, b) => {
+                patch_expr(a, concats, const_strs);
+                patch_expr(b, concats, const_strs);
+            }
+            Expr::Concat(xs) => {
+                for x in xs {
+                    patch_expr(x, concats, const_strs);
+                }
+            }
+            Expr::Call { args, .. } => {
+                for (a, _) in args {
+                    patch_expr(a, concats, const_strs);
+                }
+            }
+            Expr::Reg(_) | Expr::ConstInt(_) | Expr::ConstSym(_) | Expr::DocOf => {}
+        }
+    }
+    fn patch_ops(ops: &mut [Op], const_strs: &[String]) {
+        let mut concats: FxHashMap<u8, Vec<Expr>> = FxHashMap::default();
+        for op in ops.iter_mut() {
+            match op {
+                Op::EvalBind { dst, expr } => {
+                    patch_expr(expr, &concats, const_strs);
+                    if let Expr::Concat(_) = expr {
+                        let mut flat = Vec::new();
+                        flatten_concat_expr(expr, &concats, &mut flat);
+                        concats.insert(*dst, flat);
+                    }
+                }
+                Op::Cmp { l, r, .. } => {
+                    patch_expr(l, &concats, const_strs);
+                    patch_expr(r, &concats, const_strs);
+                }
+                _ => {}
+            }
+        }
+    }
+    for sp in strata.iter_mut() {
+        match sp {
+            StratumPlan::NonRecursive { rules, .. } => {
+                for r in rules {
+                    patch_ops(&mut r.ops, const_strs);
+                }
+            }
+            StratumPlan::Recursive { seed_rules, rec_rules, .. } => {
+                for r in seed_rules {
+                    patch_ops(&mut r.ops, const_strs);
+                }
+                for r in rec_rules {
+                    patch_ops(&mut r.ops, const_strs);
+                    for (_, dops) in &mut r.delta_variants {
+                        patch_ops(dops, const_strs);
+                    }
+                }
+            }
+            StratumPlan::KeyedWalk(kw) => {
+                for r in &mut kw.seed_rules {
+                    patch_ops(&mut r.ops, const_strs);
+                }
+                for r in &mut kw.post_rules {
+                    patch_ops(&mut r.ops, const_strs);
+                }
+            }
+        }
+    }
+}
+
+/// Sound compile-time analyzer for dynamic case-sensitive `rx` patterns constructed via `@concat(...)`.
+/// Extracts `Expr::Reg(r)` parts that MUST appear on every matching path of the regex (not inside `[...]`, not
+/// optional via `?`/`*`/`{...}`, not inside negative lookarounds, and present in every branch of any enclosing
+/// alternation). At runtime, if a required register's string contains no regex metacharacters and is not a
+/// substring of `subject`, the match is guaranteed false without concatenating or compiling the regex!
+fn extract_required_rx_parts_from_exprs(expr_parts: &[Expr], const_strs: &[String]) -> Vec<Expr> {
+    #[derive(Clone, Copy)]
+    enum Tok {
+        Byte(u8),
+        Reg(u8),
+        Other,
+    }
+    let mut toks: Vec<Tok> = Vec::new();
+    for ep in expr_parts {
+        match ep {
+            Expr::ConstSym(id) => {
+                let s = const_strs.get(*id as usize).map_or("", String::as_str);
+                if s.contains(crate::code_rule_dsl::logic::strings::SET_SEP) {
+                    return Vec::new();
+                }
+                for b in s.bytes() {
+                    toks.push(Tok::Byte(b));
+                }
+            }
+            Expr::Reg(r) => toks.push(Tok::Reg(*r)),
+            _ => toks.push(Tok::Other),
+        }
+    }
+    let is_optional_next = |idx: usize| -> bool {
+        matches!(toks.get(idx), Some(Tok::Byte(b'?' | b'*' | b'{')))
+    };
+    let mut stack: Vec<(Vec<FxHashSet<u8>>, FxHashSet<u8>, bool)> = vec![(Vec::new(), FxHashSet::default(), false)];
+    let mut in_class = false;
+    let mut escape = false;
+    let mut i = 0usize;
+    while i < toks.len() {
+        match toks[i] {
+            Tok::Reg(r) => {
+                if !in_class && !escape && !is_optional_next(i + 1) {
+                    stack.last_mut().unwrap().1.insert(r);
+                }
+                escape = false;
+                i += 1;
+            }
+            Tok::Other => {
+                escape = false;
+                i += 1;
+            }
+            Tok::Byte(b) => {
+                if escape {
+                    escape = false;
+                    i += 1;
+                    continue;
+                }
+                if in_class {
+                    if b == b'\\' {
+                        escape = true;
+                    } else if b == b']' {
+                        in_class = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                match b {
+                    b'\\' => {
+                        escape = true;
+                        i += 1;
+                    }
+                    b'[' => {
+                        in_class = true;
+                        i += 1;
+                    }
+                    b'(' => {
+                        if matches!(toks.get(i + 1), Some(Tok::Byte(b'?'))) {
+                            let mut j = i + 2;
+                            let mut has_i = false;
+                            let mut pure_flags = true;
+                            let mut closed_at = None;
+                            while let Some(Tok::Byte(fb)) = toks.get(j) {
+                                if *fb == b')' {
+                                    closed_at = Some(j);
+                                    break;
+                                } else if *fb == b':' {
+                                    pure_flags = false;
+                                    break;
+                                } else if *fb == b'i' || *fb == b'I' {
+                                    has_i = true;
+                                } else if !matches!(*fb, b'm' | b's' | b'u' | b'U' | b'x' | b'R' | b'-') {
+                                    pure_flags = false;
+                                    break;
+                                }
+                                j += 1;
+                            }
+                            if has_i {
+                                return Vec::new();
+                            }
+                            if pure_flags && let Some(end) = closed_at {
+                                i = end + 1;
+                                continue;
+                            }
+                            let is_neg = matches!(toks.get(i + 2), Some(Tok::Byte(b'!')))
+                                || (matches!(toks.get(i + 2), Some(Tok::Byte(b'<')))
+                                    && matches!(toks.get(i + 3), Some(Tok::Byte(b'!'))));
+                            stack.push((Vec::new(), FxHashSet::default(), is_neg));
+                            i += 1;
+                        } else {
+                            stack.push((Vec::new(), FxHashSet::default(), false));
+                            i += 1;
+                        }
+                    }
+                    b'|' => {
+                        let frame = stack.last_mut().unwrap();
+                        let cur = std::mem::take(&mut frame.1);
+                        frame.0.push(cur);
+                        i += 1;
+                    }
+                    b')' => {
+                        if stack.len() <= 1 {
+                            return Vec::new();
+                        }
+                        let (mut branches, cur, is_neg) = stack.pop().unwrap();
+                        branches.push(cur);
+                        if !is_neg && !is_optional_next(i + 1) && !branches.is_empty() {
+                            let mut inter = branches[0].clone();
+                            for br in &branches[1..] {
+                                inter.retain(|r| br.contains(r));
+                            }
+                            stack.last_mut().unwrap().1.extend(inter);
+                        }
+                        i += 1;
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    if stack.len() != 1 || in_class || escape {
+        return Vec::new();
+    }
+    let (mut branches, cur, _) = stack.pop().unwrap();
+    branches.push(cur);
+    let mut inter = branches[0].clone();
+    for br in &branches[1..] {
+        inter.retain(|r| br.contains(r));
+    }
+    let mut regs: Vec<u8> = inter.into_iter().collect();
+    regs.sort_unstable();
+    regs.into_iter().map(Expr::Reg).collect()
 }
 
 fn lower_term(
@@ -2407,8 +2776,8 @@ fn lower_term(
                             let TermRef::Str(a) = sa else { return Err("cone_vm: non-string in @set".into()) };
                             pats.push(v.text(a).to_owned());
                         }
-                        return match crate::code_rule_dsl::logic::strings::Matcher::new(&op, &pats) {
-                            Ok(m) => Ok((Expr::StrTestConst { matcher: CompiledMatcher(std::sync::Arc::new(m)), subject: Box::new(subj) }, ColType::Int)),
+                        return match CompiledMatcher::compile(&op, &pats) {
+                            Ok(m) => Ok((Expr::StrTestConst { matcher: m, subject: Box::new(subj) }, ColType::Int)),
                             Err(_) => Ok((Expr::ConstInt(0), ColType::Int)),
                         };
                     }
@@ -2418,13 +2787,13 @@ fn lower_term(
                             .split(crate::code_rule_dsl::logic::strings::SET_SEP)
                             .map(str::to_owned)
                             .collect();
-                        return match crate::code_rule_dsl::logic::strings::Matcher::new(&op, &pats) {
-                            Ok(m) => Ok((Expr::StrTestConst { matcher: CompiledMatcher(std::sync::Arc::new(m)), subject: Box::new(subj) }, ColType::Int)),
+                        return match CompiledMatcher::compile(&op, &pats) {
+                            Ok(m) => Ok((Expr::StrTestConst { matcher: m, subject: Box::new(subj) }, ColType::Int)),
                             Err(_) => Ok((Expr::ConstInt(0), ColType::Int)),
                         };
                     }
                     let (pat, _) = lower_term(v, args_vec[1], reg_of, slot_ty, intern_const)?;
-                    Ok((Expr::StrTest { op, subject: Box::new(subj), pattern: Box::new(pat) }, ColType::Int))
+                    Ok((Expr::StrTest { op, subject: Box::new(subj), pattern: Box::new(pat), prefilter: Vec::new() }, ColType::Int))
                 }
                 ResolvedFn::Eval { name, arg_is_text, ret, swap } => {
                     let mut lowered = Vec::with_capacity(args_vec.len());
@@ -2487,6 +2856,9 @@ fn compile_rule(
                 tmp.insert(*var);
                 if let Some(o) = over { tmp.insert(*o); }
                 if let Some(b) = op.bound() { tmp.insert(b); }
+                if let AggRef::Join { by, .. } = op {
+                    for s in *by { tmp.insert(s); }
+                }
                 for t in atom.args() { collect_term_vars(t, &mut tmp); }
             }
             Lit::Ast { .. } => {}
@@ -2675,10 +3047,14 @@ fn lit_cost(
                 }
                 return None;
             }
+            let by_slots: Vec<Slot> = match op {
+                AggRef::Join { by, .. } => by.collect(),
+                _ => Vec::new(),
+            };
             for t in atom.args() {
                 match t {
                     TermRef::Wild | TermRef::Int(_) | TermRef::Str(_) => {}
-                    TermRef::Var(s) if Some(s) == *over => {}
+                    TermRef::Var(s) if Some(s) == *over || by_slots.contains(&s) => {}
                     _ if vars_bound(t) => {}
                     _ => return None,
                 }
@@ -2848,7 +3224,7 @@ fn emit_lit(
     v: &Version,
     l: &Lit<'_>,
     delta_only: bool,
-    _rels: &[RelMeta],
+    rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
     node_start_rels: &FxHashSet<usize>,
     reg_of: &FxHashMap<Slot, u8>,
@@ -2980,6 +3356,75 @@ fn emit_lit(
                 return Ok(());
             }
             let rid = rel_id_of.get(aname).copied().ok_or_else(|| format!("cone_vm: missing agg rel {aname}"))?;
+            if let AggRef::Join { by, sep } = op {
+                let by_slots: Vec<Slot> = by.collect();
+                let mut key_cols = Vec::new();
+                let mut group_srcs = Vec::new();
+                let mut const_filters = Vec::new();
+                let mut eq_filters = Vec::new();
+                let mut x_col: Option<(u8, bool)> = None;
+                let mut by_slot_col: FxHashMap<Slot, (u8, bool)> = FxHashMap::default();
+                let mut seen_var_col: FxHashMap<Slot, u8> = FxHashMap::default();
+                for (ci, &t) in args.iter().enumerate() {
+                    let c8 = ci as u8;
+                    let is_sym = rels[rid].cols.get(ci).copied() == Some(ColType::Sym);
+                    match t {
+                        TermRef::Wild => {}
+                        TermRef::Int(n) => const_filters.push((c8, n)),
+                        TermRef::Str(a) => const_filters.push((c8, i64::from(intern_const(v.text(a))))),
+                        TermRef::Var(s) if Some(s) == *over => {
+                            x_col = Some((c8, is_sym));
+                        }
+                        TermRef::Var(s) if by_slots.contains(&s) => {
+                            if let Some(&(prev_c, _)) = by_slot_col.get(&s) {
+                                eq_filters.push((prev_c, c8));
+                            } else {
+                                by_slot_col.insert(s, (c8, is_sym));
+                            }
+                        }
+                        TermRef::Var(s) => {
+                            if let Some(&prev_c) = seen_var_col.get(&s) {
+                                eq_filters.push((prev_c, c8));
+                            } else {
+                                seen_var_col.insert(s, c8);
+                                key_cols.push(c8);
+                                group_srcs.push(RegOrConst::Reg(reg_of[&s]));
+                            }
+                        }
+                        TermRef::Call(_, _) => {
+                            let r = hoist_call_to_reg(v, t, reg_of, slot_ty, intern_const, next_reg, ops)?;
+                            key_cols.push(c8);
+                            group_srcs.push(RegOrConst::Reg(r));
+                        }
+                        TermRef::Branded(_) | TermRef::Top => return Err("cone_vm: unsupported agg atom arg".into()),
+                    }
+                }
+                let x_col = x_col.ok_or("cone_vm: AggRef::Join missing over column")?;
+                let mut by_cols = Vec::with_capacity(by_slots.len());
+                for bs in &by_slots {
+                    if let Some(&bc) = by_slot_col.get(bs) {
+                        by_cols.push(bc);
+                    } else if Some(*bs) == *over {
+                        by_cols.push(x_col);
+                    } else {
+                        return Err("cone_vm: AggRef::Join missing by column".into());
+                    }
+                }
+                let sep_sym = intern_const(v.text(*sep));
+                ops.push(Op::AggStrJoin {
+                    rel_id: rid,
+                    key_cols,
+                    group_srcs,
+                    const_filters,
+                    eq_filters,
+                    x_col,
+                    by_cols,
+                    sep_sym,
+                    out_reg,
+                    bind_out,
+                });
+                return Ok(());
+            }
             let mut group_cols = Vec::new();
             let mut group_srcs = Vec::new();
             let mut const_filters = Vec::new();

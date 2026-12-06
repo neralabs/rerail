@@ -9440,6 +9440,20 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     Ok(())
 }
 
+/// Reads a SQLite-evaluated relation into native `derived` storage so a downstream form (e.g. `cone_vm`) can read it.
+pub fn retain_sql_table(conn: impl Scoped, table: &str, types: Vec<u8>) -> Result<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>> {
+    let conn = conn.db();
+    let symbols = symbols(conn)?;
+    let mut syms = Interner::for_loading(&symbols);
+    let Ok(mut rows) = read_rows(conn, table, &types, &mut syms) else {
+        return Ok(None);
+    };
+    rows.sort_unstable();
+    rows.dedup();
+    holds_sorted(conn, table, InRel::flat(&rows, types));
+    Ok(derived(conn, table))
+}
+
 /// SPIKE (`spike_strata`): `retain` of rows held flat, `types.len()` values a row: sorted and deduplicated by their
 /// places, then copied once into the relation's rows, with no vector a row.
 pub fn retain_flat(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<u8>) -> Result<()> {
