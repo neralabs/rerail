@@ -1021,7 +1021,7 @@ impl<'a> P<'a> {
 
     fn class_body(&mut self) -> R<()> {
         let n = self.open_field(K::ClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Member)?;
         self.expect(T::RBrace)?;
         self.close(n);
@@ -1088,7 +1088,7 @@ impl<'a> P<'a> {
 
     fn enum_class_body(&mut self) -> R<()> {
         let n = self.open_field(K::EnumClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.level(false, |p| {
             loop {
                 match p.peek() {
@@ -1223,7 +1223,7 @@ impl<'a> P<'a> {
             self.type_constraints()?;
         }
         let n = self.open_field(K::ProtocolBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Protocol)?;
         self.expect(T::RBrace)?;
         self.close(n);

@@ -1518,6 +1518,9 @@ impl<'a> P<'a> {
             if is_await {
                 self.tk(K::ForInStatement, K::TAwait, f::NONE)?;
             }
+            if self.peek() != T::LParen {
+                return self.refuse();
+            }
             // The `(` is stored after `await`, or before a declaration's kind.
             let declares = self.is_word_at(1, w::VAR) || self.is_word_at(1, w::CONST) || (self.is_word_at(1, w::LET) && {
                 self.i += 1;

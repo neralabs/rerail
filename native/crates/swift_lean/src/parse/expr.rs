@@ -1218,7 +1218,7 @@ impl<'a> P<'a> {
                 if self.peek() == T::Lt || (self.peek() == T::LBracket && !self.tok().nl) {
                     return self.refuse();
                 }
-                if matches!(self.peek(), T::LParen) && self.touching() || self.peek() == T::LBrace && !self.no_lambda {
+                if (self.peek() == T::LParen && !self.ends()) || (self.peek() == T::LBrace && !self.no_lambda) {
                     let args = self.peek() == T::LParen;
                     self.call_suffix(args, false)?;
                 }

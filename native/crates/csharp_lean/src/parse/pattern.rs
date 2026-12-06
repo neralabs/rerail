@@ -216,7 +216,8 @@ impl<'a> P<'a> {
     fn constant_alone(&mut self, from: usize, min: u8) -> Option<bool> {
         // Operators that all bind tighter than the one before the `is` (`p && b is X == 1`): the
         // constant takes them.
-        if self.chain_scan(from)?.low >= min {
+        let scan = self.chain_scan(from)?;
+        if scan.low >= min {
             return Some(false);
         }
         let alone = self.alone_by_last(from)?;
@@ -224,8 +225,7 @@ impl<'a> P<'a> {
             return Some(false);
         }
         // A comment in the chain is a node in both readings, and moves where they meet: not read.
-        let end = self.chain_scan(from)?.end;
-        if self.extras_between(from, end) {
+        if self.extras_between(from, scan.end) {
             return None;
         }
         // Where both readings meet, tree-sitter keeps the one whose left operand's leftmost
@@ -244,6 +244,11 @@ impl<'a> P<'a> {
             if matches!(class, C_EL | C_L) {
                 // `(a)` and `*p` are lvalues' aliases whose symbols are not read.
                 return (!matches!(k, K::ParenthesizedExpression | K::PrefixUnaryExpression)).then_some(true);
+            }
+            // A prefix unary left operand (`&p & b is X && ...`) across a lower-precedence chain
+            // (`scan.low < min`) can tie-break differently in tree-sitter-c-sharp's GLR.
+            if k == K::PrefixUnaryExpression && scan.low < min {
+                return None;
             }
             return Some(!matches!(
                 k,
