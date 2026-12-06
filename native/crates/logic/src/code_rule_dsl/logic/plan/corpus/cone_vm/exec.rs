@@ -2158,7 +2158,7 @@ fn eval_step(
                     return;
                 }
                 if g.store.width == 0 {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     return;
                 }
                 let w = g.store.width;
@@ -2175,7 +2175,7 @@ fn eval_step(
                             continue 'grows;
                         }
                     }
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
                 return;
             }
@@ -2241,7 +2241,7 @@ fn eval_step(
                         g.store.contains_exact(&v)
                     };
                     if hit {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                     }
                     return;
                 }
@@ -2266,7 +2266,7 @@ fn eval_step(
                             continue 'gmrows;
                         }
                     }
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
                 return;
             }
@@ -2453,7 +2453,7 @@ fn eval_step(
                     false
                 };
                 if !exists {
-                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
                 return;
             }
