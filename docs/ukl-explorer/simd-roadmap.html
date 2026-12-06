@@ -560,6 +560,11 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 9 (R7) — End-to-End SME2 Streaming-SVE2 & Multi-Accelerator Tile GEMM JIT + Live AMD EPYC 9R45 AVX-512 Execution & A/B Benchmarks",
       summary: "Wired Cranelift's SME2, AMX, and 512-bit EVEX ZMM opcodes end-to-end into ukl_vec::cl and verified live across all 5 silicon targets: (1) added 5 streaming-SVE2 opcodes (sme_mul_z32, sme_fadd_z32, sme_fsub_z32, sme_fmul_z32, sme_dup_z32) to vendored Cranelift, wired automatic w=16 streaming-SVE2 lowering into ukl_vec::cl for eligible UKL C kernels (smstart sm..smstop sm with partial tail on NEON), and fixed a pre-existing partial-chunk masking bug where non-full kernel chunks bypassed lane masking; (2) added ukl_vec::cl_tile (cl::tile) unified 16×16×K f32 tile GEMM JIT dispatching across SME2 ZA (fmopa), Apple AMX (FMA32), AVX-512 ZMM (vmovdqu64+vfmadd213ps), AVX2 YMM, and SIMD128; (3) fixed 512-bit vconst32/vconst64 and wide_vectors flags in ukl_vec::cl (e5b5d63797) and verified live on AMD EPYC 9R45 AVX-512: 10/10 wide_tests, 151/151 ukl_vec, 2/2 accel_jit_tests (w=32 2×512-bit ZMM + TileBackend::Avx512Zmm), 2/2 delta_avx512, 1/1 forest_avx512, and label_bench A/B (load avg 3.65, 50 runs: label_parents records 360.4 vs 322.2 Mnodes/s = +11.9%, random 166.1 vs 131.1 Mnodes/s = +26.7%; label_leaves records 41.6 vs 64.8 Mnodes/s showing gather/scatter-heavy tree walks favor w=8); (4) verified 148/148 rerail-ukl-vec on Apple M5 Max SME2, 6/6 accel_jit_tests on Apple M3 & M1 Max AMX, 6/6 on Cortex-X925 ARM64 Linux, and cleared the wasm32 with_scalar_predict warning (6fcc3ba3c5). Audited all 74 compiler CLIF 128-bit sites (Opcode::Swizzle/Shuffle/NEON addp/short-string bounds)."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 9 (R8) — SIMD Gather/Scatter Prelude Overhaul, Portable UKL Compiler Hints & Reshaped label_leaves (3.22× on AMD EPYC 9R45 AVX-512)",
+      summary: "Resolved the scatter/gather bottleneck on wide CPU SIMD at both the compiler/prelude layer and the kernel-shape layer: (1) upgraded ukl_lanes & rs.rs preludes with register-zipped addrs() (vzip_addrs_u64 on AVX-512/AVX2 and NEON zip re-exports on SVE2), 4-op uniform-pointer fast paths (all_eq_w in lda_*/ldaf_*), non-STLF register packing (vpack16_u32/vpack8_u32 in 32-bit and 64-bit ld_*/ldj_*), and unrolled full-mask gather_u32/scatter_u32 — lifting label_leaves_avx512_w16 by +59.1% (41.6→66.2 Mnodes/s) with zero kernel edits; (2) added three portable UKL compiler hints end-to-end across ukl/backend.h, ukl_vec SSA, AOT Rust, Cranelift JIT, and WASM: UKL_UNROLL_2/UKL_UNROLL_4 (SSA uniform-loop unrolling for gather/scatter MLP), ukl_prefetch (software L1 prefetch), and ukl_lanes_all_equal/ukl_lanes_first (chunk-local uniformity specialization without cross-chunk sync); (3) reshaped label_leaves in label_passes.uglykl using those hints (uniform-document specialization, decoupled 8×4B format-16 code-number loads + prefetch, single 8B stride-24 DeviceCode header load via ld_u64, inverted uniform-op loops with UKL_UNROLL_4, contiguous vector stores into leaves) and regenerated all 6 checked-in targets. Live AMD EPYC 9R45 A/B (records 7M nodes, 50 runs, load avg 4.63): label_leaves_avx512_w16 41.6→66.2→134.0 Mnodes/s (3.22×; 1,897.7 Mnodes/s on code-table tests alone = 1.42× over AVX2's 1,335.7 Mnodes/s), label_leaves_avx2_w8 64.8→135.5 Mnodes/s (2.09×), label_parents_avx512_w16 360.4→399.3→503.8 Mnodes/s (1.40×), label_parents_avx2_w8 322.2→342.3→498.1 Mnodes/s (1.55×); Apple M5 Max label_leaves_w8 73.5 Mnodes/s all / 680.1 Mnodes/s codes-only (load avg 43.65). Verified parity across M5 Max, AMD EPYC 9R45, Cortex-X925 SVE2, wasm32-wasip1, and 0/0 steer rules."
     }
   ],
   phase9: [
@@ -612,6 +617,16 @@ const ROADMAP = {
       after: "Live 512-bit SME2 & AVX-512 UKL C JIT + 5-backend tile GEMM verified across M5 Max, M3/M1 Max, EPYC 9R45, and Cortex-X925",
       speedup: "EPYC 9R45 label_parents AVX-512 w16 vs AVX2 w8: +11.9% records (360.4 vs 322.2 Mnodes/s), +26.7% random (166.1 vs 131.1 Mnodes/s)",
       tests: "M5 Max (148/148), M3/M1 Max (6/6 AMX), EPYC 9R45 (151/151+2/2+delta+forest), Cortex-X925 (6/6), wasm32, 0/0/0 steer", commit: "e5b5d63797 + 6fcc3ba3c5"
+    },
+    {
+      id: "R8", tier: 1, status: "done", archs: ["x86", "sve2", "rust", "aot", "web"],
+      title: "Gather/scatter prelude overhaul, portable UKL compiler hints (UNROLL/prefetch/uniform) & reshaped label_leaves",
+      desc: "Replaced scalar addrs() and STLF-stalled gather packing across AVX-512/AVX2/SVE2 with SIMD-zipped vzip_addrs_u64, uniform-pointer all_eq_w fast paths, non-STLF vpack16_u32/vpack8_u32 (32b & 64b), and unrolled full-mask gather_u32/scatter_u32; added UKL_UNROLL_2/UKL_UNROLL_4 (SSA uniform-loop unrolling), ukl_prefetch, and ukl_lanes_all_equal/ukl_lanes_first end-to-end across ukl_vec; reshaped label_leaves (uniform-doc specialization, decoupled 8×4B f16 code loads + 8B stride-24 DeviceCode header gather, hoisted uniform-op loops) and regenerated all 6 targets.",
+      targets: ["ukl_lanes", "ukl_vec", "ukl/backend.h", "label_passes.uglykl", "ukl_rust::label_leaves_*", "ukl_aot"],
+      before: "EPYC 9R45 label_leaves_avx512_w16 41.6 Mnodes/s (slower than AVX2 64.8); label_parents_avx512_w16 360.4 Mnodes/s",
+      after: "EPYC 9R45 label_leaves_avx512_w16 134.0 Mnodes/s (1,897.7 codes-only = 1.42× AVX2); label_parents_avx512_w16 503.8 Mnodes/s",
+      speedup: "3.22× label_leaves AVX-512 (+59.1% prelude-only → 3.22× reshaped) · 2.09× AVX2 · 1.40×–1.55× label_parents",
+      tests: "EPYC 9R45 (31+9+7+1), M5 Max (31+9+17), Cortex-X925 SVE2 (31+9+17), wasm32-wasip1, 0/0 steer rules", commit: "phase9-r8"
     }
   ],
   phase8: [
@@ -855,7 +870,7 @@ function render(filter = "all") {
     <div class="kpi"><div class="lbl">Phase 9 · Wide JIT &amp; Sweep</div><div class="val">${p9Done} / ${ROADMAP.phase9.length}</div><div class="hint">Cranelift AVX-512/SME2/AMX · multi-ISA leaves</div></div>
     <div class="kpi"><div class="lbl">Phase 8 · Rerail SIMD Rules</div><div class="val">${p8Done} / ${ROADMAP.phase8.length}</div><div class="hint">421→0 raw arch · 40→0 128b (.mode steer)</div></div>
     <div class="kpi"><div class="lbl">Phase 7 · E2E Hotspots</div><div class="val">${p7Done} / ${ROADMAP.phase7.length}</div><div class="hint">JS 1.35× eval (−9.1% CPU) · Py 1.13× wall</div></div>
-    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done + p9Done} / 44</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done + p9Done} / 45</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
   `;
 
   const match = (it, phase) => {

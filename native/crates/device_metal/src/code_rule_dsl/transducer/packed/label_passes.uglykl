@@ -906,7 +906,62 @@ typedef struct FormulaTarget { uint32_t row,mode,rule; } FormulaTarget;
 // test's 32 bits made in a register and stored once. The word is this thread's alone, so no atomic; and a file is not
 // one group, so the largest file does not set the pass's time (Q281: a group a file, an atomic a hit, took 2.7 ms a
 // pass at s1000).
-#define LEAF_BLOCK 8u
+//
+// Reshaped for wide CPU SIMD & GPU throughput:
+// - Uniform-document specialization (`ukl_lanes_all_equal` / `ukl_lanes_first`) keeps `DocView`, `TapeDoc`, `codes`,
+//   `region`, and `nodes` as scalar registers and turns `leaves[...]` writes into contiguous vector stores.
+// - Decoupled 3-stage pipeline per 32-node word: (1) load all 32 code numbers once (8x 4-byte loads on format 16) and
+//   issue `ukl_prefetch(&codes[c])`; (2) gather each node's 8-byte `DeviceCode` header (`kind|field`, `flags|classCount`)
+//   once with `UKL_UNROLL_4`; (3) evaluate each leaf test with `op`/`arg` hoisted outside the 32-node loop.
+UKL_COLD uint32_t label_f16_escape(TapeDoc doc,uint32_t n,uint32_t byte,uint32_t cut,uint32_t per){
+  return cut+(byte-cut)*per+(uint32_t)clif_f16_side(doc.t,TAPE_VIEW(doc),doc.zc,0u,n);
+}
+UKL_COLD void label_leaves_tail(TapeDoc doc,UKL_GLOBAL const DeviceCode* codes,UKL_GLOBAL const uint32_t* tests,UKL_GLOBAL uint32_t* leaves,Shape shape,uint32_t region,uint32_t w,uint32_t base_n,uint32_t count){
+  uint32_t cnums[32],kf[32],fc[32];
+  bool need_codes=false;
+  for(uint32_t l=0u;l<shape.targetCount;l++){uint32_t op=tests[l]&255u;if(op!=18u&&op!=19u&&op!=21u&&op!=22u){need_codes=true;break;}}
+  if(need_codes){
+    UKL_GLOBAL const uint8_t* cb=(UKL_GLOBAL const uint8_t*)codes;
+    for(uint32_t k=0u;k<count;k++){
+      uint32_t c=tape_number(doc,base_n+k);
+      cnums[k]=c;
+      uint64_t hdr=ukl_ld_window(cb,(uint64_t)c*(uint64_t)sizeof(DeviceCode),8u);
+      kf[k]=(uint32_t)hdr;
+      fc[k]=(uint32_t)(hdr>>32u);
+    }
+  }
+  for(uint32_t l=0u;l<shape.targetCount;l++){
+    uint32_t test=tests[l],op=test&255u,arg=test>>8u,bits=0u;
+    if(op==1u){for(uint32_t k=0u;k<count;k++)bits|=(uint32_t)((kf[k]&65535u)==arg)<<k;}
+    else if(op==2u){for(uint32_t k=0u;k<count;k++)bits|=(uint32_t)((kf[k]>>16u)==arg)<<k;}
+    else if(op==3u){uint32_t m=arg&255u,a=arg>>8u;for(uint32_t k=0u;k<count;k++){uint32_t fl=fc[k]&255u;bits|=(uint32_t)((fl&m)==m&&(fl&a)==0u)<<k;}}
+    else if(op==18u){for(uint32_t k=0u;k<count;k++)bits|=(uint32_t)(tape_next(doc,base_n+k)!=TAPE_NONE)<<k;}
+    else if(op==19u){for(uint32_t k=0u;k<count;k++)bits|=(uint32_t)(tape_size(doc,base_n+k)>1u)<<k;}
+    else if(op==21u){for(uint32_t k=0u;k<count;k++){bool hit=false;uint32_t n=base_n+k,end=tape_end_of(doc,n);for(uint32_t c=tape_first_child(doc,n);c!=TAPE_NONE;c=tape_next_in(doc,c,end))if((tape_flags(doc,c)&1u)!=0u){hit=true;break;}bits|=(uint32_t)hit<<k;}}
+    else if(op==22u){for(uint32_t k=0u;k<count;k++){bool hit=false;uint32_t n=base_n+k,end=tape_siblings_end(doc,n);for(uint32_t c=tape_next_in(doc,n,end);c!=TAPE_NONE;c=tape_next_in(doc,c,end))if((tape_flags(doc,c)&1u)!=0u){hit=true;break;}bits|=(uint32_t)hit<<k;}}
+    else{for(uint32_t k=0u;k<count;k++){uint32_t cc=(fc[k]>>8u)&255u;if(cc!=0u){UKL_GLOBAL const DeviceCode* code=&codes[cnums[k]];bool hit=false;for(uint32_t c=0u;c<cc;c++){uint32_t cl=code->classes[c];if(cl==arg){hit=true;break;}if(cl>arg)break;}bits|=(uint32_t)hit<<k;}}}
+    leaves[l*shape.recursive+region+w]=bits;
+  }
+}
+UKL_COLD void label_leaves_mixed(UKL_GLOBAL const DocView* docs,UKL_GLOBAL const uint32_t* tests,UKL_GLOBAL uint32_t* leaves,Shape shape,TapeBlocks chunk,uint32_t first,uint32_t tid){
+  bool done=false;
+  while(!done){
+    uint32_t uf=ukl_lanes_first(first);
+    if(first==uf){
+      DocView d=docs[uf];
+      TapeDoc doc=tape_doc(chunk,d);
+      uint32_t region=FORMULA_REGION(d,uf);
+      if(tid>=region){
+        uint32_t w=tid-region,nodes=d.nodes;
+        if(w*32u<nodes){
+          UKL_GLOBAL const DeviceCode* codes=(UKL_GLOBAL const DeviceCode*)(doc.t+(int32_t)d.codes);
+          label_leaves_tail(doc,codes,tests,leaves,shape,region,w,w*32u,ukl_min(32u,nodes-w*32u));
+        }
+      }
+      done=true;
+    }
+  }
+}
 UKL_DEFINE_KERNEL(label_passes, label_leaves,
                   ROBUFFER, DocView,  docs,   "[shape.fileCount]",
                   ROBUFFER, uint32_t, tests,  "[shape.targetCount]",
@@ -921,41 +976,65 @@ UKL_DEFINE_KERNEL(label_passes, label_leaves,
   // The file whose region holds word `tid`: the last whose region starts at or before it.
   uint32_t first=0u,last=shape.fileCount;
   while(last-first>1u){uint32_t middle=(first+last)/2u;if(FORMULA_REGION(docs[middle],middle)<=tid)first=middle;else last=middle;}
-  DocView d=docs[first];
+  if(UKL_UNLIKELY(!ukl_lanes_all_equal(first))){label_leaves_mixed(docs,tests,leaves,shape,chunk,first,tid);return;}
+  uint32_t uf=ukl_lanes_first(first);
+  DocView d=docs[uf];
   TapeDoc doc=tape_doc(chunk,d);
-  uint32_t region=FORMULA_REGION(d,first);
+  uint32_t region=FORMULA_REGION(d,uf);
   if(tid<region)return;
   uint32_t w=tid-region,nodes=d.nodes;
   if(w*32u>=nodes)return;
-  uint32_t count=ukl_min(32u,nodes-w*32u);
-  // The tests a block of `LEAF_BLOCK`, each block's bits in registers: a node's code is read once a block, not once a
-  // test (a code read is two dependent loads, its number then the code).
-  for(uint32_t from=0u;from<shape.targetCount;from+=LEAF_BLOCK){
-    uint32_t bits[LEAF_BLOCK];
-    for(uint32_t j=0u;j<LEAF_BLOCK;j++)bits[j]=0u;
-    for(uint32_t k=0u;k<count;k++){
-      uint32_t n=w*32u+k;
-      UKL_GLOBAL const DeviceCode* code=tape_code(doc,n);
-      for(uint32_t j=0u;j<LEAF_BLOCK;j++){
-        uint32_t l=from+j;
-        if(l>=shape.targetCount)break;
-        uint32_t test=tests[l],op=test&255u,arg=test>>8u;
-        bool hit;
-        if(op==1u)hit=code->kind==arg;
-        else if(op==2u)hit=code->field==arg;
-        else if(op==3u){uint32_t m=arg&255u,a=arg>>8u;hit=(code->flags&m)==m&&(code->flags&a)==0u;}
-        else if(op==18u)hit=tape_next(doc,n)!=TAPE_NONE;
-        else if(op==22u){hit=false;uint32_t end=tape_siblings_end(doc,n);for(uint32_t c=tape_next_in(doc,n,end);c!=TAPE_NONE;c=tape_next_in(doc,c,end))if((tape_flags(doc,c)&1u)!=0u){hit=true;break;}}
-        else if(op==21u){hit=false;uint32_t end=tape_end_of(doc,n);for(uint32_t c=tape_first_child(doc,n);c!=TAPE_NONE;c=tape_next_in(doc,c,end))if((tape_flags(doc,c)&1u)!=0u){hit=true;break;}}
-        else if(op==19u)hit=tape_size(doc,n)>1u;
-        else{hit=false;for(uint32_t c=0u;c<code->classCount;c++){if(code->classes[c]==arg){hit=true;break;}if(code->classes[c]>arg)break;}}
-        bits[j]|=(uint32_t)hit<<k;
+  uint32_t base_n=w*32u;
+  UKL_GLOBAL const DeviceCode* codes=(UKL_GLOBAL const DeviceCode*)(doc.t+(int32_t)d.codes);
+  uint32_t is_full=(base_n+32u<=nodes)?1u:0u;
+  if(UKL_UNLIKELY(!(ukl_lanes_all_equal(is_full)&&ukl_lanes_first(is_full)!=0u))){
+    label_leaves_tail(doc,codes,tests,leaves,shape,region,w,base_n,ukl_min(32u,nodes-base_n));
+    return;
+  }
+  uint32_t cnums[32],kf[32],fc[32];
+  bool need_codes=false;
+  for(uint32_t l=0u;l<shape.targetCount;l++){uint32_t op=tests[l]&255u;if(op!=18u&&op!=19u&&op!=21u&&op!=22u){need_codes=true;break;}}
+  if(need_codes){
+    uint32_t fmt=clif_view(TAPE_VIEW(doc),CLIF_T_FORMAT);
+    if(UKL_LIKELY(fmt!=CLIF_T_F16Z_FORMAT&&fmt!=CLIF_T_F17_FORMAT)){
+      uint32_t cut=clif_view(TAPE_VIEW(doc),CLIF_T_CUT);
+      uint32_t per=clif_view(TAPE_VIEW(doc),CLIF_T_PER);
+      uint32_t part_off=(base_n>>10)*clif_view(TAPE_VIEW(doc),CLIF_T_STRIDE)+clif_view(TAPE_VIEW(doc),CLIF_T_COLUMNS)+(base_n&(CLIF_T_PART-1u));
+      for(uint32_t q=0u;UKL_UNROLL_4(q<8u);q++){
+        uint32_t w4=(uint32_t)ukl_ld_window(doc.t,(uint64_t)part_off+(uint64_t)(q*4u),4u);
+        uint32_t b0=w4&255u,b1=(w4>>8u)&255u,b2=(w4>>16u)&255u,b3=w4>>24u;
+        if(UKL_UNLIKELY(ukl_max(ukl_max(b0,b1),ukl_max(b2,b3))>=cut)){
+          if(b0>=cut)b0=label_f16_escape(doc,base_n+q*4u,b0,cut,per);
+          if(b1>=cut)b1=label_f16_escape(doc,base_n+q*4u+1u,b1,cut,per);
+          if(b2>=cut)b2=label_f16_escape(doc,base_n+q*4u+2u,b2,cut,per);
+          if(b3>=cut)b3=label_f16_escape(doc,base_n+q*4u+3u,b3,cut,per);
+        }
+        cnums[q*4u]=b0;cnums[q*4u+1u]=b1;cnums[q*4u+2u]=b2;cnums[q*4u+3u]=b3;
+        ukl_prefetch(&codes[b0]);ukl_prefetch(&codes[b1]);ukl_prefetch(&codes[b2]);ukl_prefetch(&codes[b3]);
       }
+    }else{
+      for(uint32_t k=0u;k<32u;k++){uint32_t c=tape_number(doc,base_n+k);cnums[k]=c;ukl_prefetch(&codes[c]);}
     }
-    for(uint32_t j=0u;j<LEAF_BLOCK&&from+j<shape.targetCount;j++)leaves[(from+j)*shape.recursive+region+w]=bits[j];
+    UKL_GLOBAL const uint8_t* cb=(UKL_GLOBAL const uint8_t*)codes;
+    for(uint32_t k=0u;UKL_UNROLL_4(k<32u);k++){
+      uint64_t hdr=ukl_ld_window(cb,(uint64_t)cnums[k]*(uint64_t)sizeof(DeviceCode),8u);
+      kf[k]=(uint32_t)hdr;
+      fc[k]=(uint32_t)(hdr>>32u);
+    }
+  }
+  for(uint32_t l=0u;l<shape.targetCount;l++){
+    uint32_t test=tests[l],op=test&255u,arg=test>>8u,bits=0u;
+    if(op==1u){for(uint32_t k=0u;UKL_UNROLL_4(k<32u);k++)bits|=(uint32_t)((kf[k]&65535u)==arg)<<k;}
+    else if(op==2u){for(uint32_t k=0u;UKL_UNROLL_4(k<32u);k++)bits|=(uint32_t)((kf[k]>>16u)==arg)<<k;}
+    else if(op==3u){uint32_t m=arg&255u,a=arg>>8u;for(uint32_t k=0u;UKL_UNROLL_4(k<32u);k++){uint32_t fl=fc[k]&255u;bits|=(uint32_t)((fl&m)==m&&(fl&a)==0u)<<k;}}
+    else if(op==18u){for(uint32_t k=0u;k<32u;k++)bits|=(uint32_t)(tape_next(doc,base_n+k)!=TAPE_NONE)<<k;}
+    else if(op==19u){for(uint32_t k=0u;k<32u;k++)bits|=(uint32_t)(tape_size(doc,base_n+k)>1u)<<k;}
+    else if(op==21u){for(uint32_t k=0u;k<32u;k++){bool hit=false;uint32_t n=base_n+k,end=tape_end_of(doc,n);for(uint32_t c=tape_first_child(doc,n);c!=TAPE_NONE;c=tape_next_in(doc,c,end))if((tape_flags(doc,c)&1u)!=0u){hit=true;break;}bits|=(uint32_t)hit<<k;}}
+    else if(op==22u){for(uint32_t k=0u;k<32u;k++){bool hit=false;uint32_t n=base_n+k,end=tape_siblings_end(doc,n);for(uint32_t c=tape_next_in(doc,n,end);c!=TAPE_NONE;c=tape_next_in(doc,c,end))if((tape_flags(doc,c)&1u)!=0u){hit=true;break;}bits|=(uint32_t)hit<<k;}}
+    else{for(uint32_t k=0u;k<32u;k++){uint32_t cc=(fc[k]>>8u)&255u;if(cc!=0u){UKL_GLOBAL const DeviceCode* code=&codes[cnums[k]];bool hit=false;for(uint32_t c=0u;c<cc;c++){uint32_t cl=code->classes[c];if(cl==arg){hit=true;break;}if(cl>arg)break;}bits|=(uint32_t)hit<<k;}}}
+    leaves[l*shape.recursive+region+w]=bits;
   }
 }
-#undef LEAF_BLOCK
 
 // A level's formulas as phases (decisions 0474, 0475): a threadgroup a block of `PHASE_WORDS` words of the batch's
 // region and a formula, a thread a word; a phase an item of the launch's queue (`label_phase`). A formula is compiled on the host (`phase_program`) into
