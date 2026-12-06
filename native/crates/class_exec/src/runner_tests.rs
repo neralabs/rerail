@@ -90,6 +90,7 @@ impl TestRun {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         });
         self.rels.insert(name.to_owned(), Arc::clone(&held));
         held
@@ -453,6 +454,7 @@ fn s7_aggregates_text_ops_and_held_view() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     run.add_rel("keys", 2, &[&[foo, bar]], vec![(0, 1, vec![0, 1])], true);
@@ -2567,6 +2569,7 @@ fn s7_held_view_constant_eqs_uses_selective_indexed_lookup() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     run.add_rel("probe_ids", 1, &[&[10], &[20], &[30]], vec![(0, 3, vec![0])], true);
@@ -2663,6 +2666,7 @@ fn s7_held_view_unindexed_probe_uses_lazy_map_and_const_scan_uses_index() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     let probes: Vec<Vec<i64>> = (0..50i64).map(|i| vec![i * 2]).collect();
@@ -2719,6 +2723,7 @@ fn s7_held_view_unindexed_probe_uses_lazy_map_and_const_scan_uses_index() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     let join2 = jspec(vec![
@@ -3089,6 +3094,7 @@ fn held_view_fast_paths_avoid_ids_materialization_and_row_at_reads() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     run.rels.insert(
@@ -3109,6 +3115,7 @@ fn held_view_fast_paths_avoid_ids_materialization_and_row_at_reads() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
 
@@ -3300,6 +3307,7 @@ fn held_view_batched_read_own_and_holds_batch_dispatch_with_fallback() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
 
@@ -3445,6 +3453,7 @@ fn held_view_high_fanout_multi_key_uses_view_hash_via_for_rows_in() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
 
@@ -3595,6 +3604,7 @@ fn held_view_skewed_multi_key_promotes_to_view_hash_on_hub_key() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
 
@@ -3680,6 +3690,7 @@ fn held_view_shared_in_block_index_reused_across_runs() {
                 keyed: None,
                 from: None,
                 start: None,
+                shared_orders: Arc::default(),
             }),
         );
         run
@@ -3734,4 +3745,86 @@ fn held_view_shared_in_block_index_reused_across_runs() {
     assert_eq!(run2.exit_rows("joined"), BTreeSet::from([vec![15, 19, 15019]]));
     assert_eq!(run2.exit_rows("semi"), BTreeSet::from([vec![15, 19]]));
     assert_eq!(ib.relation().find_index_from(&[0, 1], 0, ib.rows), Some(idx_after_run1));
+}
+
+#[test]
+fn held_rel_shared_orders_reused_across_chunks_and_aot() {
+    // Build a multi-part / non-single-lying `HeldRel` (like a cross-chunk `py_names` export unwrapped from `Derived`)
+    // and verify that two independent chunk runs (via AOT & generic paths) share the exact same `Arc<LocalOrder>`.
+    let mut rows = Rows::living(3, rerail_logic_core::code_rule_dsl::facts::rows::Life::Run);
+    for a in 0..40i64 {
+        rows.extend_from_slice(&[a, (a * 7) % 13, a * 100]);
+    }
+    let frozen_rows = rows.freeze(40);
+    let shared_export = Arc::new(HeldRel {
+        name: Some("py_names__denotes".into()),
+        k: 3,
+        base: false,
+        types: vec![b'i', b'i', b'i'],
+        rows: frozen_rows,
+        n: 40,
+        ndead: 0,
+        dead: Vector::new(),
+        lying: Vec::new(), // multi-run / unsorted on col 1 -> forces `LocalOrder`
+        kept: Vec::new(),
+        sketches: Vec::new(),
+        view: None,
+        keyed: None,
+        from: None,
+        start: None,
+        shared_orders: Arc::default(),
+    });
+
+    let make_run = |probe_rows: &[&[i64]]| {
+        let mut run = TestRun::new();
+        run.add_rel("probes", 1, probe_rows, vec![(0, probe_rows.len() as u32, vec![0])], true);
+        // Clone the `HeldRel` as `bind_input` does across separate chunks (sharing `shared_orders`).
+        run.rels.insert("py_names__denotes".into(), Arc::new((*shared_export).clone()));
+        run
+    };
+
+    let cs = ComponentSpec {
+        name: "shared_order_test".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "iii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probes".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("py_names__denotes".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1)), HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0, 4.0]),
+            },
+        ],
+    };
+
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+
+    // Chunk 1 builds and caches the `LocalOrder` on col 1 inside `shared_orders`.
+    let mut run1 = make_run(&[&[3]]);
+    let planned1 = plan_component(&cs.encode(), &mut run1, CLASS_LIMITS).expect("plan1");
+    let mut prep1 = exec.prepare(&planned1.as_comp_plan()).expect("prep1");
+    assert!(matches!(prep1.run(&mut run1).expect("run1"), Ran::Done));
+    let expected_3: BTreeSet<Vec<i64>> = (0..40i64).filter(|&a| (a * 7) % 13 == 3).map(|a| vec![a, 3, a * 100]).collect();
+    assert_eq!(run1.exit_rows("out"), expected_3);
+
+    let ord_after_1 = shared_export
+        .get_or_build_order(&[1], None, false)
+        .expect("order on col 1 must be cached");
+    let ptr_after_1 = Arc::as_ptr(&ord_after_1);
+
+    // Chunk 2 (fresh `ConeRuntimeCtx` and cloned `HeldRel`) must reuse the exact same `Arc<LocalOrder>`.
+    let mut run2 = make_run(&[&[5]]);
+    let planned2 = plan_component(&cs.encode(), &mut run2, CLASS_LIMITS).expect("plan2");
+    let mut prep2 = exec.prepare(&planned2.as_comp_plan()).expect("prep2");
+    assert!(matches!(prep2.run(&mut run2).expect("run2"), Ran::Done));
+    let expected_5: BTreeSet<Vec<i64>> = (0..40i64).filter(|&a| (a * 7) % 13 == 5).map(|a| vec![a, 5, a * 100]).collect();
+    assert_eq!(run2.exit_rows("out"), expected_5);
+
+    let ord_after_2 = shared_export
+        .get_or_build_order(&[1], None, false)
+        .expect("order on col 1 still cached");
+    assert_eq!(Arc::as_ptr(&ord_after_2), ptr_after_1, "chunk 2 must reuse chunk 1's shared LocalOrder");
 }

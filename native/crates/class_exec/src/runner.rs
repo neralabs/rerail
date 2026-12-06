@@ -308,8 +308,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub plan: &'a ConePlan,
     pub at: &'a mut R,
     pub inputs: Vec<Arc<HeldRel>>,
-    /// Lazy fallback `LocalOrder` cache per input (only built if an input probe has no in-block index or `lying` order).
-    pub input_orders: Vec<Vec<LocalOrder>>,
+    /// Cached `Arc<LocalOrder>` handles per input (backed by `HeldRel::shared_orders` across chunks/cones).
+    pub input_orders: Vec<Vec<Arc<LocalOrder>>>,
     /// Lazy per-input `lying`-run fence arrays (`FENCE = 64` stride over each run's leading column) for fast binary search.
     pub input_lying_fences: Vec<Vec<Vec<i64>>>,
     /// Lazy per-input hash indexes for unindexed `HeldView` inputs (and 2-competitive online promotion).
@@ -1814,18 +1814,9 @@ fn probe_source<R: RunAt + ?Sized>(
                         return false;
                     }
                 }
-                let mut cols = key_cols.to_vec();
-                for c in 0..rel.k {
-                    if !cols.contains(&c) {
-                        cols.push(c);
-                    }
-                }
-                let mut o = if hashed {
-                    LocalOrder::hash_led(cols, key_cols.len())
-                } else {
-                    LocalOrder::key_led_with_keys(cols, key_cols.len())
+                let Some(o) = rel.get_or_build_order(key_cols, None, hashed) else {
+                    return false;
                 };
-                o.sync(&rel.rows, rel.k, rel.n as u32);
                 orders.push(o);
                 orders.len() - 1
             };
