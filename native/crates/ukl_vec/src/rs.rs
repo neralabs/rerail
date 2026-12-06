@@ -9139,7 +9139,14 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
     if generic {
         o.push_str("/// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes\n/// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.\npub(super) static NO_LANE: [u8; 4096] = [0; 4096];\n");
     }
+    if t == Target::Neon {
+        // Each pair of lanes' halves zipped into 64-bit lanes, a lane that does not run `NO_LANE`'s by a select, each
+        // lane's address one move: an index of the first lane that runs read the halves through the stack, 47
+        // instructions a gather of 8 lanes, 11% of the delta library's code.
+        o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet z = vdupq_n_u64(NO_LANE.as_ptr() as u64);\n\tlet mut a = [0usize; {w}];\n\tfor r in 0..{p} {{\n\t\tlet (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));\n\t\tlet (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));\n\t\tlet v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);\n\t\tlet v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);\n\t\ta[4 * r] = vgetq_lane_u64::<0>(v0) as usize;\n\t\ta[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;\n\t\ta[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;\n\t\ta[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
+    } else {
     o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tif b == 0 {{\n\t\treturn [NO_LANE.as_ptr() as usize; {w}];\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
+    }
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = l * p));
     o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vbslq_u32(k[r % {p}], a[r], b[r]))\n}}\n", q = 2 * p));
     // A 64-bit value's sum (a carry out of the low halves where their sum is below an addend), difference (a

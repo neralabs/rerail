@@ -1,11 +1,12 @@
-//! `consolidate_encwords` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust `rs.rs` from its vector tape: do
-//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
+//! `consolidate_encwords` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
+//! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use rerail_ukl_lanes::neon::w8::*;
 use super::shared::*;
 
 /// The group `l.group`'s threads, 8 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
@@ -16,36 +17,16 @@ use super::shared::*;
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn consolidate_encwords_w8(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 8 && l.block[0] == 8, "consolidate_encwords: a 1-D group of one SIMD group (8 threads)");
-	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
-	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
-	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
-	let x3: *const u8 = *argv.add(3);
-	let arg4: *const u8 = (*argv.add(4) as *const *const u8).read_unaligned();
-	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
-	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
-	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t3652: bool = !arg6.is_null();
-	if t3652 {
-		let mut t3653: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t3653 {
-			t3653 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		}
-		let mut t3654: bool = t3653;
-		if !t3654 {
-			t3654 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		}
-		t3652 = t3654;
-	}
-	if t3652 {
-		return;
-	}
-	{
-		let lid0 = 0u32;
-		let mut live = splat(u32::MAX);
-		let gid0 = l.group[0] * l.block[0];
-		'chunk: {
-			i636a80c9bb354937(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
-		}
+	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
+	assert!(n == 8, "consolidate_encwords: a group of one SIMD group (8 threads)");
+	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
+	let tg = tgm.as_mut_ptr() as *mut u8;
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 247296);
+	for c in 0..n.div_ceil(8) as usize {
+		let lid0 = (c * 8) as u32;
+		let fp = frames;
+		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (18, 5120, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
+		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
+		i766c9b302879d563(cx);
 	}
 }

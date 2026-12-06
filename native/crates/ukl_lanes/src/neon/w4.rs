@@ -1094,18 +1094,20 @@ unsafe extern "C" fn stgf_u64_c(b: *mut u8, ix0: uint32x4_t, s: usize, v0: uint3
 /// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
 /// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
 pub static NO_LANE: [u8; 4096] = [0; 4096];
-/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
+/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.
 #[inline(always)]
 pub unsafe fn addrs(lo: R<1>, hi: R<1>, k: R<1>) -> [usize; 4] {
-	let (l, h, b) = (words1(lo), words1(hi), bits(&k));
-	if b == 0 {
-		return [NO_LANE.as_ptr() as usize; 4];
-	}
-	let f = b.trailing_zeros() as usize % 4;
+	let z = vdupq_n_u64(NO_LANE.as_ptr() as u64);
 	let mut a = [0usize; 4];
-	for j in 0..4 {
-		let i = if b >> j & 1 != 0 { j } else { f };
-		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	for r in 0..1 {
+		let (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));
+		let (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));
+		let v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);
+		let v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);
+		a[4 * r] = vgetq_lane_u64::<0>(v0) as usize;
+		a[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;
+		a[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;
+		a[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;
 	}
 	a
 }
