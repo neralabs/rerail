@@ -1812,6 +1812,16 @@ fn eval_step(
                 }
             }
         }
+        Op::ScanTape { node_bind, parent_bind } => {
+            for n in 0..tape.n {
+                let pv = if tape.par[n] == NONE { -1 } else { i64::from(tape.par[n]) };
+                if apply_col_bind(*parent_bind, pv, regs)
+                    && apply_col_bind(*node_bind, n as i64, regs)
+                {
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                }
+            }
+        }
         Op::ScanText { node_reg, sym_src } => {
             let target = syms.get(read_rc(*sym_src, regs) as u32).to_owned();
             let tlen = target.len() as u32;
@@ -2302,6 +2312,32 @@ fn eval_step(
             if !exists {
                 pc += 1;
                 continue;
+            }
+        }
+        Op::TapeFromNode { node_reg, parent_bind } => {
+            let n = regs[*node_reg as usize] as usize;
+            if n < tape.n {
+                let pv = if tape.par[n] == NONE { -1 } else { i64::from(tape.par[n]) };
+                if apply_col_bind(*parent_bind, pv, regs) {
+                    pc += 1;
+                    continue;
+                }
+            }
+        }
+        Op::TapeFromParent { parent_reg, node_bind } => {
+            let pv = regs[*parent_reg as usize];
+            if pv == -1 {
+                for n in 0..tape.n {
+                    if tape.par[n] == NONE && apply_col_bind(*node_bind, n as i64, regs) {
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                    }
+                }
+            } else if pv >= 0 && (pv as usize) < tape.n {
+                for &c in tape.children(pv as u32) {
+                    if apply_col_bind(*node_bind, i64::from(c), regs) {
+                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                    }
+                }
             }
         }
         Op::Nearest { node_reg, ks, anc_bind, neg } => {
@@ -3380,14 +3416,16 @@ impl Executor for CompiledCone {
                 }
                 if all_node_2 {
                     for chunk in rows.chunks_exact(2) {
-                        out.cells.push(p.global(chunk[0] as u32));
-                        out.cells.push(p.global(chunk[1] as u32));
+                        let a = chunk[0];
+                        let b = chunk[1];
+                        out.cells.push(if a < 0 { a } else { p.global(a as u32) });
+                        out.cells.push(if b < 0 { b } else { p.global(b as u32) });
                     }
                     continue;
                 }
                 if all_node_1 {
                     for &v in rows {
-                        out.cells.push(p.global(v as u32));
+                        out.cells.push(if v < 0 { v } else { p.global(v as u32) });
                     }
                     continue;
                 }
@@ -3395,7 +3433,7 @@ impl Executor for CompiledCone {
                     for (c, &ct) in cols.iter().enumerate() {
                         let v = chunk[c];
                         buf[c] = match ct {
-                            ColType::Node => p.global(v as u32),
+                            ColType::Node => if v < 0 { v } else { p.global(v as u32) },
                             ColType::Sym => {
                                 let idx = v as usize;
                                 let mut mapped = sym_map[idx];

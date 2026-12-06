@@ -393,6 +393,16 @@ pub trait RunAt {
     fn has_cells(&self) -> bool {
         false
     }
+    /// Cell-aware `@doc(n)` resolver for runs with dense cell node IDs (`< 1 << 32`, decision 0724 §9).
+    /// Returns `(doc_key, range_lo, range_hi)` where every based cell in `[range_lo, range_hi)` belongs to `doc_key`
+    /// (or `(-1, i64::MAX, i64::MIN)` when `v` is in no page), enabling O(1) inline range caching across chunk lanes.
+    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>> {
+        None
+    }
+    /// Upper bound on document keys present in dense cells (`None` when the run has no dense cells).
+    fn cell_max_doc(&self) -> Option<i64> {
+        self.has_cells().then_some(i64::MAX)
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

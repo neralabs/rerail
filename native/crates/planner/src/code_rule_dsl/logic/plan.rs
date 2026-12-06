@@ -352,6 +352,19 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
     fn has_cells(&self) -> bool {
         crate::code_rule_dsl::facts::vtab::cells_of(self.db).is_some()
     }
+    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>> {
+        let cells = crate::code_rule_dsl::facts::vtab::cells_of(self.db)?;
+        Some(Arc::new(move |v: i64| match cells.document(v) {
+            Some(d) => match cells.range(d) {
+                Some([lo, hi]) if lo <= v && v < hi => (d, lo, hi),
+                _ => (d, i64::MAX, i64::MIN),
+            },
+            None => (-1, i64::MAX, i64::MIN),
+        }))
+    }
+    fn cell_max_doc(&self) -> Option<i64> {
+        Some(crate::code_rule_dsl::facts::vtab::cells_of(self.db)?.max_doc())
+    }
     fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
         let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());

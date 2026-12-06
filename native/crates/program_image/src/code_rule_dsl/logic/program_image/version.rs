@@ -440,6 +440,16 @@ impl Version {
             Version::View { size, .. } | Version::Overlay { size, .. } | Version::Union { size, .. } => *size,
         }
     }
+    /// O(depth) estimate of the version's declared relations (base/header count), used to size header-heavy edits
+    /// against `Builder::size` without materializing `decls()`.
+    pub(crate) fn approx_decl_count(&self) -> usize {
+        match self {
+            Version::Base { image, .. } => image.decl_count(),
+            Version::View { parent, .. } => parent.approx_decl_count(),
+            Version::Overlay { parent, delta, .. } => parent.approx_decl_count().max(delta.decl_count()),
+            Version::Union { header, .. } => header.approx_decl_count(),
+        }
+    }
     /// Every rule its stack numbers, by id, ascending: its own and those an overlay above removed (decision 0385,
     /// `build::flat`).
     pub(crate) fn stack_rules(&self) -> Vec<RuleRef<'_>> {
