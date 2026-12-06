@@ -18,6 +18,7 @@
 
 Exits 1 with what is wrong.
 """
+import glob
 import graphlib
 import os
 import re
@@ -34,8 +35,12 @@ def manifests():
     members = tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))["workspace"]["members"]
     out = {}
     for member in members:
-        path = os.path.normpath(os.path.join(ROOT, member))
-        out[path] = tomllib.load(open(os.path.join(path, "Cargo.toml"), "rb"))
+        paths = sorted(glob.glob(os.path.join(ROOT, member))) if any(c in member for c in "*?[") else [os.path.join(ROOT, member)]
+        for raw in paths:
+            path = os.path.normpath(raw)
+            manifest_path = os.path.join(path, "Cargo.toml")
+            if os.path.isfile(manifest_path):
+                out[path] = tomllib.load(open(manifest_path, "rb"))
     return out
 
 

@@ -927,7 +927,8 @@ impl Executor for Scopes {
                 shard_docs.push(acc);
             }
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                shard_docs.par_iter_mut().zip(shard_maps.par_iter()).for_each(|(acc, map)| {
+                shard_docs.par_iter_mut().enumerate().carried().for_each(|(i, acc)| {
+                    let map = &shard_maps[i];
                     for (_, out, _) in acc.iter_mut() {
                         out.remap_syms(map);
                     }
@@ -1757,7 +1758,9 @@ fn document(d: &Doc, syms: &mut Interner, impmods_of: &FxHashMap<u32, Vec<Sym>>,
         v.decl.extend(ts.iter().map(|&t| (s, x, t)));
     }
     for &(s, x, q) in &ribind_q {
-        for t in home(s, x) {
+        let one = [s];
+        let homes: &[u32] = decl.get(&(s, x)).map_or(&one, Vec::as_slice);
+        for &t in homes {
             v.ibind.push((t, x, q));
         }
     }
@@ -2478,7 +2481,8 @@ impl Executor for Refs {
             }
             all_syms.extend(extra_merged.syms);
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                shard_docs.par_iter_mut().zip(shard_maps.par_iter()).for_each(|(acc, map)| {
+                shard_docs.par_iter_mut().enumerate().carried().for_each(|(i, acc)| {
+                    let map = &shard_maps[i];
                     if map.is_empty() {
                         return;
                     }

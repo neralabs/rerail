@@ -154,10 +154,19 @@ impl Sketch {
 
     /// `add`, its statistics counting `v` by `stat`.
     pub(super) fn add_by(&mut self, v: i64, stat: StatHash<'_>) {
+        self.add_n_by(v, 1, stat);
+    }
+
+    /// `n` rows of value `v`, its statistics counting `v` by `stat` once (avoiding repeated hashes & filter
+    /// insertions across contiguous runs of equal values, e.g. sorted column 0 in `retain_cells_live`).
+    pub(super) fn add_n_by(&mut self, v: i64, n: u64, stat: StatHash<'_>) {
+        if n == 0 {
+            return;
+        }
         self.counting(stat);
-        let h = mix(v);
-        let ended = self.core.add_n_by(v, 1, floor(stat));
+        let ended = self.core.add_n_by(v, n, floor(stat));
         if self.keys.is_some() {
+            let h = mix(v);
             self.add_key(h, rank_of(stat, v, h));
         }
         if let Some(values) = ended {
