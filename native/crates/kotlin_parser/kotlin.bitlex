@@ -534,9 +534,9 @@ mark nq         = tokens "?" without apart
 # A comparison's `>=`: lexed as its `>` and its `=`, as the lean parser reads a `>=` that closes
 # type arguments (`List<Int>= x`: `expect_gt`), and one leaf again where it is a comparison.
 mark ge         = tokens ">" "=" without apart
-# A name touching an integer: its suffix, where the integer's rule takes one (`L`, `u`, `U`,
-# `uL`, `UL`), else refused there, as the lean parser's `integer` reads the token after.
-mark sfx        = tokens integer_literal | hex_literal | bin_literal simple_identifier without apart
+# A name touching an integer (or `L`/`u`/`U`/`uL`/`UL` on the same line, since tree-sitter-kotlin's
+# `long_literal`/`unsigned_literal` are plain `seq`, not `token.immediate`): its suffix, else refused.
+mark sfx        = tokens integer_literal | hex_literal | bin_literal simple_identifier without apart, before integer_literal | hex_literal | bin_literal "L" | "u" | "U" | "uL" | "UL" without semi
 # A `{` after `)`, `else`, `do`, `try` or `finally`: where a control structure's body goes, a
 # block, not a lambda; after a call's arguments, the call's own lambda (the lean parser's
 # `call`), not another call's. Before the lambda's marks, which hold at the same token.

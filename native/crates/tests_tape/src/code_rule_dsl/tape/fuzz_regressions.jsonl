@@ -128,3 +128,9 @@
 {"id":"cpp-lean-udl-suffix-with-dollar","dialect":"cpp","issue":"c_lean accepted '$' inside C++ literal_suffix ('5xc$') even though tree-sitter-cpp literal_suffix excludes '$'","text":"i;(c)5xc$;"}
 {"id":"c-lean-empty-binary-with-p","dialect":"c","issue":"c_lean number_end consumed 'P' after empty '0b' with no digits ('*0bP;')","text":"t_t_t hi;*i;*0bP;\n"}
 {"id":"java-lean-reserved-keyword-expr-stmt","dialect":"java","issue":"java_lean parsed leading 'default' in 'default\\n+ b + c; \\n' as an expression identifier","text":"default\n+ b + c; \n"}
+{"id":"rust-lean-nul-byte-in-shebang","dialect":"rust","issue":"rust_lean did not refuse NUL bytes upfront, diverging from tree-sitter-rust in shebang/comments","text":"#!/usr/`K\u0000\u0000\u0000\u0000\u0000\u0000\u0000un8<'r#a>(x: &'r# { 1 }; }\n"}
+{"id":"rust-lean-nul-byte-in-comment","dialect":"rust","issue":"rust_lean did not refuse NUL bytes inside line comments","text":"// a\u0000b\nimpl ! {}"}
+{"id":"sql-lean-transaction-without-semicolon","dialect":"sql","issue":"sql_lean accepted transaction without trailing ';' at EOF even though program requires ';' after transaction","text":"BEGIN;\nGRANT SELECT ON t TO r;\nCOMMIT\u000b\n"}
+{"id":"scala-lean-underscore-before-comment-slashes","dialect":"scala","issue":"scala_lean stopped name_end at 'fA_' before '///' where tree-sitter-scala lexes 'fA_/' + '//'","text":"fA_///\rgn"}
+{"id":"aot-kotlin-spaced-unsigned-suffix","dialect":"aot-kotlin","issue":"kotlin.bitlex sfx required without apart, missing tree-sitter-kotlin's spaced unsigned_literal '0 u'","text":"package a.b\n\nimp{ it * 5 }\nn/ oniu * 0 u\nn/ on\nldLl\r\r\r\r\r\r\r\r\r"}
+{"id":"kotlin-lean-spaced-unsigned-suffix","dialect":"kotlin","issue":"kotlin_lean integer() required touching suffix, diverging from tree-sitter-kotlin on '0 u\\nn'","text":"0 u\nn\n"}

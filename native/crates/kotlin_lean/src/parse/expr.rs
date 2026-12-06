@@ -595,11 +595,19 @@ impl<'a> P<'a> {
             _ => K::BinLiteral,
         };
         let s = self.peek_at(1);
-        let suffix = if s.kind == T::Name && s.start == t.end && !s.tick {
-            match &self.src[s.start as usize..s.end as usize] {
-                b"L" => Some(true),
-                b"u" | b"U" | b"uL" | b"UL" => Some(false),
-                _ => return self.refuse(),
+        let suffix = if s.kind == T::Name && !s.tick {
+            if s.start == t.end {
+                match &self.src[s.start as usize..s.end as usize] {
+                    b"L" => Some(true),
+                    b"u" | b"U" | b"uL" | b"UL" => Some(false),
+                    _ => return self.refuse(),
+                }
+            } else if !s.nl && matches!(&self.src[s.start as usize..s.end as usize], b"L" | b"u" | b"U" | b"uL" | b"UL") {
+                // `long_literal` / `unsigned_literal` in tree-sitter-kotlin are plain `seq` (not
+                // `token.immediate`), so `0 u` / `0 L` with spaces parse as suffixed literals; refuse.
+                return self.refuse();
+            } else {
+                None
             }
         } else {
             None

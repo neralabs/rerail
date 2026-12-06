@@ -2510,6 +2510,11 @@ impl P<'_, '_> {
                     if self.is(K::KeywordAnd)? {
                         return self.refuse();
                     }
+                    // `program` only allows `transaction` before `;` or a send meta-command (`\g`, ...).
+                    let next = self.peek()?;
+                    if !(next.t == T::Punct && matches!(self.byte(next.s), b';' | b'\\')) {
+                        return self.refuse();
+                    }
                     break;
                 }
             }

@@ -655,9 +655,10 @@ impl<'s> Lexer<'s> {
         // An operator suffix after `_` (`foo_+`); a lone `_` is a wildcard (`_*` is two tokens).
         if e > s + 1 && self.src[e - 1] == b'_' && op_char(self.at(e)) {
             let c = self.at(e);
-            if c != b'/' || !matches!(self.at(e + 1), b'/' | b'*') {
-                return self.op_end(e);
+            if c == b'/' && matches!(self.at(e + 1), b'/' | b'*') {
+                return Err(Refusal::Lex(e as u32));
             }
+            return self.op_end(e);
         }
         Ok(e)
     }
