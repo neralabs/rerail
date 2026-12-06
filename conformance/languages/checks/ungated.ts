@@ -36,7 +36,8 @@ export interface PackState {
   toolOf: Map<string, string>;
   /**
    * The pack's own rules: no upstream tool, proven by their examples. Those conformance.json lists under `own`, and
-   * every rule written in `.rerail`, which the pack validation proves by its examples and its `.test` blocks.
+   * every rule written in `.rerail` that conformance.json gives no upstream tool, which the pack validation proves by
+   * its examples and its `.test` blocks. A `.rerail` port (R13 §7b) has its tool, whose gates judge it.
    */
   own: Set<string>;
   /** `"private": true` in the pack's package.json: never published, so never reaches a user through the gates. */
@@ -58,7 +59,7 @@ export function packStates(root: string): PackState[] {
       const shipped = listed.map((rule) => rule.id).sort(byText);
       const gatedTools = tools.filter((tool) => existsSync(join(packs, pack, "upstream", tool, GATES_MANIFEST)));
       const toolOf = new Map((manifest.rules ?? []).filter((rule) => typeof rule.upstream?.tool === "string").map((rule) => [rule.id, rule.upstream!.tool!]));
-      const own = new Set([...(manifest.own ?? []), ...listed.filter((rule) => rule.document?.endsWith(".rerail") === true).map((rule) => rule.id)]);
+      const own = new Set([...(manifest.own ?? []), ...listed.filter((rule) => rule.document?.endsWith(".rerail") === true && !toolOf.has(rule.id)).map((rule) => rule.id)]);
       const packageJson = join(packs, pack, "package.json");
       const isPrivate = existsSync(packageJson) && isPrivatePack(readJson<unknown>(packageJson), packageJson);
       return { pack, tools, shipped, gatedTools, toolOf, own, isPrivate };

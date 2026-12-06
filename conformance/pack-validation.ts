@@ -1034,13 +1034,16 @@ function checkExamples(validation: Validation, { pack, compiled }: ReadPack, loa
 
 /**
  * Checks 2 and 3 on the rules written in `.rerail`: a pack's own rule sets no `suppress` and carries a `.test` block;
- * its examples, run through the `.rerail` runner, catch and pass as they say; and its `.test` blocks pass.
+ * its examples, run through the `.rerail` runner, catch and pass as they say; and its `.test` blocks pass. A rule that
+ * ships a port (R13 §7b: a port whose logic no regular pattern says) is no own rule: it honours its tool's comments,
+ * and the conformance runner's fixtures prove it, as they do a JSON port.
  */
-async function checkRerailRules({ directory, fail }: Validation, { pack, compiled }: ReadPack): Promise<void> {
+async function checkRerailRules({ directory, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
+  const ports = new Set((loaded?.pack.rules ?? []).map(port => documentPath(port.policy)));
   for (const rule of pack?.rules ?? []) {
     const result = compiled.get(rule.id);
     if (result?.kind !== "rerail") continue;
-    for (const failure of rerailProofFailures(rule.id, result.described)) fail("proof", failure, rule.id);
+    if (!ports.has(rule.document)) for (const failure of rerailProofFailures(rule.id, result.described)) fail("proof", failure, rule.id);
     const examples = rule.examples === undefined ? [] : await rerailExamplePairFailures(rule.id, result.described, rule.examples);
     for (const failure of [...examples, ...rerailTestFailures(rule.id, join(directory, rule.document))]) fail("examples", failure, rule.id);
   }
@@ -1351,7 +1354,7 @@ export async function validatePack(directory: string, options: ValidatePackOptio
   // failure, so check 3 records its failures first.
   checkExamples(validation, read, loaded);
   checkProof(validation, read.pack, loaded);
-  await checkRerailRules(validation, read);
+  await checkRerailRules(validation, read, loaded);
   await checkPorts(validation, read, loaded);
   const sources = readSources(directory);
   checkPackage(validation, read.pack, sources);
