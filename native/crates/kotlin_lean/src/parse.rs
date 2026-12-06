@@ -530,8 +530,21 @@ impl<'a> P<'a> {
             while e < self.src.len() && !matches!(self.src[e], b'\n' | b'\r') {
                 e += 1;
             }
+            // In tree-sitter-kotlin, `shebang_line` is `SEQ("#!", /[^\r\n]*/)` without
+            // `token.immediate`, so a comment right after `#!` is parsed as an extra inside
+            // `shebang_line`: refuse and let tree-sitter handle it.
+            let mut k = first.end as usize;
+            while k < e && matches!(self.src[k], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                k += 1;
+            }
+            if self.src[k..e].starts_with(b"/*") || self.src[k..e].starts_with(b"//") {
+                return self.refuse();
+            }
+            // Drop any tokens/extras pre-lexed by `lex_batch` inside `first.end..e` so comments
+            // within the shebang text cannot leak past `ShebangLine`.
+            self.relex_at(first.end as usize);
+            self.next = e;
             self.t.last_end = e as u32;
-            self.relex_at(e);
             self.close(n);
         }
         // File annotations, the package header, imports: each ends with `_semi`.
@@ -542,6 +555,9 @@ impl<'a> P<'a> {
             self.tk(K::TColon)?;
             if self.peek() == T::LBracket {
                 self.tk(K::TLBracket)?;
+                if self.peek() == T::RBracket {
+                    return self.refuse();
+                }
                 while self.peek() != T::RBracket {
                     self.unescaped_annotation()?;
                 }
@@ -755,11 +771,18 @@ impl<'a> P<'a> {
         if self.is_word(w::DO) {
             return self.do_while();
         }
-        // `(a)` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
-        // `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
-        // on `)`, never `parenthesized_expression` (yielding either a destructuring declaration
-        // or an ERROR node).
-        if self.peek() == T::LParen && self.is_ident_at(1) && self.kind_at(2) == T::RParen {
+        // `(a)` or `[a]` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a`
+        // to `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
+        // on `)`/`]`, never `parenthesized_expression`/`collection_literal` (yielding either a
+        // destructuring declaration or an ERROR node). `a::b` at statement start resolves to
+        // `navigation_expression` rather than `callable_reference`.
+        if ((self.peek() == T::LParen && self.kind_at(2) == T::RParen)
+            || (self.peek() == T::LBracket && self.kind_at(2) == T::RBracket))
+            && self.is_ident_at(1)
+        {
+            return self.refuse();
+        }
+        if self.is_ident_at(0) && self.kind_at(1) == T::ColonColon {
             return self.refuse();
         }
         if let Some(op) = self.assignment_ahead() {
@@ -883,7 +906,7 @@ impl<'a> P<'a> {
             if depth == 0 && k > 0 && t.nl && self.stmt {
                 // A line end at the statement's level: the scanner's semicolon, unless the line
                 // continues.
-                if !matches!(t.kind, T::Dot | T::QuestionDot | T::LBracket | T::LParen | T::LBrace | T::ColonColon | T::Lt | T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                if !matches!(t.kind, T::Dot | T::QuestionDot | T::LBracket | T::LParen | T::LBrace | T::ColonColon | T::Lt | T::Eq | T::StarEq | T::SlashEq | T::PercentEq) {
                     return None;
                 }
             }

@@ -459,10 +459,12 @@ impl<'a> P<'a> {
             w::FUNC => Some(K::TFunc),
             _ => None,
         };
-        if let Some(k) = k
-            && self.kind_at(1) == T::Name {
-                self.tk(k)?;
+        if let Some(k) = k {
+            if self.kind_at(1) != T::Name {
+                return self.refuse();
             }
+            self.tk(k)?;
+        }
         self.identifier(f::NONE)?;
         Ok(())
     }
@@ -488,6 +490,15 @@ impl<'a> P<'a> {
         }
         self.binding_kind()?;
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::LET | w::VAR | w::FUNC | w::CLASS | w::STRUCT | w::ENUM | w::PROTOCOL | w::EXTENSION | w::IMPORT | w::RETURN | w::BREAK | w::CONTINUE | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::CASE | w::DEFAULT
+                )
+            {
+                return self.refuse();
+            }
             let p = self.open_field(K::Pattern, f::NAME);
             self.no_expr_pattern(true)?;
             self.close(p);

@@ -235,6 +235,10 @@ impl<'a> P<'a> {
                     let mut n = self.signed_number(s)?;
                     // C++: `-1_x`, a user-defined literal of the signed number.
                     if self.cpp && self.peek() == T::Name && self.tok().start == self.last_end {
+                        let u = self.tok();
+                        if self.src[u.start as usize..u.end as usize].contains(&b'$') {
+                            return self.refuse();
+                        }
                         let l = self.wrap(n, K::UserDefinedLiteral, s, BARE);
                         self.leaf(K::LiteralSuffix, f::NONE, C_NONE)?;
                         self.close(l);

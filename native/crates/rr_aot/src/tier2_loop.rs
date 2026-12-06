@@ -1070,10 +1070,17 @@ impl<L: Layout> P<'_, L> {
                 }
                 18 => {
                     self.pass_as(self.kind() == t::STRING)?;
-                    self.word_pass_as(w::COLON_7)?;
-                    stack.push(3);
-                    st = 19;
-                    continue 'run;
+                    if self.word() == w::COLON_7 {
+                        self.pass_as(true)?;
+                        stack.push(3);
+                        st = 19;
+                        continue 'run;
+                    } else {
+                        self.word_pass_as(w::COLON_MINUS_26)?;
+                        self.pass_as(self.kind() == t::NUMBER)?;
+                        st = 3;
+                        continue 'run;
+                    }
                 }
                 19 => {
                     match self.word() {
@@ -1993,6 +2000,11 @@ impl<L: Layout> P<'_, L> {
                                 st = 3;
                                 continue 'run;
                             }
+                            w::MIN_55..=w::JOIN_60 => {
+                                self.bump_as(k::VARIABLE)?;
+                                st = 3;
+                                continue 'run;
+                            }
                             _ if self.kind() == t::IDENTIFIER => {
                                 self.open(k::NAMED_ARGUMENT);
                                 self.tk_as(true, k::IDENTIFIER, f::NAME)?;
@@ -2537,7 +2549,7 @@ impl<L: Layout> P<'_, L> {
             if depth.iter().all(|&d| d == 0) && self.word_at(j) == w::RBRACE_25 && !self.bit_at(j, 1) {
                 return Some(j + 1);
             }
-            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1 || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR) && !self.bit_at(j, 1)) {
+            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1 || self.word_at(j) == w::HASH_INCLUDE_1 || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR) && !self.bit_at(j, 1)) {
                 return None;
             }
             if self.word_at(j) == w::LBRACE_24 {
@@ -2564,7 +2576,7 @@ impl<L: Layout> P<'_, L> {
             if depth.iter().all(|&d| d == 0) && self.word_at(j) == w::RPAREN_3 {
                 return Some(j + 1);
             }
-            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1 || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR)) {
+            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1 || self.word_at(j) == w::HASH_INCLUDE_1 || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR)) {
                 return None;
             }
             if self.word_at(j) == w::LPAREN_2 {
@@ -2719,10 +2731,10 @@ impl<L: Layout> P<'_, L> {
         Ok(())
     }
 
-    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at any of the tokens it read: its text checked, as the
-    /// lean parser checks a policy document is JSON.
+    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at the tokens after its first: a mark at its first token
+    /// is the caller's (`grammar::refusing`), as the lean parser checks a policy document's text alone.
     fn leaf_refuses(&self, marks: u32) -> R {
-        if (self.leaf_from..self.i).any(|j| self.marks_hold(j, marks)) {
+        if (self.leaf_from + 1..self.i).any(|j| self.marks_hold(j, marks)) {
             return self.refuse();
         }
         Ok(())

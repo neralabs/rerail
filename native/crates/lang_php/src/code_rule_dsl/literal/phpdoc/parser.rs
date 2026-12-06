@@ -181,12 +181,16 @@ impl<'a> Parser<'a> {
         self.tokens.get(self.index)
     }
 
+    fn current_ty(&self) -> T {
+        self.token().map_or(T::End, |token| token.ty)
+    }
+
     fn is(&self, ty: T) -> bool {
-        self.token().is_some_and(|token| token.ty == ty)
+        self.current_ty() == ty
     }
 
     fn is_any(&self, types: &[T]) -> bool {
-        self.token().is_some_and(|token| types.contains(&token.ty))
+        types.contains(&self.current_ty())
     }
 
     fn value(&self) -> &'a str {
@@ -232,7 +236,9 @@ impl<'a> Parser<'a> {
 
     fn next(&mut self) {
         self.work += 1;
-        self.index += 1;
+        if self.index < self.tokens.len() {
+            self.index += 1;
+        }
         self.skip_irrelevant();
     }
 
@@ -335,7 +341,7 @@ impl<'a> Parser<'a> {
 
     fn join_until(&mut self, stops: &[T]) -> &'a str {
         let start = self.offset();
-        while !self.is_any(stops) {
+        while self.index < self.tokens.len() && !self.is_any(stops) {
             self.index += 1;
             self.work += 1;
         }

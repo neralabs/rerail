@@ -171,6 +171,8 @@ impl<'a> P<'a> {
     fn operators(&mut self, m: crate::tw::Mark, cx: Cx) -> R<()> {
         // `try`'s operand gone on through an optional chain past its first call.
         let mut chained = false;
+        // Whether the expression read so far may be an assignment's `directly_assignable_expression` target.
+        let mut assignable = true;
         loop {
             if self.ends() {
                 return Ok(());
@@ -287,6 +289,7 @@ impl<'a> P<'a> {
                     self.expect(T::Colon)?;
                     self.expr_f(HACK, f::IF_FALSE)?;
                     self.close(n);
+                    assignable = false;
                     if cx.stop == 1 {
                         return Ok(());
                     }
@@ -296,13 +299,17 @@ impl<'a> P<'a> {
                     if !cx.shifts(-3) && cx.stop != 1 {
                         return Ok(());
                     }
+                    if !assignable {
+                        return self.refuse();
+                    }
                     let d = self.t.wrap(m, K::DirectlyAssignableExpression, f::TARGET);
                     self.close(d);
                     let n = self.t.wrap(m, K::Assignment, f::NONE);
                     let k = super::punct(t.kind).expect("an operator");
                     self.tkf(k, f::OPERATOR)?;
-                    self.expr_f(Cx { prec: -3, right: false, hack: false, stop: 0, split: false }, f::RESULT)?;
+                    self.expr_f(Cx { prec: -3, right: true, hack: false, stop: 0, split: false }, f::RESULT)?;
                     self.close(n);
+                    assignable = false;
                 }
                 T::DotDotDot | T::DotDotLt => {
                     if !cx.shifts(-1) {
@@ -314,6 +321,7 @@ impl<'a> P<'a> {
                         let n = self.t.wrap(m, K::OpenEndRangeExpression, f::NONE);
                         self.tk(K::TDotDotDot)?;
                         self.close(n);
+                        assignable = false;
                         continue;
                     }
                     self.t.field_since(m, f::START);
@@ -321,6 +329,7 @@ impl<'a> P<'a> {
                     self.tkf(super::punct(t.kind).expect("an operator"), f::OP)?;
                     self.expr_f(HACK, f::END)?;
                     self.close(n);
+                    assignable = false;
                 }
                 T::Name if !t.tick && t.word == w::AS => {
                     if !cx.shifts(-1) {
@@ -331,6 +340,7 @@ impl<'a> P<'a> {
                     self.as_operator()?;
                     self.cast_type()?;
                     self.close(n);
+                    assignable = false;
                 }
                 T::Name if !t.tick && t.word == w::IS => {
                     if !cx.shifts(7) {
@@ -341,6 +351,7 @@ impl<'a> P<'a> {
                     self.tkf(K::TIs, f::OP)?;
                     self.cast_type()?;
                     self.close(n);
+                    assignable = false;
                 }
                 _ => {
                     let Some(Op::Bin(kind, prec, lf, rf, of, hack, right)) = self.binary(t.kind) else { return Ok(()) };
@@ -366,6 +377,7 @@ impl<'a> P<'a> {
                     };
                     self.expr_f(rcx, rf)?;
                     self.close(n);
+                    assignable = false;
                     if cx.stop == 1 {
                         return Ok(());
                     }
@@ -491,6 +503,30 @@ impl<'a> P<'a> {
                 if !self.touching() {
                     return self.refuse();
                 }
+                // `!.8`, `+.xB`, `&...`: a prefix operator directly before `.` / `...` / `..<`
+                // parses as `navigation_expression` or `open_end_range_expression` in tree-sitter-swift
+                // (except `-.x` at expression end, which parses as nested prefix expressions).
+                // Similarly, `_referenceable_operator` before `(` / `[` / `{` (call suffix) or `#`
+                // (`macro_invocation`) resolves via GLR dynamic precedence in tree-sitter-swift.
+                if t.kind != T::Dot {
+                    if matches!(self.peek(), T::DotDotDot | T::DotDotLt | T::Hash | T::LParen | T::LBracket | T::Custom)
+                        || (self.peek() == T::LBrace && !self.no_lambda)
+                    {
+                        return self.refuse();
+                    }
+                    if self.peek() == T::Dot {
+                        if t.kind != T::Minus || !cx.hack {
+                            return self.refuse();
+                        }
+                        let after = self.peek_at(2);
+                        if self.kind_at(1) != T::Name
+                            || self.word_at(1) != 0
+                            || (!after.nl && !matches!(after.kind, T::Eof | T::Semi | T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon))
+                        {
+                            return self.refuse();
+                        }
+                    }
+                }
                 if t.kind == T::Dot && self.peek() == T::Name && !self.tok().tick && matches!(self.word(), w::REPEAT | w::EACH) && self.kind_at(1) == T::LParen {
                     // `.repeat(…)`, `.each(…)`: the keyword's pack (`value_pack_expansion`,
                     // `value_parameter_pack`) over a tuple, the prefix's target (probed).
@@ -530,6 +566,9 @@ impl<'a> P<'a> {
                 Ok(())
             }
             T::DotDotDot | T::DotDotLt => {
+                if self.kind_at(1) == T::Hash {
+                    return self.refuse();
+                }
                 if t.kind == T::DotDotDot && !self.range_end_follows() {
                     let n = self.open(K::FullyOpenRange);
                     self.tk(K::TDotDotDot)?;
@@ -586,7 +625,7 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::CASE | w::DEFAULT | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
+                        w::AS | w::ASYNC | w::CASE | w::DEFAULT | w::DO | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
                             return self.refuse();
                         }
                         w::UNSAFE if !self.peek_at(1).nl && matches!(self.kind_at(1), T::Name | T::LParen | T::Int | T::Str | T::LBracket) => {
@@ -634,14 +673,19 @@ impl<'a> P<'a> {
                 // A generic type's constructor: `Name<…>(`.
                 if self.kind_at(1) == T::Lt && self.adjacent(0)
                     && let Some(close) = self.type_args_end(1) {
-                        if self.kind_at(close + 1) == T::Dot && self.adjacent(close) && self.generic_member_is_type(1, close + 2) {
-                            // `Name<…>.member`: the type a navigation's target.
-                            self.u_end = self.peek_at(close + 2).end;
-                            let u = self.open(K::UserType);
-                            self.ident_as(K::TypeIdentifier, f::NONE)?;
-                            self.type_arguments()?;
-                            self.close(u);
-                            return Ok(());
+                        if self.kind_at(close + 1) == T::Dot {
+                            if !self.adjacent(close) {
+                                return self.refuse();
+                            }
+                            if self.generic_member_is_type(1, close + 2) {
+                                // `Name<…>.member`: the type a navigation's target.
+                                self.u_end = self.peek_at(close + 2).end;
+                                let u = self.open(K::UserType);
+                                self.ident_as(K::TypeIdentifier, f::NONE)?;
+                                self.type_arguments()?;
+                                self.close(u);
+                                return Ok(());
+                            }
                         }
                         let args = self.kind_at(close + 1) == T::LParen && self.adjacent(close);
                         let lambda = self.kind_at(close + 1) == T::LBrace && !self.no_lambda;
@@ -675,7 +719,10 @@ impl<'a> P<'a> {
             T::Real => self.leaf(K::RealLiteral, f::NONE).map(|_| ()),
             T::Str => self.string_literal(),
             T::LParen => self.tuple_expression(),
-            T::LBracket if self.kind_at(1) == T::Name && self.kind_at(2) == T::RBracket && self.kind_at(3) == T::Dot && self.adjacent(2) => {
+            T::LBracket if self.kind_at(1) == T::Name && self.kind_at(2) == T::RBracket && self.kind_at(3) == T::Dot => {
+                if !self.adjacent(2) {
+                    return self.refuse();
+                }
                 // `[Name].member`: an array type, a navigation's target.
                 let n = self.open(K::ArrayType);
                 self.tk(K::TLBracket)?;
@@ -941,10 +988,10 @@ impl<'a> P<'a> {
             self.value_argument_label(f::NAME)?;
             self.tk(K::TColon)?;
         }
-        // An operator as a value (`reduce(0, +)`).
+        // An operator as a value (`reduce(0, +)`). `&&` and `||` are not operator values in tree-sitter-swift.
         let t = self.tok();
         if matches!(self.kind_at(1), T::Comma | T::RParen)
-            && matches!(t.kind, T::Plus | T::Minus | T::Star | T::Slash | T::Percent | T::Lt | T::Gt | T::EqEq | T::AmpAmp | T::PipePipe | T::Amp | T::Pipe | T::Caret)
+            && matches!(t.kind, T::Plus | T::Minus | T::Star | T::Slash | T::Percent | T::Lt | T::Gt | T::EqEq | T::Amp | T::Pipe | T::Caret)
         {
             self.tkf(super::punct(t.kind).expect("an operator"), f::VALUE)?;
             self.close(n);
@@ -1114,10 +1161,15 @@ impl<'a> P<'a> {
             w::COLORLITERAL | w::FILELITERAL | w::IMAGELITERAL | w::AVAILABLE | w::UNAVAILABLE | w::IF | w::ELSE | w::ELSEIF | w::ENDIF
             | w::ERROR | w::WARNING | w::SOURCELOCATION => self.refuse(),
             _ => {
+                let name = self.peek_at(1);
+                let text = &self.src[name.start as usize..name.end as usize];
+                if text.starts_with(b"if") || text.starts_with(b"elseif") || text.starts_with(b"else") || text.starts_with(b"endif") {
+                    return self.refuse();
+                }
                 let n = self.open(K::MacroInvocation);
                 self.tk(K::THash)?;
                 self.simple_identifier()?;
-                if self.peek() == T::Lt && self.touching() {
+                if self.peek() == T::Lt || (self.peek() == T::LBracket && !self.tok().nl) {
                     return self.refuse();
                 }
                 if matches!(self.peek(), T::LParen) && self.touching() || self.peek() == T::LBrace && !self.no_lambda {

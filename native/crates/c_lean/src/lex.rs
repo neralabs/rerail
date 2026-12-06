@@ -363,6 +363,7 @@ impl<'s> Lexer<'s> {
             return Ok((at, NO_NL));
         }
         let mut nl = NO_NL;
+        let mut cont_at = None;
         loop {
             match self.blocks.gap(at) {
                 // Blanks and line ends at once, where they end in their block.
@@ -382,7 +383,10 @@ impl<'s> Lexer<'s> {
                     at += 1;
                 }
                 b'\\' => match self.continuation(at) {
-                    Some(e) => at = e,
+                    Some(e) => {
+                        cont_at = Some(at);
+                        at = e;
+                    }
                     None => return Ok((at, nl)),
                 },
                 b'/' => {
@@ -390,7 +394,14 @@ impl<'s> Lexer<'s> {
                     extras.push(x);
                     at = x.end as usize;
                 }
-                _ => return Ok((at, nl)),
+                _ => {
+                    if at >= self.src.len()
+                        && let Some(c) = cont_at
+                    {
+                        return Err(Refusal::Lex(c as u32));
+                    }
+                    return Ok((at, nl));
+                }
             }
         }
     }
@@ -405,6 +416,9 @@ impl<'s> Lexer<'s> {
                 loop {
                     i = self.blocks.eol(i);
                     if i >= self.src.len() {
+                        if i > at + 2 && self.src[i - 1] == b'\\' {
+                            return Err(Refusal::Lex(at as u32));
+                        }
                         break;
                     }
                     // `(\\+(.|\r?\n)|[^\\\n])*`: a `\n` after a run of `\` (and a `\r`) is the comment's.
@@ -876,7 +890,13 @@ impl<'s> Lexer<'s> {
             }
         }
         // (A `\r` just before the `\n` is the line end's: `\r?\n`.)
-        let blanks_end = if at > from && self.at(at - 1) == b'\r' { at - 1 } else { at };
+        let cr_end = if at > from && self.at(at) == b'\n' && self.at(at - 1) == b'\r' { at - 1 } else { at };
+        // A bare `\r` (not before `\n`) before `preproc_arg` interacts with tree-sitter-c's
+        // immediate `\r?\n` token so `preproc_arg` captures the `\r`; refuse and fall back.
+        if self.src[from..cr_end].contains(&b'\r') {
+            return Err(Refusal::Parse(from as u32));
+        }
+        let blanks_end = cr_end;
         if blanks_end > from && self.at(at) == b'\n' {
             while at < self.src.len() && (self.at(at).is_ascii_whitespace() || self.at(at) == 0x0b) {
                 at = self.continuation(at).unwrap_or(at + 1);
@@ -901,7 +921,7 @@ impl<'s> Lexer<'s> {
             }
             match self.src[i] {
                 b'\n' => return Ok(Some((s, i))),
-                b'\\' => i += if self.at(i + 1) == b'\r' && self.at(i + 2) == b'\n' { 3 } else { 2 },
+                b'\\' => i += if self.at(i + 1) == b'\r' && self.at(i + 2) == b'\n' { 3 } else if self.at(i + 1) == b'\n' { 2 } else { 1 },
                 _ => {
                     // `/`: the argument's unless a block comment starts.
                     if self.at(i + 1) == b'*' {
@@ -955,37 +975,50 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     let hexd = |c: u8| c.is_ascii_hexdigit();
     let dec = |c: u8| c.is_ascii_digit();
     let (c0, c1) = (at(s), at(s + 1));
-    // C++: `0x` with no digit after is `0` and a user-defined literal's suffix `x`
-    // (tree-sitter-cpp's longest match).
-    let mut i = if c0 == b'0' && matches!(c1, b'x' | b'X') {
-        digits(src, s + 2, hexd).unwrap_or(if cpp && at(s + 2) != b'.' { s + 1 } else { s + 2 })
+    let is_hex = c0 == b'0' && matches!(c1, b'x' | b'X');
+    // `0x`/`0b` with no digit after: in C++, `0` and a user-defined literal's suffix (tree-sitter-cpp's
+    // longest match); in C, `0` followed by a word byte (refused below).
+    let mut i = if is_hex {
+        digits(src, s + 2, hexd).unwrap_or(if at(s + 2) == b'.' && hexd(at(s + 3)) { s + 2 } else { s + 1 })
     } else if c0 == b'0' && matches!(c1, b'b' | b'B') {
-        digits(src, s + 2, dec).unwrap_or(if cpp { s + 1 } else { s + 2 })
+        digits(src, s + 2, dec).unwrap_or(s + 1)
     } else if c0 == b'.' {
         s
     } else {
         digits(src, s, dec).unwrap_or(s)
     };
+    let mut is_float = c0 == b'.';
     if at(i) == b'.' {
+        is_float = true;
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
     }
     // The longest match: a hex run's last `e`/`p` is the exponent's where a sign and a digit
-    // follow it (`1.5E-3`, `0x1e+5`).
+    // follow it (`1.5E-3`, `0x1e+5`). In C++, `p`/`P` binary exponents only apply to hex numbers
+    // (decimal `00p000_` is `00` + user-defined literal suffix `p000_`).
     if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && hexd(at(i + 1)) {
+        is_float = true;
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
-    } else if matches!(at(i), b'e' | b'E' | b'p' | b'P') {
+    } else if if cpp { matches!(at(i), b'e' | b'E') || (is_hex && matches!(at(i), b'p' | b'P')) } else { matches!(at(i), b'e' | b'E' | b'p' | b'P') } {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
-        i = digits(src, k, hexd).unwrap_or(if k == i + 2 { i + 1 } else { k });
+        if let Some(e) = digits(src, k, if cpp { dec } else { hexd }) {
+            is_float = true;
+            i = e;
+        }
     }
     while if cpp {
-        matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'f' | b'F' | b'z' | b'Z')
+        if is_float {
+            matches!(at(i), b'f' | b'F' | b'l' | b'L')
+        } else {
+            matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'z' | b'Z')
+        }
     } else {
         matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D')
     } {
         i += 1;
     }
-    // A name's byte right after a number is no token tree-sitter reads apart (in C++, a
-    // user-defined literal's suffix, which the parser does not read yet).
+    // A name's byte right after a number is no token tree-sitter reads apart in C (refused);
+    // in C++, the remaining trailing identifier is a `literal_suffix` (`5fexplicit` -> `5` +
+    // `fexplicit`, `-0zc` -> `-0z` + `c`).
     if !cpp && (block::is_word(at(i)) || at(i) >= 0x80) {
         return Err(Refusal::Lex(i as u32));
     }
