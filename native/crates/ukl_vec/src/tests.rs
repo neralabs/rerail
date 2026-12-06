@@ -1234,6 +1234,58 @@ fn a_field_of_a_calls_structure_result_is_each_lanes() {
     jit_runs_equal(&p, &k, &want);
 }
 
+/// An inlined call's structure result is written in place: into the variable the caller assigns it to (`ssa`'s
+/// `in_place`), and the variable every `return` of the callee returns is that variable (`renamed`), as the trace
+/// library's `src_get` takes `src_item`'s `Layer`, built by `layer_of` in a loop some lanes leave early. No copy of the
+/// structure is left, and each lane's is as interpreted at every width.
+#[test]
+fn an_inlined_calls_structure_result_is_written_in_place() {
+    let prelude = "typedef struct L { uint32_t a, b, c, d, below, f; } L;\nstatic L layer(uint32_t x) { L l; l.a = x; l.b = x * 3u; l.c = x % 11u; l.d = 7u; l.below = x / 2u; l.f = x + 1u; return l; }\nstatic L item(uint32_t x) { L l = layer(x); while (l.below > 3u && l.a % 3u != 0u) { if (l.c == 9u) return l; l = layer(l.below); } return l; }\nstatic __attribute__((noinline)) uint32_t get(L l, uint32_t k) { return l.a ^ (l.b << 4) ^ (l.c << 8) ^ l.d ^ (l.below << 12) ^ (l.f << 20) ^ k; }\n";
+    let body = "    if (lid >= 32u) return;\n    L l = item(lid * 37u + 5u);\n    out[lid] = get(l, lid);";
+    let (p, k) = kernel_of_with(prelude, body);
+    let want = run_on(&p, &k, super::run::Exec::Interpret);
+    let ssa = ssa_of(&p, &k);
+    let f = &ssa.funcs[0];
+    let copies = f.blocks.iter().flat_map(|b| &b.insts).filter(|&&x| f.inst(x).op == super::ssa::O::Copy && f.inst(x).m == super::k::M(24)).count();
+    assert_eq!(copies, 0, "no copy of `L` in the kernel:\n{}", ssa.listing());
+    ssa_runs_equal(&p, &k, &want);
+    jit_runs_equal(&p, &k, &want);
+}
+
+/// A kept call's structure result is written where its caller wants it (`ssa`'s `ret_dest`, its last argument): into
+/// the variable the call is assigned to, not copied there from the callee's slot, its lanes leaving the callee's loop
+/// at different times; and where the caller's variable is read by the call's arguments, at the call's temporary.
+#[test]
+fn a_kept_calls_structure_result_is_written_where_its_caller_wants_it() {
+    let prelude = "typedef struct L { uint32_t a, b, c, d, below, f; } L;\nstatic L layer(uint32_t x) { L l; l.a = x; l.b = x * 3u; l.c = x % 11u; l.d = 7u; l.below = x / 2u; l.f = x + 1u; return l; }\nstatic __attribute__((noinline)) L item(uint32_t x) { L l = layer(x); while (l.below > 3u && l.a % 3u != 0u) { if (l.c == 9u) return l; l = layer(l.below); } return l; }\nstatic __attribute__((noinline)) L twist(L l, uint32_t k) { L t = l; t.a ^= k; t.f += l.b; return t; }\nstatic __attribute__((noinline)) uint32_t get(L l, uint32_t k) { return l.a ^ (l.b << 4) ^ (l.c << 8) ^ l.d ^ (l.below << 12) ^ (l.f << 20) ^ k; }\n";
+    let body = "    if (lid >= 32u) return;\n    L l = item(lid * 37u + 5u);\n    if (lid % 3u != 0u) l = twist(l, lid);\n    out[lid] = get(l, lid);";
+    let (p, k) = kernel_of_with(prelude, body);
+    let want = run_on(&p, &k, super::run::Exec::Interpret);
+    let ssa = ssa_of(&p, &k);
+    let f = &ssa.funcs[0];
+    let copies = f.blocks.iter().flat_map(|b| &b.insts).filter(|&&x| f.inst(x).op == super::ssa::O::Copy && f.inst(x).m == super::k::M(24)).count();
+    // `twist(l, ...)` reads `l` in place: its result at its temporary, copied into `l` once.
+    assert_eq!(copies, 1, "one copy of `L` in the kernel:\n{}", ssa.listing());
+    ssa_runs_equal(&p, &k, &want);
+    jit_runs_equal(&p, &k, &want);
+}
+
+/// The JIT's frame woven (`weave`, `rsa::jit_ssa`): a structure of 64-bit fields, written through its pointer by a
+/// call (a woven argument), zeroed, copied whole where some lanes run and read by another call, each lane's as
+/// interpreted at every width (its 64-bit fields two words' runs, `weave::split_wide`; its copies and clearing by
+/// word, `cl`'s `woven_copy`).
+#[test]
+fn a_woven_frame_runs_on_the_jit_as_interpreted() {
+    let prelude = "typedef struct P { uint64_t a; uint32_t b, c; int64_t e; uint32_t f, g; } P;\nstatic __attribute__((noinline)) void bump(UKL_PRIVATE P* p, uint32_t x) { p->a += (uint64_t)x << 31; p->c = x * 3u; p->e -= (int64_t)x * 5; p->g = x ^ 9u; }\nstatic __attribute__((noinline)) uint32_t mix(UKL_PRIVATE const P* q) { return (uint32_t)q->a ^ (uint32_t)(q->a >> 32) ^ q->b ^ (q->c << 8) ^ (uint32_t)q->e ^ (uint32_t)(q->e >> 32) ^ (q->f << 3) ^ (q->g << 16); }\n";
+    let body = "    P p;\n    p.a = ((uint64_t)lid << 33) | lid;\n    p.b = lid;\n    p.c = 0u;\n    p.e = -(int64_t)lid;\n    p.f = lid * 7u;\n    p.g = 1u;\n    if (lid % 3u != 0u) bump(&p, lid);\n    P q = {0};\n    if (lid % 2u == 0u) q = p;\n    if (lid % 5u == 4u) q.b = 9u;\n    out[lid] = mix(&q) + mix(&p);";
+    let (p, k) = kernel_of_with(prelude, body);
+    let want = run_on(&p, &k, super::run::Exec::Interpret);
+    let ssa = super::rsa::jit_ssa(&p, &k, super::exec::kept_inline()).unwrap();
+    let woven = |op: super::ssa::O| ssa.funcs.iter().flat_map(|f| &f.insts).filter(|i| i.op == op && i.d == super::weave::WOVEN).count();
+    assert!(woven(super::ssa::O::Load) > 0 && woven(super::ssa::O::Store) > 0 && woven(super::ssa::O::Copy) > 0, "woven loads, stores and copies:\n{}", ssa.listing());
+    jit_runs_equal(&p, &k, &want);
+}
+
 /// A group scan's exclusive sum is each lane's own (its total the group's): a function kept a call, given it, takes it
 /// in lanes, as `drop_parts_drop`'s writing call of `drop_part` gives `at + run + e.exclusive` (it took each lane's
 /// place as the first's).
@@ -2745,10 +2797,12 @@ fn a_side_that_stores_keeps_its_guard() {
     assert!(s.funcs[0].insts.iter().any(|i| i.op == super::ssa::O::Any), "a guard:\n{}", s.listing());
 }
 
-/// A call's structure result assigned to a variable is copied once, from the callee's slot into the variable: not
-/// into a temporary first and from it again (`copies`).
+/// A call's structure result assigned to a variable is written there by the callee (`ssa`'s `ret_dest`): not copied
+/// from its slot, nor into a temporary first and from it again (`copies`). Its result one for the lanes, as the
+/// variable is: at most the first running lane's copied to the first lane's place (one lane's bytes), and none where
+/// every lane runs.
 #[test]
-fn a_structure_result_is_copied_once_into_its_variable() {
+fn a_structure_result_is_written_into_its_variable() {
     let pre = "typedef struct S { uint32_t w[8]; } S;\n\
                UKL_SHARED S mk(UKL_GLOBAL uint32_t* out, uint32_t i) { S s; for (uint32_t k = 0u; k < 8u; k++) s.w[k] = out[k] + i; return s; }\n";
     let body = "    S t = mk(out, 3u);\n    out[lid] = t.w[lid & 7u];";
@@ -2756,7 +2810,7 @@ fn a_structure_result_is_copied_once_into_its_variable() {
     for f in rust.split("\nunsafe fn b0_t_rule_").skip(1) {
         let f = &f[..f.find("\n}\n").unwrap_or(f.len())];
         let copies = f.lines().filter(|l| l.contains("core::ptr::copy((v") && l.ends_with(", 32);")).count();
-        assert!(f.contains("_mk(cx") && copies == 1, "{copies} copies of the result, not 1:\n{f}");
+        assert!(f.contains("_mk(cx") && copies <= 1, "{copies} copies of the result, not at most one lane's:\n{f}");
     }
 }
 

@@ -815,7 +815,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
 pub fn host() -> String {
     // FNV-1a over the sources.
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for src in [include_str!("ssa.rs"), include_str!("simplify.rs"), include_str!("rsa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs")] {
+    for src in [include_str!("ssa.rs"), include_str!("simplify.rs"), include_str!("rsa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs"), include_str!("weave.rs"), include_str!("copies.rs")] {
         for &b in src.as_bytes() {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
@@ -4964,6 +4964,100 @@ impl<'a, 'b> Cg<'a, 'b> {
         }
     }
 
+    /// `n` bytes of each lane of `mask` from woven `from` to woven `to` (`weave`), or cleared (`from` none): word `k`
+    /// of a lane `k` runs (`weave::RUN`) past its first. Where both are the lanes' consecutive words (a frame
+    /// variable's, a woven argument's) and the words whole, each word's run a vector's load and store, the lanes not in
+    /// the mask keeping theirs; else each lane's words.
+    fn woven_copy(&mut self, n: u32, to: V, from: Option<V>, mask: V) {
+        let per = self.r.lanes_of(M::U32);
+        if self.w >= per && n.is_multiple_of(4) {
+            let t0 = self.consecutive(to, 4);
+            let f0 = match from {
+                Some(f) => self.consecutive(f, 4).map(Some),
+                None => Some(None),
+            };
+            if let (Some(t0), Some(f0)) = (t0, f0) {
+                if (mask == self.entry_v && self.kernel) || self.all(mask) {
+                    self.woven_runs(n, t0, f0, mask, true);
+                    return;
+                }
+                // Some lanes: the runs move every lane's words (a load of both, a select, a store a register), each
+                // lane's copy only its own. The runs where half the lanes or more run, else each lane's.
+                let k = self.mask(mask);
+                let bits = self.mask_bits(&k);
+                let cnt = self.b.ins().popcnt(bits);
+                let few = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, cnt, i64::from(self.w / 2));
+                let (lanes, runs, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(few, lanes, &[], runs, &[]);
+                self.b.switch_to_block(runs);
+                self.splats.clear();
+                self.masks64.clear();
+                self.woven_runs(n, t0, f0, mask, false);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(lanes);
+                self.splats.clear();
+                self.masks64.clear();
+                self.woven_lanes(n, to, from, mask);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(join);
+                self.splats.clear();
+                self.masks64.clear();
+                return;
+            }
+        }
+        self.woven_lanes(n, to, from, mask);
+    }
+
+    /// `woven_copy`'s runs: word `k`'s lanes from `f0` (none: 0) to `t0`, each `k` runs on, a vector's load and store,
+    /// the lanes not in `mask` keeping theirs unless `full`.
+    fn woven_runs(&mut self, n: u32, t0: Value, f0: Option<Value>, mask: V, full: bool) {
+        let run = crate::weave::RUN as i64;
+        let (parts, _) = self.r.parts(M::U32);
+        for k in 0..i64::from(n / 4) {
+            let ta = self.b.ins().iadd_imm(t0, k * run);
+            let new: Vec<Value> = match f0 {
+                Some(f0) => {
+                    let fa = self.b.ins().iadd_imm(f0, k * run);
+                    self.load_contiguous(M::U32, fa)
+                }
+                None => self.zero_lanes(M::U32),
+            };
+            let v = if full {
+                new
+            } else {
+                let old = self.load_contiguous(M::U32, ta);
+                self.select_lanes(mask, M::U32, new, old)
+            };
+            for (p, x) in v.iter().enumerate().take(parts) {
+                self.b.ins().store(mf(), *x, ta, self.r.bytes() * p as i32);
+            }
+        }
+    }
+
+    /// `woven_copy`'s lane by lane: each running lane's words, `weave::RUN` apart.
+    fn woven_lanes(&mut self, n: u32, to: V, from: Option<V>, mask: V) {
+        let run = crate::weave::RUN as i64;
+        let words = n.div_ceil(4);
+        let k = self.mask(mask);
+        let to = self.lane_addrs(to);
+        let from = from.map(|f| self.lane_addrs(f));
+        self.each_lane(&k, &mut |g, j| {
+            let t = g.lane_addr(&to, j);
+            let f = from.as_ref().map(|f| g.lane_addr(f, j));
+            for w in 0..words {
+                let b = (n - 4 * w).min(4);
+                let ta = g.b.ins().iadd_imm(t, i64::from(w) * run);
+                match f {
+                    Some(f) => {
+                        let fa = g.b.ins().iadd_imm(f, i64::from(w) * run);
+                        g.copy_bytes(ta, fa, b);
+                    }
+                    None => g.zero_bytes(ta, b),
+                }
+            }
+        });
+    }
+
     /// `n` bytes from `from` to `to` (at most 64 inline, else the runtime's).
     fn copy_bytes(&mut self, to: Value, from: Value, n: u32) {
         if n > 64 {
@@ -5479,6 +5573,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 // Lane `j`'s variable at the chunk's first one's plus `j` strides.
                 self.frame_of.insert(x, (i.a, i.b));
                 let base = self.frame_start(i.a, i.b);
+                // Its lanes evenly apart, a stride (a woven variable's a word: its words' runs consecutive).
+                let d = self.depth[self.cur_block];
+                self.steps.insert(x, Steps { first: Lin::leaf(base, d), step: i64::from(i.b), exact: true, group: None });
                 let zero = self.b.ins().iconst(I64, 0);
                 let idx = self.iota(zero, M::U32);
                 Rp::At(At { base, idx, from: M::U32, scale: u64::from(i.b), iota: true })
@@ -5492,6 +5589,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             },
             O::Store => {
                 self.store_of(m, i.a, i.b, i.c);
+                Rp::None
+            }
+            O::Copy | O::Zero if i.d == crate::weave::WOVEN => {
+                self.woven_copy(m.0, i.a, if i.op == O::Copy { Some(i.b) } else { None }, if i.op == O::Copy { i.c } else { i.b });
                 Rp::None
             }
             O::Copy | O::Zero => {
