@@ -2360,7 +2360,7 @@ impl P<'_, '_> {
         self.take(Tok { e: t.s + 1, ..t });
         self.leaf(if c == b'-' { K::TMinus } else { K::TPlus }, 0, t.s, t.s + 1);
         let n = self.peek()?;
-        if n.t != T::Num {
+        if n.t != T::Num || self.has_extra_in(t.s + 1, n.s) {
             return self.refuse();
         }
         self.take(n);

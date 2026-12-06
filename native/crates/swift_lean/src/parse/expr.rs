@@ -295,6 +295,12 @@ impl<'a> P<'a> {
                     }
                 }
                 T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq => {
+                    // Inside `_expr_hack_at_ternary_binary_suffix`, `directly_assignable_expression`
+                    // (prec 0) beats the hack's reduction (prec -2), shifting `=` inside the hack;
+                    // refuse so `+w+&c= ser` doesn't attach `=` to the outer expression.
+                    if cx.hack {
+                        return self.refuse();
+                    }
                     // In `try`'s operand: a `try_expression` is never assignable.
                     if !cx.shifts(-3) && cx.stop != 1 {
                         return Ok(());
@@ -636,7 +642,28 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::CONSUME | w::COPY | w::EACH | w::REPEAT | w::UNSAFE | w::DISCARD if self.kind_at(1) == T::Name && !self.peek_at(1).nl => {
+                        w::EACH | w::REPEAT
+                            if !self.peek_at(1).nl
+                                && !matches!(
+                                    self.kind_at(1),
+                                    T::Eof
+                                        | T::Semi
+                                        | T::RParen
+                                        | T::RBracket
+                                        | T::RBrace
+                                        | T::Comma
+                                        | T::Colon
+                                        | T::Eq
+                                        | T::PlusEq
+                                        | T::MinusEq
+                                        | T::StarEq
+                                        | T::SlashEq
+                                        | T::PercentEq
+                                ) =>
+                        {
+                            return self.refuse();
+                        }
+                        w::CONSUME | w::COPY | w::UNSAFE | w::DISCARD if self.kind_at(1) == T::Name && !self.peek_at(1).nl => {
                             return self.refuse();
                         }
                         _ => {}

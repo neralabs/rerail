@@ -458,26 +458,32 @@ impl<'s> Lexer<'s> {
             if brackets > 0 && line_end && self.dedent_in_brackets(self.p)? {
                 return Err(self.refuse(self.p));
             }
-            if brackets == 0 && line_end && !self.joined() {
-                while let Some((indent, first_comment, _)) = self.scan(self.p)? {
-                    let current = *self.indents.last().expect("an indent");
-                    let p = self.p;
-                    if header && indent > current {
-                        self.indents.push(indent);
-                        self.push(T::Indent, p, p);
-                        open = false;
-                        header = false;
-                        // The scanner again: nothing (the line's indent is the current one).
-                        break;
-                    } else if open {
-                        self.push(T::Newline, p, p);
-                        open = false;
-                        header = false;
-                    } else if indent < current && first_comment < i64::from(current) {
-                        self.indents.pop();
-                        self.push(T::Dedent, p, p);
-                    } else {
-                        break;
+            if brackets == 0 && line_end {
+                if self.joined() {
+                    if self.dedent_on_join(self.p)? {
+                        return Err(self.refuse(self.p));
+                    }
+                } else {
+                    while let Some((indent, first_comment, _)) = self.scan(self.p)? {
+                        let current = *self.indents.last().expect("an indent");
+                        let p = self.p;
+                        if header && indent > current {
+                            self.indents.push(indent);
+                            self.push(T::Indent, p, p);
+                            open = false;
+                            header = false;
+                            // The scanner again: nothing (the line's indent is the current one).
+                            break;
+                        } else if open {
+                            self.push(T::Newline, p, p);
+                            open = false;
+                            header = false;
+                        } else if indent < current && first_comment < i64::from(current) {
+                            self.indents.pop();
+                            self.push(T::Dedent, p, p);
+                        } else {
+                            break;
+                        }
                     }
                 }
             }
@@ -565,6 +571,62 @@ impl<'s> Lexer<'s> {
             Some((indent, first_comment, next)) => i64::from(indent) < current && first_comment < current && !matches!(self.at(next), b'\'' | b'"' | b'`'),
             None => false,
         })
+    }
+
+    /// Whether the scanner emits a `DEDENT` at a joined line end `p` (where `NEWLINE`/`INDENT`/
+    /// `DEDENT`/`EXCEPT` are all invalid, so `#` comments are not skipped by the scanner and a
+    /// dedented comment or token triggers `DEDENT`).
+    fn dedent_on_join(&self, p: usize) -> Result<bool, Refusal> {
+        if self.inside_interpolated_string {
+            return Ok(false);
+        }
+        let current = *self.indents.last().expect("an indent");
+        if current == 0 {
+            return Ok(false);
+        }
+        let src = self.src;
+        let (mut i, mut eol, mut indent) = (p, false, 0u32);
+        while i < src.len() {
+            match src[i] {
+                b'\n' => {
+                    eol = true;
+                    indent = 0;
+                    i += 1;
+                }
+                b' ' => {
+                    indent += 1;
+                    i += 1;
+                }
+                b'\r' => {
+                    if self.at(i + 1) != b'\n' {
+                        return Err(self.refuse(i));
+                    }
+                    indent = 0;
+                    i += 1;
+                }
+                0x0c => {
+                    indent = 0;
+                    i += 1;
+                }
+                b'\t' => {
+                    indent += 8;
+                    i += 1;
+                }
+                b'\\' => {
+                    i += 1;
+                    if self.at(i) == b'\r' {
+                        i += 1;
+                    }
+                    if self.at(i) == b'\n' || i >= src.len() {
+                        i += 1;
+                    } else {
+                        return Ok(false);
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(eol && indent < current && !matches!(self.at(i), b'\'' | b'"' | b'`'))
     }
 
     /// Whether a closing bracket may follow the last token: after an operand's end, an opening

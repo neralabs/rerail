@@ -491,6 +491,9 @@ impl P<'_, '_> {
                     self.take(Tok { e: t.s + 1, ..t });
                     let n = self.peek()?;
                     if n.t == T::Num {
+                        if self.has_extra_in(t.s + 1, n.s) {
+                            return self.refuse();
+                        }
                         // `-1`: a literal, its sign a hidden token in it.
                         self.token(kind, 0, t.s, t.s + 1);
                         self.take(n);
@@ -569,7 +572,7 @@ impl P<'_, '_> {
                         let m = self.open(K::Interval, 0)?;
                         self.expect(K::KeywordInterval)?;
                         let n = self.peek()?;
-                        if n.t != T::Str || self.byte(n.s) != b'\'' {
+                        if n.t != T::Str || self.byte(n.s) != b'\'' || self.has_extra_in(self.last_end, n.s) {
                             return self.refuse();
                         }
                         self.take(n);
@@ -652,6 +655,9 @@ impl P<'_, '_> {
         loop {
             let n = self.peek()?;
             if n.t == T::Str && self.byte(n.s) == b'\'' {
+                if self.has_extra_in(e, n.s) {
+                    return self.refuse();
+                }
                 self.take(n);
                 e = n.e;
             } else {
@@ -1026,7 +1032,7 @@ impl P<'_, '_> {
     /// children since `m` and it.
     fn string_cast(&mut self, m: Mark) -> R<()> {
         let n = self.peek()?;
-        if n.t != T::Str || self.byte(n.s) != b'\'' {
+        if n.t != T::Str || self.byte(n.s) != b'\'' || self.has_extra_in(self.last_end, n.s) {
             return self.refuse();
         }
         self.take(n);

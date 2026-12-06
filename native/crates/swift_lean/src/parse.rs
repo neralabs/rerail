@@ -523,7 +523,7 @@ impl<'a> P<'a> {
         }
         while self.peek() != T::Eof {
             self.statement(true)?;
-            if !self.semi()? && self.peek() != T::Eof && !self.directive_next() {
+            if !self.semi()? && self.peek() != T::Eof && !(self.tok().nl && self.directive_next()) {
                 return self.refuse();
             }
         }
@@ -610,7 +610,7 @@ impl<'a> P<'a> {
                     p.bump()?;
                 } else {
                     p.statement(false)?;
-                    if !p.semi()? && !p.statements_end(entry) && !p.directive_next() {
+                    if !p.semi()? && !p.statements_end(entry) && !(p.tok().nl && p.directive_next()) {
                         return p.refuse();
                     }
                 }
