@@ -695,6 +695,11 @@ impl<'a> DocTape<'a> {
     }
 
     #[inline]
+    pub fn tape_id(&self, u: u32) -> u32 {
+        self.p.node(self.local_id(u))
+    }
+
+    #[inline]
     pub fn ks_is_absent(&self, ks: usize) -> bool {
         ks < 64 && (self.ks_present_mask & (1u64 << ks)) == 0
     }

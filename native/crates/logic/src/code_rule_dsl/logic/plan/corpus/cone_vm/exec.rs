@@ -226,7 +226,7 @@ impl WorkerState {
         let tns = self.tape_ns;
         let sns = self.stratum_ns.clone();
         let srows = self.stratum_rows.clone();
-        let cap = rayon::current_num_threads().clamp(4, 16);
+        let cap = crate::code_rule_dsl::logic::profile::on_cores(rayon::current_num_threads).clamp(4, 16);
         let mut pool = cone.worker_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if pool.len() < cap {
             pool.push(self);
@@ -1387,7 +1387,7 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             if (n as usize) >= tape.n {
                 return None;
             }
-            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None)?;
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_name", None)?;
             Some(i64::from(syms.intern(&s)))
         }
         Expr::NodeStr(inner) => {
@@ -1395,7 +1395,7 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             if (n as usize) >= tape.n {
                 return None;
             }
-            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None)?;
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_str", None)?;
             Some(i64::from(syms.intern(&s)))
         }
         Expr::NodeValue(inner) => {
@@ -1403,7 +1403,7 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             if (n as usize) >= tape.n {
                 return None;
             }
-            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None)?;
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_value", None)?;
             Some(i64::from(syms.intern(&s)))
         }
         Expr::NodeOpAt(node_e, idx_e) => {
@@ -1412,7 +1412,7 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             if (n as usize) >= tape.n {
                 return None;
             }
-            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(i))?;
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_op_at", Some(i))?;
             Some(i64::from(syms.intern(&s)))
         }
         Expr::NodeOrder(inner) => {
@@ -2010,16 +2010,17 @@ fn eval_step(
         Op::NameOfNode { node_reg, sym_bind } => {
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n
-                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None)
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_name", None)
                 && apply_sym_bind(*sym_bind, &s, regs, syms)
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiNodeName { node_reg, sym_src } => {
             let n = regs[*node_reg as usize] as u32;
             let hit = (n as usize) < tape.n
-                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None) {
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_name", None) {
                     None => false,
                     Some(s) => match sym_src {
                         None => true,
@@ -2027,25 +2028,27 @@ fn eval_step(
                     },
                 };
             if !hit {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::OpAtOfNode { node_reg, idx_src, sym_bind } => {
             let n = regs[*node_reg as usize] as u32;
             let idx = read_rc(*idx_src, regs);
             if (n as usize) < tape.n
-                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(idx))
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_op_at", Some(idx))
                 && !s.is_empty()
                 && apply_sym_bind(*sym_bind, &s, regs, syms)
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiOpAt { node_reg, idx_src, sym_src } => {
             let n = regs[*node_reg as usize] as u32;
             let idx = read_rc(*idx_src, regs);
             let hit = (n as usize) < tape.n
-                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(idx)) {
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_op_at", Some(idx)) {
                     None => false,
                     Some(s) if s.is_empty() => false,
                     Some(s) => match sym_src {
@@ -2054,22 +2057,24 @@ fn eval_step(
                     },
                 };
             if !hit {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::StrOfNode { node_reg, sym_bind } => {
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n
-                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None)
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_str", None)
                 && apply_sym_bind(*sym_bind, &s, regs, syms)
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiStrOfNode { node_reg, sym_src } => {
             let n = regs[*node_reg as usize] as u32;
             let hit = (n as usize) < tape.n
-                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None) {
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_str", None) {
                     None => false,
                     Some(s) => match sym_src {
                         None => true,
@@ -2077,22 +2082,24 @@ fn eval_step(
                     },
                 };
             if !hit {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::ValueOfNode { node_reg, sym_bind } => {
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n
-                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None)
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_value", None)
                 && apply_sym_bind(*sym_bind, &s, regs, syms)
             {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AntiValueOfNode { node_reg, sym_src } => {
             let n = regs[*node_reg as usize] as u32;
             let hit = (n as usize) < tape.n
-                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None) {
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tape_id(n), "rr_node_value", None) {
                     None => false,
                     Some(s) => match sym_src {
                         None => true,
@@ -2100,7 +2107,8 @@ fn eval_step(
                     },
                 };
             if !hit {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::FieldFromParent { parent_reg, field_id, field_bind, child_bind } => {
@@ -3018,9 +3026,11 @@ fn eval_step(
             let out_id = i64::from(syms.intern(&joined));
             if *bind_out {
                 regs[*out_reg as usize] = out_id;
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             } else if regs[*out_reg as usize] == out_id {
-                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                pc += 1;
+                continue;
             }
         }
         Op::AggChildCount { parent_reg, idx_check, out_reg, bind_out } => {
