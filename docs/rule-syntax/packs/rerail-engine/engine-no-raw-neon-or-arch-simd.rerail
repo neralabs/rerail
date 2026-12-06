@@ -3,7 +3,7 @@
 .language rust
 .mode steer
 .scope include "native/crates/*/src/**/*.rs", "native/src/**/*.rs"
-.scope exclude "native/crates/simd/**", "native/crates/simd8/**", "native/crates/ukl_lanes/**", "native/crates/ukl_rust/**", "native/crates/ukl_vec/**", "native/crates/ukl_aot/**"
+.scope exclude "native/crates/simd/**", "native/crates/simd8/src/lib.rs", "native/crates/ukl_lanes/**", "native/crates/ukl_rust/**", "native/crates/ukl_vec/**", "native/crates/ukl_aot/**"
 #include "rust/rerail-engine.rerail"
 // Raw ISA SIMD intrinsics (NEON `vld1q_*` / `vmull_p64`, SSE/AVX `_mm*_`, raw `uint8x16_t` / `__m128i` types,
 // and `core::arch::{aarch64,x86_64}` SIMD imports) belong only in the SIMD backend crates (`simd`, `simd8`,

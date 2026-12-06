@@ -71,26 +71,30 @@ where
         let bit = (self.0 & Simd::splat(7)).lookup_table16(&BITS);
         ((low | high) & bit).simd_ne(Simd::splat(0)).to_bitmask() as u32
     }
-}
-
-impl Bytes<16> {
-    /// The lanes' running sums: lane `j` the sum of lanes `0..=j`, in sixteen bits (at most 16 × 255). Four shifted
-    /// adds (Hillis–Steele), each a byte shift of the 32 bytes the sixteen-bit lanes are (`ext`; `palignr`).
+    /// The lanes' running sums: lane `j` is the sum of lanes `0..=j`, in sixteen bits (Hillis–Steele prefix scan,
+    /// generic over any supported lane count `N` up to 64).
     #[inline(always)]
-    pub fn prefix_sums(self) -> [u16; 16] {
-        type W = Simd<u16, 16>;
-        #[inline(always)]
-        fn up<const K: usize>(w: W) -> W {
-            // SAFETY: sixteen u16s and thirty-two u8s are the same 32 bytes, any value of either valid; the lanes are
-            // little-endian (AArch64, x86-64), so a shift of `2 n` bytes moves each sixteen-bit lane up `n`.
-            let bytes = u8x32::from_array(unsafe { core::mem::transmute::<[u16; 16], [u8; 32]>(w.to_array()) });
-            W::from_array(unsafe { core::mem::transmute::<[u8; 32], [u16; 16]>(bytes.shift_elements_right::<K>(0).to_array()) })
+    pub fn prefix_sums(self) -> [u16; N] {
+        let mut w: Simd<u16, N> = self.0.cast::<u16>();
+        if N > 1 {
+            w = w + w.shift_elements_right::<1>(0);
         }
-        let w: W = self.0.cast::<u16>();
-        let w = w + up::<2>(w);
-        let w = w + up::<4>(w);
-        let w = w + up::<8>(w);
-        (w + up::<16>(w)).to_array()
+        if N > 2 {
+            w = w + w.shift_elements_right::<2>(0);
+        }
+        if N > 4 {
+            w = w + w.shift_elements_right::<4>(0);
+        }
+        if N > 8 {
+            w = w + w.shift_elements_right::<8>(0);
+        }
+        if N > 16 {
+            w = w + w.shift_elements_right::<16>(0);
+        }
+        if N > 32 {
+            w = w + w.shift_elements_right::<32>(0);
+        }
+        w.to_array()
     }
 }
 
