@@ -14909,6 +14909,9 @@ fn swap_auto_only(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     for ac in &auto {
         let exit_set: std::collections::BTreeSet<RelId> = ac.exits.iter().copied().collect();
         for &r in &ac.relations {
+            if ac.keep_rules.contains(&r) {
+                continue;
+            }
             swapped_names.insert(v.rel_name(r));
             if !exit_set.contains(&r) {
                 drop.insert(r);
