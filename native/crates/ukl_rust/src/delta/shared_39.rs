@@ -8,6 +8,35 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use rerail_ukl_lanes::neon::w8::*;
 use super::shared::*;
 
+/// `wv_ends_here`, called.
+pub(super) unsafe fn i83f8b882f593e240(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u32, a3: u32) -> bool {
+	let mut v1: R<2>;
+	let mut v12: u32;
+	let mut v19: u32;
+	let mut v20: u32;
+	let mut v23: u32;
+	let mut v24: bool;
+	let mut v29: bool;
+	let mut v27: bool;
+	'b3: {
+		v1 = k;
+		v12 = (((a1.wrapping_add(324u64) as u64)) as *const u32).read_unaligned();
+		v19 = (((a1.wrapping_add(((384u32.wrapping_add(4u32.wrapping_mul(v12.wrapping_mul(a2).wrapping_add(0u32))) as u64))) as u64)) as *const u32).read_unaligned();
+		v20 = ib74899e5b7bf94cf(Cx { fp: cx.fp.wrapping_add(1536), ..cx }, v1, a0, v19, a3);
+		v23 = (((a0.wrapping_add(((v20 as u64))) as u64)) as *const u32).read_unaligned();
+		v24 = (v23 == 6u32);
+		if v24 {
+			v29 = v24;
+			break 'b3;
+		} else {
+			v27 = (v23 == 8u32);
+			v29 = v27;
+			break 'b3;
+		}
+	}
+	return v29;
+}
+
 /// `plan_order_order_inner`, called.
 pub(super) unsafe fn i840113d473d1f666(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64, a16: u64, a17: u64, a18: u64, a19: u64, a20: u64, a21: u64, a22: u64, a23: u64, a24: u64, a25: u64, a26: u64, a27: u32, a28: R<2>) {
 	let mut v10: R<2>;

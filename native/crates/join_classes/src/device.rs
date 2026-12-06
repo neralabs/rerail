@@ -2454,6 +2454,16 @@ mod tests {
     use rerail_blocks::relation::{RelW, RelationW, Spec};
     use std::sync::Mutex;
 
+    /// The host's slots of a device class are the kernels' (`CP_SLOTS`): the queues' pool is sized by its items of
+    /// `ITEM` words, and the kernels place them `CP_ITEM` words apart. 12 against the kernels' 16 put a launch's last
+    /// items past the pool's end, into the distinct tables after it, whose probes then read rows at their words.
+    #[test]
+    fn the_device_slots_are_the_kernels() {
+        let src = include_str!("parts.uglykl");
+        assert!(src.contains(&format!("#define CP_SLOTS {}u\n", crate::class::DEVICE_SLOTS)), "CP_SLOTS is DEVICE_SLOTS ({})", crate::class::DEVICE_SLOTS);
+        assert!(src.contains("#define CP_ITEM (CP_SLOTS + 1u)\n") && ctl::ITEM == crate::class::DEVICE_SLOTS + 1, "an item is its slots and a place");
+    }
+
     /// Whether the process has a GPU to run a class on (the CPU's device runs none: its classes are the CPU's). A Mac
     /// always has one: a test there that ran no kernel fails.
     fn gpu() -> bool {
