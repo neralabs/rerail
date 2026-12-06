@@ -876,7 +876,13 @@ impl<'s> Lexer<'s> {
             }
         }
         // (A `\r` just before the `\n` is the line end's: `\r?\n`.)
-        let blanks_end = if at > from && self.at(at - 1) == b'\r' { at - 1 } else { at };
+        let cr_end = if at > from && self.at(at) == b'\n' && self.at(at - 1) == b'\r' { at - 1 } else { at };
+        // A bare `\r` (not before `\n`) before `preproc_arg` interacts with tree-sitter-c's
+        // immediate `\r?\n` token so `preproc_arg` captures the `\r`; refuse and fall back.
+        if self.src[from..cr_end].contains(&b'\r') {
+            return Err(Refusal::Parse(from as u32));
+        }
+        let blanks_end = cr_end;
         if blanks_end > from && self.at(at) == b'\n' {
             while at < self.src.len() && (self.at(at).is_ascii_whitespace() || self.at(at) == 0x0b) {
                 at = self.continuation(at).unwrap_or(at + 1);

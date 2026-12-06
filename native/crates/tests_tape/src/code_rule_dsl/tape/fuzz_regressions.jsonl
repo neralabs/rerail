@@ -110,3 +110,7 @@
 {"id":"aot-kotlin-gt-lt-comparison-chain","dialect":"aot-kotlin","issue":"kotlin.bitlex lt_chain only checked after '<', missing a > b < c GLR right-association","text":"EE>EUAtailr2c<2"}
 {"id":"kotlin-lean-gt-lt-comparison-chain","dialect":"kotlin","issue":"kotlin_lean did not refuse chained '<' after comparison operators (a > b < c, a < b < c)","text":"a > b < c"}
 {"id":"aot-python-unindented-after-header-colon","dialect":"aot-python","issue":"bitlex_lex_rust layout::levels pushed open indent on header colon even when column <= current indent","text":"if a:\n    b\nelif c:\n \ne:els\n    e\n"}
+{"id":"python-lean-nul-byte-in-comment","dialect":"python","issue":"python_lean accepted NUL bytes inside comments instead of refusing like c_lean/python.bitlex","text":"x # \u0001\u0000\u0000\u0000\u0000\n"}
+{"id":"c-lean-bare-cr-before-preproc-arg","dialect":"c","issue":"c_lean skipped bare CR before preproc_arg where tree-sitter-c captures CR into preproc_arg","text":"#define N\r777\n"}
+{"id":"c-lean-top-level-seh-leave","dialect":"c","issue":"c_lean parsed __leave; at top level as seh_leave_statement even though _top_level_statement excludes SEH statements","text":"__leave;\n"}
+{"id":"c-lean-empty-decl-with-modifier","dialect":"c","issue":"c_lean emitted _empty_declaration with preceding modifier (__thiscall c;) instead of refusing","text":"__thiscall c;\n"}

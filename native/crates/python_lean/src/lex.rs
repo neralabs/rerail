@@ -252,7 +252,11 @@ pub fn lex_pattern(src: &[u8], joins: &[u32]) -> Result<Lexed, Refusal> {
 }
 
 fn lex_with(src: &[u8], joins: &[u32], outer: u32, metavariables: bool) -> Result<Lexed, Refusal> {
-    let mut l = Lexer { src, b: block::Blocks::of(src), toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables };
+    let b = block::Blocks::of(src);
+    if let Some(at) = b.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
+    let mut l = Lexer { src, b, toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables };
     l.module()?;
     Ok(Lexed { toks: l.toks, extras: l.extras })
 }

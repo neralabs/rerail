@@ -352,15 +352,18 @@ impl<'a> P<'a> {
         let start = self.tok().start;
         self.flush(start);
         let first = self.w.len();
-        let ty = self.specifiers(K::Declaration)?;
+        let spec = self.specifiers_ex(K::Declaration)?;
         if self.peek() == T::Semi {
-            let Some(ty) = ty else { return self.refuse() };
-            // `_empty_declaration`: the type (no field) and the `;`, the parent's.
+            let Some((ty, has_mods)) = spec else { return self.refuse() };
+            // `_empty_declaration`: strictly `type_specifier ';'` (no modifiers before or after).
+            if has_mods {
+                return self.refuse();
+            }
             self.rekey(ty, BARE.with_ctx(Ctx::Type));
             self.tk(parent, K::TSemi)?;
             return Ok(());
         }
-        if ty.is_none() {
+        if spec.is_none() {
             return self.refuse();
         }
         let n = self.insert_at(first, start, K::Declaration, BARE);
@@ -542,13 +545,21 @@ impl<'a> P<'a> {
 
     /// `_declaration_specifiers`: modifiers, the type (`type:`), modifiers. The type's node, where
     /// one was read.
-    pub(super) fn specifiers(&mut self, _parent: K) -> R<Option<usize>> {
+    pub(super) fn specifiers(&mut self, parent: K) -> R<Option<usize>> {
+        Ok(self.specifiers_ex(parent)?.map(|(ty, _)| ty))
+    }
+
+    /// Like [`Self::specifiers`], also reporting whether any modifier appeared before or after the
+    /// type specifier.
+    fn specifiers_ex(&mut self, _parent: K) -> R<Option<(usize, bool)>> {
         let mut ty = None;
+        let mut has_mods = false;
         loop {
             let t = self.tok();
             match t.kind {
                 T::Name => {}
                 T::LBracket if self.kind_at(1) == T::LBracket => {
+                    has_mods = true;
                     self.attribute_declaration()?;
                     continue;
                 }
@@ -560,12 +571,14 @@ impl<'a> P<'a> {
                     ty = Some(at);
                     continue;
                 }
-                _ => return Ok(ty),
+                _ => return Ok(ty.map(|at| (at, has_mods))),
             }
             let c = t.word;
             if self.cpp && c == w::VIRTUAL {
+                has_mods = true;
                 self.leaf(K::Tvirtual, f::NONE, C_NONE)?;
             } else if self.cpp && c == w::EXPLICIT {
+                has_mods = true;
                 let n = self.open(K::ExplicitFunctionSpecifier, f::NONE, C_NONE);
                 self.kw(K::ExplicitFunctionSpecifier, w::EXPLICIT)?;
                 self.close(n);
@@ -576,16 +589,21 @@ impl<'a> P<'a> {
                 }
                 ty = Some(at);
             } else if is_storage(c) && !(self.cpp && c == w::AUTO) {
+                has_mods = true;
                 let n = self.open(K::StorageClassSpecifier, f::NONE, C_NONE);
                 self.kw_any(K::StorageClassSpecifier)?;
                 self.close(n);
             } else if self.is_qualifier_word(c) || matches!(c, w::ALIGNAS | w::ALIGNAS_) {
+                has_mods = true;
                 self.qualifier()?;
             } else if matches!(c, w::U_ATTRIBUTE_U | w::U_ATTRIBUTE) {
+                has_mods = true;
                 self.attribute_specifier()?;
             } else if c == w::U_DECLSPEC {
+                has_mods = true;
                 self.declspec()?;
             } else if is_ms_call(c) {
+                has_mods = true;
                 let m = self.open(K::MsCallModifier, f::NONE, C_NONE);
                 self.kw_any(K::MsCallModifier)?;
                 self.close(m);
@@ -598,7 +616,7 @@ impl<'a> P<'a> {
             } else if ty.is_some() && is_sized(c) {
                 return self.refuse();
             } else {
-                return Ok(ty);
+                return Ok(ty.map(|at| (at, has_mods)));
             }
         }
     }
