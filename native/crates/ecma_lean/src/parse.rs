@@ -3012,7 +3012,13 @@ impl<'a> P<'a> {
             let n = self.open_in(K::UpdateExpression, s);
             let k = if t.kind == T::PlusPlus { K::TPlusPlus } else { K::TMinusMinus };
             self.leaf(k, f::OPERATOR, C_NONE)?;
-            self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+            let arg = self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+            // `update_expression` is left-associative in tree-sitter-javascript (`--x--` is
+            // `(--x)--`); refuse stacked updates like `--x--` or `++--x` and fall back.
+            if arg.kind == K::UpdateExpression {
+                self.depth -= 1;
+                return self.refuse();
+            }
             self.close(n);
             self.depth -= 1;
             self.after = V_EXPR;
@@ -3488,6 +3494,7 @@ impl<'a> P<'a> {
                 // tree-sitter's lexer reads `using` as its declarations' keyword where one may
                 // start, and a name `using` can fail to parse: refused.
                 w::USING => self.refuse(),
+                w::INTERFACE if self.ts => self.refuse(),
                 _ => self.leaf_in(K::Identifier, s),
             },
             _ => self.refuse(),

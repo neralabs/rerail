@@ -522,10 +522,6 @@ impl<'a> P<'a> {
             self.close(n);
         }
         while self.peek() != T::Eof {
-            if self.peek() == T::Semi {
-                self.bump()?;
-                continue;
-            }
             self.statement(true)?;
             if !self.semi()? && self.peek() != T::Eof && !self.directive_next() {
                 return self.refuse();

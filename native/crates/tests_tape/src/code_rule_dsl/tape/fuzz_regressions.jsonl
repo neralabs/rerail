@@ -121,3 +121,10 @@
 {"id":"go-lean-labeled-stmt-across-newline","dialect":"go","issue":"go_lean parsed identifier followed by newline and ':' as LabeledStatement instead of enforcing ASI","text":"p:main\n\nin\n:main\n\nin\n\n"}
 {"id":"markdown-inline-lean-group-ltp-disagreement","dialect":"markdown-inline","issue":"markdown_inline_lean unioned LTP across '[' literal and link_text versions on '[_<'","text":"[_<"}
 {"id":"sql-lean-select-ends-before-for","dialect":"sql","issue":"sql_lean ends_select() missed KeywordFor so 'SELECT fOR' parsed fOR as a column identifier","text":"SELECT fOR \\M f());"}
+{"id":"swift-lean-leading-semicolon","dialect":"swift","issue":"swift_lean skipped leading ';' in source_file where tree-sitter-swift produces ERROR","text":";c"}
+{"id":"tsx-lean-bare-interface-keyword","dialect":"tsx","issue":"ecma_lean parsed bare 'interface' in TSX as expression_statement identifier instead of refusing","text":"interface"}
+{"id":"js-lean-prefix-postfix-update-chain","dialect":"javascript","issue":"ecma_lean parsed '--x--' right-associatively as '--(x--)' instead of tree-sitter-javascript's '(--x)--'","text":"+--------------- --x--"}
+{"id":"cpp-lean-number-exponent-without-digits","dialect":"cpp","issue":"c_lean number_end consumed 'e' in '5extern' with no exponent digits","text":"i(al = 5extern);"}
+{"id":"cpp-lean-udl-suffix-with-dollar","dialect":"cpp","issue":"c_lean accepted '$' inside C++ literal_suffix ('5xc$') even though tree-sitter-cpp literal_suffix excludes '$'","text":"i;(c)5xc$;"}
+{"id":"c-lean-empty-binary-with-p","dialect":"c","issue":"c_lean number_end consumed 'P' after empty '0b' with no digits ('*0bP;')","text":"t_t_t hi;*i;*0bP;\n"}
+{"id":"java-lean-reserved-keyword-expr-stmt","dialect":"java","issue":"java_lean parsed leading 'default' in 'default\\n+ b + c; \\n' as an expression identifier","text":"default\n+ b + c; \n"}

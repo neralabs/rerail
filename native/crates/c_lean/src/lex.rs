@@ -981,7 +981,9 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
     } else if matches!(at(i), b'e' | b'E' | b'p' | b'P') {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
-        i = digits(src, k, hexd).unwrap_or(if k == i + 2 { i + 1 } else { k });
+        if let Some(e) = digits(src, k, if cpp { dec } else { hexd }) {
+            i = e;
+        }
     }
     while if cpp {
         matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'f' | b'F' | b'z' | b'Z')

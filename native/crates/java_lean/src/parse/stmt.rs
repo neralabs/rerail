@@ -196,6 +196,10 @@ impl<'a> P<'a> {
     }
 
     fn expression_statement(&mut self, s: Slot) -> R<N> {
+        let t = self.tok();
+        if t.kind == T::Name && reserved(t.word) && !matches!(t.word, w::THIS | w::SUPER | w::NEW | w::TRUE | w::FALSE | w::NULL | w::SWITCH) && !w::is_primitive(t.word) {
+            return self.refuse();
+        }
         let n = self.open_in(K::ExpressionStatement, s);
         self.expr(EXPR)?;
         self.punct_tk(K::ExpressionStatement, T::Semi, false)?;
