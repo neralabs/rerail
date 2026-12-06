@@ -12,15 +12,20 @@ fn hash_str(s: &str) -> u64 {
 }
 
 /// Fast per-document string interner backed by `hashbrown::HashTable<u32>` (zero duplicate `String` keys,
-/// zero global `SymbolTable` locking).
+/// zero global `SymbolTable` locking), plus shard-local lock-free cache for dynamic `StrTest` matchers.
 pub struct SymInterner {
     pub syms: Vec<String>,
     of: hashbrown::HashTable<u32>,
+    pub dyn_matchers: FxHashMap<(u8, u32), Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>>>,
 }
 
 impl Default for SymInterner {
     fn default() -> Self {
-        let mut s = SymInterner { syms: Vec::with_capacity(256), of: hashbrown::HashTable::with_capacity(256) };
+        let mut s = SymInterner {
+            syms: Vec::with_capacity(256),
+            of: hashbrown::HashTable::with_capacity(256),
+            dyn_matchers: FxHashMap::default(),
+        };
         s.intern("");
         s
     }
@@ -295,12 +300,18 @@ impl RelStore {
                 }
             }
         }
-        if !self.indexes.is_empty() {
-            self.indexes.clear();
+        for ix in &mut self.indexes {
+            ix.map.clear();
+            ix.upto = 0;
         }
         if !self.agg_indexes.is_empty() {
             self.agg_indexes.clear();
         }
+    }
+
+    #[inline]
+    pub fn is_node_overflow(&self) -> bool {
+        self.node_overflow
     }
 
     #[inline]

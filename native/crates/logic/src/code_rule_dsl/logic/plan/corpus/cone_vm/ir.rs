@@ -181,6 +181,10 @@ pub enum Op {
     },
     /// `node_order(node_reg, ord_bind)` -> O(1) `(doc_key << 32) | order(node_reg)`.
     NodeOrder { node_reg: u8, ord_bind: ColBind },
+    /// Virtual inlined `start(n, s)` / `rf_start(n, s)` when `n` is bound (O(1) load `tape.start[n]`).
+    NodeStart { node_reg: u8, start_bind: ColBind },
+    /// Virtual inlined `start(n, s)` when `n` is unbound (scans `0..tape.n`).
+    ScanNodeStart { node_bind: ColBind, start_bind: ColBind },
     /// `docof(node_reg, doc_bind)` -> O(1) bind/check `tape.file_key`.
     DocOfNode { doc_bind: ColBind },
     /// `!guest_of(n, _)` -> O(1) check `!tape.is_guest` (no external `guest_of` read needed!).
@@ -346,4 +350,15 @@ pub struct CompiledCone {
     pub reads_static: &'static [&'static str],
     /// Topological strata executed per document.
     pub strata: Vec<StratumPlan>,
+    /// Per-stratum consumer-kind guard: if non-empty, stratum `si` can only contribute to an exit when at least one
+    /// `kind_id` in `stratum_req_kinds[si]` is present in the document (e.g., `tp_decl` requires `"type_parameter"`).
+    pub stratum_req_kinds: Vec<Vec<u16>>,
+    /// Per-stratum upstream-relation guard: if non-empty, stratum `si` can only contribute to an exit when at least
+    /// one earlier-computed relation in `stratum_req_rels[si]` is non-empty (e.g., `tp_decl` / `tp_decl_id` require
+    /// `tp_owner`, which is empty on 99.9% of Python files!).
+    pub stratum_req_rels: Vec<Vec<usize>>,
+    /// Cross-batch cache of compiled dynamic `StrTest` matchers (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`)
+    /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
+    /// instead of once per rayon shard × 65 chunks!
+    pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<Arc<Matcher>>>>,
 }

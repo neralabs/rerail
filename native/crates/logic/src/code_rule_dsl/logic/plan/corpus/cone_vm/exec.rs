@@ -18,37 +18,47 @@ use std::sync::Arc;
 /// Number of batch executions of compiled `cone_vm` executors (checked by oracle parity tests).
 pub static CONE_VM_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Fast lock-free thread-local regex evaluator for dynamic `StrTest` patterns (e.g. `dj_bare_super`'s per-method-name
-/// regex): avoids both `strings::test`'s global `Mutex` and full text-layer lowering on one-off dynamic patterns.
-fn eval_dynamic_str_test(op: &str, subject: &str, pattern: &str) -> bool {
-    if (op == "rx" || op == "irx") && !pattern.contains(strings::SET_SEP) {
-        thread_local! {
-            static DYN_RX: std::cell::RefCell<FxHashMap<(bool, String), Option<regex::Regex>>> =
-                std::cell::RefCell::new(FxHashMap::default());
+/// Fast zero-alloc matcher evaluator for dynamic `StrTest` patterns (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`):
+/// L1 shard-local map keyed by `(op_tag, pattern_sym_id)` (zero locks, zero allocs), backed by L2 cross-batch cache
+/// on `CompiledCone` so external globs/regexes (e.g. `references_include`) compile ONCE across all 65 chunks!
+#[inline]
+fn eval_dynamic_str_test(cone: &CompiledCone, op: &str, sid: u32, pid: u32, syms: &mut SymInterner) -> bool {
+    let op_tag: u8 = match op {
+        "glob" => 1,
+        "iglob" => 2,
+        "rx" => 3,
+        "irx" => 4,
+        "word" => 5,
+        "iword" => 6,
+        _ => 0,
+    };
+    if op_tag != 0 {
+        let key = (op_tag, pid);
+        if let Some(opt) = syms.dyn_matchers.get(&key) {
+            return opt.as_ref().is_some_and(|m| m.is_match(syms.get(sid)));
         }
-        let fold = op == "irx";
-        let hit = DYN_RX.with(|cell| {
-            let mut map = cell.borrow_mut();
-            if map.len() > 2048 {
-                map.clear();
+        let pat = syms.get(pid);
+        let shared = {
+            let guard = cone.dyn_matchers.read().unwrap();
+            guard.get(&(op_tag, pat.to_owned())).cloned()
+        };
+        let compiled = match shared {
+            Some(opt) => opt,
+            None => {
+                let pats: Vec<String> = pat.split(strings::SET_SEP).map(str::to_owned).collect();
+                let m = strings::Matcher::new(op, &pats).ok().map(Arc::new);
+                let mut guard = cone.dyn_matchers.write().unwrap();
+                if guard.len() < 4096 {
+                    guard.insert((op_tag, pat.to_owned()), m.clone());
+                }
+                m
             }
-            if let Some(opt) = map.get(&(fold, pattern.to_owned())) {
-                return opt.as_ref().map(|re| re.is_match(subject));
-            }
-            let compiled = if fold {
-                regex::RegexBuilder::new(pattern).case_insensitive(true).build().ok()
-            } else {
-                regex::Regex::new(pattern).ok()
-            };
-            let res = compiled.as_ref().map(|re| re.is_match(subject));
-            map.insert((fold, pattern.to_owned()), compiled);
-            res
-        });
-        if let Some(b) = hit {
-            return b;
-        }
+        };
+        let hit = compiled.as_ref().is_some_and(|m| m.is_match(syms.get(sid)));
+        syms.dyn_matchers.insert(key, compiled);
+        return hit;
     }
-    strings::test(op, subject, pattern)
+    strings::test(op, syms.get(sid), syms.get(pid))
 }
 
 /// Output of one document inside a rayon shard (local node IDs, shard-local sym IDs).
@@ -290,6 +300,14 @@ fn run_doc(
     let delta_ranges = &mut ws.delta_ranges;
     let scratch = &mut ws.scratch;
     for (si, stratum) in cone.strata.iter().enumerate() {
+        let req_kinds = &cone.stratum_req_kinds[si];
+        if !req_kinds.is_empty() && req_kinds.iter().all(|&k| tape.nodes_of_kind(k).is_empty()) {
+            continue;
+        }
+        let req_rels = &cone.stratum_req_rels[si];
+        if !req_rels.is_empty() && req_rels.iter().all(|&r| stores[r].is_empty()) {
+            continue;
+        }
         let t0 = if prof_on { Some(std::time::Instant::now()) } else { None };
         match stratum {
             StratumPlan::NonRecursive { rules, .. } => {
@@ -521,12 +539,19 @@ fn run_keyed_walk(
 fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
     for op in ops {
         match op {
-            Op::ProbeRel { rel_id, delta_only: false, key_cols, .. } => {
+            Op::ProbeRel { rel_id, delta_only: false, key_cols, eq_checks, .. } => {
                 let st = &mut stores[*rel_id];
                 if st.is_empty() || st.kind == StoreKind::NodeBits {
                     continue;
                 }
-                if st.kind == StoreKind::NodeIndexed && key_cols.as_slice() == [0] {
+                if key_cols.len() == st.width && eq_checks.is_empty() {
+                    // Exact full-row check uses `contains_exact` directly — no KeyIndex needed!
+                    continue;
+                }
+                if st.kind == StoreKind::NodeIndexed
+                    && key_cols.first() == Some(&0)
+                    && (key_cols.len() == 1 || !st.is_node_overflow())
+                {
                     continue;
                 }
                 st.ensure_index(key_cols);
@@ -540,7 +565,10 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
                     // Exact full-row lookup uses `contains_exact` directly — no index needed!
                     continue;
                 }
-                if st.kind == StoreKind::NodeIndexed && key_cols.first() == Some(&0) {
+                if st.kind == StoreKind::NodeIndexed
+                    && key_cols.first() == Some(&0)
+                    && (key_cols.len() == 1 || !st.is_node_overflow())
+                {
                     continue;
                 }
                 st.ensure_index(key_cols);
@@ -652,27 +680,27 @@ fn make_small_key(srcs: &[RegOrConst], regs: &[i64]) -> SmallKey {
 }
 
 #[inline]
-fn eval_expr(expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymInterner) -> Option<i64> {
+fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymInterner) -> Option<i64> {
     match expr {
         Expr::Reg(r) => Some(regs[*r as usize]),
         Expr::ConstInt(n) => Some(*n),
         Expr::ConstSym(id) => Some(i64::from(*id)),
         Expr::DocOf => Some(tape.doc_key),
         Expr::TextLen(inner) => {
-            let n = eval_expr(inner, tape, regs, syms)? as u32;
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
             ((n as usize) < tape.n).then(|| tape.text(n).chars().count() as i64)
         }
         Expr::NodeText(inner) => {
-            let n = eval_expr(inner, tape, regs, syms)? as u32;
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
             ((n as usize) < tape.n).then(|| i64::from(syms.intern(tape.text(n))))
         }
         Expr::NodeOrder(inner) => {
-            let n = eval_expr(inner, tape, regs, syms)? as u32;
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
             ((n as usize) < tape.n).then(|| tape.node_order(n))
         }
         Expr::DotCat(a, b) => {
-            let aid = eval_expr(a, tape, regs, syms)? as u32;
-            let bid = eval_expr(b, tape, regs, syms)? as u32;
+            let aid = eval_expr(cone, a, tape, regs, syms)? as u32;
+            let bid = eval_expr(cone, b, tape, regs, syms)? as u32;
             let astr = syms.get(aid);
             if astr.is_empty() {
                 Some(i64::from(bid))
@@ -690,7 +718,7 @@ fn eval_expr(expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymIntern
             let mut buf = String::new();
             if parts.len() <= 8 {
                 for (i, p) in parts.iter().enumerate() {
-                    ids[i] = eval_expr(p, tape, regs, syms)? as u32;
+                    ids[i] = eval_expr(cone, p, tape, regs, syms)? as u32;
                 }
                 for &id in &ids[..parts.len()] {
                     buf.push_str(syms.get(id));
@@ -698,7 +726,7 @@ fn eval_expr(expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymIntern
             } else {
                 let mut v = Vec::with_capacity(parts.len());
                 for p in parts {
-                    v.push(eval_expr(p, tape, regs, syms)? as u32);
+                    v.push(eval_expr(cone, p, tape, regs, syms)? as u32);
                 }
                 for id in v {
                     buf.push_str(syms.get(id));
@@ -707,21 +735,21 @@ fn eval_expr(expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymIntern
             Some(i64::from(syms.intern(&buf)))
         }
         Expr::InSymSet(subj, set) => {
-            let id = eval_expr(subj, tape, regs, syms)? as u32;
+            let id = eval_expr(cone, subj, tape, regs, syms)? as u32;
             Some(i64::from(set.contains(&id)))
         }
         Expr::StrTest { op, subject, pattern } => {
-            let sid = eval_expr(subject, tape, regs, syms)? as u32;
-            let pid = eval_expr(pattern, tape, regs, syms)? as u32;
+            let sid = eval_expr(cone, subject, tape, regs, syms)? as u32;
+            let pid = eval_expr(cone, pattern, tape, regs, syms)? as u32;
             let hit = if op == "equals" {
                 sid == pid
             } else {
-                eval_dynamic_str_test(op, syms.get(sid), syms.get(pid))
+                eval_dynamic_str_test(cone, op, sid, pid, syms)
             };
             Some(i64::from(hit))
         }
         Expr::StrTestConst { matcher, subject } => {
-            let sid = eval_expr(subject, tape, regs, syms)? as u32;
+            let sid = eval_expr(cone, subject, tape, regs, syms)? as u32;
             Some(i64::from(matcher.0.is_match(syms.get(sid))))
         }
         Expr::Call { name, args, ret } => {
@@ -730,7 +758,7 @@ fn eval_expr(expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymIntern
             let mut nums = [0i64; 8];
             let mut n_nums = 0usize;
             for (arg_e, is_text) in args {
-                let v = eval_expr(arg_e, tape, regs, syms)?;
+                let v = eval_expr(cone, arg_e, tape, regs, syms)?;
                 if *is_text {
                     text_ids[n_texts] = v as u32;
                     n_texts += 1;
@@ -777,7 +805,7 @@ fn eval_step(
         }
         let start = pending.len();
         for ha in head_args {
-            let Some(v) = eval_expr(ha, tape, regs, syms) else {
+            let Some(v) = eval_expr(cone, ha, tape, regs, syms) else {
                 pending.truncate(start);
                 return;
             };
@@ -788,7 +816,7 @@ fn eval_step(
 
     match &ops[pc] {
         Op::EvalBind { dst, expr } => {
-            let Some(v) = eval_expr(expr, tape, regs, syms) else { return };
+            let Some(v) = eval_expr(cone, expr, tape, regs, syms) else { return };
             regs[*dst as usize] = v;
             eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
         }
@@ -799,8 +827,8 @@ fn eval_step(
             }
         }
         Op::Cmp { l, op, r, ty } => {
-            let Some(lv) = eval_expr(l, tape, regs, syms) else { return };
-            let Some(rv) = eval_expr(r, tape, regs, syms) else { return };
+            let Some(lv) = eval_expr(cone, l, tape, regs, syms) else { return };
+            let Some(rv) = eval_expr(cone, r, tape, regs, syms) else { return };
             let ok = if *ty == ColType::Sym && !matches!(op, CmpOp::Eq | CmpOp::Ne) {
                 let ls = syms.get(lv as u32);
                 let rs = syms.get(rv as u32);
@@ -903,6 +931,9 @@ fn eval_step(
             }
         }
         Op::NearestFromAnc { anc_reg, ks, node_reg } => {
+            if tape.ks_is_absent(*ks) {
+                return;
+            }
             let a = regs[*anc_reg as usize] as u32;
             let ai = a as usize;
             if ai < tape.n {
@@ -919,6 +950,9 @@ fn eval_step(
             }
         }
         Op::ScanNearest { ks, node_reg, anc_bind } => {
+            if tape.ks_is_absent(*ks) {
+                return;
+            }
             let near = &tape.near_ks[*ks];
             for (l, &a) in near.iter().enumerate() {
                 if a != NONE {
@@ -930,6 +964,9 @@ fn eval_step(
             }
         }
         Op::NearChildFromAnc { anc_reg, ks, node_reg, child_bind, field_id, field_bind } => {
+            if tape.ks_is_absent(*ks) {
+                return;
+            }
             let a = regs[*anc_reg as usize] as u32;
             let ai = a as usize;
             if ai < tape.n {
@@ -1020,6 +1057,19 @@ fn eval_step(
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n && apply_col_bind(*ord_bind, tape.node_order(n), regs) {
                 eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::NodeStart { node_reg, start_bind } => {
+            let n = regs[*node_reg as usize] as usize;
+            if n < tape.n && apply_col_bind(*start_bind, i64::from(tape.start[n]), regs) {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::ScanNodeStart { node_bind, start_bind } => {
+            for l in 0..tape.n {
+                if apply_col_bind(*node_bind, l as i64, regs) && apply_col_bind(*start_bind, i64::from(tape.start[l]), regs) {
+                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                }
             }
         }
         Op::DocOfNode { doc_bind } => {
@@ -1183,7 +1233,7 @@ fn eval_step(
         }
         Op::Nearest { node_reg, ks, anc_bind, neg } => {
             let n = regs[*node_reg as usize] as usize;
-            let a = if n < tape.n { tape.near_ks[*ks][n] } else { NONE };
+            let a = tape.near_of(*ks, n);
             if *neg {
                 let hit = a != NONE && match *anc_bind {
                     ColBind::Wild => true,
@@ -1199,11 +1249,7 @@ fn eval_step(
         }
         Op::NearChild { node_reg, ks, anc_bind, child_bind, field_id, field_bind, neg } => {
             let n = regs[*node_reg as usize] as usize;
-            let (a, c) = if n < tape.n {
-                (tape.near_ks[*ks][n], tape.near_child_ks[*ks][n])
-            } else {
-                (NONE, NONE)
-            };
+            let (a, c) = (tape.near_of(*ks, n), tape.near_child_of(*ks, n));
             // `rr_near_child` requires `n` strictly below `c` (so `c != n as u32`) AND `c` has a field!
             let has_row = a != NONE && c != NONE && (c as usize) != n && {
                 let ci = c as usize;
@@ -1250,7 +1296,7 @@ fn eval_step(
         }
         Op::InsideKs { node_reg, ks, anc_bind, neg } => {
             let n = regs[*node_reg as usize] as usize;
-            if n >= tape.n {
+            if n >= tape.n || tape.ks_is_absent(*ks) {
                 if *neg {
                     eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
                 }
@@ -1520,40 +1566,61 @@ fn eval_step(
                 }
                 return;
             }
-            if st.kind == StoreKind::NodeIndexed && key_cols.as_slice() == [0] {
+            if key_cols.len() == st.width && eq_checks.is_empty() {
+                let mut buf = [0i64; 16];
+                let hit = if st.width <= 16 {
+                    for (i, &rc) in key_srcs.iter().enumerate() {
+                        buf[key_cols[i] as usize] = read_rc(rc, regs);
+                    }
+                    st.contains_exact(&buf[..st.width])
+                } else {
+                    let mut v = vec![0i64; st.width];
+                    for (i, &rc) in key_srcs.iter().enumerate() {
+                        v[key_cols[i] as usize] = read_rc(rc, regs);
+                    }
+                    st.contains_exact(&v)
+                };
+                if hit {
+                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                }
+                return;
+            }
+            if st.kind == StoreKind::NodeIndexed && key_cols.first() == Some(&0) {
                 let node = read_rc(key_srcs[0], regs) as u32;
                 let ni = node as usize;
-                if ni >= st.head_by_node.len() {
+                if ni >= st.head_by_node.len() || st.head_by_node[ni] == u32::MAX {
                     return;
                 }
-                let mut cur = st.head_by_node[ni];
-                let w = st.width;
-                while cur != u32::MAX {
-                    let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
-                    let mut ok = true;
-                    for &(a, b) in eq_checks {
-                        if row[a as usize] != row[b as usize] {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok {
-                        for (c, &cb) in cols.iter().enumerate() {
-                            if c == 0 {
-                                continue;
-                            }
-                            if !apply_col_bind(cb, row[c], regs) {
+                if key_cols.len() == 1 || !st.is_node_overflow() {
+                    let mut cur = st.head_by_node[ni];
+                    let w = st.width;
+                    while cur != u32::MAX {
+                        let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
+                        let mut ok = true;
+                        for &(a, b) in eq_checks {
+                            if row[a as usize] != row[b as usize] {
                                 ok = false;
                                 break;
                             }
                         }
+                        if ok {
+                            for (c, &cb) in cols.iter().enumerate() {
+                                if c == 0 {
+                                    continue;
+                                }
+                                if !apply_col_bind(cb, row[c], regs) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok {
+                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        }
+                        cur = st.next_row[cur as usize];
                     }
-                    if ok {
-                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
-                    }
-                    cur = st.next_row[cur as usize];
+                    return;
                 }
-                return;
             }
             let Some(ix) = st.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) else {
                 return;
@@ -1602,7 +1669,10 @@ fn eval_step(
                     }
                     st.contains_exact(&v)
                 }
-            } else if st.kind == StoreKind::NodeIndexed && key_cols.first() == Some(&0) {
+            } else if st.kind == StoreKind::NodeIndexed
+                && key_cols.first() == Some(&0)
+                && (key_cols.len() == 1 || !st.is_node_overflow())
+            {
                 let node = read_rc(key_srcs[0], regs) as u32;
                 let ni = node as usize;
                 let mut found = false;

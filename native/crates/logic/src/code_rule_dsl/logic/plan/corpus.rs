@@ -2371,14 +2371,15 @@ fn run_observed_within(
         constants::state_options(v, &rows.option, &rows.option_item)?;
         constants::state_references(v)?;
         cone_capture_setting(v)?;
-        state_cones(v)?;
         match options.get(constants::OWN).and_then(|v| v.as_array()) {
             Some(wanted) => {
                 let wanted: Vec<String> = wanted.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
                 *v = constants::as_outputs_of(v, &wanted)?;
+                state_cones(v)?;
                 Ok(Default::default())
             }
             None => {
+                state_cones(v)?;
                 let (consulted, plans, frame, solved) = constants::fold(v, programs, read, added, root, modes, binding, chunk_nodes, typing, options)?;
                 constants_frames.borrow_mut().extend(frame);
                 constants_native.set(solved);
