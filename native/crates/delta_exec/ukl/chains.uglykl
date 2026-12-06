@@ -516,8 +516,12 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
             q = term_at;
         } else {
             bool lead = p > 0u || term != NONE || recheck;
-            for (uint32_t x = 0u; x < n && q == NONE && lead; x++)
-                if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, o, s, m, rule, ch_lkey(k, m, rule, ob, kat, x), single, recheck, head)) q = x;
+            // The steps in key order, each from the last (`ch_lkey` would walk to each from the first: O(x) walks).
+            uint32_t xid = NONE;
+            for (uint32_t x = 0u; x < n && q == NONE && lead; x++) {
+                xid = kat != NONE ? ch_lkey(k, m, rule, ob, kat, x) : x == 0u ? ch_next_step(k, m, rule, true, 0, 0) : ch_next_step(k, m, rule, false, ch_sk(k, xid), ch_sj(k, xid));
+                if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, o, s, m, rule, xid, single, recheck, head)) q = x;
+            }
             bool tested = q != NONE;
             for (uint32_t x = 0u; x < n && q == NONE; x++)
                 if ((placed >> x & 1u) == 0u) q = x;

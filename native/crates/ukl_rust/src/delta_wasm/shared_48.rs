@@ -8,6 +8,67 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use rerail_ukl_lanes::wasm::w8::*;
 use super::shared::*;
 
+/// `k0_is_shape`, called.
+#[target_feature(enable = "simd128")]
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn ia4633d48b28a70d2(cx: Cx, k: R<2>, a0: u64, a1: u32) -> bool {
+	let mut v2: R<2>;
+	let mut v18: u64;
+	let mut v19: i64;
+	let mut v42: bool;
+	let mut v24: u64;
+	let mut v25: u64;
+	let mut v26: u64;
+	let mut v27: u64;
+	let mut v28: u64;
+	let mut v29: u32;
+	let mut v34: u32;
+	let mut v39: u32;
+	let mut v40: bool;
+	let mut v45: u64;
+	let mut v50: u32;
+	let mut v51: i64;
+	let mut v52: i64;
+	let mut v53: bool;
+	'b3: {
+		v2 = k;
+		v18 = a0.wrapping_add(224u64);
+		v19 = (((v18 as u64)) as *const i64).read_unaligned();
+		if ((v19 == (0i64 as i64))) {
+			v42 = false;
+			break 'b3;
+		} else {
+			v24 = (((a0.wrapping_add(24u64) as u64)) as *const u64).read_unaligned();
+			v25 = a0.wrapping_add(8u64);
+			v26 = (((v25 as u64)) as *const u64).read_unaligned();
+			v27 = a0.wrapping_add(40u64);
+			v28 = (((v25 as u64)) as *const u64).read_unaligned();
+			v29 = ie9d144d0429d4f4f(Cx { fp: cx.fp.wrapping_add(3584), ..cx }, v2, v26, v27, v28, a1);
+			v34 = (((v24.wrapping_add(((336u32.wrapping_add(4u32.wrapping_mul(v29)) as u64))) as u64)) as *const u32).read_unaligned();
+			if ((((v34 & 65535u32)) != 18u32)) {
+				v42 = false;
+				break 'b3;
+			} else {
+				v39 = i66cf2614b8faf144(Cx { fp: cx.fp.wrapping_add(1536), ..cx }, v2, a0, a1, 2u32);
+				v40 = (v39 != 4294967295u32);
+				if v40 {
+					v45 = (((a0.wrapping_add(16u64) as u64)) as *const u64).read_unaligned();
+					v50 = (((v45.wrapping_add(((328u32.wrapping_add(8u32.wrapping_mul(v39)) as u64))) as u64)) as *const u32).read_unaligned();
+					v51 = (v50 as i64);
+					v52 = (((v18 as u64)) as *const i64).read_unaligned();
+					v53 = (v51 == v52);
+					v42 = v53;
+					break 'b3;
+				} else {
+					v42 = v40;
+					break 'b3;
+				}
+			}
+		}
+	}
+	return v42;
+}
+
 /// `delta_work`, called.
 #[inline(never)]
 #[target_feature(enable = "simd128")]
