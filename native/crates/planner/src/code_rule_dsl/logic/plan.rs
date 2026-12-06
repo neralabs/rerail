@@ -3182,6 +3182,90 @@ impl<'a> Strand<'a> {
         }
     }
 
+    /// Runs a discovered multi-stratum `FusedCone` on this strand's worker thread (falling back to running each
+    /// member stratum on the same strand if `try_run_fused_cone_members` declines), holding the strand's atom
+    /// reservation until completion.
+    fn run_fused_cone(
+        &mut self,
+        cone: &rerail_exec::cones::FusedCone,
+        members: &[(super::front::CompAt, Vec<RuleKey>)],
+        times: &mut Vec<MemberTime>,
+        reserved: &mut crate::content_store::atoms::Reserved,
+    ) -> (usize, Option<Result<(Option<String>, Option<String>)>>) {
+        let t0 = std::time::Instant::now();
+        times.clear();
+        times.resize(members.len(), (t0, t0, [0.0; 3]));
+        struct End<'r>(Option<crate::content_store::atoms::Reservation>, &'r mut crate::content_store::atoms::Reserved);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                if let Some(r) = self.0.take() {
+                    *self.1 = r.end();
+                }
+            }
+        }
+        let _end = End(Some(crate::content_store::atoms::reserving(&self.1)), reserved);
+        let cone_label = cone.exits.first().map_or("cone", String::as_str);
+        let mut seg = [0.0f64; 3];
+        let res = {
+            let _span = super::profile::span(|| format!("cone {cone_label} (in a job)"));
+            segment(&mut seg, || self.0.try_run_fused_cone_members(members, cone))
+        };
+        let now = std::time::Instant::now();
+        match res {
+            Ok((true, _)) => {
+                for t in times.iter_mut() {
+                    t.0 = t0;
+                    t.1 = now;
+                }
+                if let Some(last) = times.last_mut() {
+                    last.2 = seg;
+                }
+                (members.len(), None)
+            }
+            Ok((false, already_ended)) => {
+                for (k, (scc, rules)) in members.iter().enumerate() {
+                    if already_ended.contains(&cone.strata[k]) {
+                        times[k].0 = t0;
+                        times[k].1 = now;
+                        continue;
+                    }
+                    times[k].0 = std::time::Instant::now();
+                    let ran = {
+                        let _span = super::profile::span(|| format!("stratum {} (cone fallback in a job)", stratum_label(scc)));
+                        segment(&mut times[k].2, || self.0.native_stratum(scc, rules))
+                    };
+                    match ran {
+                        Ok(Native::Ran) => {
+                            times[k].1 = std::time::Instant::now();
+                        }
+                        Ok(Native::Waiting(d)) => {
+                            let mut w = vec![(k, d)];
+                            while !w.is_empty() {
+                                if let Err(e) = super::lanes::wave::flush(w.len()).map_err(Error::Plan) {
+                                    return (k, Some(Err(e)));
+                                }
+                                for (wk, wd) in std::mem::take(&mut w) {
+                                    match segment(&mut times[wk].2, || self.0.native_resume(wd)) {
+                                        Ok(Native::Ran) => times[wk].1 = std::time::Instant::now(),
+                                        Ok(Native::Waiting(wd2)) => w.push((wk, wd2)),
+                                        Ok(Native::Declined) => return (k, Some(Ok((self.0.why_not.take(), self.0.why_class.take())))),
+                                        Ok(Native::Asking(..)) => return (k, Some(Err(Error::Plan(format!("{scc:?}: requests posted off the run's thread"))))),
+                                        Err(e) => return (k, Some(Err(e))),
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Native::Asking(..)) => return (k, Some(Err(Error::Plan(format!("{scc:?}: requests posted off the run's thread"))))),
+                        Ok(Native::Declined) => return (k, Some(Ok((self.0.why_not.take(), self.0.why_class.take())))),
+                        Err(e) => return (k, Some(Err(e))),
+                    }
+                }
+                (members.len(), None)
+            }
+            Err(e) => (0, Some(Err(e))),
+        }
+    }
+
     /// Runs `f` in the strand's reservation (decision 0114 §4), as `run_members` runs its members: what it made is added
     /// to `reserved`.
     fn reserving<R>(&mut self, reserved: &mut crate::content_store::atoms::Reserved, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -4505,6 +4589,19 @@ impl<'a> Run<'a, '_> {
         by_stratum: &[Vec<RuleKey>],
         cone: &rerail_exec::cones::FusedCone,
     ) -> Result<(bool, HashSet<usize>)> {
+        let members: Vec<(super::front::CompAt, Vec<RuleKey>)> = cone
+            .strata
+            .iter()
+            .map(|&m| (super::front::CompAt::of(sccs, m), by_stratum[m].clone()))
+            .collect();
+        self.try_run_fused_cone_members(&members, cone)
+    }
+
+    fn try_run_fused_cone_members(
+        &mut self,
+        members: &[(super::front::CompAt, Vec<RuleKey>)],
+        cone: &rerail_exec::cones::FusedCone,
+    ) -> Result<(bool, HashSet<usize>)> {
         let mut already_ended = HashSet::new();
         if !self.fx().direct {
             return Ok((false, already_ended));
@@ -4512,8 +4609,8 @@ impl<'a> Run<'a, '_> {
         // Temporarily mark every relation produced inside the cone as `native_rels` so downstream cone strata emit
         // `Source::Native(rel)` which `fuse_archived_specs` rewrites into intra-cone `Source::Full(head_idx)`.
         let mut temp_added = Vec::new();
-        for &m in &cone.strata {
-            for rel in sccs[m].iter() {
+        for (scc, _) in members {
+            for rel in scc.iter() {
                 if self.native_rels.insert(rel.to_owned()) {
                     temp_added.push(rel.to_owned());
                 }
@@ -4523,15 +4620,13 @@ impl<'a> Run<'a, '_> {
         let mut specs = Vec::with_capacity(cone.strata.len());
         let mut ok = true;
         with_speculative_plans(|| -> Result<()> {
-            for &m in &cone.strata {
-                let scc = super::front::CompAt::of(sccs, m);
-                let rules = &by_stratum[m];
-                match self.setfix_spec(&scc, rules)? {
+            for (&m, (scc, rules)) in cone.strata.iter().zip(members) {
+                match self.setfix_spec(scc, rules)? {
                     Specced::Made(specd) => specs.push(specd.spec),
                     Specced::Ended(ran) => {
                         if ran {
                             already_ended.insert(m);
-                            ended_rels.extend(sccs[m].iter().map(str::to_owned));
+                            ended_rels.extend(scc.iter().map(str::to_owned));
                         }
                         ok = false;
                         break;
@@ -9045,6 +9140,11 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unheld: BTreeSet<String> = BTreeSet::new();
     let mut evaluated: Vector<usize> = rerail_blocks::vector::Vector::new();
     let (mut clean_strata, mut held_again, mut held_rows) = (0usize, 0usize, 0usize);
+    // Prime `RunAtoms` on the main connection before any `Strand` job runs so worker threads (`Db::detached`, no SQL)
+    // always find the cached `Arc<Atoms>` for `ClassExecutor` and fused cone execution.
+    if class_run::class_exec_on() || cone_exec_on {
+        let _ = run.run_atoms();
+    }
     // Deferred cone strata not yet executed (held back from `ReadsLeft::passed` and `Board::advance` until their exit
     // stratum finishes running the cone, then retired together so downstream strata unlock in parallel on `Board`).
     let mut pending_cone_strata: HashSet<usize> = cone_deferred.clone();
@@ -9052,13 +9152,12 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Under kept strata (a session's cross part), only the strata that certainly run are issued (`load_early`). Not
     // in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
-    // Enabled even with `RERAIL_CONE_EXEC=on`: cone members are marked ineligible on the board so cones execute intact
-    // at their exit stratum while all other strata run in parallel across worker threads.
+    // Enabled even with `RERAIL_CONE_EXEC=on`: discovered cones are registered on `Board` so each cone runs as a
+    // parallel component job on worker threads once its external producers retire.
     let mut board = (issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| {
         let mut b = issue::Board::new(&sccs, &deps);
         if !cone_at_exit.is_empty() {
-            let members: HashSet<usize> = cone_deferred.iter().copied().chain(cone_at_exit.keys().copied()).collect();
-            b.set_cone_members(members);
+            b.set_cones(cone_at_exit.values().cloned().collect());
         }
         b
     });
@@ -9232,12 +9331,59 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         if !read_out.is_empty() {
             super::native::component::unindex(db, &read_out);
         }
+        // When cones are active on `Board`, issue any newly ready cones/strata before skipping `cone_deferred` or
+        // retiring `cone_at_exit` so worker threads stay fed even across consecutive cone strata.
+        if (!cone_deferred.is_empty() || !cone_at_exit.is_empty())
+            && (cone_deferred.contains(&at) || cone_at_exit.contains_key(&at))
+            && let Some(b) = board.as_mut()
+        {
+            let rules_of = |j: usize| -> Vec<RuleKey> { sccs[j].iter().flat_map(|rel| rules_by.get(rel).into_iter().flatten().copied()).collect() };
+            let mut load_early = |j: usize, _run: &Run<'_, '_>| -> Result<bool> {
+                if let Some(load) = hooks.load.as_deref_mut() {
+                    let now: Vec<String> = std::mem::take(&mut loads[j]);
+                    if !now.is_empty() {
+                        load(&now)?;
+                    }
+                }
+                Ok(strata_kept.is_none())
+            };
+            b.collect(&mut run, stream, &ambient)?;
+            b.issue(at, &mut run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)?;
+        }
         // Deferred cone strata run after `loads[at]` / `unloads[at]` / `after_last[at]` so every base input needed by
         // the cone is already loaded and no upstream relation is released early.
         if cone_deferred.contains(&at) {
             continue;
         }
         if let Some(cone) = cone_at_exit.remove(&at) {
+            // Fast path: if `Board` already issued this cone onto a worker thread, retire it here (usually instant if
+            // it ran in parallel behind earlier strata!) and unlock its downstream readers.
+            if board.as_ref().is_some_and(|b| b.is_issued(at)) {
+                let rules_of = |j: usize| -> Vec<RuleKey> { sccs[j].iter().flat_map(|rel| rules_by.get(rel).into_iter().flatten().copied()).collect() };
+                let mut load_early = |j: usize, _run: &Run<'_, '_>| -> Result<bool> {
+                    if let Some(load) = hooks.load.as_deref_mut() {
+                        let now: Vec<String> = std::mem::take(&mut loads[j]);
+                        if !now.is_empty() {
+                            load(&now)?;
+                        }
+                    }
+                    Ok(strata_kept.is_none())
+                };
+                let got = board.as_mut().unwrap().retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
+                    if let Some(rl) = reads_left.as_mut() {
+                        let gone = rl.finished(b.take_finished());
+                        release_unread(db, run, gone, &pinned, &held, &input_set, &last, at, &mut early);
+                    }
+                    b.issue(at, run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)
+                })?;
+                if matches!(got, issue::Got::Ran) {
+                    for &m in &cone.strata {
+                        pending_cone_strata.remove(&m);
+                        outcome.native.insert(stratum_key(&sccs[m]));
+                    }
+                    continue;
+                }
+            }
             // Ensure any pending device wave or async requests read by deferred strata of `cone` have completed.
             if !asked.is_empty() {
                 let cone_reads_asked = |asked: &[Asked<Run<'_, '_>>]| {
