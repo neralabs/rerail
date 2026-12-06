@@ -778,12 +778,6 @@ pub struct OnConn {
     given: parking_lot::Mutex<HashMap<String, [Arc<InRel>; 4]>>,
     /// Told to the machine's `Held` (heap sampling on): the profile reads its relations at the footprint's peak.
     noted: std::sync::atomic::AtomicBool,
-    /// The histograms `step_histograms` counted off its runs' input relations, by the relation's id, the step's
-    /// constants, the columns and the sample's cap: an input's rows do not change while it lives, and a rule split
-    /// by constants into many lines (one per pair of kinds) asks the same of each. Each kept while its relation lives:
-    /// a relation released (decision 0592) took its histograms with it only when the chunk's relations went, and they
-    /// were what stood at the peak of them (ab197).
-    histograms: parking_lot::Mutex<HashMap<(u64, Vec<(usize, i64)>, Vector<usize>, usize), (std::sync::Weak<InRel>, Histogram)>>,
 }
 
 /// A map of the run's held relations whose changes file the run's records of them (`plan_at::held::Held`, the Class
@@ -7250,14 +7244,13 @@ pub fn step_histograms(conn: impl Scoped, name: &str, line: usize, whole: bool, 
         (false, _) => None,
     });
     let Some(j) = j else { return Ok(vec![None; wanted.len()]) };
-    let on = on(conn);
     Ok(wanted.iter().map(|(at, cols)| {
         // `at` is the plan's step: the atom is the step made first for it.
         let Some(Step::Atom { src, neg: false, keys, .. }) = j.step_of(*at).and_then(|s| j.steps.get(s)) else { return None };
         let consts: Vec<(usize, i64)> = keys.iter().filter_map(|&(c, k)| match k { Key::Const(v) => Some((c, v)), Key::Slot(_) => None }).collect();
-        let mut counts = Counts::new();
-        let mut passed = 0u64;
-        let mut count = |n: usize, value: &dyn Fn(u32, usize) -> Option<i64>| -> u64 {
+        let build = |n: usize, value: &dyn Fn(u32, usize) -> Option<i64>| -> Histogram {
+            let mut counts = Counts::new();
+            let mut passed = 0u64;
             let stride = n.div_ceil(cap.max(1)).max(1);
             let mut id = 0usize;
             let mut buf = [0u64; 64];
@@ -7278,39 +7271,35 @@ pub fn step_histograms(conn: impl Scoped, name: &str, line: usize, whole: bool, 
             if bn > 0 {
                 counts.add_batch_ones(&buf[..bn]);
             }
-            stride as u64
+            let stride = stride as u64;
+            if stride > 1 {
+                counts.scale(stride);
+            }
+            (passed * stride, Arc::new(counts))
         };
-        let stride = match src {
+        match src {
             Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => {
                 let rel = &store.rels[*r];
-                count(rel.n, &|i, c| (!rel.dead(i)).then(|| rel.value(i as usize, c)))
+                Some(build(rel.n, &|i, c| (!rel.dead(i)).then(|| rel.value(i as usize, c))))
             }
             // Rows made per looked-up value (a tree axis, `within`): read whole, every one is made (159 M rows of
             // `within`'s chains on 3,089 files, 2.6 GB, for one histogram). Their counts are the structure's, not a
             // histogram's: no histogram, as for a step that is not a positive atom.
-            Src::In(rel, _) if j.bound(rel).view.as_ref().is_some_and(|v| v.src.made_on_lookup()) => return None,
+            Src::In(rel, _) if j.bound(rel).view.as_ref().is_some_and(|v| v.src.made_on_lookup()) => None,
             Src::In(rel, _) => {
                 let rel = j.bound(rel);
-                // Counted once per input, constants and columns (`OnConn::histograms`).
-                let key = (rel.uid.0, consts.clone(), cols.clone(), cap);
-                if let Some((_, h)) = on.histograms.lock().get(&key) {
-                    return Some(h.clone());
-                }
-                let stride = count(rel.len(), &|i, c| (!is_dead(&rel.dead, i)).then(|| rel.at(i as usize).read().at(c)));
-                if stride > 1 {
-                    counts.scale(stride);
-                }
-                let h = (passed * stride, Arc::new(counts));
-                let mut cached = on.histograms.lock();
-                cached.retain(|_, (r, _)| r.strong_count() > 0);
-                cached.insert(key, (Arc::downgrade(rel), h.clone()));
-                return Some(h);
+                // Counted once per shared `InRel`, constants, columns, and cap (`InRel::histograms`), shared across
+                // every chunk/connection reading the same `Arc<InRel>` and freed automatically when `InRel` drops.
+                let key = (consts.clone(), cols.clone(), cap);
+                let cell = {
+                    let mut cached = rel.histograms.lock();
+                    Arc::clone(cached.entry(key).or_insert_with(|| Arc::new(std::sync::OnceLock::new())))
+                };
+                Some(cell.get_or_init(|| {
+                    build(rel.len(), &|i, c| (!is_dead(&rel.dead, i)).then(|| rel.at(i as usize).read().at(c)))
+                }).clone())
             }
-        };
-        if stride > 1 {
-            counts.scale(stride);
         }
-        Some((passed * stride, Arc::new(counts)))
     }).collect())
 }
 
@@ -8022,6 +8011,9 @@ pub struct InRel { pub k: usize, n: usize, rows: Rows, pub view: Option<View>, b
                    /// Its value bitmaps by column (`bitmaps::ValueBitmaps`, the order planner's bitmap form), made
                    /// where a plan serves a read by them (`InRel::bitmaps_of`), shared by every read of the column.
                    bitmaps: Mutex<HashMap<usize, Arc<bitmaps::ValueBitmaps>>>,
+                   /// Histograms counted off this input by `(consts, cols, cap)` (`step_histograms`), shared across
+                   /// every connection/chunk reading this `Arc<InRel>` (via `OnceLock` so concurrent chunks count once).
+                   histograms: parking_lot::Mutex<HashMap<(Vec<(usize, i64)>, Vector<usize>, usize), Arc<std::sync::OnceLock<Histogram>>>>,
                    /// Indexes the level's builds ahead made in its block (decision 0706, `access::items`): a reader
                    /// that found none looks again only when this has moved.
                    ahead: std::sync::atomic::AtomicU32,
@@ -9052,7 +9044,6 @@ pub fn forget_inputs_of(conn: &Connection, tables: &[String]) {
 pub fn forget_derived(conn: &Connection) {
     let on = on(conn);
     on.derived.write().clear();
-    on.histograms.lock().clear();
 }
 
 /// A native relation of `conn`'s run, for a caller that keeps it past the run with the indexes it has (a session's
@@ -9329,7 +9320,7 @@ pub fn hold_held_opt(
         ranges: Default::default(),
         counted: Default::default(),
         tables: Default::default(),
-        bitmaps: Default::default(),
+        bitmaps: Default::default(), histograms: Default::default(),
         ahead: Default::default(),
         name: Default::default(),
         from: None,
@@ -9640,7 +9631,7 @@ pub fn give_versions(conn: impl Scoped, table: &str, types: Vec<u8>, given: [(Ar
         at += 1;
         let view = View::of_held(Arc::clone(rec.view.as_ref().expect("a given version is a view of its source")));
         let name = rec.name.clone();
-        let rel = Arc::new(InRel { vers: Default::default(), viewed, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types: types.clone(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: Some(rec) });
+        let rel = Arc::new(InRel { vers: Default::default(), viewed, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types: types.clone(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: Some(rec) });
         if let Some(name) = name {
             let _ = rel.name.set(name);
         }
@@ -9848,7 +9839,7 @@ impl InRel {
         let k = types.len();
         let rows = Rows::frozen(k, rows, n);
         let sorted = stated_sorted(&rows, k, n);
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// Its columns' value types (the engine's codes).
     /// Its table's name, once the run holds it by name.
@@ -9877,7 +9868,7 @@ impl InRel {
         let k = types.len();
         let rows = Rows::frozen(k, flat, n);
         let sorted = if scan_sorted { stated_sorted(&rows, k, n) } else { runs::Sorted::no_rows() };
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a
     /// `SELECT cols ... WHERE c = v` input (`cols` empty: `SELECT 1`, a gate's, its one column no source column).
@@ -9886,7 +9877,7 @@ impl InRel {
         let k = types.len();
         debug_assert!(cols.len() == k || cols.is_empty());
         let view = View::new(src, cols, Some(OnceLock::new()), eqs, None);
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// A view of `src`'s columns `cols`, read in place (`hold_view_in_place`): its rows the source's, row for row, a
     /// row found by a column the source keys (`Keyed`).
@@ -9895,7 +9886,7 @@ impl InRel {
         debug_assert_eq!(cols.len(), k);
         let keyed = Keyed::of(&src, &cols);
         let view = View::new(src, cols, None, Vec::new(), None);
-        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// A relation of `n` rows, flat (`types.len()` values each), as a stored frame gives them (t33 K4): read as a
     /// relation the run derived.
@@ -9913,7 +9904,7 @@ impl InRel {
         let k = types.len();
         let rows = Rows::frozen(k, rows, n);
         let sorted = stated_sorted(&rows, k, n);
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// A kept recursive relation (`packed`, an entry that keeps its rows' levels) read in for a run that maintains it
     /// (`Rel::based`), its types the engine's `types`: `None` when it keeps no levels or is not of `types`' width.
@@ -10021,7 +10012,7 @@ impl InRel {
         debug_assert!(level.is_empty() || level.len() == n, "{} levels of {n} rows", level.len());
         let ndead = dead.iter().map(|w| w.count_ones() as usize).sum();
         let sorted = stated_sorted(&rows, k, n);
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None, record: None })
     }
     /// Its rows, as a source of columns `names`.
     pub fn source(self: &Arc<Self>, names: Vec<String>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
@@ -10974,7 +10965,7 @@ impl InRel {
                 sorted: runs::Sorted::no_rows(), sketches: rel.sketches, serves: rel.serves,
                 dead: rel.dead, ndead: 0, summaries: rel.summaries, measured: Default::default(),
                 ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(),
-                tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(),
+                tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(),
                 name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(),
                 level: rel.level, stats: rel.stats, record: None,
             };
@@ -11025,7 +11016,7 @@ impl InRel {
         let sorted = sorted_into_block(sorted, &rows, rel.n);
         let dead = in_block_dead(rel.dead, &rows);
         InRel { vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: rel.n, rows, view: None, base: false, types: rel.types, syms: rel.syms, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains, sorted,
-                sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats, record: None }
+                sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats, record: None }
     }
     /// `rel`'s live rows sorted on one column, stably (decision 0678 step 8; as the keep sorts a kept relation):
     /// column 0, unless they lie in order on it or on another column already (a join's output, in its probe side's
@@ -11058,7 +11049,7 @@ impl InRel {
         }
         let level = crate::code_rule_dsl::facts::rows::collect_in(rows.home().as_ref(), level);
         InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types: rel.types, syms: rel.syms, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted,
-                sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats, record: None }
+                sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats, record: None }
     }
     /// What `delta_since_mark` needs of this relation later, without holding it: its address, rows and dead rows.
     /// The rows whose columns `cols` hold `key`, each given to `f` (a row: its value of a column), read as a join
@@ -11496,7 +11487,7 @@ impl InRel {
     }
     /// No rows, `k` columns.
     fn empty(k: usize) -> InRel {
-        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None }
+        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None }
     }
     /// Rows, levels held, and whether it is a view (`RERAIL_LEVELS_WHY`).
     pub fn levels_shape(&self) -> (usize, usize, bool) {
@@ -11621,7 +11612,7 @@ impl InRel {
                 let every = InRel::held(self.rows.shared(self.n), self.n, self.types.clone(), rerail_blocks::vector::Vector::new());
                 let view = View::new(every.source(names), (0..k).collect(), Some(OnceLock::from(ids)), Vec::new(), None);
                 let n = view.len();
-                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), syms: self.syms.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None }))
+                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), syms: self.syms.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None }))
             }
         }
     }
@@ -11631,7 +11622,7 @@ impl InRel {
         let k = names.len();
         let n = ids.len();
         let view = View::new(src, (0..k).collect(), Some(OnceLock::from(ids)), Vec::new(), None);
-        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None });
+        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None });
         rel.source(names)
     }
     /// A relation read in place from every row of `src`, its columns in order (`hold_source`).
@@ -11641,7 +11632,7 @@ impl InRel {
         // step's probes is not sorted again (decision 0187).
         let sorted = runs::Sorted::no_rows();
         let view = View::new(src, (0..k).collect(), None, Vec::new(), None);
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     pub fn in_block(&self) -> Option<InBlock> {
         if self.view.is_some() || self.k == 0 {
@@ -12545,7 +12536,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
         return Ok(rel);
     }
     let k = types.len();
-    let made = |n: usize, rows: Rows, view: Option<View>, sorted: runs::Sorted, dead: rerail_blocks::vector::Vector<u64>, ndead: usize| InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: Some(Arc::clone(&rec)) };
+    let made = |n: usize, rows: Rows, view: Option<View>, sorted: runs::Sorted, dead: rerail_blocks::vector::Vector<u64>, ndead: usize| InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: Some(Arc::clone(&rec)) };
     if let Some(view) = &rec.view {
         cone_capture::source(table.split(" WHERE ").next().unwrap_or(table), view.src.as_ref());
         // A `LayerSource` bound whole (Option A canonical `.blk` phase export): share one `Arc<InRel>` across
@@ -13351,7 +13342,7 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
 /// on its caller's thread, as before (to compare).
 /// Not under `walks_whole`.
-fn morsels_on() -> bool {
+pub fn morsels_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MORSELS").map_or(true, |v| v != "off")) && !rerail_prof::code_rule_dsl::logic::profile::bound::<WalksWhole>().0
 }
 
@@ -19001,7 +18992,7 @@ pub mod posted_tests {
     impl InRel {
         fn clone_rows(&self) -> InRel {
             InRel { vers: Default::default(), viewed: false, keyed: self.keyed.clone(), k: self.k, n: self.n, rows: self.rows.clone(), view: None, base: false, types: self.types.clone(), syms: self.syms.clone(), stored: self.stored, idx: Mutex::new(HashMap::default()), chains: self.chains.clone(), sorted: self.sorted.clone(),
-                    sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone(), record: self.record.clone() }
+                    sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), histograms: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone(), record: self.record.clone() }
         }
     }
 }

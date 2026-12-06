@@ -2505,7 +2505,7 @@ fn run_observed_within(
     let mut consulted: Vec<(String, String, String)> =
         if t.is_none() {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "observe document digests".into());
-            let phase_one_digests: rustc_hash::FxHashMap<String, String> = phases::phase_one(root, label)
+            let phase_one_digests: rustc_hash::FxHashMap<String, String> = phases::phase_one_for_root(root)
                 .map(|one| {
                     let mut m = rustc_hash::FxHashMap::with_capacity_and_hasher(
                         one.documents.len() + one.libraries.len(),

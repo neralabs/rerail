@@ -1117,19 +1117,6 @@ pub fn discover_per_file_cones(
     // executes dead internal strata nor materializes unused exit tables!
     let live_outside: Option<FxHashSet<RelId>> = if !outputs.is_empty() {
         let mut live_all: FxHashSet<RelId> = outputs.iter().copied().collect();
-        // Also keep any relation explicitly named in phase/export settings, just in case.
-        for (k, val) in crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(v) {
-            if matches!(k.as_str(), "export" | "phase") {
-                for tok in val.split_whitespace() {
-                    let clean = tok.trim_matches('"');
-                    if let Some(atom) = v.find(clean)
-                        && let Some(rid) = v.rel_of(atom)
-                    {
-                        live_all.insert(rid);
-                    }
-                }
-            }
-        }
         let native_by_rel: FxHashMap<RelId, &[RelId]> =
             about.natives.iter().map(|n| (n.rel, n.reads.as_slice())).collect();
         let req_by_ans: FxHashMap<RelId, Vec<RelId>> = {

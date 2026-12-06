@@ -165,6 +165,11 @@ pub fn phase_one(root: &Path, label: &str) -> Option<std::sync::Arc<PhaseOne>> {
     crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0.filter(|o| o.root == root && o.label == label)
 }
 
+/// Phase 1's result for `root` regardless of phase `label`, for reusing content SHA-256 digests across phases.
+pub fn phase_one_for_root(root: &Path) -> Option<std::sync::Arc<PhaseOne>> {
+    crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0.filter(|o| o.root == root)
+}
+
 /// Hands phase `name`'s upstream facts to its run until dropped.
 struct HandingDown {
     _handed: crate::code_rule_dsl::logic::profile::Bound,
