@@ -269,6 +269,16 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
     }
 
     #[inline]
+    fn has_avx512bw(&mut self) -> bool {
+        self.backend.x64_flags.has_avx512bw()
+    }
+
+    #[inline]
+    fn has_avx512vpopcntdq(&mut self) -> bool {
+        self.backend.x64_flags.has_avx512vpopcntdq()
+    }
+
+    #[inline]
     fn has_avx512bitalg(&mut self) -> bool {
         self.backend.x64_flags.has_avx512bitalg()
     }

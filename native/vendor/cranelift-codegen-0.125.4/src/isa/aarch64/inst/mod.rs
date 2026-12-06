@@ -923,6 +923,63 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_early_def(start);
             collector.reg_use(end);
         }
+        Inst::AmxSet | Inst::AmxClr | Inst::SmeZeroZa { .. } | Inst::SmePtrueS => {}
+        Inst::AmxOp { rn, .. } => {
+            collector.reg_use(rn);
+        }
+        Inst::SmeSmstart { .. } | Inst::SmeSmstop { .. } => {
+            // `smstart` and `smstop` zero all streaming vector registers `z0..z31` (which alias
+            // `v0..v31`). Declaring all 32 vector registers clobbered guarantees no NEON value
+            // stays live across a mode transition and causes the ABI prologue/epilogue to save
+            // and restore callee-saved `d8..d15` outside streaming mode.
+            let mut clobbers = regalloc2::PRegSet::empty();
+            for i in 0..32u8 {
+                clobbers.add(regs::vreg_preg(i));
+            }
+            collector.reg_clobbers(clobbers);
+        }
+        Inst::SmeRdsvl { rd } => {
+            collector.reg_def(rd);
+        }
+        Inst::SmeWhileltS { rn, rm } => {
+            collector.reg_use(rn);
+            collector.reg_use(rm);
+        }
+        Inst::SmeLd1w { rt, rn } => {
+            collector.reg_def(rt);
+            collector.reg_use(rn);
+        }
+        Inst::SmeSt1w { rn, rt } => {
+            collector.reg_use(rn);
+            collector.reg_use(rt);
+        }
+        Inst::SmeFmopaZa32 { zn, zm, .. }
+        | Inst::SmeSmopaZa32 { zn, zm, .. }
+        | Inst::SmeBmopaZa32 { zn, zm, .. } => {
+            collector.reg_use(zn);
+            collector.reg_use(zm);
+        }
+        Inst::SmeReadZa32H { rd, row, .. } => {
+            collector.reg_def(rd);
+            collector.reg_fixed_use(row, xreg(12));
+        }
+        Inst::SmeWriteZa32H { row, zn, .. } => {
+            collector.reg_fixed_use(row, xreg(12));
+            collector.reg_use(zn);
+        }
+        Inst::SmeAddZ32 { zd, zn, zm }
+        | Inst::SmeSubZ32 { zd, zn, zm }
+        | Inst::SmeAndZ { zd, zn, zm }
+        | Inst::SmeOrrZ { zd, zn, zm }
+        | Inst::SmeEorZ { zd, zn, zm } => {
+            collector.reg_def(zd);
+            collector.reg_use(zn);
+            collector.reg_use(zm);
+        }
+        Inst::SmeCntZ32 { zd, zn } => {
+            collector.reg_def(zd);
+            collector.reg_use(zn);
+        }
     }
 }
 
@@ -2961,6 +3018,103 @@ impl Inst {
                 let end = pretty_print_reg(end);
                 let step = step.pretty_print(0);
                 format!("stack_probe_loop {start}, {end}, {step}")
+            }
+            &Inst::AmxSet => "amx_set".to_string(),
+            &Inst::AmxClr => "amx_clr".to_string(),
+            &Inst::AmxOp { rn, op } => {
+                let rn = pretty_print_reg(rn);
+                format!("amx_op #{op}, {rn}")
+            }
+            &Inst::SmeSmstart { mode } => match mode {
+                1 => "smstart sm".to_string(),
+                2 => "smstart za".to_string(),
+                _ => "smstart".to_string(),
+            },
+            &Inst::SmeSmstop { mode } => match mode {
+                1 => "smstop sm".to_string(),
+                2 => "smstop za".to_string(),
+                _ => "smstop".to_string(),
+            },
+            &Inst::SmeZeroZa { mask } => format!("zero {{za#{mask:#x}}}"),
+            &Inst::SmeRdsvl { rd } => {
+                let rd = pretty_print_reg(rd.to_reg());
+                format!("rdsvl {rd}, #1")
+            }
+            &Inst::SmePtrueS => "ptrue p0.s, all".to_string(),
+            &Inst::SmeWhileltS { rn, rm } => {
+                let rn = pretty_print_reg(rn);
+                let rm = pretty_print_reg(rm);
+                format!("whilelt p0.s, {rn}, {rm}")
+            }
+            &Inst::SmeLd1w { rt, rn } => {
+                let rt = pretty_print_reg(rt.to_reg());
+                let rn = pretty_print_reg(rn);
+                format!("ld1w {{{rt}.s}}, p0/z, [{rn}]")
+            }
+            &Inst::SmeSt1w { rn, rt } => {
+                let rn = pretty_print_reg(rn);
+                let rt = pretty_print_reg(rt);
+                format!("st1w {{{rt}.s}}, p0, [{rn}]")
+            }
+            &Inst::SmeFmopaZa32 { zn, zm, tile } => {
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("fmopa za{}.s, p0/m, p0/m, {zn}.s, {zm}.s", tile & 3)
+            }
+            &Inst::SmeSmopaZa32 { zn, zm, tile } => {
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("smopa za{}.s, p0/m, p0/m, {zn}.b, {zm}.b", tile & 3)
+            }
+            &Inst::SmeBmopaZa32 { zn, zm, tile } => {
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("bmopa za{}.s, p0/m, p0/m, {zn}.s, {zm}.s", tile & 3)
+            }
+            &Inst::SmeReadZa32H { rd, row, tile } => {
+                let rd = pretty_print_reg(rd.to_reg());
+                let row = pretty_print_reg(row);
+                format!("mova {rd}.s, p0/m, za{}h.s[{row}, #0]", tile & 3)
+            }
+            &Inst::SmeWriteZa32H { row, zn, tile } => {
+                let row = pretty_print_reg(row);
+                let zn = pretty_print_reg(zn);
+                format!("mova za{}h.s[{row}, #0], p0/m, {zn}.s", tile & 3)
+            }
+            &Inst::SmeAddZ32 { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("add {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeSubZ32 { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("sub {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeAndZ { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("and {zd}.d, {zn}.d, {zm}.d")
+            }
+            &Inst::SmeOrrZ { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("orr {zd}.d, {zn}.d, {zm}.d")
+            }
+            &Inst::SmeEorZ { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("eor {zd}.d, {zn}.d, {zm}.d")
+            }
+            &Inst::SmeCntZ32 { zd, zn } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                format!("cnt {zd}.s, p0/m, {zn}.s")
             }
         }
     }
