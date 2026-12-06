@@ -59,6 +59,7 @@ pub fn reset_aot_hits() {
 #[derive(Clone, Copy)]
 enum ProbePlanKind {
     ByValue { inp_idx: usize, key_col: u16 },
+    #[allow(dead_code)]
     Group { inp_idx: usize, idx_num: usize },
     InputLying { inp_idx: usize },
     InputOrder { inp_idx: usize, ord_idx: usize },
@@ -239,6 +240,7 @@ fn plan_probe<R: RunAt + ?Sized>(
     key_cols: &[usize],
     range_col: Option<usize>,
     empty_short_circuits: bool,
+    allow_by_value: bool,
 ) -> Result<Option<(ProbePlanKind, &'static str)>, bool> {
     let want_ranged = range_col.is_some();
     match src {
@@ -250,33 +252,21 @@ fn plan_probe<R: RunAt + ?Sized>(
             if rel.n == 0 {
                 return if empty_short_circuits { Err(true) } else { Ok(None) };
             }
-            if !want_ranged {
-                let by_val = form == Form::ByValue
-                    && key_cols.len() == 1
-                    && rel.ndead == 0
-                    && rel
-                        .rows
-                        .in_one_block_unlinked()
-                        .filter(|b| b.rows as usize == rel.n)
-                        .is_some_and(|ib| {
-                            ib.relation()
-                                .find_node_index(rerail_blocks::relation::NODE_ROWS, key_cols[0] as u16, ib.rows)
-                                .is_some()
-                        });
-                if by_val {
-                    return Ok(Some((ProbePlanKind::ByValue { inp_idx, key_col: key_cols[0] as u16 }, "ByValue")));
-                }
-                let c16: Vec<u16> = key_cols.iter().map(|&c| c as u16).collect();
-                let grp = (form == Form::Group && rel.ndead == 0)
-                    .then(|| {
-                        rel.rows
-                            .in_one_block_unlinked()
-                            .filter(|b| b.rows as usize == rel.n)
-                            .and_then(|ib| ib.relation().find_index_from(&c16, 0, ib.rows))
-                    })
-                    .flatten();
-                if let Some(idx_num) = grp {
-                    return Ok(Some((ProbePlanKind::Group { inp_idx, idx_num }, "Group")));
+            if !want_ranged && allow_by_value && key_cols.len() == 1 && rel.ndead == 0 {
+                if let Some(ib) = rel
+                    .rows
+                    .in_one_block_unlinked()
+                    .filter(|b| b.rows as usize == rel.n && b.relation().base_rows == 0)
+                {
+                    let c0 = key_cols[0] as u16;
+                    let has_bv = ib
+                        .relation()
+                        .find_node_index(rerail_blocks::relation::NODE_ROWS, c0, ib.rows)
+                        .is_some()
+                        || (form == Form::ByValue && ib.own_node_rows(c0).is_some());
+                    if has_bv {
+                        return Ok(Some((ProbePlanKind::ByValue { inp_idx, key_col: c0 }, "ByValue")));
+                    }
                 }
             }
             if single_lying_answers(rel, key_cols, range_col) {
@@ -487,88 +477,113 @@ pub fn try_run_built<R: RunAt + ?Sized>(
     }
 
     // Step 2: Validate every subsequent op and prepare/sync any `LocalOrder`s BEFORE taking immutable borrows of `ctx`.
+    // Try with `ByValue` first; if the resulting chain mixes `ByValue` and `Search<KeyLed>` in a shape absent from
+    // `BUILT`, retry with `Search<KeyLed>` everywhere so monomorphic AOT still dispatches.
     let mut probe_plans: Vec<Option<ProbePlanKind>> = Vec::with_capacity(p.ops.len());
-    probe_plans.push(None); // op 0 is Scan
     let mut expected_names: Vec<&'static str> = Vec::with_capacity(p.ops.len());
-    expected_names.push("Scan<OneRun>");
     let mut has_sum_agg = false;
+    let mut matched_built = false;
 
-    for op in &p.ops[1..] {
-        match op {
-            OpPlan::Probe { src, form, keys, range, neg, semi, .. } => {
-                if keys.is_empty() {
-                    return Ok(false);
+    for allow_by_value in [true, false] {
+        probe_plans.clear();
+        expected_names.clear();
+        probe_plans.push(None); // op 0 is Scan
+        expected_names.push("Scan<OneRun>");
+        has_sum_agg = false;
+        let mut any_by_value = false;
+        let mut ok = true;
+
+        for op in &p.ops[1..] {
+            match op {
+                OpPlan::Probe { src, form, keys, range, neg, semi, .. } => {
+                    if keys.is_empty() || (range.is_some() && *neg) {
+                        return Ok(false);
+                    }
+                    let kind_str = if *neg {
+                        "Anti"
+                    } else if *semi {
+                        "Semi"
+                    } else {
+                        "Probe"
+                    };
+                    let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                    let range_col = range.map(|r| r.col);
+                    let (pk, form_name) = match plan_probe(ctx, *src, *form, &key_cols, range_col, kind_str != "Anti", allow_by_value) {
+                        Ok(Some(v)) => v,
+                        Ok(None) | Err(false) => return Ok(false),
+                        Err(true) => return Ok(true),
+                    };
+                    if form_name == "ByValue" {
+                        any_by_value = true;
+                    }
+                    probe_plans.push(Some(pk));
+                    expected_names.push(match (kind_str, form_name) {
+                        ("Probe", "ByValue") => "Probe<ByValue>",
+                        ("Probe", "Group") => "Probe<Group>",
+                        ("Probe", "Search<KeyLed>") => "Probe<Search<KeyLed>>",
+                        ("Probe", "Ranged") => "Probe<Ranged>",
+                        ("Semi", "ByValue") => "Semi<ByValue>",
+                        ("Semi", "Group") => "Semi<Group>",
+                        ("Semi", "Search<KeyLed>") => "Semi<Search<KeyLed>>",
+                        ("Semi", "Ranged") => "Semi<Ranged>",
+                        ("Anti", "ByValue") => "Anti<ByValue>",
+                        ("Anti", "Group") => "Anti<Group>",
+                        ("Anti", "Search<KeyLed>") => "Anti<Search<KeyLed>>",
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    });
                 }
-                if range.is_some() && *neg {
-                    return Ok(false);
+                OpPlan::Agg { kind, src, form, keys, .. } => {
+                    if keys.is_empty() {
+                        return Ok(false);
+                    }
+                    match kind {
+                        AggKind::Count | AggKind::Min | AggKind::Max => {}
+                        AggKind::Sum => has_sum_agg = true,
+                        _ => return Ok(false),
+                    }
+                    let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                    let (pk, form_name) = match plan_probe(ctx, *src, *form, &key_cols, None, false, allow_by_value) {
+                        Ok(Some(v)) => v,
+                        Ok(None) | Err(_) => return Ok(false),
+                    };
+                    if form_name == "ByValue" {
+                        any_by_value = true;
+                    }
+                    probe_plans.push(Some(pk));
+                    expected_names.push(match form_name {
+                        "ByValue" => "Agg<ByValue>",
+                        "Group" => "Agg<Group>",
+                        "Search<KeyLed>" => "Agg<Search<KeyLed>>",
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    });
                 }
-                let kind_str = if *neg {
-                    "Anti"
-                } else if *semi {
-                    "Semi"
-                } else {
-                    "Probe"
-                };
-                let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-                let range_col = range.map(|r| r.col);
-                let (pk, form_name) = match plan_probe(ctx, *src, *form, &key_cols, range_col, kind_str != "Anti") {
-                    Ok(Some(v)) => v,
-                    Ok(None) => return Ok(false),
-                    Err(true) => return Ok(true),
-                    Err(false) => return Ok(false),
-                };
-                probe_plans.push(Some(pk));
-                expected_names.push(match (kind_str, form_name) {
-                    ("Probe", "ByValue") => "Probe<ByValue>",
-                    ("Probe", "Group") => "Probe<Group>",
-                    ("Probe", "Search<KeyLed>") => "Probe<Search<KeyLed>>",
-                    ("Probe", "Ranged") => "Probe<Ranged>",
-                    ("Semi", "ByValue") => "Semi<ByValue>",
-                    ("Semi", "Group") => "Semi<Group>",
-                    ("Semi", "Search<KeyLed>") => "Semi<Search<KeyLed>>",
-                    ("Semi", "Ranged") => "Semi<Ranged>",
-                    ("Anti", "ByValue") => "Anti<ByValue>",
-                    ("Anti", "Group") => "Anti<Group>",
-                    ("Anti", "Search<KeyLed>") => "Anti<Search<KeyLed>>",
-                    _ => return Ok(false),
-                });
-            }
-            OpPlan::Agg { kind, src, form, keys, .. } => {
-                if keys.is_empty() {
-                    return Ok(false);
+                OpPlan::Eq { .. } | OpPlan::Ne { .. } | OpPlan::Lt { .. } | OpPlan::Doc { .. } => {
+                    probe_plans.push(None);
+                    expected_names.push("Filter");
                 }
-                match kind {
-                    AggKind::Count | AggKind::Min | AggKind::Max => {}
-                    AggKind::Sum => has_sum_agg = true,
-                    _ => return Ok(false),
+                OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => {
+                    probe_plans.push(None);
+                    expected_names.push("Map");
                 }
-                let key_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-                let (pk, form_name) = match plan_probe(ctx, *src, *form, &key_cols, None, false) {
-                    Ok(Some(v)) => v,
-                    Ok(None) | Err(_) => return Ok(false),
-                };
-                probe_plans.push(Some(pk));
-                expected_names.push(match form_name {
-                    "ByValue" => "Agg<ByValue>",
-                    "Group" => "Agg<Group>",
-                    "Search<KeyLed>" => "Agg<Search<KeyLed>>",
-                    _ => return Ok(false),
-                });
+                _ => return Ok(false),
             }
-            OpPlan::Eq { .. } | OpPlan::Ne { .. } | OpPlan::Lt { .. } | OpPlan::Doc { .. } => {
-                probe_plans.push(None);
-                expected_names.push("Filter");
-            }
-            OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => {
-                probe_plans.push(None);
-                expected_names.push("Map");
-            }
-            _ => return Ok(false),
+        }
+        if ok && built(&expected_names) {
+            matched_built = true;
+            break;
+        }
+        if !any_by_value {
+            break;
         }
     }
 
-    // Fast pre-check against `BUILT` before allocating any `Part` setups!
-    if !built(&expected_names) {
+    if !matched_built {
         return Ok(false);
     }
 
