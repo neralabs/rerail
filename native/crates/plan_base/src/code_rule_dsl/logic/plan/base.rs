@@ -30,6 +30,9 @@ impl fmt::Display for Error {
     }
 }
 
+/// A run's errors pass through the executors' interface (`rerail_exec`'s `anyhow` results) and come back as they were.
+impl std::error::Error for Error {}
+
 impl From<crate::content_store::StoreError> for Error {
     fn from(error: crate::content_store::StoreError) -> Self {
         Self::Cache(error)

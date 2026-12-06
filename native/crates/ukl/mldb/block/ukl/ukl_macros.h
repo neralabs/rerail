@@ -181,6 +181,7 @@
 #define GEN_SHARED_DECL_RWBUFFER(Type, Name, Bounds)
 #define GEN_SHARED_DECL_WOBUFFER(Type, Name, Bounds)
 #define GEN_SHARED_DECL_CONSTBUFFER(Type, Name, Bounds)
+#define GEN_SHARED_DECL_RTACCEL(Type, Name, Bounds)
 #define GEN_SHARED_DECL_ARGS(Type, Name, Bounds)
 #define GEN_SHARED_DECL_LITERAL(Type, Name, Bounds)
 #define GEN_SHARED_DECL_RWLOCAL(Type, Name, Bounds)

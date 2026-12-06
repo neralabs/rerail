@@ -121,7 +121,8 @@ pub fn write(dir: &Path, name: &str, r: &Record<'_>) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name}: {} parts, {} parts' blocks", r.parts.len(), r.part_block.len())));
     }
     let bdir = dir.join("blocks");
-    std::fs::create_dir_all(&bdir)?;
+    // The user's alone, as every mapped file's folder is (decision 0574): its reader maps the blocks there.
+    rerail_blocks::mapped::make_folder(&bdir)?;
     // The record's blocks, each once (by where it lies), each its file's name and kind.
     let mut blocks: Vec<(*const u8, String, u32)> = Vec::new();
     let mut place = |b: &Block| -> io::Result<u32> {
@@ -134,7 +135,10 @@ pub fn write(dir: &Path, name: &str, r: &Record<'_>) -> io::Result<PathBuf> {
         let path = bdir.join(&file);
         if !path.exists() {
             let tmp = bdir.join(format!("{file}.tmp{}", std::process::id()));
-            std::fs::write(&tmp, bytes)?;
+            // The user's alone (0600, decision 0574) and frozen once whole: the reader maps it as it maps any block's file.
+            let mut f = rerail_blocks::mapped::open_write(&tmp, true, true)?;
+            f.write_all(bytes)?;
+            rerail_blocks::mapped::mark_frozen(&f)?;
             std::fs::rename(&tmp, &path)?;
         }
         blocks.push((at, file, b.header().kind));
@@ -236,4 +240,33 @@ pub fn read(path: &Path) -> io::Result<Capture> {
     let walked = (0..r.u64()?).map(|_| r.u64().map(|v| v as i64)).collect::<io::Result<Vec<_>>>()?;
     let name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     Ok(Capture { name, rule, chain, head, made, walk_ns, class_ns, blocks, parts, part_block, runs, walked })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A capture written where a shell's umask leaves its folder group-searchable (775) reads back: its blocks' folder
+    /// and files the user's alone, as the reader's mapping requires (decision 0574); a block written once for both.
+    #[test]
+    fn a_capture_written_reads_back_with_its_blocks() {
+        let dir = std::env::temp_dir().join(format!("rerail-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let b = Block::anon(7, 4096);
+        b.alloc(64, 8);
+        // SAFETY: integers only, every bit pattern a value.
+        let part: ClassPart = unsafe { std::mem::zeroed() };
+        let r = Record { rule: "r", chain: &["Scan<Wave>"], head: &[HeadCol::Slot(0), HeadCol::Const(-4)], made: &[], walk_ns: 1, class_ns: 2, parts: &[part], part_block: &[Some(&b)], runs: &[], walked: &[3, -4] };
+        for name in ["one", "two"] {
+            let c = read(&write(&dir, name, &r).unwrap()).unwrap();
+            assert_eq!((c.blocks.len(), c.part_block.as_slice(), c.walked.as_slice()), (1, &[Some(0)][..], &[3, -4][..]));
+            assert_eq!(c.head, [HeadCol::Slot(0), HeadCol::Const(-4)]);
+        }
+        let files: Vec<_> = std::fs::read_dir(dir.join("blocks")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777, 0o400);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

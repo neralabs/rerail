@@ -336,6 +336,15 @@ dependencies = [
 
 [[package]]
 name = "bit-set"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
+dependencies = [
+ "bit-vec 0.9.1",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
@@ -348,6 +357,12 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 
 [[package]]
 name = "bit-vec"
@@ -575,6 +590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codespan-reporting"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "collection_literals"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -773,7 +797,7 @@ dependencies = [
  "hashbrown 0.15.5",
  "log",
  "regalloc2",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "smallvec",
  "target-lexicon",
@@ -2776,6 +2800,7 @@ checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
  "cfg-if",
  "crunchy",
+ "num-traits",
  "zerocopy",
 ]
 
@@ -3499,6 +3524,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "naga"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
+dependencies = [
+ "arrayvec",
+ "bit-set 0.10.0",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "codespan-reporting",
+ "half",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "libm",
+ "log",
+ "naga-types",
+ "num-traits",
+ "once_cell",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+ "unicode-ident",
+]
+
+[[package]]
+name = "naga-types"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
+dependencies = [
+ "hashbrown 0.17.1",
+ "indexmap",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "napi"
 version = "3.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3511,7 +3573,7 @@ dependencies = [
  "napi-build",
  "napi-sys",
  "nohash-hasher",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -3634,6 +3696,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
 ]
 
 [[package]]
@@ -4306,7 +4369,7 @@ dependencies = [
  "bumpalo",
  "hashbrown 0.15.5",
  "log",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "smallvec",
 ]
 
@@ -4367,7 +4430,7 @@ dependencies = [
  "rerail-context",
  "rerail-device",
  "rerail-registry",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "sha2 0.10.9",
  "windows-sys 0.61.2",
@@ -4389,8 +4452,9 @@ dependencies = [
  "rerail-device",
  "rerail-forest",
  "rerail-gpu",
+ "rerail-reads",
  "rerail-ukl",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "sha2 0.10.9",
 ]
 
@@ -4415,7 +4479,7 @@ dependencies = [
  "rerail-observe",
  "rerail-prof",
  "rerail-rr-syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4455,7 +4519,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-tape-format",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "sha2 0.11.1",
 ]
 
@@ -4464,6 +4528,7 @@ name = "rerail-blocks"
 version = "0.1.0"
 dependencies = [
  "block",
+ "foldhash",
  "libc",
  "metal",
  "rayon",
@@ -4474,7 +4539,7 @@ dependencies = [
  "rerail-gpu",
  "rerail-registry",
  "rerail-vector",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "sha2 0.11.1",
  "windows-sys 0.61.2",
@@ -4561,7 +4626,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4621,6 +4686,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-class-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-class-exec",
+ "rerail-clif",
+ "rerail-exec",
+ "rerail-gpu",
+ "rerail-join-chunk",
+ "rerail-join-classes",
+ "rerail-join-forms",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+ "rerail-reads",
+ "rerail-tape-format",
+ "rerail-ukl",
+ "rerail-ukl-vec",
+]
+
+[[package]]
 name = "rerail-class-lab"
 version = "0.1.0"
 dependencies = [
@@ -4664,7 +4757,7 @@ dependencies = [
  "rerail-error",
  "rerail-simd",
  "rerail-tape-format",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -4676,7 +4769,7 @@ dependencies = [
  "rayon",
  "rayon-core",
  "rerail-context",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -4741,7 +4834,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4822,7 +4915,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4922,6 +5015,7 @@ dependencies = [
  "regex",
  "rerail-adapters",
  "rerail-cpython",
+ "rerail-delta-twins",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
@@ -4967,7 +5061,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4995,7 +5089,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5025,6 +5119,7 @@ dependencies = [
 name = "rerail-delta-exec"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "rerail-accel",
  "rerail-blocks",
  "rerail-context",
@@ -5044,10 +5139,14 @@ dependencies = [
 name = "rerail-delta-twins"
 version = "0.1.0"
 dependencies = [
+ "regex",
+ "regex-automata",
+ "regex-syntax",
  "rerail-blocks",
  "rerail-delta-twins",
  "rerail-rr-syntax",
  "rerail-uglycl",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -5123,7 +5222,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5227,7 +5326,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5349,7 +5448,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5371,6 +5470,24 @@ dependencies = [
 [[package]]
 name = "rerail-error"
 version = "0.1.0"
+
+[[package]]
+name = "rerail-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rerail-blocks",
+ "rerail-exec",
+ "rerail-join-forms",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+ "rerail-prof",
+ "rerail-reads",
+ "rerail-section",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde_json",
+]
 
 [[package]]
 name = "rerail-facts"
@@ -5424,13 +5541,14 @@ dependencies = [
  "rerail-registry",
  "rerail-rr-syntax",
  "rerail-section",
+ "rerail-simd8",
  "rerail-store",
  "rerail-tape-format",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5491,6 +5609,7 @@ dependencies = [
  "rerail-accel",
  "rerail-blocks",
  "rerail-clif",
+ "rerail-delta-twins",
  "rerail-device",
  "rerail-facts-base",
  "rerail-lang",
@@ -5506,7 +5625,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5607,6 +5726,311 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jc"
+version = "0.1.0"
+dependencies = [
+ "rerail-jc-scan-1",
+ "rerail-jc-scan-agg-1",
+ "rerail-jc-scan-keyed-1",
+ "rerail-jc-scan-keyed-2",
+ "rerail-jc-scan-keyed-3",
+ "rerail-jc-scan-keyed-4",
+ "rerail-jc-scan-keyed-5",
+ "rerail-jc-scan-keyed-6",
+ "rerail-jc-scan-keyed-7",
+ "rerail-jc-scan-keyed-8",
+ "rerail-jc-scan-keyed-agg-1",
+ "rerail-jc-scan-keyed-nodes-1",
+ "rerail-jc-scan-keyed-text-1",
+ "rerail-jc-scan-keyed-text-2",
+ "rerail-jc-scan-keyed-text-3",
+ "rerail-jc-scan-keyed-text-4",
+ "rerail-jc-scan-keyed-text-5",
+ "rerail-jc-scan-keyed-text-nodes-1",
+ "rerail-jc-scan-nodes-1",
+ "rerail-jc-scan-text-1",
+ "rerail-jc-scan-text-2",
+ "rerail-jc-scan-text-nodes-1",
+]
+
+[[package]]
+name = "rerail-jc-scan-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-agg-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-3"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-4"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-6"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-7"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-8"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-agg-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-3"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-4"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-join-chunk"
+version = "0.1.0"
+
+[[package]]
 name = "rerail-join-classes"
 version = "0.1.0"
 dependencies = [
@@ -5615,9 +6039,30 @@ dependencies = [
  "rerail-accel-gpu",
  "rerail-blocks",
  "rerail-device",
+ "rerail-jc",
+ "rerail-join-chunk",
  "rerail-join-classes",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-rowprog",
+ "rerail-jp-scan",
+ "rerail-jp-text",
  "rerail-ukl-rust",
 ]
+
+[[package]]
+name = "rerail-join-forms"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-join-gen"
+version = "0.1.0"
 
 [[package]]
 name = "rerail-join-lab"
@@ -5633,6 +6078,7 @@ dependencies = [
  "rerail-device-metal",
  "rerail-engine",
  "rerail-join-classes",
+ "rerail-join-gen",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-reads",
@@ -5640,14 +6086,143 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-rust",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde_json",
+ "sha2 0.11.1",
  "zstd",
 ]
 
 [[package]]
 name = "rerail-join-shapes"
 version = "0.1.0"
+
+[[package]]
+name = "rerail-join-site"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-agg"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-keyed",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-chain"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-chunk",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-emit"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-keyed"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-keyed",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-nodes"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-nodes",
+ "rerail-jp-rowprog",
+ "rerail-jp-text",
+ "rerail-reads",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-part"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jp-rowprog"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-chunk",
+]
+
+[[package]]
+name = "rerail-jp-scan"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-jp-scan",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-text"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-jp-text",
+ "rerail-ukl-rust",
+]
 
 [[package]]
 name = "rerail-json-aot"
@@ -5760,6 +6335,7 @@ dependencies = [
  "rerail-accel",
  "rerail-blocks",
  "rerail-clif",
+ "rerail-delta-twins",
  "rerail-device",
  "rerail-lang",
  "rerail-observe",
@@ -5773,7 +6349,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5833,6 +6409,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-delta-twins",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-ecma",
@@ -5846,7 +6423,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5925,7 +6502,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5996,7 +6573,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6067,7 +6644,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6137,7 +6714,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6207,7 +6784,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6322,7 +6899,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6397,7 +6974,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6456,7 +7033,7 @@ dependencies = [
  "rerail-prof",
  "rerail-rr-syntax",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "tempfile",
@@ -6554,7 +7131,7 @@ dependencies = [
  "rerail-overlay",
  "rerail-store",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -6574,7 +7151,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6675,7 +7252,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6754,7 +7331,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6777,6 +7354,7 @@ name = "rerail-planner"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "anyhow",
  "arc-swap",
  "ast-grep-core",
  "ast-grep-language",
@@ -6815,7 +7393,9 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-class-exec",
  "rerail-context",
+ "rerail-exec",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",
@@ -6834,7 +7414,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6903,7 +7483,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6969,7 +7549,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6996,7 +7576,7 @@ dependencies = [
  "rerail-program-image",
  "rerail-rr-syntax",
  "rerail-section",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde_json",
  "sha2 0.11.1",
 ]
@@ -7118,7 +7698,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7234,7 +7814,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7300,7 +7880,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7348,7 +7928,7 @@ dependencies = [
  "rerail-rules",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7385,7 +7965,7 @@ dependencies = [
  "rerail-rr-syntax",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7452,7 +8032,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7562,7 +8142,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7635,7 +8215,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7699,8 +8279,10 @@ dependencies = [
  "rerail-blocks",
  "rerail-compiler",
  "rerail-context",
+ "rerail-exec",
  "rerail-facts",
  "rerail-join-classes",
+ "rerail-join-forms",
  "rerail-lang",
  "rerail-logic-core",
  "rerail-observe",
@@ -7715,13 +8297,14 @@ dependencies = [
  "rerail-simd",
  "rerail-sql-profile",
  "rerail-store",
+ "rerail-ukl-lanes",
  "rerail-ukl-rust",
  "roaring",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7748,6 +8331,7 @@ name = "rerail-simd8"
 version = "0.1.0"
 dependencies = [
  "rerail-simd",
+ "rerail-ukl-lanes",
 ]
 
 [[package]]
@@ -7901,7 +8485,7 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-lanes",
  "rerail-vector",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "sha2 0.11.1",
 ]
 
@@ -7914,7 +8498,7 @@ dependencies = [
  "rerail-reads",
  "rerail-tape-format",
  "rerail-tape-lab",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -7992,7 +8576,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8080,7 +8664,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8168,7 +8752,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8258,7 +8842,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8352,7 +8936,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8443,7 +9027,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8537,7 +9121,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8628,7 +9212,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8717,7 +9301,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8826,7 +9410,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8917,7 +9501,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9007,7 +9591,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9095,7 +9679,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9186,7 +9770,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9274,7 +9858,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9365,7 +9949,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9439,6 +10023,8 @@ dependencies = [
  "rerail-gpu",
  "rerail-html-lean",
  "rerail-java-lean",
+ "rerail-json-aot",
+ "rerail-kotlin-aot",
  "rerail-kotlin-lean",
  "rerail-lang",
  "rerail-lang-ecma",
@@ -9452,8 +10038,10 @@ dependencies = [
  "rerail-markdown-lean",
  "rerail-php-lean",
  "rerail-prof",
+ "rerail-python-aot",
  "rerail-python-lean",
  "rerail-rr",
+ "rerail-rr-aot",
  "rerail-rr-parser",
  "rerail-rr-syntax",
  "rerail-rust-lean",
@@ -9467,6 +10055,7 @@ dependencies = [
  "rerail-tests-tape",
  "rerail-transducer",
  "rerail-tree-watch",
+ "rerail-uglycl",
  "rerail-vue-lean",
  "rerail-workspace",
  "roaring",
@@ -9474,7 +10063,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9568,7 +10157,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9656,7 +10245,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9744,7 +10333,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9820,7 +10409,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9896,7 +10485,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9968,7 +10557,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -10077,7 +10666,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -10146,6 +10735,7 @@ dependencies = [
 name = "rerail-ukl-lanes"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "rerail-simd",
 ]
 
@@ -10177,13 +10767,14 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "naga",
  "rerail-c-lean",
  "rerail-clif",
  "rerail-reads",
  "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
- "rerail-ukl-rust",
+ "rerail-ukl-lanes",
  "rerail-ukl-vec",
 ]
 
@@ -10263,7 +10854,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -10295,7 +10886,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-prof",
  "rerail-ygraph",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
 ]
@@ -10339,7 +10930,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "thin-vec",
  "thiserror 2.0.21",
 ]
@@ -10358,7 +10949,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_python_trivia",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "stacker",
  "static_assertions",
  "thin-vec",
@@ -10376,7 +10967,7 @@ dependencies = [
  "itertools 0.15.0",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "unicode-ident",
 ]
 
@@ -10413,6 +11004,12 @@ dependencies = [
  "smallvec",
  "sqlite-wasm-rs",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
@@ -11196,7 +11793,7 @@ dependencies = [
  "log",
  "regex",
  "regex-syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

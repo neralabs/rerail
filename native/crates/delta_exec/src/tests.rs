@@ -71,14 +71,14 @@ impl Fx {
     }
 
     /// L1's rows of `doc` as module `d`, by relation: its plain function over a tape port of the one document.
-    pub fn rows(&mut self, doc: &D, d: i64) -> Result<[Rows; 8], String> {
+    pub fn rows(&mut self, doc: &D, d: i64) -> Result<[Rows; crate::kform::RELATIONS.len()], String> {
         let mut t = Trace::new(&tape_shape())?.with_roll_up(RollUp::Never);
         let ht = push_layer(&self.ops, &mut self.dir, &mut t, &[(tape_row(d, d, 0, &doc.ids, &doc.syms), 1)])?;
         let atoms = Global { block: self.atoms.0, count: u64::from(self.atoms.count(&self.dir)) };
         let l1 = self.l1();
         let mut cx = Cx { ops: &self.ops, dir: &mut self.dir, blobs: &self.blobs };
         let rows = apply(&l1, &mut cx, &[(&t, Some(ht))], &[atoms])?;
-        Ok(rows.try_into().expect("eight relations"))
+        Ok(rows.try_into().expect("the K-form's relations"))
     }
 }
 
@@ -186,6 +186,45 @@ fn k0_pass_rows_by_hand() {
         assert_eq!(&got(i), w, "{}\n{dump}", RELATIONS[i].0);
     }
     assert!(got(7).is_empty(), "k_order is boot's, not the pass's");
+    assert!(got(8).is_empty(), "no join shape hint");
+}
+
+/// Join shape hints (decision 0137; *Priced Chain Orders*, P8) read into `k_shape`: a row a name each waits on, of the
+/// relation of the rule above (past the hints between). A hint above every rule, or of another form, is refused.
+#[test]
+fn k0_pass_reads_join_shape_hints() {
+    let mut fx = Fx::new();
+    let src = "p(x, z) :- e(x, y), f(y, z), g(x).\n\
+               .shape g bound y, z\n\
+               .shape f after g\n\
+               q(x) :- e(x, _).\n\
+               .shape e bound x\n";
+    let doc = fx.doc(src, "hints.rerail");
+    let rows = fx.rows(&doc, 7).expect("K0");
+    let s = |x: &str| fx.s(x);
+    let got: BTreeSet<Vec<i64>> = rows[8].iter().map(|r| r[..5].to_vec()).collect();
+    let want: BTreeSet<Vec<i64>> = [
+        [7, s("p"), s("g"), s("bound"), s("y")],
+        [7, s("p"), s("g"), s("bound"), s("z")],
+        [7, s("p"), s("f"), s("after"), s("g")],
+        [7, s("q"), s("e"), s("bound"), s("x")],
+    ]
+    .into_iter()
+    .map(|r| r.to_vec())
+    .collect();
+    assert_eq!(got, want);
+    assert_eq!(rows[8].iter().map(|r| r[5]).collect::<BTreeSet<_>>().len(), 3, "each hint its node");
+    for (src, why) in [
+        (".shape e bound x\np(x) :- e(x, _).\n", "follows no rule"),
+        ("p(x) :- e(x, _).\n.shape e near x\n", "is not `B after A`"),
+        ("p(x) :- e(x, y).\n.shape e after a, b\n", "is not `B after A`"),
+        ("p(x) :- e(x, _).\n.shape e bound\n", "is not `B after A`"),
+        ("p(x) :- e(x, _).\n.mode fast\n", "no clause (not K0)"),
+    ] {
+        let doc = fx.doc(src, "bad.rerail");
+        let e = fx.rows(&doc, 1).expect_err(src);
+        assert!(e.contains(why), "{src}: {e}");
+    }
 }
 
 /// K-form's rows stored as traces of their shapes (`kform::shape`): 32-bit columns but a number's value, each row read
@@ -305,6 +344,103 @@ fn k0_pass_refuses_an_aggregate() {
 }
 
 
+/// A function's call is read as a step of its function (the *Incremental Primitives* page §9): `v = @add(x, y)` a step
+/// of `fn` named `add`, `v = x * y` one named `*`, each with its arguments 0 and 1 and its result `v` argument −1,
+/// and no comparison.
+#[test]
+fn k0_pass_reads_a_functions_call() {
+    let mut fx = Fx::new();
+    let doc = fx.doc("h(v) :- e(x, y), v = @add(x, y).\nh(v) :- e(x, y), v = x * y.\n", "fn.rerail");
+    let rows = fx.rows(&doc, 1).expect("a call is K0");
+    let s = |x: &str| fx.s(x);
+    let fun = s("fn");
+    let mut named: Vec<i64> = rows[1].iter().filter(|r| r[4] == fun).map(|r| r[5]).collect();
+    named.sort_unstable();
+    let mut want = vec![s("add"), s("*")];
+    want.sort_unstable();
+    assert_eq!(named, want);
+    assert!(rows[1].iter().all(|r| r[4] != s("cmp")), "no comparison: {:?}", rows[1]);
+    let var = |t: i64| rows[3].iter().find(|v| v[1] == t).map(|v| v[2]);
+    for st in rows[1].iter().filter(|r| r[4] == fun) {
+        let args: std::collections::BTreeMap<i64, i64> = rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| (a[4], a[5])).collect();
+        assert_eq!(args.keys().copied().collect::<Vec<_>>(), vec![-1, 0, 1], "{st:?}");
+        assert_eq!((var(args[&-1]), var(args[&0]), var(args[&1])), (Some(s("v")), Some(s("x")), Some(s("y"))), "{st:?}");
+    }
+}
+
+/// `match` and `match_all` over a text (R13 T7): atoms of those relations, each named group of the pattern with a
+/// variable of its name in the clause one more argument past those written (`match_all`'s past its five places), at its
+/// place among the named groups, the
+/// clause's first variable of that name its term (`(?P<y>` as `(?<y>`; a group in a class or past an escape is none).
+/// A negated match binds nothing; a group no variable is named for is no argument.
+#[test]
+fn k0_pass_binds_a_matchs_named_groups() {
+    let mut fx = Fx::new();
+    let src = r#"pe(i, k, v) :- opt(i, b), match_all("\"(?<k>[a-z_]+)\": (?<v>-?[0-9]+|null)", b).
+h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?P<y>[0-9]+)", s), !match("(?<x>q)", s).
+"#;
+    let doc = fx.doc(src, "rx.rerail");
+    let rows = fx.rows(&doc, 1).expect("a match over a text is K0");
+    let s = |x: &str| fx.s(x);
+    let var = |t: i64| rows[3].iter().find(|v| v[1] == t).map(|v| v[2]);
+    let args = |rel: &str, kind: &str| -> Vec<std::collections::BTreeMap<i64, i64>> {
+        rows[1]
+            .iter()
+            .filter(|r| r[4] == s(kind) && r[5] == s(rel))
+            .map(|st| rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| (a[4], a[5])).collect())
+            .collect()
+    };
+    let all = args("match_all", "atom");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].keys().copied().collect::<Vec<_>>(), vec![0, 1, 5, 6], "groups past match_all's five places: {all:?}");
+    assert_eq!((var(all[0][&1]), var(all[0][&5]), var(all[0][&6])), (Some(s("b")), Some(s("k")), Some(s("v"))));
+    // The head's `k` and `v`: the clause's first variables of their names.
+    let head: BTreeSet<i64> = rows[2].iter().filter(|a| a[2] == -1).map(|a| a[5]).collect();
+    assert!(head.contains(&all[0][&5]) && head.contains(&all[0][&6]), "{head:?} {all:?}");
+    let one = args("match", "atom");
+    assert_eq!(one.len(), 1);
+    // The named groups: x 0, u 1, y 2 (z is in a class, and `\(` an escaped parenthesis); u names no variable.
+    assert_eq!(one[0].keys().copied().collect::<Vec<_>>(), vec![0, 1, 2, 4], "{one:?}");
+    assert_eq!((var(one[0][&2]), var(one[0][&4])), (Some(s("x")), Some(s("y"))));
+    let neg = args("match", "not");
+    assert_eq!(neg.len(), 1);
+    assert_eq!(neg[0].keys().copied().collect::<Vec<_>>(), vec![0, 1], "a negated match binds nothing");
+    // The UKL check's document: read, not refused; `match_all`'s positions written, its group past them.
+    let doc = fx.doc(crate::ukl::K0_REGEX_DOC, "rx2.rerail");
+    let rows = fx.rows(&doc, 1).expect("the UKL case's matches are K0");
+    let (atom, mall) = (fx.s("atom"), fx.s("match_all"));
+    let keys = |st: &Vec<i64>| -> BTreeSet<i64> { rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| a[4]).collect() };
+    let mut alls: Vec<BTreeSet<i64>> = rows[1].iter().filter(|r| r[4] == atom && r[5] == mall).map(|r| keys(&r.to_vec())).collect();
+    alls.sort();
+    assert_eq!(alls, [(0..=5).collect(), [0, 1, 5, 6].into()], "match_all's two steps: k and v past its 5 places, 2 written; c past 5");
+}
+
+/// A match over a node or span is a read of the document's tape (R15's): `match_all("re", n, m)` and `match_group`
+/// are refused, naming the atom.
+#[test]
+fn k0_pass_refuses_a_match_over_a_node() {
+    let mut fx = Fx::new();
+    for src in ["p(m) :- e(n), match_all(\"x\", n, m).\n", "p(g) :- e(n), !match_group(\"x\", n, \"g\", g).\n"] {
+        let doc = fx.doc(src, "span.rerail");
+        let e = fx.rows(&doc, 1).expect_err("a match over a node is R15's");
+        assert!(e.contains("R15"), "{e}");
+    }
+}
+
+/// A pattern with a backreference (a digit escaped, in a class or not) is refused, negated or not, naming it (the R13
+/// page §7b); an escaped backslash before a digit is none.
+#[test]
+fn k0_pass_refuses_a_backreference() {
+    let mut fx = Fx::new();
+    for src in [r#"p(s) :- t(s), match("(?s).*(.).*\\1.*", s)."#, r#"p(s) :- t(s), !match_all("[a\\0]", s)."#, r#"p(c) :- t(s), match_all("(?<c>x)\\9", s)."#] {
+        let doc = fx.doc(&format!("{src}\n"), "backref.rerail");
+        let e = fx.rows(&doc, 1).expect_err("a backreference is banned");
+        assert!(e.contains("backreference") && e.contains("§7b"), "{src}: {e}");
+    }
+    let doc = fx.doc(r#"p(s) :- t(s), match("\\\\1[a1]", s)."#, "escaped.rerail");
+    fx.rows(&doc, 1).expect("an escaped backslash, then a digit, is no backreference");
+}
+
 /// `bootstrap-l0.rerail` is K0: the pass reads every rule of it, and each writes a K-form relation.
 #[test]
 fn l0_is_k0() {
@@ -314,7 +450,7 @@ fn l0_is_k0() {
     let heads: BTreeSet<String> = rows[0].iter().map(|r| fx.atoms.name(&fx.dir, r[2])).collect();
     let kform: BTreeSet<String> = RELATIONS.iter().map(|(n, _)| n.to_string()).collect();
     assert!(heads.is_subset(&kform), "{heads:?}");
-    assert_eq!(rows[0].len(), 14, "13 reader rules and k_order's");
+    assert_eq!(rows[0].len(), crate::L0_RULES, "20 reader rules (7 for a function's call) and k_order's");
 }
 
 /// A document gone is retracted from the rows L1 kept, read in its output traces where they lie: its old tape is not

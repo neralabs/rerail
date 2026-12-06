@@ -30,12 +30,13 @@ UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
  if(g>=args.count)return;
  TapeBatch blocks=tape_batch(UKL_BLOCKS8_BOUND,docs,args.documents);TapeBlocks s=&blocks;
  DocView d=docs[nodeDoc[g]];
+ TapeDoc t=tape_doc(s,d);
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*12u;
- o[0]=tape_kind(s,d,i);o[1]=tape_field(s,d,i);o[2]=tape_flags(s,d,i);
- o[3]=tape_global(d,tape_parent(s,d,i));o[4]=tape_global(d,tape_next(s,d,i));o[5]=tape_global(d,tape_next_named(s,d,i));
- o[6]=tape_child_count(s,d,i);o[7]=d.node_base+i+tape_size(s,d,i);o[8]=tape_start(s,d,i);o[9]=tape_end(s,d,i);
- o[10]=tape_global(d,tape_first_child(s,d,i));o[11]=tape_code(s,d,i)->classCount;
+ o[0]=tape_kind(t,i);o[1]=tape_field(t,i);o[2]=tape_flags(t,i);
+ o[3]=tape_global(d,tape_parent(t,i));o[4]=tape_global(d,tape_next(t,i));o[5]=tape_global(d,tape_next_named(t,i));
+ o[6]=tape_child_count(t,i);o[7]=d.node_base+i+tape_size(t,i);o[8]=tape_start(t,i);o[9]=tape_end(t,i);
+ o[10]=tape_global(d,tape_first_child(t,i));o[11]=tape_code(t,i)->classCount;
 }
 "#;
 

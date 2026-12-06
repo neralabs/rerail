@@ -201,13 +201,27 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
 // arguments each lane's, every pointer read from them each lane's 64 bits).
 #define DELTA_LANES(name) DELTA_ARGS(name, TGID0, uint32_t, lg_, , LID0, uint32_t, ll_, )
 #define DELTA_ITEM(k)                                                                                               \
+    DELTA_INSTANCE(k);                                                                                              \
+    DELTA_ITEM_OF(k)
+// `DELTA_ITEM` in two: the instance's part, alike in every lane of the group (its table `t`, the arguments moved to
+// it, or a return once its launch is over), then each lane's item `k`, or its return past the phase's items. What a
+// kernel builds of its instance alone between the two (a context, `Fx`) is built under every lane, one value for all,
+// not each lane's copy under the lanes that have an item.
+#define DELTA_INSTANCE(k)                                                                                           \
     DELTA_TAB;                                                                                                      \
     uint32_t k##_of = delta_instance(meter, ph, lg_);                                                               \
     if (k##_of == NONE) return;                                                                                     \
     uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
     DELTA_MOVE_TO(k##_of);                                                                                          \
+    if (DELTA_STOPPED) return
+#define DELTA_ITEM_OF(k)                                                                                            \
     uint32_t k = (lg_ - k##_first) * DELTA_TG + ll_;                                                                \
-    if (k >= DELTA_N || DELTA_STOPPED) return
+    if (k >= DELTA_N) return
+// `DELTA_ITEM` of a phase of one item (`DELTA_ONE`'s, or one whose count is at most 1): the item 0, said so the
+// compiler sees one lane run past it (each lane's `k` its own), and compiles what follows for it alone.
+#define DELTA_ONE_ITEM(k)                                                                                           \
+    DELTA_ITEM(k);                                                                                                  \
+    if (k != 0u) return
 
 // A phase of threadgroups: each group an item of its instance, thread `lid` of `lsz` (`DELTA_TG`), its group memory
 // `sh` beside `ukl/group.h`'s `scratch`. `DELTA_GROUP_ITEM(k)` names the item, the arguments moved to its instance's,
@@ -294,7 +308,9 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uin
 
 // Block `id`'s bytes, and slot `k`'s: its row's reference resolved against the launch's bound blocks (decision 0749).
 // The table's blocks are the group's: their search is an expression here, not `ukl_block_in`'s call (`UKL_BLOCK_OF`).
-UKL_INLINE Blk blk(DT t, uint32_t id) {
+// A small read every state's and row's read reaches: `UKL_SHARED` (decision 0576 §22), a call where a backend compiles
+// each inlined copy (NVRTC: the search's expression at each of 812 sites was 2.1 MB of the trace program's 5.5 MB).
+UKL_SHARED Blk blk(DT t, uint32_t id) {
     uint64_t r = desc_row(t.tab, id)->ref;
     return (Blk)(UKL_BLOCK_OF(t.B, (uint32_t)(r >> 32)) + (uint32_t)r);
 }
@@ -323,22 +339,39 @@ UKL_DEFINE_KERNEL(delta_exec, delta_guard, ROBUFFER, uint8_t, tab, "[table]", AR
 
 // The executor's validation mode: the word a launch's kernels count their state reads into (its `kind::WORK` block's
 // body, named by the table's last row, `DESC_WORK_ROW`), or none (0) when the launch is not validated: one load.
-UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
+UKL_SHARED CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
     uint64_t n = *(CLIF_BLOCK_SPACE const uint64_t*)t.tab;
     CLIF_BLOCK_SPACE const DescRow* last = (CLIF_BLOCK_SPACE const DescRow*)(t.tab + 8) + (n - 1u);
     if (n == 0u || last->id != DESC_WORK_ROW) return 0;
     return (CLIF_BLOCK_SPACE uint32_t*)(UKL_BLOCK_OF(t.B, (uint32_t)(last->ref >> 32)) + (uint32_t)last->ref + BODY_AT);
 }
 
-// The validation mode's word zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`).
+// The validation mode's words zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`): its state reads,
+// its walked rows, then its reads of versions no fold has removed.
 UKL_INLINE void delta_work_reset(DT t) {
     CLIF_BLOCK_SPACE uint32_t* w = delta_work(t);
-    if (w != 0) *w = 0u;
+    if (w != 0) {
+        w[0] = 0u;
+        w[1] = 0u;
+        w[2] = 0u;
+    }
 }
 
 // `n` state reads counted, where the launch counts them (the twins' `State::touch`).
 UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
     if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work, n);
+}
+
+// `n` rows walked (a probe's candidates, a walk of a change's ids or a round's runs: P1's touched rows), where the
+// launch counts them (the twins' `State::walk`, `Table::walk`): the validation mode's second word.
+UKL_INLINE void delta_walk(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 1, n);
+}
+
+// `n` versions read that no fold has removed yet (a probe's candidate of the key killed above), where the launch
+// counts them (the twins' `State::unfold`): the trace's log-structured work, the validation mode's third word.
+UKL_INLINE void delta_unfold(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 2, n);
 }
 #define SLOT(k) blk(t, slots[k])
 
@@ -374,6 +407,13 @@ UKL_INLINE void delta_refer(Blk b, UKL_GLOBAL const uint32_t* pairs, uint32_t n)
         k++;
     }
     U32(b, REFS_AT + 4u) = k;
+}
+
+// A begun runs block's index words (its slots' keys and nets, each key column's buckets and nexts: from its keys to its
+// body's end), which its first writer clears where its memory may hold earlier bytes (the twins' `runs_index`). Its
+// offsets' low words: a block's offsets are 32 bits.
+UKL_INLINE uint32_t delta_runs_index_words(Blk r) {
+    return (BODY_AT + U32(r, BODY_AT) - U32(r, RUNS_KEYS_AT)) / 4u;
 }
 
 // Runs block `r`'s rows' shape, the runs region `g`'s (a block start: its header at BODY_AT): a `RUNS` row's `like`.
@@ -484,6 +524,8 @@ UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
     U32(r, RUNS_DIGEST_LO_AT) = 0u;
     U32(r, RUNS_DIGEST_HI_AT) = 0u;
     U32(r, RUNS_CHANGED_AT) = 0u;
+    U32(r, RUNS_INDEXED_AT) = 0u;
+    U32(r, RUNS_INDEX_FROM_AT) = 0u;
     U64(r, BODY_AT) = at - BODY_AT;
 }
 

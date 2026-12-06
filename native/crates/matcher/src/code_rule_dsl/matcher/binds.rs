@@ -367,6 +367,27 @@ impl Binds {
             && self.redefines.is_none()
             && self.occurrence.is_none()
     }
+
+    /// Whether this `binds` predicate asks solely whether a Python identifier is bound as a function or lambda
+    /// parameter (`form: ["parameter"]`, with no scope/usage/latest/outer/count/builtin filter and no sub-rule or
+    /// `redefines`). In valid Python, parameter bindings are purely syntactic (`parameters` / `lambda_parameters` of
+    /// `function_definition` / `lambda`), so `Fact::write_bits` answers them off the tape without building a
+    /// `ScopeTable`.
+    pub(super) fn is_pure_python_parameter(&self) -> bool {
+        self.language == GrammarDialect::Python
+            && self.filter.forms.as_deref() == Some(&[Form::Parameter])
+            && self.filter.scopes.is_none()
+            && !self.filter.reads_usage()
+            && self.filter.latest.is_none()
+            && self.filter.outer.is_none()
+            && self.filter.bindings.is_none()
+            && self.filter.builtin.is_none()
+            && self.site.is_none()
+            && self.value.is_none()
+            && self.annotation.is_none()
+            && self.occurrence.is_none()
+            && self.redefines.is_none()
+    }
     /// The sub-rules, the shadowed binding's included, which may bind captures.
     pub fn sub_rules(&self) -> impl Iterator<Item = &AstMatcher> {
         let redefines = self.redefines.as_deref();

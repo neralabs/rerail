@@ -21,7 +21,7 @@
 //! A stage that refuses a kernel writes its message in place of its output: the refusal is what the stage says.
 
 use rerail_ukl::{Backend, Preprocess};
-use rerail_ukl_vec::{k, rs, ssa, vector};
+use rerail_ukl_vec::{k, rs, ssa, vector, wasm, wgsl};
 use std::fmt::Write as _;
 
 fn main() {
@@ -95,6 +95,52 @@ fn example(file: &str, text: &str) -> (String, String) {
         }
         b.push_str(&e.finish());
     }
+    // WebGPU (WGSL), source to source (`ukl_vec::wgsl`), with browser `enable subgroups;` when used.
+    {
+        let mut e = Obj::default();
+        e.str("key", "webgpu");
+        e.str("label", "WebGPU (WGSL)");
+        let wp = wgsl::preprocess(32).file(main.clone(), text);
+        match wgsl::kernels(&wp, &main, wgsl::Options { browser: true }) {
+            Ok(ks) => {
+                let text_wgsl = if ks.len() == 1 {
+                    ks[0].wgsl.clone()
+                } else {
+                    ks.iter().map(|k| format!("// kernel {}\n{}", k.name, k.wgsl)).collect::<Vec<_>>().join("\n")
+                };
+                let lines = text_wgsl.lines().count();
+                e.str("text", &text_wgsl);
+                e.num("lines", lines as u64);
+                e.num("bytes", text_wgsl.len() as u64);
+                e.raw("subgroups", if text_wgsl.contains("enable subgroups;") { "true" } else { "false" });
+                if let Some(k0) = ks.first() {
+                    e.str("entry", &k0.name);
+                    let mut bs = String::from("[");
+                    for (bi, bind) in k0.bindings.iter().enumerate() {
+                        if bi > 0 {
+                            bs.push(',');
+                        }
+                        let mut bo = Obj::default();
+                        bo.num("binding", u64::from(bind.binding));
+                        bo.str("name", &bind.name);
+                        let kind = match bind.kind {
+                            wgsl::BindingKind::Uniform => "uniform",
+                            wgsl::BindingKind::Read => "read",
+                            wgsl::BindingKind::ReadWrite => "read_write",
+                        };
+                        bo.str("kind", kind);
+                        bs.push_str(&bo.finish());
+                    }
+                    bs.push(']');
+                    e.raw("bindings", &bs);
+                }
+                whole.str("webgpu", &text_wgsl);
+            }
+            Err(err) => e.str("error", &err.0),
+        }
+        b.push(',');
+        b.push_str(&e.finish());
+    }
     b.push(']');
     o.raw("backends", &b);
     let (vector, rust) = vector_path(&main, text);
@@ -117,7 +163,7 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
         }
     };
     let count = p.funcs.iter().filter(|f| f.kernel).count();
-    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "avx2", "avx512", "wasm"].iter().map(|k| (*k, Vec::new())).collect();
+    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "sve2", "avx2", "avx512", "wasm"].iter().map(|k| (*k, Vec::new())).collect();
     let mut ks = Vec::new();
     for (id, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
         let mut o = Obj::default();
@@ -148,19 +194,36 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
                             }
                             Err(e) => o.str("jit", &format!("refused: {}", e.0)),
                         }
+                        // Direct WebAssembly 2.0 + SIMD128 binary emitted from SSA (`ukl_vec::wasm`, zero rustc/clang).
+                        match wasm::compile(&s, p.data(), 32) {
+                            Ok(m) => {
+                                o.str("wasm_direct", &describe_wasm(&m));
+                                o.str("wasm_bin", &base64_encode(&m.bytes));
+                                o.num("wasm_bytes", m.bytes.len() as u64);
+                                // A7: Also emit Relaxed-SIMD binary so browsers supporting Relaxed SIMD
+                                // automatically run hardware `relaxed_madd`/`relaxed_laneselect`/`relaxed_min`/`max`.
+                                if let Ok(mr) = wasm::compile_with_options(&s, p.data(), 32, true) {
+                                    o.str("wasm_relaxed_bin", &base64_encode(&mr.bytes));
+                                    o.num("wasm_relaxed_bytes", mr.bytes.len() as u64);
+                                }
+                            }
+                            Err(e) => o.str("wasm_direct", &format!("refused: {}", e.0)),
+                        }
                     }
                     Err(e) => {
                         o.str("ssa", &format!("refused: {}", e.0));
                         o.str("jit", &format!("refused: {}", e.0));
+                        o.str("wasm_direct", &format!("refused: {}", e.0));
                     }
                 }
-                // NEON at 8 lanes a thread's chunk; a group of one SIMD group (32 lanes) on NEON, AVX2, AVX-512 and wasm's
-                // SIMD (decision 0747: the same text over NEON's names, each target's registers).
+                // NEON at 8 lanes a thread's chunk; a group of one SIMD group (32 lanes) on NEON, SVE2, AVX2, AVX-512
+                // and wasm's SIMD (decision 0747: the same text over NEON's names, each target's registers).
                 let group = |t: rs::Target| rs::kernel_group_joined(&p, &vk, 32, t, &rs::Joins::default(), &mut None).map(|(text, _, _)| rs::for_target(&text, t));
-                for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512)), ("wasm", group(rs::Target::Wasm))] {
+                for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("sve2", group(rs::Target::Sve2)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512)), ("wasm", group(rs::Target::Wasm))] {
                     let w = match key {
                         "rs8" => Some((rs::Target::Neon, 8)),
                         "rsgroup" => Some((rs::Target::Neon, 32)),
+                        "sve2" => Some((rs::Target::Sve2, 32)),
                         "avx2" => Some((rs::Target::Avx2, 32)),
                         "wasm" => Some((rs::Target::Wasm, 32)),
                         _ => Some((rs::Target::Avx512, 32)),
@@ -192,12 +255,13 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
 #[derive(Clone, Copy)]
 enum RunArg {
     In(usize, u32),
+    F16(usize),
     Out(usize),
     Words(&'static [u32]),
 }
 
 /// Each kernel the page runs as wasm (`run` in the data): its groups of one SIMD group (32 threads, the group Rust's)
-/// and its arguments. `follow` reads the tape's block rows and `tile_mma`'s Rust is refused: neither runs.
+/// and its arguments. `follow` reads the tape's block rows (bound externally via `UKL_BLOCKS3`).
 const RUNS: &[(&str, u32, &[RunArg])] = {
     use RunArg::*;
     &[
@@ -209,8 +273,18 @@ const RUNS: &[(&str, u32, &[RunArg])] = {
         ("group_sum", 8, &[In(256, 1000), Out(8)]),
         ("simd_scan", 8, &[In(256, 1000), Out(256), Out(8)]),
         ("tg_histogram", 8, &[In(256, 64), Out(64)]),
+        ("tile_mma", 1, &[Words(&[16]), F16(128), F16(128), Out(256)]),
     ]
 };
+
+/// Two exact dyadic IEEE 754 binary16 values (`-1.0, -0.5, 0.0, 0.5, 1.0, 1.5`) packed into one `u32`
+/// so 16-element f16 dot products are bit-exact across interpreter, WASM SIMD, and WebGPU WGSL.
+fn pattern_f16_pair(i: usize) -> u32 {
+    const H: [u32; 6] = [0xBC00, 0xB800, 0x0000, 0x3800, 0x3C00, 0x3E00];
+    let lo = H[(pattern(2 * i, 6)) as usize];
+    let hi = H[(pattern(2 * i + 1, 6)) as usize];
+    lo | (hi << 16)
+}
 
 /// Word `i` of a run's input below `m`: a fixed pattern (a multiplicative hash's high bits).
 fn pattern(i: usize, m: u32) -> u32 {
@@ -228,6 +302,7 @@ fn interpreted(p: &rerail_ukl_vec::lower::Program, k: &vector::Kernel, spec: &(&
         .iter()
         .map(|a| match *a {
             RunArg::In(n, m) => (0..n).map(|i| pattern(i, m)).collect(),
+            RunArg::F16(n) => (0..n).map(pattern_f16_pair).collect(),
             RunArg::Out(n) => vec![0; n],
             RunArg::Words(w) => w.to_vec(),
         })
@@ -255,6 +330,7 @@ fn interpreted(p: &rerail_ukl_vec::lower::Program, k: &vector::Kernel, spec: &(&
         .iter()
         .map(|a| match *a {
             RunArg::In(n, m) => format!("{{\"in\":{}}}", words(&(0..n).map(|i| pattern(i, m)).collect::<Vec<_>>())),
+            RunArg::F16(n) => format!("{{\"in\":{}}}", words(&(0..n).map(pattern_f16_pair).collect::<Vec<_>>())),
             RunArg::Out(n) => format!("{{\"out\":{n}}}"),
             RunArg::Words(w) => format!("{{\"words\":{}}}", words(w)),
         })
@@ -669,4 +745,35 @@ impl Obj {
         self.0.push('}');
         self.0
     }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Full WebAssembly Text Format (WAT) disassembly of a directly emitted `.wasm` (+ SIMD128) module.
+fn describe_wasm(m: &wasm::Module) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, ";; Direct WebAssembly 2.0 + SIMD128 binary (ukl_vec::wasm, zero imports, no rustc/clang)");
+    let _ = writeln!(out, ";; kernel: {}   width: {} lanes ({} v128 regs / 32-bit val)   size: {} bytes", m.name, m.width, m.width / 4, m.bytes.len());
+    let _ = writeln!(out, ";; memory: data_base={} ({} B const)   heap_base={} (caller buffers + argv)\n", m.data_base, m.data_len, m.heap_base);
+    match wasm::disassemble(&m.bytes) {
+        Ok(wat) => out.push_str(&wat),
+        Err(e) => {
+            let _ = writeln!(out, ";; disassemble error: {}", e.0);
+        }
+    }
+    out
 }

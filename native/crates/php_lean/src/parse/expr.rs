@@ -509,22 +509,23 @@ impl<'a> P<'a> {
     /// `before`: the `}` of an interpolation right before (`}{`), stored with the `{` (its gap's
     /// shortest word is that `}` alone where the expression could stand bare).
     pub(super) fn braced(&mut self, s: Slot, before: Option<u32>, stored: impl Fn(K) -> bool) -> R<N> {
-        let (mark, at, last_end, e) = (self.w.len(), self.i, self.last_end, self.e);
-        let brace = self.tok().start;
-        if let Some(b) = before {
-            self.mark(K::TRBrace, f::NONE, C_NONE, b as usize, b as usize + 1);
+        let brace = self.tok();
+        if brace.kind != T::LBrace {
+            return self.refuse();
         }
-        self.tok_leaf(K::TLBrace)?;
+        self.bump()?;
+        let mark = self.w.len();
         let x = self.expr(s)?;
         if stored(x.kind) {
-            return Ok(x);
+            let mut at = mark;
+            if let Some(b) = before {
+                self.w.insert_leaf(at, key(K::TRBrace, f::NONE, C_NONE, false), b, b + 1);
+                at += 1;
+            }
+            self.w.insert_leaf(at, key(K::TLBrace, f::NONE, C_NONE, false), brace.start, brace.end);
+            return Ok(N { at: x.at + (at - mark) + 1, kind: x.kind });
         }
-        // The tokens after the `{` may have been lexed again (a string's pieces): lexed again here.
-        self.w.truncate(mark);
-        (self.i, self.last_end, self.e) = (at, last_end, e);
-        self.relex_at(brace as usize);
-        self.bump()?;
-        self.expr(s)
+        Ok(x)
     }
 
     /// `_simple_variable`: `variable_name` or `dynamic_variable_name`.
@@ -767,20 +768,18 @@ impl<'a> P<'a> {
                     prev = self.list_item(close)?;
                     continue;
                 }
-                let (mark, at, last_end, e) = (self.w.len(), self.i, self.last_end, self.e);
-                let comma = self.tok().start;
-                self.tok_leaf(K::TComma)?;
+                let comma = self.tok();
+                self.bump()?;
+                let mark = self.w.len();
                 let item = self.list_item(close)?;
-                let (first, _, _, _) = unkey(self.w.key(mark + 1));
-                if is_variable(kind_of(first)) || matches!(kind_of(first), K::ListLiteral | K::ByRef) {
-                    prev = item;
-                    continue;
+                let (first, _, _, _) = unkey(self.w.key(mark));
+                if is_variable(kind_of(first))
+                    || matches!(kind_of(first), K::ListLiteral | K::ByRef)
+                    || self.stores(K::ListLiteral, K::TComma, f::NONE)
+                {
+                    self.w.insert_leaf(mark, key(K::TComma, f::NONE, C_NONE, false), comma.start, comma.end);
                 }
-                self.w.truncate(mark);
-                (self.i, self.last_end, self.e) = (at, last_end, e);
-                self.relex_at(comma as usize);
-                self.tk(K::ListLiteral, K::TComma)?;
-                prev = self.list_item(close)?;
+                prev = item;
             }
             match self.peek() {
                 T::Comma => {

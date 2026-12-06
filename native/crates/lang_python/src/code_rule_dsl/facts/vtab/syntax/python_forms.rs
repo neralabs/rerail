@@ -28,36 +28,64 @@ impl Form for InLiteral {
         &[]
     }
     fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
-        use crate::code_rule_dsl::facts::core::kind_tag;
-        let (mut subscript, mut generic, mut named) =
-            (KindSet::new(&["subscript"]), KindSet::new(&["generic_type"]), KindSet::new(&["identifier", "attribute"]));
-        // Each dialect's code of the field `value`.
-        let mut value: Vec<(u8, Option<u16>)> = Vec::new();
+        use crate::code_rule_dsl::facts::core::kind_atom;
+        let mut named = KindSet::new(&["identifier", "attribute"]);
+        // Per-dialect cached `(subscript_atom, generic_atom, value_field_code)`.
+        let mut per_tag: Vec<(u8, Option<u32>, Option<u32>, Option<u16>)> = Vec::new();
+        let mut hits: Vec<(u32, bool)> = Vec::new();
         for (i, p) in (&call.batch.docs).into_iter().enumerate() {
-            if call.batch.docs.withheld(i) {
+            if call.batch.docs.withheld(i) || p.len() == 0 {
                 continue;
             }
             let f = p.f();
-            for l in 0..p.len() {
-                let x = p.node(l);
-                let k = f.kind(x);
-                let (is_sub, is_gen) = (subscript.has(k), generic.has(k));
-                if !is_sub && !is_gen {
+            // Fast reject: `Literal` cannot appear as an identifier or `.Literal` attribute if the source lacks it.
+            if !f.source.contains("Literal") {
+                continue;
+            }
+            let tag = f.tag;
+            let (sub_atom, gen_atom, value_code) = match per_tag.iter().find(|&&(t, ..)| t == tag) {
+                Some(&(_, s, g, v)) => (s, g, v),
+                None => {
+                    let (s, g, v) = match crate::code_rule_dsl::language::from_tape_tag(tag) {
+                        Some(d) => {
+                            let kinds = d.kinds();
+                            let s = match kinds.kind_id("subscript") {
+                                0 => None,
+                                c => Some(kind_atom(tag, c)),
+                            };
+                            let g = match kinds.kind_id("generic_type") {
+                                0 => None,
+                                c => Some(kind_atom(tag, c)),
+                            };
+                            let v = kinds.field_id("value");
+                            (s, g, v)
+                        }
+                        None => (None, None, None),
+                    };
+                    per_tag.push((tag, s, g, v));
+                    (s, g, v)
+                }
+            };
+            hits.clear();
+            if let Some(sa) = sub_atom {
+                f.each_of_kind(sa, &mut |x| hits.push((x, true)));
+            }
+            if let Some(ga) = gen_atom {
+                f.each_of_kind(ga, &mut |x| hits.push((x, false)));
+            }
+            if hits.is_empty() {
+                continue;
+            }
+            hits.sort_unstable_by_key(|&(x, _)| x);
+            for &(x, is_sub) in &hits {
+                let l = p.local_of_node(x);
+                if l == NONE {
                     continue;
                 }
                 // The node that names it, and whether nodes under that one are out.
                 let mut head: Option<u32> = None;
                 if is_sub {
-                    let tag = kind_tag(k);
-                    let code = match value.iter().find(|(t, _)| *t == tag) {
-                        Some(&(_, c)) => c,
-                        None => {
-                            let c = crate::code_rule_dsl::language::from_tape_tag(tag).and_then(|d| d.kinds().field_id("value"));
-                            value.push((tag, c));
-                            c
-                        }
-                    };
-                    let Some(code) = code else { continue };
+                    let Some(code) = value_code else { continue };
                     let mut v = None;
                     f.each_child_field(x, |c, fc| {
                         if v.is_none() && fc == code {
@@ -65,8 +93,9 @@ impl Form for InLiteral {
                         }
                     });
                     let Some(v) = v.map(|v| p.local_of_node(v)).filter(|&v| v != NONE) else { continue };
-                    let t = f.text(p.node(v));
-                    if !named.has(f.kind(p.node(v))) || !(t == "Literal" || t.ends_with(".Literal")) {
+                    let vx = p.node(v);
+                    let t = f.text(vx);
+                    if !named.has(f.kind(vx)) || !(t == "Literal" || t.ends_with(".Literal")) {
                         continue;
                     }
                     head = Some(v);
@@ -77,11 +106,11 @@ impl Form for InLiteral {
                     }
                 }
                 let end = f.subtree_end(x);
-                let out_of = head.map(|v| f.subtree_end(p.node(v)));
+                let out_of = head.map(|v| (p.node(v), f.subtree_end(p.node(v))));
                 let mut s = l + 1;
                 while s < p.len() && p.node(s) < end {
                     let y = p.node(s);
-                    if !out_of.is_some_and(|e| head.is_some_and(|v| y > p.node(v) && y < e)) {
+                    if !out_of.is_some_and(|(vx, e)| y > vx && y < e) {
                         out.push(&[p.global(s)]);
                     }
                     s += 1;
@@ -131,10 +160,6 @@ impl Form for WalkStart {
         names.sort_unstable();
         names.dedup();
         let (outside, first) = (pairs(def_outside), pairs(in_first_iter));
-        let of = |v: &[(i64, i64)], n: i64| {
-            let at = v.partition_point(|&(a, _)| a < n);
-            v[at..].iter().take_while(move |&&(a, _)| a == n).map(|&(_, b)| b).collect::<Vec<i64>>()
-        };
         // Each document's rows of def_outside and in_first_iter, their second node's nearest scope asked.
         // Each document's run of the names (`doc_runs`: a node cell names its document by its base, decision 0724 §9).
         let mut runs: Vec<Option<std::ops::Range<usize>>> = vec![None; call.batch.docs.len()];
@@ -150,13 +175,21 @@ impl Form for WalkStart {
             of
         };
         let (outside_runs, first_runs) = (row_runs(&outside), row_runs(&first));
+        let mut near: Vec<(u32, bool, bool)> = Vec::new();
         for (i, p) in (&call.batch.docs).into_iter().enumerate() {
-            if call.batch.docs.withheld(i) {
+            if call.batch.docs.withheld(i) || p.len() == 0 {
+                continue;
+            }
+            let doc_names = runs[i].clone().map_or(&[][..], |r| &names[r]);
+            let doc_outside = outside_runs[i].clone().map_or(&[][..], |r| &outside[r]);
+            let doc_first = first_runs[i].clone().map_or(&[][..], |r| &first[r]);
+            if doc_names.is_empty() && doc_outside.is_empty() && doc_first.is_empty() {
                 continue;
             }
             let f = p.f();
             // Each node's nearest strict ancestor of a scope's or a comprehension's kind, and whether it is a scope.
-            let mut near: Vec<(u32, bool, bool)> = Vec::with_capacity(p.len() as usize);
+            near.clear();
+            near.reserve((p.len() as usize).saturating_sub(near.capacity()));
             for local in 0..p.len() {
                 let up = p.parent(local as usize);
                 let at = if up == NONE {
@@ -168,31 +201,28 @@ impl Form for WalkStart {
                 };
                 near.push(at);
             }
-            if p.len() == 0 {
-                continue;
+            let (mut h2, mut m2) = (NONE, 0u32);
+            for &n in doc_names {
+                let Some(l) = local_in(call.batch, p, n, &mut m2, &mut h2) else { continue };
+                let (s, is_scope, is_comp) = near[l as usize];
+                if s != NONE {
+                    let s = p.global(s);
+                    if is_scope && doc_outside.binary_search_by_key(&n, |&(a, _)| a).is_err() {
+                        out.push(&[n, s]);
+                    }
+                    if is_comp && doc_first.binary_search(&(n, s)).is_err() {
+                        out.push(&[n, s]);
+                    }
+                }
             }
             let (mut hint, mut memo) = (NONE, 0u32);
             let mut near_of = |n: i64| -> Option<u32> {
                 let l = local_in(call.batch, p, n, &mut memo, &mut hint)?;
                 Some(near[l as usize].0).filter(|&s| s != NONE)
             };
-            for &n in runs[i].clone().map_or(&[][..], |r| &names[r]) {
-                let (mut h2, mut m2) = (NONE, 0u32);
-                let Some(l) = local_in(call.batch, p, n, &mut m2, &mut h2) else { continue };
-                let (s, is_scope, is_comp) = near[l as usize];
-                if s != NONE {
-                    let s = p.global(s);
-                    if is_scope && of(&outside, n).is_empty() {
-                        out.push(&[n, s]);
-                    }
-                    if is_comp && first.binary_search(&(n, s)).is_err() {
-                        out.push(&[n, s]);
-                    }
-                }
-            }
-            for (rows, of) in [(&outside, &outside_runs), (&first, &first_runs)] {
+            for rows in [doc_outside, doc_first] {
                 let mut m = 0u32;
-                for &(n, g) in of[i].clone().map_or(&[][..], |r| &rows[r]) {
+                for &(n, g) in rows {
                     if call.batch.cell_at(g, &mut m).map(|(d, _)| d) != Some(i) {
                         continue;
                     }

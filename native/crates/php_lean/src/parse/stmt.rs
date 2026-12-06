@@ -343,12 +343,17 @@ impl<'a> P<'a> {
             T::CloseTag => {}
             T::Colon => {
                 self.tk(K::ForStatement, K::TColon)?;
+                let mut had_body = false;
                 loop {
                     let t = self.tok();
                     if t.kind == T::Eof || (t.kind == T::Name && t.word == w::ENDFOR) {
                         break;
                     }
                     self.statement(slot(f::BODY, Ctx::Stmt))?;
+                    had_body = true;
+                }
+                if !had_body {
+                    return self.refuse();
                 }
                 self.kw(K::ForStatement, w::ENDFOR)?;
                 self.semi(K::ForStatement)?;
@@ -405,7 +410,10 @@ impl<'a> P<'a> {
                 match self.kind_at(k) {
                     T::LParen | T::LBracket | T::LBrace => depth += 1,
                     T::RParen if depth == 0 => break false,
-                    T::RParen | T::RBracket | T::RBrace => depth -= 1,
+                    T::RParen | T::RBracket | T::RBrace => {
+                        let Some(next) = depth.checked_sub(1) else { break false };
+                        depth = next;
+                    }
                     T::FatArrow if depth == 0 => break true,
                     T::Eof => break false,
                     _ => {}

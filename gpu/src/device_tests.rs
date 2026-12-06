@@ -521,7 +521,7 @@ UKL_DEFINE_KERNEL(device_tests, d_clock,
 
 /// The device's clock (`ukl_clock_ns`) counts nanoseconds: two launches a measured host sleep apart read times as far
 /// apart as the host's clock says, within the launches' own time. CUDA's and HIP's kernels have a clock, as the CPU's
-/// have on arm64 (its virtual counter, `backend.h`); Metal's, OpenCL's and the CPU's elsewhere read 0.
+/// have (the vector path's `ClockNs`, the host's monotonic clock); Metal's and OpenCL's read 0.
 #[test]
 fn the_device_clock_counts_nanoseconds() {
     let Some(_) = crate::shared::get() else { return };
@@ -547,7 +547,7 @@ fn the_device_clock_counts_nanoseconds() {
     let host = start.elapsed().as_nanos() as u64;
     let w = read::<u32>(&t, 4);
     let (a, b) = (w[0] as u64 | (w[1] as u64) << 32, w[2] as u64 | (w[3] as u64) << 32);
-    let clocked = matches!(crate::device::backend(), "CUDA" | "HIP") || (crate::device::backend() == "CPU" && cfg!(target_arch = "aarch64"));
+    let clocked = matches!(crate::device::backend(), "CUDA" | "HIP" | "CPU");
     if !clocked {
         assert_eq!((a, b), (0, 0), "{} has no kernel clock", crate::device::backend());
         return;
@@ -555,4 +555,73 @@ fn the_device_clock_counts_nanoseconds() {
     let dt = b.saturating_sub(a);
     eprintln!("{}: the device's clock advanced {dt} ns over the host's {host} ns", crate::device::backend());
     assert!(dt >= 190_000_000 && dt <= host + 20_000_000, "{dt} ns on the device against {host} ns on the host");
+}
+
+const RT_SMOKE: &str = r#"
+#include <ukl/rt.h>
+
+typedef struct RtArgs {
+    uint32_t n;
+    uint32_t pad;
+} RtArgs;
+UKL_REFLECT_STRUCT(RtArgs, n, pad)
+
+UKL_DEFINE_KERNEL(device_tests, rt_trace_smoke,
+                  ARGS,     RtArgs,         args,   ,
+                  RTACCEL,  ukl_rt_accel_t, bvh,    "[1]",
+                  ROBUFFER, float,          origins,"[n * 3]",
+                  RWBUFFER, uint32_t,       hits,   "[n]",
+                  GID0,     uint32_t,       id,     )
+{
+    if (id >= args.n)
+        return;
+    ukl_rt_hit_t h = ukl_rt_trace_closest(
+        bvh,
+        origins[3u * id], origins[3u * id + 1u], origins[3u * id + 2u],
+        0.0f, 0.0f, 1.0f,
+        0.0f, 10.0f);
+    hits[id] = h.hit ? h.prim_id : 0xffffffffu;
+}
+"#;
+
+#[test]
+fn ukl_ray_tracing_hits_expected_triangles() {
+    let Some(shared) = crate::shared::get() else { return };
+    if !crate::device::AccelerationStructure::supported(&shared.device) {
+        eprintln!("no RT support on {}: skipped", crate::device::backend());
+        return;
+    }
+    // Two disjoint quads: quad 0 covers [0,1]x[0,1] at z=1 (prims 0,1), quad 1 covers [0,1]x[0,1] at z=2 (prims 2,3).
+    let verts: [[f32; 3]; 8] = [
+        [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+        [0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [1.0, 1.0, 2.0], [0.0, 1.0, 2.0],
+    ];
+    let indices: [u32; 12] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+    let (accel, build_s) = crate::device::AccelerationStructure::build_triangles(&shared.device, &shared.queue, &verts, Some(&indices), true).unwrap();
+    eprintln!("RT smoke BLAS built in {:.3} ms ({} bytes)", build_s * 1e3, accel.size_bytes());
+
+    let p = program("rt_smoke.uglykl", RT_SMOKE).unwrap_or_else(|e| panic!("{e}"));
+    let f = p.function("rt_trace_smoke").unwrap_or_else(|e| panic!("{e}"));
+    // Ray 0 starts at z=0.5 -> hits quad 0 (prim 0 or 1); ray 1 starts at z=1.5 -> hits quad 1 (prim 2 or 3);
+    // ray 2 starts outside [0,1]^2 -> misses (0xffffffff).
+    let origins: [f32; 9] = [0.25, 0.25, 0.5, 0.75, 0.25, 1.5, 5.0, 5.0, 0.5];
+    let b_origins = crate::kernels::buffer_of(&origins).unwrap();
+    let b_hits = crate::kernels::alloc::<u32>(3).unwrap();
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RtArgs { n: u32, pad: u32 }
+    crate::pod_struct!(RtArgs { n, pad });
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    launch(&q, f)
+        .value("args", &RtArgs { n: 3, pad: 0 })
+        .accel("bvh", &accel)
+        .buffer("origins", &b_origins)
+        .buffer("hits", &b_hits)
+        .run(&[1], &[32])
+        .unwrap();
+    q.flush().await_().unwrap();
+    let got = read::<u32>(&b_hits, 3);
+    assert_eq!(got[0] >> 1, 0, "ray 0 should hit quad 0, got prim {}", got[0]);
+    assert_eq!(got[1] >> 1, 1, "ray 1 should hit quad 1, got prim {}", got[1]);
+    assert_eq!(got[2], 0xffffffff, "ray 2 should miss, got prim {}", got[2]);
 }

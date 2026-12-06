@@ -7,13 +7,28 @@ description = "Join shapes' classes (the join lab's design, §4): a shape's join
 
 [features]
 # The tests' variant of the blocks it reads (one compile of each workspace crate: `check_dev_features`).
-test-hooks = ["rerail-blocks/test-hooks", "rerail-accel?/test-hooks", "rerail-accel-gpu?/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks", "rerail-jp-agg/test-hooks", "rerail-jp-emit/test-hooks", "rerail-jp-keyed/test-hooks", "rerail-jp-nodes/test-hooks", "rerail-jp-part/test-hooks", "rerail-jp-scan/test-hooks", "rerail-jp-text/test-hooks", "rerail-accel?/test-hooks", "rerail-accel-gpu?/test-hooks"]
 # The classes on the device (`device`, decision 0724 step 4): a chain's kernel, launched over the blocks in place.
 device = ["dep:rerail-accel", "dep:rerail-accel-gpu", "dep:rerail-device"]
 
 [dependencies]
 foldhash = "=0.2.0"
 rerail-blocks = { path = "../blocks" }
+rerail-join-chunk = { path = "../join_chunk" }
+rerail-jp-chain = { path = "../jp_chain" }
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+rerail-join-site = { path = "../join_site" }
+rerail-jp-scan = { path = "../jp_scan" }
+rerail-jp-emit = { path = "../jp_emit" }
+rerail-jp-keyed = { path = "../jp_keyed" }
+rerail-jp-agg = { path = "../jp_agg" }
+rerail-jp-text = { path = "../jp_text" }
+rerail-jp-nodes = { path = "../jp_nodes" }
+rerail-jp-part = { path = "../jp_part" }
+# The classes, generated (`join-gen --crates ../jc`): each in a crate of its families' chains.
+rerail-jc = { path = "../jc" }
+# The generator's constants the dispatch and the device read (`UNBUILT`, `LATTICE_PROBES`).
+rerail-join-gen = { path = "../join_gen" }
 rerail-ukl-rust = { path = "../ukl_rust" }
 rerail-accel = { path = "../../../accel", optional = true }
 rerail-accel-gpu = { path = "../../../accel/gpu", optional = true }

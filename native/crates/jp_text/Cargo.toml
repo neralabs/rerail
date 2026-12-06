@@ -1,0 +1,21 @@
+[package]
+name = "rerail-jp-text"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join class's text parts (join class crates, step b): texts made, cut, compared and tested, functions, splits."
+
+[features]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks"]
+
+[dependencies]
+rerail-blocks = { path = "../blocks" }
+rerail-join-chunk = { path = "../join_chunk" }
+rerail-jp-chain = { path = "../jp_chain" }
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+rerail-join-site = { path = "../join_site" }
+rerail-ukl-rust = { path = "../ukl_rust" }
+foldhash = "=0.2.0"
+
+[dev-dependencies]
+rerail-jp-text = { path = ".", features = ["test-hooks"] }

@@ -529,6 +529,12 @@ impl<'s> Lexer<'s> {
                 continue;
             }
             let kind = self.token(i)?;
+            if self.p <= i {
+                return Err(self.refuse(i));
+            }
+            if self.toks.len() > self.src.len().saturating_mul(2) + 64 {
+                return Err(Refusal::TooLarge);
+            }
             match kind {
                 T::LParen | T::LBracket | T::LBrace => brackets += 1,
                 T::RParen | T::RBracket | T::RBrace => brackets = brackets.saturating_sub(1).max(self.outer),
@@ -639,6 +645,9 @@ impl<'s> Lexer<'s> {
                 break;
             }
             if self.odd_blank(j) > 0 {
+                if j == i {
+                    return Err(self.refuse(j));
+                }
                 break;
             }
             let rest = std::str::from_utf8(&src[j..(j + 4).min(src.len())]).or_else(|e| std::str::from_utf8(&src[j..j + e.valid_up_to()])).map_err(|_| self.refuse(j))?;
@@ -795,6 +804,7 @@ impl<'s> Lexer<'s> {
                 match self.at(i) {
                     b' ' | b'\t' | 0x0c | b'\n' => i += 1,
                     b'\r' if self.at(i + 1) == b'\n' => i += 2,
+                    c if c >= 0x80 && self.odd_blank(i) > 0 => i += self.odd_blank(i),
                     _ => break,
                 }
             }
@@ -828,6 +838,12 @@ impl<'s> Lexer<'s> {
                 return Err(self.refuse(i));
             }
             let kind = self.token(i)?;
+            if self.p <= i {
+                return Err(self.refuse(i));
+            }
+            if self.toks.len() > self.src.len().saturating_mul(2) + 64 {
+                return Err(Refusal::TooLarge);
+            }
             match kind {
                 T::LParen | T::LBracket | T::LBrace => brackets += 1,
                 T::RParen | T::RBracket | T::RBrace => {

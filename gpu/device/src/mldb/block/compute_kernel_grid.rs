@@ -374,7 +374,7 @@ impl GridComputeKernelTemplate {
                     }
                     continue;
                 }
-                "ROBUFFER" | "CONSTBUFFER" | "LITERAL" | "TUNEABLE" => "r",
+                "ROBUFFER" | "CONSTBUFFER" | "RTACCEL" | "LITERAL" | "TUNEABLE" => "r",
                 "RWBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" => "rw",
                 "WOBUFFER" | "RWLOCAL" | "LOCAL" => "w",
                 // Positions, sizes, lanes and the kernel's own threadgroup storage: no parameter.
@@ -506,6 +506,10 @@ pub trait GridBindContext {
     /// (decision 0440 step B). The bytes are the buffer's, in place.
     fn set_buffer_at(&mut self, arg_num: u64, buffer: &BufferRef, offset: u64) -> Result<(), String>;
     fn set_thread_group_memory(&mut self, arg_num: u64, n_bytes: u64);
+    /// Binds a ray-tracing acceleration structure (`RTACCEL` row) at `arg_num`.
+    fn set_acceleration_structure(&mut self, _arg_num: u64, _accel: &crate::device::AccelerationStructure) -> Result<(), String> {
+        Err("ray-tracing acceleration structures are not supported on this backend".into())
+    }
     fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String>;
     /// Makes `buffer` resident with the launch and held until it completes (Metal's `useResource`): a block its
     /// work holds but does not bind (no kernel follows an address a buffer holds, decision 0749).

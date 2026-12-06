@@ -771,6 +771,40 @@ describe("validatePack", () => {
       expect(validation.rules.map(({ id, status }) => [id, status])).toEqual([[ASSERT, "ok"], ["rr-sample-print-call", "ok"], ["rr-sample-deprecated-call", "ok"]]);
     });
 
+    // A port written in .rerail (R13 §7b: a port whose logic no regular pattern says) is no own rule: it honours its
+    // tool's comments and needs no .test block, and the conformance runner scores its fixtures through the .rerail
+    // runner, as it does a JSON port's through the workspace (asserts.py's lines 1 and 3, and line 5's divergence).
+    it("passes a port written in .rerail: it sets suppress, has no .test block, and its fixtures score through the .rerail runner", { timeout: TIMEOUT }, async () => {
+      const port = [
+        '.policy "assert-used" revision 1',
+        ".description \"Port of examplelint's EX101: every assert statement.\"",
+        ".language python",
+        ".mode steer",
+        '.scope include "**/*"',
+        "",
+        '.violation EX101(at: node) code "EX101" "Replace this assert statement with an explicit check."',
+        '    suppress ruff "EX101"',
+        'EX101(a) :- kind(a, "assert_statement").',
+        "",
+      ].join("\n");
+      const toRerail = (path: string) => (path === "rules/assert-used.json" ? "rules/assert-used.rerail" : path);
+      const validation = await validatePack(changed("valid", directory => {
+        rmSync(join(directory, "rules", "assert-used.json"));
+        writeFileSync(join(directory, "rules", "assert-used.rerail"), port);
+        editJson(join(directory, "pack.json"), pack => ({
+          ...pack,
+          rules: z.array(z.record(z.string(), z.unknown())).parse(pack.rules).map(rule => ({ ...rule, document: toRerail(String(rule.document)) })),
+        }));
+        editAssertUsedPort(directory, entry => ({ ...entry, policy: toRerail(String(entry.policy)) }));
+        editJson(join(directory, "package.json"), manifest => ({
+          ...manifest,
+          peerDependencies: { ...z.record(z.string(), z.string()).parse(manifest.peerDependencies), "@neralabs/rerail": `>=${RERAIL_DOCUMENTS_SINCE}-0` },
+        }));
+      }));
+      expect(failing(validation)).toEqual({});
+      expect(validation.rules.find(({ id }) => id === "assert-used")?.status).toBe("ok");
+    });
+
     const rerailCases: [string, (directory: string) => void, Partial<Record<PackCheckName, unknown[]>>][] = [
       [
         "a .rerail file in rules/ that no rule lists or includes",

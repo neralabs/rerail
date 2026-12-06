@@ -1444,7 +1444,7 @@ impl Source for Renamed {
     fn range_upper_compatible(&self, lower: usize, upper: usize) -> bool {
         self.0.range_upper_compatible(lower, upper)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.0.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -2742,7 +2742,7 @@ impl Source for Traced {
     fn range_upper_compatible(&self, lower: usize, upper: usize) -> bool {
         self.inner.range_upper_compatible(lower, upper)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.inner.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -3826,6 +3826,8 @@ impl PickedRows {
 struct LentRel {
     rel: Arc<InRel>,
     block: crate::code_rule_dsl::facts::rows::InBlock,
+    /// The block its chain's far base lies in (`InBlock::far`), held with it.
+    far: Option<Arc<crate::code_rule_dsl::facts::rows::Facts>>,
 }
 
 impl KeptRows for LentRel {
@@ -3841,6 +3843,9 @@ impl KeptRows for LentRel {
     fn laid(&self) -> rerail_blocks::order::Laid {
         self.rel.laid()
     }
+    fn far(&self) -> Option<&rerail_blocks::block::Block> {
+        self.far.as_deref().map(|f| &*f.block)
+    }
 }
 
 /// `rel`'s entry: its rows lent whole, dead ones too, its dead bits and levels beside them (`LentRel`). `None` for a
@@ -3849,7 +3854,8 @@ impl KeptRows for LentRel {
 /// unkept, so the next run derived it again.
 pub(in crate::code_rule_dsl) fn kept_rows(name: &KeptRel, digest: u64, reads: Vec<(String, u64)>, types: Vec<u8>, rel: &Arc<InRel>) -> Option<KeptPut> {
     let block = rel.rows_in_block()?;
-    Some(KeptPut { rel: name.name.clone(), ident: name.ident, part: DOCS_PART, digest, reads, types, what: KeptWhat::Rows(Box::new(LentRel { rel: Arc::clone(rel), block })) })
+    let far = block.far();
+    Some(KeptPut { rel: name.name.clone(), ident: name.ident, part: DOCS_PART, digest, reads, types, what: KeptWhat::Rows(Box::new(LentRel { rel: Arc::clone(rel), block, far })) })
 }
 
 /// `rel`'s entry, whatever it holds: its rows lent whole where they lie in a block (`kept_rows`), or, for a relation

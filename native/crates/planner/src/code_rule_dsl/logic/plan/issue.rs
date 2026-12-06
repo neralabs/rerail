@@ -27,7 +27,7 @@ use rerail_accel::stream::{Handle, Stream};
 use std::time::Instant;
 
 /// What a component's job gives back: its strand, how many members ran natively, and what stopped the next.
-pub(super) type Out<'a> = (Strand<'a>, usize, Option<Result<(Option<String>, Option<String>)>>, Vec<super::MemberTime>, crate::content_store::atoms::Reserved, Parked);
+pub(super) type Out<'a> = (Strand<'a>, usize, Option<Result<(Option<String>, Option<String>)>>, Vec<super::MemberTime>, crate::content_store::atoms::Reserved, Parked<'a>);
 
 /// Whether the components issued together share one device wave (decision 0123 §6). `RERAIL_LEVEL_WAVE=off` flushes
 /// one a component, as before (a measurement aid).
@@ -40,17 +40,19 @@ type Members = Vec<(crate::code_rule_dsl::logic::front::CompAt, Vec<RuleKey>)>;
 
 /// What a component's job leaves waiting on the run's wave (decision 0123 §6): its members still waiting on their
 /// device wave, the launches they queued on the job's thread, and its members' rules (to resume them).
-pub(super) struct Parked {
-    waiting: Vec<(usize, Box<Driving>)>,
+pub(super) struct Parked<'a> {
+    waiting: Vec<(usize, super::Paused<super::Run<'a, 'static>>)>,
     queued: super::super::lanes::wave::Queued,
     data: Members,
     /// When its job planned and built what its members wait for (decision 0730).
     prepared: (Instant, Instant),
+    /// Each member's (its index in the board's strata) thread CPU planning and building its items there.
+    prep_cpu: Vec<(usize, f64)>,
 }
 
 // SAFETY: as its strand (`Strand`): the drivers are the strand's state, made on the job's thread and resumed on one
 // thread at a time, only after the job that made them ended; the kernels hold shared, immutable buffers.
-unsafe impl Send for Parked {}
+unsafe impl Send for Parked<'_> {}
 
 /// A component whose members wait on the run's wave: its job ended, it is not absorbed yet.
 struct Waiting<'a> {
@@ -62,7 +64,7 @@ struct Waiting<'a> {
     times: Vec<super::MemberTime>,
     reserved: crate::content_store::atoms::Reserved,
     inline: bool,
-    waiting: Vec<(usize, Box<Driving>)>,
+    waiting: Vec<(usize, super::Paused<super::Run<'a, 'static>>)>,
     data: Members,
 }
 
@@ -88,8 +90,10 @@ struct Component<'a> {
     state: State<'a>,
     /// The `issue` that made it: the components issued together share one device wave (decision 0123 §6).
     group: usize,
-    /// What its members wait for (decision 0730): planned and built in its job before they run.
-    prep: Vec<Prep>,
+    /// What its members wait for (decision 0730), each with its member: planned and built in its job before they run.
+    prep: Vec<(usize, Prep)>,
+    /// When `Some`, this component executes a discovered multi-stratum `FusedCone` on its strand worker thread.
+    cone: Option<rerail_exec::cones::FusedCone>,
 }
 
 /// Decision 0730: what a stratum waits for, planned and built where it runs, the inputs of its planning
@@ -227,6 +231,19 @@ pub(super) struct Board<'a> {
     built: Arc<Built>,
     /// The issued strata's seed joins, each batch a job of the stream (`wave_job`), until it ends: its error the run's.
     waves: Vec<Handle<std::result::Result<usize, String>>>,
+    /// Discovered multi-stratum fused cones (`RERAIL_CONE_EXEC=on`), scheduled as parallel component jobs on `Board`
+    /// once all their external producers retire.
+    cones: Vec<rerail_exec::cones::FusedCone>,
+    /// Stratum index -> cone index (if this stratum belongs to a discovered cone).
+    cone_of: Vec<Option<usize>>,
+    /// External producer stratum -> cones that depend on it (distinct cone indices).
+    cone_readers: Vec<Vec<usize>>,
+    /// Number of unretired external producers remaining for each cone.
+    cone_pending: Vec<u32>,
+    /// Cones whose external producers have all retired and are ready to be issued as parallel jobs.
+    cone_ready: BTreeSet<usize>,
+    /// Whether cone `ci` has already been issued (or attempted) on `Board`.
+    cone_issued: Vec<bool>,
 }
 
 struct Trace {
@@ -239,13 +256,20 @@ struct Trace {
     /// When each stratum's component was submitted to the stream (`RERAIL_STRATA_TRACE`'s last column), or -1.
     submitted: Vector<f64>,
     /// Each stratum run in a component's job: its running segments' wall, own CPU and helped CPU (`MemberTime`).
-    segs: Vec<[f64; 3]>,
+    segs: Vec<[f64; 3 + super::PHASES]>,
     /// When each stratum became ready (its last producer retired; 0 for one ready at the start) and when its component
     /// was made (`issue`), or -1.
     ready_at: Vector<f64>,
     issued_at: Vector<f64>,
     /// When each stratum's component's job planned and built what its members wait for (decision 0730), or -1.
     prepared: Vec<(f64, f64)>,
+    /// Each stratum's thread CPU outside its running segments (`segs`), where it was spent: its seed joins planned
+    /// by the loop at its issue, its items planned and built ahead (decision 0730, in its component's job or by the
+    /// loop), and the loop thread's at its position (`at_loop`: its check, its run there, its retire). With `segs`' own
+    /// CPU, a stratum's whole.
+    cpu: Vec<[f64; 3]>,
+    /// Of the loop thread's at its position, each part's (`PHASES`).
+    loop_phases: Vec<[f64; super::PHASES]>,
     /// The stream's counts at the run's end (`drain`).
     stream: Option<rerail_accel::stream::StreamCounts>,
     /// Why a stratum ran on the loop's thread, if it was looked at.
@@ -338,12 +362,53 @@ impl<'a> Board<'a> {
             level: rerail_blocks::vector::Vector::new(),
             // Always kept (a few words a stratum): the run's measured critical path reads it (decision 0208), and
             // `RERAIL_STRATA_TRACE` writes it.
-            trace: Some(Trace { t0: Instant::now(), wall0: std::time::SystemTime::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], ready_at, issued_at: rerail_blocks::vector![-1.0; sccs.len()], prepared: vec![(-1.0, -1.0); sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default(), intervals: Default::default(), log: std::env::var_os("RERAIL_STRATA_TRACE").is_some() }),
+            trace: Some(Trace { t0: Instant::now(), wall0: std::time::SystemTime::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3 + super::PHASES]; sccs.len()], ready_at, issued_at: rerail_blocks::vector![-1.0; sccs.len()], prepared: vec![(-1.0, -1.0); sccs.len()], cpu: vec![[0.0; 3]; sccs.len()], loop_phases: vec![[0.0; super::PHASES]; sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default(), intervals: Default::default(), log: std::env::var_os("RERAIL_STRATA_TRACE").is_some() }),
             loaded: 0,
             refused: BTreeSet::new(),
             prep: (0..sccs.len()).map(|_| None).collect(),
             built: Arc::default(),
             waves: Vec::new(),
+            cones: Vec::new(),
+            cone_of: vec![None; sccs.len()],
+            cone_readers: vec![Vec::new(); sccs.len()],
+            cone_pending: Vec::new(),
+            cone_ready: BTreeSet::new(),
+            cone_issued: Vec::new(),
+        }
+    }
+
+    /// Registers discovered fused cones so `Board` schedules each cone as a single parallel component job as soon as
+    /// all of its external producers retire, while suppressing individual issuing of its member strata.
+    pub(super) fn set_cones(&mut self, cones: Vec<rerail_exec::cones::FusedCone>) {
+        let n = self.cone_of.len();
+        self.cones = cones;
+        self.cone_of = vec![None; n];
+        self.cone_readers = vec![Vec::new(); n];
+        self.cone_pending = vec![0; self.cones.len()];
+        self.cone_ready.clear();
+        self.cone_issued = vec![false; self.cones.len()];
+        for (ci, cone) in self.cones.iter().enumerate() {
+            for &m in &cone.strata {
+                self.cone_of[m] = Some(ci);
+                self.ready.remove(&m);
+            }
+        }
+        for (ci, cone) in self.cones.iter().enumerate() {
+            let mut ext: BTreeSet<usize> = BTreeSet::new();
+            for &m in &cone.strata {
+                for &p in &self.from[m] {
+                    if self.cone_of[p] != Some(ci) && !self.retired[p] {
+                        ext.insert(p);
+                    }
+                }
+            }
+            self.cone_pending[ci] = ext.len() as u32;
+            for p in ext {
+                self.cone_readers[p].push(ci);
+            }
+            if self.cone_pending[ci] == 0 {
+                self.cone_ready.insert(ci);
+            }
         }
     }
 
@@ -395,7 +460,8 @@ impl<'a> Board<'a> {
             let from: Vec<String> = self.from[j].iter().map(usize::to_string).collect();
             let why = t.why.borrow()[j];
             let why = if why.is_empty() && comp < 0 { "not offered" } else { why };
-            out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2], t.ready_at[j], t.issued_at[j], t.prepared[j].0, t.prepared[j].1));
+            out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{}\t{}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2], t.ready_at[j], t.issued_at[j], t.prepared[j].0, t.prepared[j].1, t.cpu[j][0], t.cpu[j][1], t.cpu[j][2],
+                t.segs[j][3..].iter().map(|x| format!("{:.7}", x.max(0.0))).collect::<Vec<_>>().join(","), t.loop_phases[j].iter().map(|x| format!("{x:.7}")).collect::<Vec<_>>().join(",")));
         }
         if let Some(c) = &t.stream {
             out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.7}\t{:.7}\t{:.7}\t{}\t{}\t{}\t{:.4}\t{}\t{}\t{}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor, c.floor_mean, c.queued_mean, c.latency, c.held_others, c.held_load, c.held_full, c.slowdown_mean, c.held_latency, c.held_by.iter().map(|(f, n)| format!("{f}:{n}")).collect::<Vec<_>>().join(","), c.gave));
@@ -431,8 +497,14 @@ impl<'a> Board<'a> {
             if self.pending[r] == 0 && let Some(t) = self.trace.as_mut() {
                 t.ready_at[r] = (Instant::now() - t.t0).as_secs_f64();
             }
-            if self.pending[r] == 0 && self.member_of[r].is_none() {
+            if self.pending[r] == 0 && self.member_of[r].is_none() && self.cone_of[r].is_none() {
                 self.ready.insert(r);
+            }
+        }
+        for &ci in &self.cone_readers[p] {
+            self.cone_pending[ci] = self.cone_pending[ci].saturating_sub(1);
+            if self.cone_pending[ci] == 0 && !self.cone_issued[ci] {
+                self.cone_ready.insert(ci);
             }
         }
     }
@@ -445,6 +517,10 @@ impl<'a> Board<'a> {
         }
         self.to = self.to.max(at);
         self.mark(at);
+    }
+
+    pub(super) fn is_issued(&self, at: usize) -> bool {
+        self.member_of.get(at).is_some_and(Option::is_some)
     }
 
     /// Decision 0282: each stratum's bottom level, as list scheduling ranks a task: its estimate, and the most of its
@@ -500,11 +576,94 @@ impl<'a> Board<'a> {
         if self.level.is_empty() {
             self.level = self.levels(run, rules_of);
         }
-        if self.in_flight >= IN_FLIGHT || self.ready.range(at..).next().is_none() {
+        if self.in_flight >= IN_FLIGHT || (self.ready.range(at..).next().is_none() && self.cone_ready.is_empty()) {
             return Ok(());
         }
         let mut t = Instant::now();
         let mut issued: Vector<usize> = rerail_blocks::vector::Vector::new();
+
+        // Issue ready multi-stratum fused cones first (ordered by exit rank, prioritizing any cone exiting at `at`).
+        if !self.cone_ready.is_empty() && self.in_flight < IN_FLIGHT {
+            let mut cone_order: Vec<usize> = self.cone_ready.iter().copied().collect();
+            cone_order.sort_by(|&a, &b| {
+                let ea = *self.cones[a].strata.last().unwrap_or(&0);
+                let eb = *self.cones[b].strata.last().unwrap_or(&0);
+                (eb == at)
+                    .cmp(&(ea == at))
+                    .then(self.level[eb].total_cmp(&self.level[ea]))
+                    .then(ea.cmp(&eb))
+            });
+            for ci in cone_order {
+                if self.in_flight >= IN_FLIGHT {
+                    break;
+                }
+                self.cone_ready.remove(&ci);
+                if self.cone_issued[ci] {
+                    continue;
+                }
+                let cone = self.cones[ci].clone();
+                let Some(&exit_at) = cone.strata.last() else { continue };
+                if exit_at < at {
+                    continue;
+                }
+                let mut reads = BTreeSet::new();
+                let mut held = BTreeSet::new();
+                let mut ok = true;
+                for &m in &cone.strata {
+                    if !self.load_through(m, run, load)? {
+                        ok = false;
+                        break;
+                    }
+                    match run.strand_reads_with(&sccs[m], &rules_of(m), &held) {
+                        Ok(r) => {
+                            reads.extend(r);
+                            held.extend(sccs[m].iter().map(str::to_owned));
+                        }
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let members: Vector<usize> = cone.strata.iter().copied().collect();
+                let rules: Vec<Vec<RuleKey>> = members.iter().map(|&m| rules_of(m)).collect();
+                let digests: Vector<u64> = rules.iter().flatten().map(|&r| run.versions.at(r).observed_key()).collect();
+                let Ok(strand) = run.strand(&reads, &digests, &[]) else {
+                    continue;
+                };
+                self.cone_issued[ci] = true;
+                let c = self.comps.len();
+                for &m in &members {
+                    self.member_of[m] = Some(c);
+                }
+                if let Some(t) = self.trace.as_mut() {
+                    let now = (Instant::now() - t.t0).as_secs_f64();
+                    members.iter().for_each(|&m| t.issued_at[m] = now);
+                }
+                self.in_flight += members.len();
+                self.counts.components += 1;
+                self.counts.members += members.len();
+                self.counts.largest = self.counts.largest.max(members.len());
+                let est: f64 = members.iter().map(|&m| self.estimate(run, &rules_of(m))).sum();
+                let rank = members.iter().map(|&m| self.level[m]).fold(0.0, f64::max);
+                let data: Members = members.iter().map(|&m| crate::code_rule_dsl::logic::front::CompAt::of(sccs, m)).zip(rules).collect();
+                issued.push(c);
+                self.comps.push(Component {
+                    members,
+                    own: crate::code_rule_dsl::logic::front::Components::of_names([held.iter().map(String::as_str)]),
+                    digests,
+                    estimate: est,
+                    rank,
+                    state: State::Inline(strand, data),
+                    group: self.groups,
+                    prep: Vec::new(),
+                    cone: Some(cone),
+                });
+            }
+        }
         // Decision 0282: the ready strata are issued by rank, the stratum at `at` first, so the members in flight are
         // the ones the run's end waits on longest; in program order, the cap filled with strata off the path.
         let mut order: Vector<usize> = self.ready.range(at..).copied().collect();
@@ -574,7 +733,7 @@ impl<'a> Board<'a> {
             let data: Members = members.iter().map(|&m| crate::code_rule_dsl::logic::front::CompAt::of(sccs, m)).zip(rules).collect();
             issued.push(c);
             let rank = members.iter().map(|&m| self.level[m]).fold(0.0, f64::max);
-            self.comps.push(Component { members, own: crate::code_rule_dsl::logic::front::Components::of_names([held.iter().map(String::as_str)]), digests, estimate: est, rank, state: State::Inline(strand, data), group: self.groups, prep: Vec::new() });
+            self.comps.push(Component { members, own: crate::code_rule_dsl::logic::front::Components::of_names([held.iter().map(String::as_str)]), digests, estimate: est, rank, state: State::Inline(strand, data), group: self.groups, prep: Vec::new(), cone: None });
         }
         t = self.spend(0, t);
         if issued.is_empty() {
@@ -597,6 +756,9 @@ impl<'a> Board<'a> {
         // seed joins as one batch (§3, step 6).
         let mut level_specs = Vec::new();
         for &c in &issued {
+            if self.comps[c].cone.is_some() {
+                continue;
+            }
             let mut preps = Vec::new();
             for k in 0..self.comps[c].members.len() {
                 let m = self.comps[c].members[k];
@@ -605,12 +767,16 @@ impl<'a> Board<'a> {
                     // filed, whether or not every stratum it reads from has retired yet. Which have is the threads'
                     // timing; planned in its own view when they had, its seed plans were filed by whichever chunk
                     // happened to issue it then, and the chunks a plan was filed in differed from run to run.
+                    let c0 = super::trace_cpu();
                     let specs = super::ahead_of(sccs, m, || run.seed_specs(&sccs[m], &rules_of(m)));
+                    if let Some(tr) = self.trace.as_mut() {
+                        tr.cpu[m][0] += super::trace_cpu() - c0;
+                    }
                     t = self.spend(8, t);
                     self.prep[m] = Some(Prep::new(reads_of[m].clone(), wants_of[m].clone(), specs.iter().map(|s| s.0.clone()).collect(), super::ahead_device()));
                     level_specs.extend(specs);
                 }
-                preps.extend(self.prep[m].take());
+                preps.extend(self.prep[m].take().map(|p| (m, p)));
             }
             self.comps[c].prep = preps;
         }
@@ -634,6 +800,22 @@ impl<'a> Board<'a> {
 
     /// Decision 0730: what stratum `j` waits for, staged when its level begins: its component's job, or the loop where
     /// it runs `j` itself, plans and builds it.
+    /// The loop thread's CPU at stratum `j`'s position (its check, its run there and its items built, its retire),
+    /// less the board's for others meanwhile: the trace's (`RERAIL_STRATA_TRACE`).
+    pub(super) fn at_loop(&mut self, j: usize, cpu: f64, phases: [f64; super::PHASES]) {
+        if let Some(t) = self.trace.as_mut() {
+            t.cpu[j][2] += cpu;
+            for k in 0..super::PHASES {
+                t.loop_phases[j][k] += phases[k];
+            }
+        }
+    }
+
+    /// Whether the run's strata are traced (`RERAIL_STRATA_TRACE`).
+    pub(super) fn tracing(&self) -> bool {
+        self.trace.as_ref().is_some_and(|t| t.log)
+    }
+
     pub(super) fn stage(&mut self, j: usize, prep: Prep) {
         self.prep[j] = Some(prep);
     }
@@ -696,6 +878,7 @@ impl<'a> Board<'a> {
             _ => unreachable!("a component submitted twice"),
         };
         let prep = std::mem::take(&mut self.comps[c].prep);
+        let cone = self.comps[c].cone.clone();
         let built = Arc::clone(&self.built);
         self.flying.push(c);
         self.comps[c].state = State::Job(stream.submit_ranked(est, rank, move || {
@@ -703,7 +886,13 @@ impl<'a> Board<'a> {
             let mut strand = strand;
             // What its members wait for (decision 0730), planned and built here, then they run.
             let p0 = Instant::now();
-            let ready = prep.into_iter().try_for_each(|p| built.ensure(&strand.0.db, p));
+            let mut prep_cpu = Vec::with_capacity(prep.len());
+            let ready = prep.into_iter().try_for_each(|(m, p)| {
+                let c0 = super::trace_cpu();
+                let r = built.ensure(&strand.0.db, p);
+                prep_cpu.push((m, super::trace_cpu() - c0));
+                r
+            });
             let prepared = (p0, Instant::now());
             let mut times = Vec::new();
             let mut reserved = Default::default();
@@ -711,7 +900,10 @@ impl<'a> Board<'a> {
             let mark = super::super::lanes::wave::mark();
             let mut waiting = Vec::new();
             let (mut n, mut stop) = match ready {
-                Ok(()) => strand.run_members(&data, &mut times, &mut reserved, level_wave().then_some(&mut waiting)),
+                Ok(()) => match &cone {
+                    Some(fc) => strand.run_fused_cone(fc, &data, &mut times, &mut reserved),
+                    None => strand.run_members(&data, &mut times, &mut reserved, level_wave().then_some(&mut waiting)),
+                },
                 Err(e) => (0, Some(Err(Error::Plan(e)))),
             };
             // A device joins' submission opened here, or a wave flushed here meanwhile, is this thread's: its
@@ -723,7 +915,7 @@ impl<'a> Board<'a> {
             strand.2 = super::super::lanes::wave::since(before);
             // Its members waiting on their wave go back with their launches, for the level's wave.
             let queued = super::super::lanes::wave::take_queued(mark);
-            (strand, n, stop, times, reserved, Parked { waiting, queued, data, prepared })
+            (strand, n, stop, times, reserved, Parked { waiting, queued, data, prepared, prep_cpu })
         }));
     }
 
@@ -731,6 +923,12 @@ impl<'a> Board<'a> {
     /// relations its strand holds (`Run::strand_reads_with`).
     #[allow(clippy::too_many_arguments)]
     fn eligible(&mut self, j: usize, run: &Run<'a, '_>, sccs: &crate::code_rule_dsl::logic::front::Components, rules_of: &dyn Fn(usize) -> Vec<RuleKey>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>, held: &BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
+        if self.cone_of[j].is_some() {
+            if let Some(t) = &self.trace {
+                t.why.borrow_mut()[j] = "member of a fused cone";
+            }
+            return Ok(None);
+        }
         if sccs[j].iter().all(|r| run.views.contains(r)) {
             if let Some(t) = &self.trace {
                 t.why.borrow_mut()[j] = "views only";
@@ -836,6 +1034,7 @@ impl<'a> Board<'a> {
                 if let Some(t) = self.trace.as_mut() {
                     let (a, b) = ((parked.prepared.0 - t.t0).as_secs_f64(), (parked.prepared.1 - t.t0).as_secs_f64());
                     comp.members.iter().for_each(|&m| t.prepared[m] = (a, b));
+                    parked.prep_cpu.iter().for_each(|&(m, c)| t.cpu[m][1] += c);
                 }
                 if !parked.waiting.is_empty() {
                     let tickets = parked.queued.tickets();
@@ -849,9 +1048,20 @@ impl<'a> Board<'a> {
                 let mut times = Vec::new();
                 let mut reserved = Default::default();
                 let mut waiting = Vec::new();
-                let ready = std::mem::take(&mut comp.prep).into_iter().try_for_each(|p| self.built.ensure(&strand.0.db, p));
+                let (built, trace) = (&self.built, &mut self.trace);
+                let ready = std::mem::take(&mut comp.prep).into_iter().try_for_each(|(m, p)| {
+                    let c0 = super::trace_cpu();
+                    let r = built.ensure(&strand.0.db, p);
+                    if let Some(t) = trace.as_mut() {
+                        t.cpu[m][1] += super::trace_cpu() - c0;
+                    }
+                    r
+                });
                 let (n, stop) = match ready {
-                    Ok(()) => strand.run_members(&data, &mut times, &mut reserved, level_wave().then_some(&mut waiting)),
+                    Ok(()) => match &comp.cone {
+                        Some(fc) => strand.run_fused_cone(fc, &data, &mut times, &mut reserved),
+                        None => strand.run_members(&data, &mut times, &mut reserved, level_wave().then_some(&mut waiting)),
+                    },
                     Err(e) => (0, Some(Err(Error::Plan(e)))),
                 };
                 if !waiting.is_empty() {

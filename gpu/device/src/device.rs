@@ -98,6 +98,36 @@ pub fn max_barrier_width() -> u32 {
     crate::shared::get().map_or(256, |s| s.device.max_barrier_width())
 }
 
+/// Whether the process's device shares plain data between groups within a dispatch (`<ukl/msg.h>`'s `UKL_SHARE`):
+/// where it has a fence of device scope. Metal, CUDA, the CPU and OpenCL C 3.0's devices do; WebGPU and OpenCL C
+/// 1.2's devices (`ClDevice::fences_device`) do not, and there the system runs the protocols' steps between
+/// dispatches (a work queue's launches again, `Launch::queue`; the rolling caches' turns). `RERAIL_UKL_SHARE=0`, a
+/// test's, runs those on a device that shares: every program compiled with `UKL_SHARE_OFF` (`rerail_gpu::kernels`),
+/// on OpenCL or CUDA, whose kernels have their invocation (`ukl_invocation`).
+pub fn shares_within_dispatch() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| {
+        if let Some(Device::OpenCl(d)) = crate::shared::get().map(|s| &s.device)
+            && !d.fences_device()
+        {
+            return true;
+        }
+        let off = std::env::var("RERAIL_UKL_SHARE").is_ok_and(|v| v == "0");
+        assert!(!off || matches!(backend(), "OpenCL" | "CUDA"), "RERAIL_UKL_SHARE=0 on {}: it runs on OpenCL or CUDA", backend());
+        off
+    })
+}
+
+/// The words of `n` values of messages (`<ukl/msg.h>`'s `UKL_MSG_WORDS`) on the process's device: a word a value where
+/// it has a fence of device scope, two (each a half under its tag) on OpenCL C 1.2's devices, which have none
+/// (`ClDevice::fences_device`), as on WebGPU.
+pub fn msg_words(n: usize) -> usize {
+    match crate::shared::get().map(|s| &s.device) {
+        Some(Device::OpenCl(d)) if !d.fences_device() => 2 * n,
+        _ => n,
+    }
+}
+
 /// The most threads a threadgroup of the process's device can have.
 pub fn max_threadgroup() -> u32 {
     crate::shared::get().map_or(1024, |s| s.device.max_threadgroup())
@@ -474,6 +504,15 @@ impl Buffer {
             _ => None,
         }
     }
+
+    /// The CUDA device address of this buffer range, kept internal to the device crate (decision 0749).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn cuda_device_address(&self) -> Option<u64> {
+        match &self.whole {
+            Whole::Native(b) => Some(b.device_address() + self.at),
+            _ => None,
+        }
+    }
 }
 
 /// A value the host signals and a queue waits for.
@@ -841,6 +880,18 @@ impl ComputeFunction {
         }
     }
 
+    /// Whether its indirect launches are re-dispatched (decision 0674: OpenCL 1.2's, and CUDA's or OpenCL's without
+    /// a device-side enqueue): each a launch of every group the device holds at once, an empty one too. Metal's and the
+    /// CPU's launch at their counts.
+    pub fn redispatches(&self) -> bool {
+        match self {
+            #[cfg(not(target_os = "macos"))]
+            ComputeFunction::Native(f) => f.redispatches(),
+            ComputeFunction::OpenCl(f) => f.redispatches(),
+            _ => false,
+        }
+    }
+
     pub fn get_argument_info(&self) -> &[GridComputeFunctionArgument] {
         match self {
             ComputeFunction::Native(f) => f.get_argument_info(),
@@ -928,6 +979,17 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
             BindKind::Native(c) => c.set_thread_group_memory(arg_num, n_bytes),
             BindKind::Cpu(c) => c.set_thread_group_memory(arg_num, n_bytes),
             BindKind::OpenCl(c) => c.set_thread_group_memory(arg_num, n_bytes),
+        }
+    }
+
+    fn set_acceleration_structure(&mut self, arg_num: u64, accel: &AccelerationStructure) -> Result<(), String> {
+        match (&mut self.kind, accel) {
+            #[cfg(target_os = "macos")]
+            (BindKind::Native(c), AccelerationStructure::Metal(a)) => {
+                c.set_acceleration_structure(arg_num, &a.accel);
+                Ok(())
+            }
+            _ => Err("ray-tracing acceleration structures are not supported on this backend".into()),
         }
     }
 
@@ -1213,13 +1275,13 @@ impl Reserved {
     }
 
     /// Whether `map` grows it at its address: Metal's sparse buffer, the CPU backend's pages, CUDA's host memory at
-    /// the host's address, OpenCL's where its kernels follow the host's addresses. A wrapped reservation on Metal or
-    /// another OpenCL device grows at another address (each `map` a new wrap, whose address its own: OpenCL's read by a
-    /// kernel), so what holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
+    /// the host's address. A wrapped reservation on Metal or an OpenCL device grows at another address (each `map` a
+    /// new wrap, whose address its own: OpenCL's read by a kernel), so what holds its address must be re-pointed (a
+    /// program's arena is, `Kit::rebase`).
     pub fn grows_in_place(&self) -> bool {
         match &self.kind {
             ReservedKind::Fixed(_) => false,
-            ReservedKind::Wrapped(_, Device::OpenCl(d), _) => d.host_addresses(),
+            ReservedKind::Wrapped(_, Device::OpenCl(_), _) => false,
             ReservedKind::Wrapped(..) => !cfg!(target_os = "macos"),
             _ => true,
         }
@@ -1401,6 +1463,68 @@ pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &Buffer, length: usi
 /// The device seconds of every event awaited so far in this process.
 pub fn gpu_seconds_awaited() -> f64 {
     native::gpu_seconds_awaited() + cpu::gpu_seconds_awaited() + cl::gpu_seconds_awaited()
+}
+
+/// A hardware ray-tracing bottom-level acceleration structure (BLAS) for `<ukl/rt.h>` kernels.
+pub enum AccelerationStructure {
+    #[cfg(target_os = "macos")]
+    Metal(crate::compute_kernel_metal::MetalAccelerationStructure),
+    #[cfg(not(target_os = "macos"))]
+    Optix(crate::optix_rt::OptixAccel),
+}
+
+impl AccelerationStructure {
+    /// Whether `device` supports hardware/driver ray-tracing acceleration structures.
+    pub fn supported(device: &Device) -> bool {
+        match device {
+            #[cfg(target_os = "macos")]
+            Device::Native(d) => crate::compute_kernel_metal::MetalAccelerationStructure::supports_raytracing(d),
+            #[cfg(not(target_os = "macos"))]
+            Device::Native(d) => crate::optix_rt::supported(d),
+            _ => false,
+        }
+    }
+
+    /// Builds a triangle-mesh BLAS from `vertices` and optional 32-bit `indices`, returning `(accel, build_gpu_seconds)`.
+    pub fn build_triangles(
+        device: &Device,
+        queue: &QueueRoot,
+        vertices: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        compact: bool,
+    ) -> Result<(Self, f64), String> {
+        match (device, queue) {
+            #[cfg(target_os = "macos")]
+            (Device::Native(d), QueueRoot::Native(q)) => {
+                let (a, secs) = crate::compute_kernel_metal::MetalAccelerationStructure::build_triangles(d, q, vertices, indices, compact)?;
+                Ok((AccelerationStructure::Metal(a), secs))
+            }
+            #[cfg(not(target_os = "macos"))]
+            (Device::Native(d), QueueRoot::Native(_)) => {
+                let (a, secs) = crate::optix_rt::OptixAccel::build_triangles(d, vertices, indices, compact)?;
+                Ok((AccelerationStructure::Optix(a), secs))
+            }
+            _ => Err("ray-tracing acceleration structures are not supported on this backend".into()),
+        }
+    }
+
+    /// Size of the built acceleration structure in bytes.
+    pub fn size_bytes(&self) -> u64 {
+        match self {
+            #[cfg(target_os = "macos")]
+            AccelerationStructure::Metal(a) => a.size_bytes,
+            #[cfg(not(target_os = "macos"))]
+            AccelerationStructure::Optix(a) => a.size_bytes,
+        }
+    }
+
+    /// OptiX traversable handle, kept internal to the device crate.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn optix_handle(&self) -> Option<u64> {
+        match self {
+            AccelerationStructure::Optix(a) => Some(a.handle),
+        }
+    }
 }
 
 #[cfg(test)]

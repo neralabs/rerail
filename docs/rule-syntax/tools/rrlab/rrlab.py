@@ -24,7 +24,7 @@ FN_DIR = os.path.join(HERE, "target", "functors")
 ECMA = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
 # The folders the engine's walks skip (its `file` facts, the corpus): the host's IGNORED_DIRECTORIES, as the data the
 # engine reads, from rrlab's own checkout (RRLAB_RR may name another one's rules).
-_IGNORED = os.path.join(HERE, "..", "..", "..", "..", "native", "src", "ignored_directories.generated.json")
+_IGNORED = os.path.join(HERE, "..", "..", "..", "..", "native", "crates", "observe", "src", "ignored_directories.generated.json")
 try:
     with open(_IGNORED) as _f:
         SKIP_DIRS = set(json.load(_f))

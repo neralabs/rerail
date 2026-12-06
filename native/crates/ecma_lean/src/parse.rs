@@ -272,6 +272,14 @@ struct P<'a> {
     /// parameter's default value is tried twice for each enclosing one: `(a = (b = (c = …`, as
     /// minifiers write, took time exponential in the nesting.
     no_arrow: std::collections::HashSet<u32>,
+    /// Where `[` / `{` was tried as a destructuring assignment LHS and is not (by its first byte).
+    no_pattern: std::collections::HashSet<u32>,
+    /// Where `await (` / `await [` was checked for postfix call/subscript in JS (by `await`'s byte).
+    no_await_call: std::collections::HashSet<u32>,
+    /// Where `(` in TypeScript was tried as a function type and is not (by `(`'s byte).
+    no_fn_type: std::collections::HashSet<u32>,
+    /// Where `<` in TypeScript was tried as postfix type arguments and is not (by `<`'s byte).
+    no_type_args: std::collections::HashSet<u32>,
     /// Where the first element of the parenthesized expression, array or object (its first
     /// property's value) being read starts. An `as` whose left side starts there keeps a dotted
     /// type whole (`(x as A.B.C)`); elsewhere tree-sitter reads `(x as A.B).C`.
@@ -295,6 +303,8 @@ struct P<'a> {
     ts: bool,
     /// In a class's `extends` (TypeScript): a `<` after the value is its type arguments.
     in_extends: bool,
+    budget: &'a dyn Fn() -> bool,
+    ticks: u32,
 }
 
 /// `src` parsed in `dialect`.
@@ -325,41 +335,51 @@ pub fn parse_from<Out>(src: &[u8], dialect: Dialect, start: Start, finish: &mut 
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            dialect,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            next: 0,
-            relexes: 0,
-            no_arrow: std::collections::HashSet::new(),
-            cover: u32::MAX,
-            extras: Vec::new(),
-            e: 0,
-            w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
-            last_end: 0,
-            depth: 0,
-            after: 0,
-            asi: false,
-            pieces: Vec::new(),
-            far: 0,
-            dropped: &DROP_TABLES[dialect as usize],
-            ts: dialect != Dialect::JavaScript,
-            in_extends: false,
+        let w = {
+            let budget = || finish.exhausted();
+            let mut p = P {
+                src,
+                lx: &lx,
+                dialect,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                next: 0,
+                relexes: 0,
+                no_arrow: std::collections::HashSet::new(),
+                no_pattern: std::collections::HashSet::new(),
+                no_await_call: std::collections::HashSet::new(),
+                no_fn_type: std::collections::HashSet::new(),
+                no_type_args: std::collections::HashSet::new(),
+                cover: u32::MAX,
+                extras: Vec::new(),
+                e: 0,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
+                last_end: 0,
+                depth: 0,
+                after: 0,
+                asi: false,
+                pieces: Vec::new(),
+                far: 0,
+                dropped: &DROP_TABLES[dialect as usize],
+                ts: dialect != Dialect::JavaScript,
+                in_extends: false,
+                budget: &budget,
+                ticks: 0,
+            };
+            let parsed = match start {
+                Start::Program => p.program(),
+                Start::JsxElement => p.jsx_fragment(K::JsxElement),
+                Start::JsxSelfClosingElement => p.jsx_fragment(K::JsxSelfClosingElement),
+            };
+            if let Err(r) = parsed {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.w
         };
-        let parsed = match start {
-            Start::Program => p.program(),
-            Start::JsxElement => p.jsx_fragment(K::JsxElement),
-            Start::JsxSelfClosingElement => p.jsx_fragment(K::JsxSelfClosingElement),
-        };
-        if let Err(r) = parsed {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match finish.finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
                 if w == widths && !finish.again() {
@@ -395,6 +415,9 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn fill(&mut self, k: usize) {
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_one();
         }
     }
@@ -408,15 +431,19 @@ impl<'a> P<'a> {
     #[cold]
     fn lex_one(&mut self) {
         const BATCH: usize = 16;
-        if let Some(t) = self.toks.last().filter(|t| t.kind == T::Eof) {
-            let t = *t;
-            self.toks.push(t);
+        if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+            return;
+        }
+        if self.toks.len() > self.src.len() + 16 {
+            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, nl: false, start: 0, end: 0 });
             return;
         }
         self.toks.reserve(BATCH);
         for _ in 0..BATCH {
+            let prev = self.next;
             let t = match self.lx.token(self.next, &mut self.extras) {
-                Ok(t) => t,
+                Ok(t) if t.kind == T::Eof || t.end as usize > prev => t,
+                Ok(t) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: t.start, end: t.start },
                 // A token the lexer refuses is refused where the parser reads it: a look ahead past
                 // a regular expression's start may read its text as tokens.
                 Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: at, end: at },
@@ -436,7 +463,7 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn tok(&mut self) -> Tok {
         self.fill(0);
-        self.toks[self.i]
+        self.toks[self.i.min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -446,7 +473,7 @@ impl<'a> P<'a> {
 
     fn peek_at(&mut self, k: usize) -> Tok {
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     /// Whether the next token is the word `code`.
@@ -532,7 +559,16 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks & 4095 == 0 && (self.budget)() {
+            return Err(Refusal::TooLarge);
+        }
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -680,6 +716,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -2606,7 +2643,7 @@ impl<'a> P<'a> {
             self.restore(m);
         }
         // A destructuring assignment: `[a, b] = c`, `({a} = b)`.
-        if matches!(t.kind, T::LBracket | T::LBrace) {
+        if matches!(t.kind, T::LBracket | T::LBrace) && !self.no_pattern.contains(&t.start) {
             let m = self.mark();
             let pattern = if t.kind == T::LBracket { self.array_pattern(slot(f::LEFT, Ctx::Bare)) } else { self.object_pattern(slot(f::LEFT, Ctx::Bare)) };
             if pattern.is_ok() && self.peek() == T::Eq {
@@ -2624,6 +2661,7 @@ impl<'a> P<'a> {
                 self.close(n);
                 return Ok(n);
             }
+            self.no_pattern.insert(t.start);
             self.restore(m);
         }
         let start = self.here();
@@ -2893,7 +2931,7 @@ impl<'a> P<'a> {
             match self.peek_at(j).kind {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(j);
                     }
@@ -2991,7 +3029,7 @@ impl<'a> P<'a> {
             // The parenthesized text is read to see the token after it, then again.
             // tree-sitter-typescript and -tsx read an await of the postfix expression.
             let mut called = false;
-            if next.kind == T::LParen && !self.ts {
+            if next.kind == T::LParen && !self.ts && !self.no_await_call.contains(&t.start) {
                 let m = self.mark();
                 self.bump()?;
                 // Text no expression reads (`(...a)`, `()`) can only be arguments.
@@ -3004,10 +3042,13 @@ impl<'a> P<'a> {
                     }
                 };
                 self.restore(m);
+                if !called {
+                    self.no_await_call.insert(t.start);
+                }
             }
             // `await [a]` and a postfix: tree-sitter-javascript reads a subscript of a name
             // `await`, the elements its index; not read.
-            if next.kind == T::LBracket && !self.ts {
+            if next.kind == T::LBracket && !self.ts && !self.no_await_call.contains(&t.start) {
                 let m = self.mark();
                 self.bump()?;
                 let subscript = self.primary(EXPR).is_err() || {
@@ -3022,6 +3063,7 @@ impl<'a> P<'a> {
                 if subscript {
                     return self.refuse();
                 }
+                self.no_await_call.insert(t.start);
             }
             if !called {
                 self.deeper()?;
@@ -3152,7 +3194,7 @@ impl<'a> P<'a> {
                     e = n;
                 }
                 T::Lt if self.ts && !self.in_extends => {
-                    if self.stops() {
+                    if self.stops() || self.no_type_args.contains(&t.start) {
                         break;
                     }
                     // `f<T>(…)`, `f<T>`: type arguments if they read as such and a call or an
@@ -3171,6 +3213,7 @@ impl<'a> P<'a> {
                         if span.is_some() {
                             return self.refuse();
                         }
+                        self.no_type_args.insert(t.start);
                         break;
                     }
                     let next = self.tok();
@@ -3202,6 +3245,7 @@ impl<'a> P<'a> {
                         }
                         _ => {
                             self.restore(m);
+                            self.no_type_args.insert(t.start);
                             break;
                         }
                     }

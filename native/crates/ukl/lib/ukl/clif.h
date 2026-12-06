@@ -8,6 +8,7 @@
 
 #pragma once
 #include <ukl/memory.h>
+#include <ukl/msg.h>
 
 // The address space of a tape's view: the thread's own copy unless a kernel reads it where the batch holds it
 // (`#define CLIF_VIEW_SPACE UKL_GLOBAL`, as the join kernels do).

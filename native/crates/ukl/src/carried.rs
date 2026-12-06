@@ -12,6 +12,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("mldb/builtin/cpu/ukl/ukl_cpu_shim.h", include_str!("../mldb/builtin/cpu/ukl/ukl_cpu_shim.h")),
     ("mldb/builtin/opencl/ukl/ukl_opencl_shim.h", include_str!("../mldb/builtin/opencl/ukl/ukl_opencl_shim.h")),
     ("mldb/builtin/vec/ukl/ukl_vec_shim.h", include_str!("../mldb/builtin/vec/ukl/ukl_vec_shim.h")),
+    ("mldb/builtin/webgpu/ukl/ukl_webgpu_shim.h", include_str!("../mldb/builtin/webgpu/ukl/ukl_webgpu_shim.h")),
 ];
 
 /// The library's headers, by the name a kernel includes them by (`#include <ukl/memory.h>`), each after the ones it
@@ -26,6 +27,7 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/join_common.h", include_str!("../lib/ukl/join_common.h")),
     ("ukl/group.h", include_str!("../lib/ukl/group.h")),
     ("ukl/matrix.h", include_str!("../lib/ukl/matrix.h")),
+    ("ukl/rt.h", include_str!("../lib/ukl/rt.h")),
     // A body over a type (decision 0440 §3.5): its header includes it once per type, with its parameters defined.
     ("ukl/body/lz4_decode.h", include_str!("../lib/ukl/body/lz4_decode.h")),
     ("ukl/body/histogram_part.h", include_str!("../lib/ukl/body/histogram_part.h")),
@@ -64,6 +66,9 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The flat layer's working forms in place (*Flat Views and Lifecycles* step 7: `rerail_delta_core::flat`).
     ("ukl/flat.h", include_str!("../lib/ukl/flat.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // A message, the one form a thread or a group hands data to another in (fenced words, or tagged atomic words
+    // on WebGPU).
+    ("ukl/msg.h", include_str!("../lib/ukl/msg.h")),
     // The blocks a launch binds, and a reference resolved against them (decision 0749).
     ("ukl/blocks.h", include_str!("../lib/ukl/blocks.h")),
     // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
@@ -124,4 +129,11 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/delta/rr.h", include_str!("../lib/ukl/delta/rr.h")),
     ("ukl/delta/relw.h", include_str!("../lib/ukl/delta/relw.h")),
     ("ukl/delta/sketch.h", include_str!("../lib/ukl/delta/sketch.h")),
+    ("ukl/delta/price.h", include_str!("../lib/ukl/delta/price.h")),
+    ("ukl/delta/fns.h", include_str!("../lib/ukl/delta/fns.h")),
+    ("ukl/delta/unicode.h", include_str!("../lib/ukl/delta/unicode.h")),
+    ("ukl/delta/rx.h", include_str!("../lib/ukl/delta/rx.h")),
+    ("ukl/delta/rx_tables.h", include_str!("../lib/ukl/delta/rx_tables.h")),
+    ("ukl/delta/rx_compile.h", include_str!("../lib/ukl/delta/rx_compile.h")),
+    ("ukl/delta/rx_fns.h", include_str!("../lib/ukl/delta/rx_fns.h")),
 ];

@@ -10,7 +10,9 @@
 //   doc_section_end(s, i, e)           the section at i runs to line e (exclusive): the next section, or the end
 //   doc_after(s, i, f, k)              f is the first non-blank line after header i in its section, after k blank
 //                                      lines (no row: the section has nothing but blank lines)
-//   doc_dashes(s, j, n)                line j is a run of n dashes, with spaces around it only
+//   doc_dashes(s, j, n)                line j (past the summary) is a run of n dashes, with spaces around it only
+//   doc_dashes_at(s, j, at, n)         the same, at the dashes' place (where Ruff reports an underline)
+//   doc_name_at(s, i, at)              the place of the section name on header line i (where Ruff reports a header)
 //   doc_sphinx(s, j)                   line j starts (after spaces) with `.. `, an RST directive
 //
 // The convention is the `pydocstyle.convention` option: "google", "numpy", or unset / "pep257", in which case
@@ -60,15 +62,33 @@ sec_common("Yields").
 // more than its `.. ` line, up to the first that is not; nested directives sit inside the outer one's body.
 .decl doc_sphinx(s: node, j: number)
 doc_sphinx(s, j) :- doc_line(s, j, t), match("\\s*\\.\\. [\\s\\S]*", t).
+// dir_end(s, a, e): the body of the directive at line a ends before line e, the first later line that is not blank
+// and is no deeper than line a (or the docstring's end): one minimum per directive.
+.decl dir_end(s: node, a: number, e: number)
+dir_end(s, a, e) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka),
+    e = min m : { doc_lead(s, m, km), m > a, !doc_blank(s, m), km <= ka }.
+dir_end(s, a, n) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka), doc_nlines(s, n),
+    count : { doc_lead(s, m, km), m > a, !doc_blank(s, m), km <= ka } = 0.
 .decl skipped(s: node, j: number)
 skipped(s, j) :- doc_sphinx(s, j), j > 0.
-skipped(s, j) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka), doc_line(s, j, _), j > a, (doc_blank(s, j) ;
-    doc_lead(s, j, kj), kj > ka), count : { doc_lead(s, m, km), m > a, m < j, !doc_blank(s, m), km <= ka } = 0.
+skipped(s, j) :- dir_end(s, a, e), doc_line(s, j, _), j > a, j < e.
+// head_at(s, i, at, v, ind, suf): line i looks like a header: its leading words are v, at place `at`, indented ind
+// bytes, and the rest of the line is suf. One match over the line's source span, Ruff's `leading_words` exactly: the
+// words run to the first character that is neither alphanumeric nor whitespace, untrimmed after (so `Returns :` has
+// the words "Returns ", no section name), and what follows them, trimmed, is "" or ":". The last body line's span
+// also holds the closing quotes, after the line's text.
+.decl head_at(s: node, i: number, at: loc, v: symbol, ind: number, suf: symbol)
+head_at(s, i, at, v, ind, suf) :- doc_checked(s), doc_at(s, i, sp), i > 0, doc_nlines(s, n), i < n - 1, !skipped(s, i),
+    match("(?<w>\\s*)(?<at>[\\p{Alphabetic}\\p{N}](?:[\\p{Alphabetic}\\p{N}\\s]*[\\p{Alphabetic}\\p{N}])?)(?<x>\\s*|:\\s*)", sp),
+    text(at, v), text(w, wt), ind = strlen(wt), text(x, suf).
+head_at(s, i, at, v, ind, suf) :- doc_checked(s), doc_at(s, i, sp), i > 0, doc_nlines(s, n), i = n - 1, !skipped(s, i),
+    match("(?<w>\\s*)(?<at>[\\p{Alphabetic}\\p{N}](?:[\\p{Alphabetic}\\p{N}\\s]*[\\p{Alphabetic}\\p{N}])?)(?<x>\\s*|:\\s*)(?:\"\"\"|'''|\"|')[\\s\\S]*", sp),
+    text(at, v), text(w, wt), ind = strlen(wt), text(x, suf).
 // head_line(s, i, v, k, ind, suf): line i looks like a header: its leading words are v, a section name.
 .decl head_line(s: node, i: number, v: symbol, k: symbol, ind: number, suf: symbol)
-head_line(s, i, v, k, ind, suf) :- doc_checked(s), doc_line(s, i, t), i > 0, !skipped(s, i),
-    match("(?<w>\\s*)(?<r>\\S[\\s\\S]*)", t), v = @replace_all(@replace_all(r, "\\s+$", ""), "[!-/:-@\\[-`{-~][\\s\\S]*", ""),
-    sec_word(@lower(v), k), ind = strlen(w), suf = @replace_all(r, cat("^", v), ""), match("\\s*:?\\s*", suf).
+head_line(s, i, v, k, ind, suf) :- head_at(s, i, _, v, ind, suf), sec_word(@lower(v), k).
+.decl doc_name_at(s: node, i: number, at: loc)
+doc_name_at(s, i, at) :- doc_section(s, i, _, _, _, _), head_at(s, i, at, _, _, _).
 .decl under_next(s: node, i: number)  // the next line is all `-` or `=`
 under_next(s, i) :- head_line(s, i, _, _, _, _), doc_line(s, i + 1, t), match("\\s*[-=]+\\s*", t).
 .decl ends_par(s: node, i: number)  // the line before is blank or ends with , ; . - \ / ] } )
@@ -84,13 +104,15 @@ cand(s, st, i) :- head_line(s, i, _, k, _, _), sec_style(k, st), (under_next(s, 
 // strong(s, st, i): a section whatever last is. A weak candidate (clean, not strong) is a section exactly when its
 // indent is at most every clean candidate's since the last strong one, that one included: sections after it only
 // get shallower, and a clean candidate deeper than the last section is not one.
+.decl first_cand(s: node, st: symbol, f: number)  // the first candidate of convention st: one minimum
+first_cand(s, st, f) :- cand(s, st, _), f = min p : { cand(s, st, p) }.
 .decl c2_refused(s: node, st: symbol, i: number)
-c2_refused(s, st, i) :- cand(s, st, i), cand(s, st, j), j < i, !doc_blank(s, i - 1), !under_next(s, i),
+c2_refused(s, st, i) :- cand(s, st, i), first_cand(s, st, f), f < i, !doc_blank(s, i - 1), !under_next(s, i),
     head_line(s, i, v, _, _, _), match("[a-z][\\s\\S]*", v).
 .decl clean(s: node, st: symbol, i: number, ind: number)
 clean(s, st, i, ind) :- cand(s, st, i), !c2_refused(s, st, i), head_line(s, i, _, _, ind, _).
 .decl strong(s: node, st: symbol, i: number)
-strong(s, st, i) :- clean(s, st, i, _), (under_next(s, i) ; count : { cand(s, st, p), p < i } = 0).
+strong(s, st, i) :- clean(s, st, i, _), (under_next(s, i) ; first_cand(s, st, i)).
 strong(s, st, i) :- clean(s, st, i, _), head_line(s, i, k, k, _, _), !param_section(s, k).
 .decl param_section(s: node, k: symbol)  // the documented function has a parameter named k
 param_section(s, k) :- head_line(s, _, _, k, _, _), doc_of(f, s), param_named(f, k, _).
@@ -117,7 +139,7 @@ numpy_params(s) :- doc_sec(s, "numpy", i), head_line(s, i, _, k, _, _),
 google_args(s) :- doc_sec(s, "google", i), head_line(s, i, _, k, _, _), glob("{Args,Arguments,Keyword Args,Keyword Arguments,Other Args,Other Arguments}", k).
 .decl tie(s: node)
 tie(s) :- doc_checked(s), !numpy_params(s), !google_args(s), g = count : { doc_sec(s, "google", _) },
-    g = count : { doc_sec(s, "numpy", _) }, g > 0.
+    n = count : { doc_sec(s, "numpy", _) }, g = n, g > 0.
 // tie_by(s, st): the first Google section that says either way: an underline below it, or a colon after it.
 .decl tie_hint(s: node, i: number, st: symbol)
 tie_hint(s, i, "numpy") :- tie_under(s, i).
@@ -140,5 +162,12 @@ doc_section_end(s, i, e) :- doc_style(s, st), doc_sec(s, st, i), sec_bound(s, st
 .decl doc_after(s: node, i: number, f: number, k: number)
 doc_after(s, i, f, k) :- doc_section_end(s, i, e), f = min j : { doc_line(s, j, _), j > i, j < e, !doc_blank(s, j) },
     k = f - i - 1.
+// doc_dashes_at: one match over the line's source span, the dashes bound at their place; the last body line's span
+// also holds the closing quotes. The summary line (0) is never an underline.
+.decl doc_dashes_at(s: node, j: number, at: loc, n: number)
+doc_dashes_at(s, j, at, n) :- doc_at(s, j, sp), j > 0, doc_nlines(s, m), j < m - 1, match("\\s*(?<at>-+)\\s*", sp),
+    text(at, d), n = strlen(d).
+doc_dashes_at(s, j, at, n) :- doc_at(s, j, sp), j > 0, doc_nlines(s, m), j = m - 1,
+    match("\\s*(?<at>-+)\\s*(?:\"\"\"|'''|\"|')[\\s\\S]*", sp), text(at, d), n = strlen(d).
 .decl doc_dashes(s: node, j: number, n: number)
-doc_dashes(s, j, n) :- doc_line(s, j, t), match("\\s*(?<d>-+)\\s*", t), n = strlen(d).
+doc_dashes(s, j, n) :- doc_dashes_at(s, j, _, n).

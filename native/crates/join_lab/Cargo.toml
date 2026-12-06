@@ -26,6 +26,8 @@ rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "fun
 # The cone baseline lab's regex functions in SQLite (`cones`), the engine's.
 regex = "=1.13.1"
 globset = "=0.4.21"
+# `@sha256` in SQLite (`cones`): the engine's (`strings::functions`).
+sha2 = "0.11"
 # The thread's CPU clock (`profile`).
 libc = "0.2.189"
 # The binary's codes' directory a view's home names (decision 0697), and the hash a capture's digests are.
@@ -39,6 +41,8 @@ serde_json = "1.0"
 rerail-join-shapes = { path = "../join_shapes" }
 # The classes' parts, named from a capture's stage records (`class::form_names`), which `generate` writes.
 rerail-join-classes = { path = "../join_classes" }
+# The generator, which writes the classes of the chains `gen-classes` gathers.
+rerail-join-gen = { path = "../join_gen" }
 # The run the binary holds, on a machine of its own (decision 0442): what the engine's parts it calls read their
 # shared values from (the `metal` engine's pipelines).
 rerail-context = { path = "../context" }

@@ -232,3 +232,202 @@ pub unsafe fn vmovn_u32(a: Reg) -> Half {
 pub unsafe fn vst1_u16(p: *mut u16, a: Half) {
     unsafe { (p as *mut __m256i).write_unaligned(a) }
 }
+
+// ============================================================================
+// P3 & P10: AVX-512 hardware gather/scatter, masked load/store, compress,
+// native k-mask fast paths, and VPOPCNTDQ
+// ============================================================================
+
+/// Per-lane 32-bit popcount (uses single-instruction `vpopcntd` when `avx512vpopcntdq` is enabled,
+/// else `vpshufb` nibble LUT).
+#[inline(always)]
+pub unsafe fn vpopcntq_u32(a: Reg) -> Reg {
+    #[cfg(target_feature = "avx512vpopcntdq")]
+    {
+        unsafe { _mm512_popcnt_epi32(a) }
+    }
+    #[cfg(not(target_feature = "avx512vpopcntdq"))]
+    {
+        unsafe { vpaddlq_u16(vpaddlq_u8(vcntq_u8(a))) }
+    }
+}
+
+/// Single-instruction AVX-512 `vpopcntd` (requires `avx512vpopcntdq`).
+#[inline(always)]
+pub unsafe fn vpopcntdq_u32(a: Reg) -> Reg {
+    unsafe { _mm512_popcnt_epi32(a) }
+}
+
+/// Hardware fault-free predicated contiguous load of 16 `u32` lanes (`vmovdqu32 {k}{z}`).
+#[inline(always)]
+pub unsafe fn load_masked_u32(ptr: *const u32, mask: Reg) -> Reg {
+    unsafe {
+        let k = _mm512_test_epi32_mask(mask, mask);
+        _mm512_maskz_loadu_epi32(k, ptr as *const i32)
+    }
+}
+
+/// Hardware predicated contiguous store of 16 `u32` lanes (`vmovdqu32 {k}`).
+#[inline(always)]
+pub unsafe fn store_masked_u32(ptr: *mut u32, val: Reg, mask: Reg) {
+    unsafe {
+        let k = _mm512_test_epi32_mask(mask, mask);
+        _mm512_mask_storeu_epi32(ptr as *mut i32, k, val);
+    }
+}
+
+/// Predicated 16-lane 32-bit gather (scale = 4, unsigned `u32` indices):
+/// Uses AVX-512 `vptestmd` k-mask + active-lane scalar loop to avoid microcoded `vpgatherdd`
+/// (~47 uops on AMD Zen 4/5 and Downfall-mitigated Intel CPUs) and guarantee unsigned `u32` indexing.
+#[inline(always)]
+pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
+    unsafe {
+        let mut k = _mm512_test_epi32_mask(mask, mask);
+        if k == 0 {
+            return _mm512_setzero_si512();
+        }
+        let mut ixs = [0u32; 16];
+        _mm512_storeu_si512(ixs.as_mut_ptr().cast(), idx);
+        let mut out = [0u32; 16];
+        while k != 0 {
+            let j = k.trailing_zeros() as usize;
+            k &= k - 1;
+            out[j] = *base.add(ixs[j] as usize);
+        }
+        _mm512_loadu_si512(out.as_ptr().cast())
+    }
+}
+
+/// Predicated 16-lane 32-bit scatter (scale = 4, unsigned `u32` indices):
+/// Uses AVX-512 `vptestmd` k-mask + active-lane scalar loop to avoid microcoded `vpscatterdd`
+/// (~53 uops / 40+ cycles on AMD Zen 4/5 — measured 3.2x slowdown on `label_parents_avx512_w16`).
+#[inline(always)]
+pub unsafe fn scatter_u32(base: *mut u32, idx: Reg, val: Reg, mask: Reg) {
+    unsafe {
+        let mut k = _mm512_test_epi32_mask(mask, mask);
+        if k == 0 {
+            return;
+        }
+        let mut ixs = [0u32; 16];
+        let mut vs = [0u32; 16];
+        _mm512_storeu_si512(ixs.as_mut_ptr().cast(), idx);
+        _mm512_storeu_si512(vs.as_mut_ptr().cast(), val);
+        while k != 0 {
+            let j = k.trailing_zeros() as usize;
+            k &= k - 1;
+            *base.add(ixs[j] as usize) = vs[j];
+        }
+    }
+}
+
+/// Hardware 16-lane stream compaction (`vpcompressd` + `popcnt`):
+/// packs active lanes of `val` (`mask[j] != 0`) contiguously at low lanes and returns `(packed, count)`.
+#[inline(always)]
+pub unsafe fn compact_u32(val: Reg, mask: Reg) -> (Reg, u32) {
+    unsafe {
+        let k = _mm512_test_epi32_mask(mask, mask);
+        (_mm512_maskz_compress_epi32(k, val), k.count_ones())
+    }
+}
+
+/// Native AVX-512 k-mask lane select (`_mm512_mask_blend_epi32`): picks `a` where `mask != 0`, else `b`.
+#[inline(always)]
+pub unsafe fn vblendm_u32(mask: Reg, a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_mask_blend_epi32(_mm512_test_epi32_mask(mask, mask), b, a) }
+}
+
+/// Native AVX-512 single-op mask tests (`vptestmd` / `vpmovd2m`) avoiding horizontal vector reductions.
+#[inline(always)]
+pub unsafe fn vanyq_u32(a: Reg) -> bool {
+    unsafe { _mm512_test_epi32_mask(a, a) != 0 }
+}
+
+#[inline(always)]
+pub unsafe fn vallq_u32(a: Reg) -> bool {
+    unsafe { _mm512_movepi32_mask(a) == u16::MAX }
+}
+
+// ============================================================================
+// P9: Native SIMD f32 arithmetic/FMA (bit-packed in __m512i) & intra-reg shuffles
+// ============================================================================
+
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_add_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_sub_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_mul_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_div_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_fmadd_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b), _mm512_castsi512_ps(c))) }
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_min_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm512_castps_si512(_mm512_max_ps(_mm512_castsi512_ps(a), _mm512_castsi512_ps(b))) }
+}
+/// Swap adjacent 32-bit lanes (`lane ^ 1`): single `vpshufd` (0xB1).
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: Reg) -> Reg {
+    unsafe { _mm512_shuffle_epi32::<0xB1>(a) }
+}
+/// Swap 64-bit pairs (`lane ^ 2`): single `vpshufd` (0x4E).
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
+    unsafe { _mm512_shuffle_epi32::<0x4E>(a) }
+}
+/// Swap 128-bit quads (`lane ^ 4`): single `vshufi32x4` (0xB1).
+#[inline(always)]
+pub unsafe fn vshuf_xor4_u32(a: Reg) -> Reg {
+    unsafe { _mm512_shuffle_i32x4::<0xB1>(a, a) }
+}
+/// Swap 256-bit halves (`lane ^ 8`): single `vshufi32x4` (0x4E).
+#[inline(always)]
+pub unsafe fn vshuf_xor8_u32(a: Reg) -> Reg {
+    unsafe { _mm512_shuffle_i32x4::<0x4E>(a, a) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<15>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<14>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13), cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<12>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up8_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<8>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up8_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7), cur) }
+}

@@ -118,6 +118,83 @@ mod w8 {
     }
 }
 
+// ---- 16-bit lanes. ----
+
+mod w16 {
+    use super::*;
+    #[inline(always)]
+    pub fn mul(a: __m128i, b: __m128i) -> __m128i {
+        unsafe { _mm_mullo_epi16(a, b) }
+    }
+    #[inline(always)]
+    pub fn lt(a: __m128i, b: __m128i, signed: bool) -> __m128i {
+        unsafe {
+            if signed {
+                _mm_cmplt_epi16(a, b)
+            } else {
+                let f = _mm_set1_epi16(i16::MIN);
+                _mm_cmplt_epi16(_mm_xor_si128(a, f), _mm_xor_si128(b, f))
+            }
+        }
+    }
+    #[inline(always)]
+    pub fn min(a: __m128i, b: __m128i, signed: bool) -> __m128i {
+        if signed {
+            unsafe { _mm_min_epi16(a, b) }
+        } else {
+            #[cfg(target_feature = "sse4.1")]
+            unsafe {
+                _mm_min_epu16(a, b)
+            }
+            #[cfg(not(target_feature = "sse4.1"))]
+            {
+                sel(lt(a, b, false), a, b)
+            }
+        }
+    }
+    #[inline(always)]
+    pub fn max(a: __m128i, b: __m128i, signed: bool) -> __m128i {
+        if signed {
+            unsafe { _mm_max_epi16(a, b) }
+        } else {
+            #[cfg(target_feature = "sse4.1")]
+            unsafe {
+                _mm_max_epu16(a, b)
+            }
+            #[cfg(not(target_feature = "sse4.1"))]
+            {
+                sel(lt(a, b, false), b, a)
+            }
+        }
+    }
+    #[inline(always)]
+    pub fn zeros(a: __m128i) -> u32 {
+        unsafe {
+            let z = _mm_cmpeq_epi16(a, zero());
+            let packed = _mm_packs_epi16(z, z);
+            (_mm_movemask_epi8(packed) as u32) & 0xff
+        }
+    }
+    #[inline(always)]
+    pub fn shift(a: __m128i, b: __m128i, left: bool, signed: bool) -> Option<__m128i> {
+        unsafe {
+            let b = _mm_and_si128(b, _mm_set1_epi16(15));
+            let k = (_mm_cvtsi128_si32(b) & 15) as i16;
+            if _mm_movemask_epi8(_mm_cmpeq_epi16(b, _mm_set1_epi16(k))) != 0xffff {
+                return None;
+            }
+            let c = _mm_cvtsi32_si128(k as i32);
+            Some(if left {
+                _mm_sll_epi16(a, c)
+            } else if signed {
+                _mm_sra_epi16(a, c)
+            } else {
+                _mm_srl_epi16(a, c)
+            })
+        }
+    }
+}
+
 // ---- 32-bit lanes. ----
 
 mod w32 {
@@ -377,6 +454,68 @@ mod y {
         }
     }
 
+    pub mod w16 {
+        use super::*;
+        #[inline(always)]
+        pub fn add(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_add_epi16(a, b) }
+        }
+        #[inline(always)]
+        pub fn sub(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_sub_epi16(a, b) }
+        }
+        #[inline(always)]
+        pub fn mul(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_mullo_epi16(a, b) }
+        }
+        #[inline(always)]
+        pub fn shift(a: __m256i, b: __m256i, left: bool, signed: bool) -> Option<__m256i> {
+            unsafe {
+                let b = _mm256_and_si256(b, _mm256_set1_epi16(15));
+                let k = (_mm256_cvtsi256_si32(b) & 15) as i16;
+                if _mm256_movemask_epi8(_mm256_cmpeq_epi16(b, _mm256_set1_epi16(k))) != -1 {
+                    return None;
+                }
+                let c = _mm_cvtsi32_si128(k as i32);
+                Some(if left {
+                    _mm256_sll_epi16(a, c)
+                } else if signed {
+                    _mm256_sra_epi16(a, c)
+                } else {
+                    _mm256_srl_epi16(a, c)
+                })
+            }
+        }
+        #[inline(always)]
+        pub fn eq(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_cmpeq_epi16(a, b) }
+        }
+        #[inline(always)]
+        pub fn lt(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe {
+                let f = _mm256_set1_epi16(if signed { 0 } else { i16::MIN });
+                _mm256_cmpgt_epi16(_mm256_xor_si256(b, f), _mm256_xor_si256(a, f))
+            }
+        }
+        #[inline(always)]
+        pub fn min(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe { if signed { _mm256_min_epi16(a, b) } else { _mm256_min_epu16(a, b) } }
+        }
+        #[inline(always)]
+        pub fn max(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe { if signed { _mm256_max_epi16(a, b) } else { _mm256_max_epu16(a, b) } }
+        }
+        #[inline(always)]
+        pub fn zeros(a: __m256i) -> u64 {
+            unsafe {
+                let z = _mm256_cmpeq_epi16(a, zero());
+                let lo = _mm256_castsi256_si128(z);
+                let hi = _mm256_extracti128_si256::<1>(z);
+                (_mm_movemask_epi8(_mm_packs_epi16(lo, hi)) as u32 as u64) & 0xffff
+            }
+        }
+    }
+
     pub mod w32 {
         use super::*;
         #[inline(always)]
@@ -627,6 +766,8 @@ macro_rules! x86 {
 
 x86!(u8, false, 8, 16, w8, add _mm_add_epi8, sub _mm_sub_epi8, eq |a, b| _mm_cmpeq_epi8(a, b));
 x86!(i8, true, 8, 16, w8, add _mm_add_epi8, sub _mm_sub_epi8, eq |a, b| _mm_cmpeq_epi8(a, b));
+x86!(u16, false, 16, 8, w16, add _mm_add_epi16, sub _mm_sub_epi16, eq |a, b| _mm_cmpeq_epi16(a, b));
+x86!(i16, true, 16, 8, w16, add _mm_add_epi16, sub _mm_sub_epi16, eq |a, b| _mm_cmpeq_epi16(a, b));
 x86!(u32, false, 32, 4, w32, add _mm_add_epi32, sub _mm_sub_epi32, eq |a, b| _mm_cmpeq_epi32(a, b));
 x86!(i32, true, 32, 4, w32, add _mm_add_epi32, sub _mm_sub_epi32, eq |a, b| _mm_cmpeq_epi32(a, b));
 x86!(u64, false, 64, 2, w64, add _mm_add_epi64, sub _mm_sub_epi64, eq w64::eq);
@@ -674,6 +815,31 @@ pub unsafe fn cast<T: Chunks, U: Chunks, const N: usize>(a: *const T, o: *mut U)
 #[inline(always)]
 pub unsafe fn swizzle_dyn<const N: usize>(t: *const u8, ix: *const u8, o: *mut u8) {
     unsafe {
+        // AVX-512VBMI: 64-byte full dynamic swizzle in 2 instructions (`vpcmpub` + `vpermb` zero-masked)!
+        #[cfg(all(target_feature = "avx512f", target_feature = "avx512bw", target_feature = "avx512vbmi"))]
+        if N == 64 {
+            let tv = _mm512_loadu_si512(t.cast());
+            let iv = _mm512_loadu_si512(ix.cast());
+            let km = _mm512_cmplt_epu8_mask(iv, _mm512_set1_epi8(64));
+            _mm512_storeu_si512(o.cast(), _mm512_maskz_permutexvar_epi8(km, iv, tv));
+            return;
+        }
+        // AVX2: process 32 indices per step with `_mm256_shuffle_epi8` (half the instructions of SSSE3).
+        #[cfg(target_feature = "avx2")]
+        if N == 32 || N == 64 {
+            let past = _mm256_set1_epi8(0x70);
+            for j in 0..N / 32 {
+                let iv = y::ld(ix.add(32 * j));
+                let mut r = y::zero();
+                for k in 0..N / 16 {
+                    let tk = _mm256_broadcastsi128_si256(ld(t.add(16 * k)));
+                    let at = _mm256_adds_epu8(_mm256_sub_epi8(iv, _mm256_set1_epi8((16 * k) as i8)), past);
+                    r = _mm256_or_si256(r, _mm256_shuffle_epi8(tk, at));
+                }
+                y::st(o.add(32 * j), r);
+            }
+            return;
+        }
         for j in 0..N / 16 {
             let i = ld(ix.add(16 * j));
             let mut r = zero();

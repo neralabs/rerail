@@ -3485,6 +3485,11 @@ pub struct Report {
     pub room_remaps: u32,
     pub taken: u64,
     pub launch_items: u64,
+    /// Its chains' dispatches as run (past each chain's start), their groups, and those of one group: from each
+    /// launch's dispatch counts (`ctl`'s grids), where `taken` counts its phases.
+    pub chained: u64,
+    pub chained_groups: u64,
+    pub chained_one: u64,
     /// Of those, the ones that grew a lattice head's key map.
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
@@ -3532,6 +3537,9 @@ pub struct Report {
     /// The indexes its join classes built in their own launch (the fixes' "index builds in the classes"): those its
     /// probes read and the rows a head holds, none of them built before.
     pub class_indexes: u32,
+    /// The indexes its join classes read that another launch or batch built (a wave's stratum's, its work committed
+    /// first, Q48): found built, or taken from that build.
+    pub class_indexes_found: u32,
     /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
     pub classes_refused: Option<&'static str>,
     /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).

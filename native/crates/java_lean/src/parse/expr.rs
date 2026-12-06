@@ -151,7 +151,7 @@ impl<'a> P<'a> {
                         self.additive = self.i;
                     }
                     let right = self.expr_prec(slot(f::RIGHT, Ctx::Expr), p + 1)?;
-                    if lone && right.kind == K::BinaryExpression {
+                    if lone && matches!(right.kind, K::BinaryExpression | K::AssignmentExpression) {
                         return self.refuse();
                     }
                     self.close(left);
@@ -167,8 +167,12 @@ impl<'a> P<'a> {
         let t = self.tok();
         match t.kind {
             T::Plus | T::Minus | T::Bang | T::Tilde => {
+                let after_add = self.additive == self.i;
                 let n = self.open_in(K::UnaryExpression, s);
                 self.leaf(punct(t.kind).expect("an operator"), f::OPERATOR, C_NONE)?;
+                if after_add && matches!(t.kind, T::Plus | T::Minus) {
+                    self.additive = self.i;
+                }
                 self.expr_prec(slot(f::OPERAND, Ctx::Expr), P_UNARY + 1)?;
                 self.close(n);
                 Ok(n)

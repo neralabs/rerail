@@ -132,6 +132,9 @@ impl P<'_> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => d += 1,
                 T::RParen | T::RBracket | T::RBrace => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return matches!(self.op_at(j + 1), op::ARROW | op::QARROW | op::THIN | op::QTHIN);
@@ -291,8 +294,19 @@ impl P<'_> {
             T::Op if t.code == op::STAR && matches!(self.kind_at(1), T::Comma | T::RBracket | T::RParen) => self.leaf(K::TypeIdentifier, f::NONE)?,
             T::LParen => self.tuple_type()?,
             T::Int | T::Float | T::Char | T::Str => {
-                // A literal type: refused.
-                return self.refuse();
+                let n = self.open(K::LiteralType);
+                self.literal()?;
+                self.close(n)
+            }
+            T::Id if matches!(t.code, w::TRUE | w::FALSE) => {
+                let n = self.open(K::LiteralType);
+                self.literal()?;
+                self.close(n)
+            }
+            T::Op if t.code == op::MINUS && matches!(self.kind_at(1), T::Int | T::Float) && self.adjacent(0) => {
+                let n = self.open(K::LiteralType);
+                self.literal()?;
+                self.close(n)
             }
             _ => return self.refuse(),
         };

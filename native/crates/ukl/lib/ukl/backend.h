@@ -153,7 +153,7 @@ UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t 
     }
     return ~e;
 }
-UKL_INLINE void ukl_fence_device() { atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device); }
+UKL_INLINE void ukl_msg_fence_device() { atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device); }
 // A relaxed add on a threadgroup word.
 UKL_INLINE uint32_t ukl_atomic_add_local(UKL_LOCAL uint32_t* p, uint32_t v) { return atomic_fetch_add_explicit((threadgroup atomic_uint*)p, v, memory_order_relaxed); }
 UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return atomic_load_explicit((threadgroup atomic_uint*)p, memory_order_relaxed); }
@@ -177,6 +177,11 @@ UKL_INLINE float ukl_f16_to_f32_native(uint32_t h) { return float(as_type<half>(
 #elif defined(UKL_CUDA)
 
 #define UKL_INLINE static __device__ __forceinline__
+// The invocation's index in the dispatch (x fastest), for a protocol kept where plain data is not shared within a
+// dispatch (`<ukl/msg.h>`'s `UKL_SHARE` 0: WebGPU's, and a test's here, `UKL_SHARE_OFF`).
+#define ukl_invocation()                                                                                                \
+    ((threadIdx.x + blockDim.x * blockIdx.x) +                                                                          \
+     gridDim.x * blockDim.x * ((threadIdx.y + blockDim.y * blockIdx.y) + gridDim.y * blockDim.y * (threadIdx.z + blockDim.z * blockIdx.z)))
 // A rare case, called (not inlined): forced inline at every call site, a large cold read (16z's block decode) made
 // NVRTC take minutes and gigabytes on a kernel that reads every node's every field.
 // A function the compiler inlines or calls as it chooses (`UKL_FUNC`): a generated program's (`clif_ukl`), large and
@@ -212,7 +217,10 @@ UKL_INLINE float ukl_f16_to_f32_native(uint32_t h) { return float(as_type<half>(
 #define UKL_COHERENT volatile
 #define UKL_LOCAL
 #define UKL_PRIVATE
-#define UKL_TABLE __constant__
+// A table: in global memory, read-only (its loads through the read-only cache), not `__constant__`. The constant space
+// is 64 KB a module (the Unicode tables of `ukl/delta/unicode.h` are 160 KB: ptxas refused `docs_of`), and its cache
+// serves one address a warp at a time: a table's lookups (a binary search a lane) read divergent addresses.
+#define UKL_TABLE __device__ const
 #define UKL_TABLE_SPACE
 
 UKL_INLINE uint32_t ukl_popcount32(uint32_t x) { return __popc(x); }
@@ -274,7 +282,7 @@ UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { re
 UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomicMin(p, v); }
 UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomicMax(p, v); }
 UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return atomicCAS(p, e, n); }
-UKL_INLINE void ukl_fence_device() { __threadfence(); }
+UKL_INLINE void ukl_msg_fence_device() { __threadfence(); }
 // The atomics on a coherent word (`UKL_COHERENT`, volatile here) are the C++ backends' overloads, after the sections.
 UKL_INLINE uint32_t ukl_atomic_add_local(UKL_LOCAL uint32_t* p, uint32_t v) { return atomicAdd(p, v); }
 UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return *(volatile uint32_t*)p; }
@@ -452,7 +460,7 @@ UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t 
     __atomic_compare_exchange_n(p, &e, n, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     return e;
 }
-UKL_INLINE void ukl_fence_device() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+UKL_INLINE void ukl_msg_fence_device() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 UKL_INLINE uint32_t ukl_atomic_add_local(UKL_LOCAL uint32_t* p, uint32_t v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
 UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
@@ -463,6 +471,12 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // one intrinsic its compiler knows by name, `__ukl_*`. A pointer has no address space; the SIMD group is the
 // vectorizer's, `UKL_SIMD_WIDTH` lanes; memory is the host's, coherent, so an atomic load is a load.
 #define UKL_INLINE static inline
+// A function on a kernel's hot path (`UKL_HOT`): inlined at every call, as CUDA's `__forceinline__`, and in the Rust
+// what it calls too, but a rare case (`UKL_COLD`; rerail-ukl-vec's lib_rs.rs). Every other
+// `UKL_INLINE` function is the Rust compiler's to inline or call, by the code it simplifies to: forced everywhere, a
+// kernel of 32 lanes was millions of lines of IR (past 25 minutes to build); forced nowhere, the label passes' reads
+// of a node's parent, each a loop of early exits long in code and short in a run, stayed calls (50% more instructions).
+#define UKL_HOT static inline __attribute__((always_inline))
 #define UKL_FUNC static
 // A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
 // its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`; decision 0739), not the lanes' instance.
@@ -476,6 +490,9 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // favoured side without masks where a chunk's lanes all agree on it (rs.rs), and otherwise both sides, masked.
 #define UKL_LIKELY(c) __ukl_likely(c)
 #define UKL_UNLIKELY(c) __ukl_unlikely(c)
+// The device's clock for a trace (`ukl_clock_ns`): the host's, in nanoseconds, read once by the SIMD group
+// (rerail-ukl-vec's `ClockNs`).
+#define ukl_clock_ns() __ukl_clock_ns()
 // A shared read and a large body are calls (the vectorizer's calls keep the caller's registers): inlined at each
 // of many sites, a kernel's code would be the bodies' many times over.
 #define UKL_SHARED static __attribute__((noinline))
@@ -542,7 +559,7 @@ UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { re
 UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return __ukl_atomic_min(p, v); }
 UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return __ukl_atomic_max(p, v); }
 UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return __ukl_atomic_cas(p, e, n); }
-UKL_INLINE void ukl_fence_device() { __ukl_fence(); }
+UKL_INLINE void ukl_msg_fence_device() { __ukl_fence(); }
 UKL_INLINE uint32_t ukl_atomic_add_local(UKL_LOCAL uint32_t* p, uint32_t v) { return __ukl_atomic_add(p, v); }
 UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return __ukl_atomic_load(p); }
 UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __ukl_atomic_store(p, v); }
@@ -551,6 +568,8 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __uk
 
 // OpenCL C 1.2 (ukl_opencl_shim.h): C with address spaces, clang's `overloadable`, and C11's `_Static_assert`.
 #define UKL_INLINE static inline
+// The invocation's index in the dispatch (x fastest), as CUDA's.
+#define ukl_invocation() ((uint32_t)(get_global_id(0) + get_global_size(0) * (get_global_id(1) + get_global_size(1) * get_global_id(2))))
 // A function the compiler inlines or calls as it chooses (`UKL_FUNC`): a generated program's (`clif_ukl`), large and
 // many, and a small read that should inline where it is called (`clif_t_ld`).
 #define UKL_FUNC static
@@ -573,7 +592,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __uk
 #define UKL_RARE UKL_INLINE
 #define UKL_GLOBAL __global
 #define UKL_COHERENT volatile __global
-// A group's plain writes seen by another group of the same dispatch, after both fence (`ukl_fence_device`): OpenCL
+// A group's plain writes seen by another group of the same dispatch, after both fence (`ukl_share_fence`): OpenCL
 // 1.2 promises it nowhere. NVIDIA's gives it (volatile loads miss its L1), measured on the GB10; AMD's, a device with
 // sub-groups, is taken to (the Radeon's run was lost with its host). A device whose sub-groups the shim emulates
 // (Apple's) does not: on the M1 Max a
@@ -629,52 +648,7 @@ UKL_INLINE int32_t ukl_dot4_i8_native(uint32_t a, uint32_t b, int32_t acc) { ret
 UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { return acc + dot(as_uchar4(a), as_uchar4(b)); }
 #endif
 
-// A function NVIDIA's OpenCL keeps a call (`UKL_OPENCL_NV_APART`; inlined on every other backend, below): the join
-// program's `phase_enter`, on the GB10 (the driver's of 580.95.05). Inlined into `prog_finish`, its optimizer broke
-// `join_run` (-36, then -9999 on every launch after); called, or with `prog_finish` alone not optimized, it passes, as
-// the same source does under NVIDIA's CUDA compiler (decision 0749 step 6; decision 0731 met this driver's optimizer on
-// the join program before).
-#if defined(UKL_OPENCL_NVIDIA)
-#define UKL_OPENCL_NV_APART static __attribute__((noinline))
-#endif
-
-#if defined(UKL_OPENCL_NVIDIA)
-// NVIDIA's warps, 32 lanes, by their own instructions in inline PTX (NVIDIA's OpenCL compiler takes it): CUDA's
-// `__shfl_sync` and `__ballot_sync` of the full warp, as the CUDA shim's. A thread's lane is its index in the
-// threadgroup mod 32, as NVIDIA makes warps of it (the host checks both at the device's opening, `nv_warps_are`).
-// Each SIMD group's operation is its own warp's: groups of a threadgroup may take different paths, as on CUDA. The
-// emulation below, whose exchange is the threadgroup's barrier, needs every group at each one, so it runs at a
-// threadgroup of one SIMD group (`UKL_MAX_BARRIER_WIDTH`).
-UKL_INLINE uint32_t __ukl_nv_read(uint32_t v, uint32_t from)
-{
-    uint32_t r;
-    asm volatile("shfl.sync.idx.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(r) : "r"(v), "r"(from & 31u));
-    return r;
-}
-UKL_INLINE uint32_t ukl_sg_shuffle(uint32_t v, uint32_t lane __UKL_PARAMS) { return __ukl_nv_read(v, lane); }
-UKL_INLINE uint32_t ukl_sg_shuffle_up(uint32_t v, uint32_t d __UKL_PARAMS)
-{
-    uint32_t l = __UKL_CL_LANE;
-    return __ukl_nv_read(v, l >= d ? l - d : l);
-}
-UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d __UKL_PARAMS)
-{
-    uint32_t l = __UKL_CL_LANE;
-    return __ukl_nv_read(v, l + d < UKL_SIMD_WIDTH ? l + d : l);
-}
-UKL_INLINE uint32_t ukl_sg_shuffle_xor(uint32_t v, uint32_t m __UKL_PARAMS) { return __ukl_nv_read(v, __UKL_CL_LANE ^ m); }
-UKL_INLINE ukl_mask_t ukl_sg_ballot(bool b __UKL_PARAMS)
-{
-    uint32_t r, x = b ? 1u : 0u;
-    asm volatile("{ .reg .pred p; setp.ne.u32 p, %1, 0; vote.sync.ballot.b32 %0, p, 0xffffffff; }" : "=r"(r) : "r"(x));
-    return r;
-}
-UKL_INLINE void ukl_sg_barrier()
-{
-    mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
-    asm volatile("bar.warp.sync 0xffffffff;" ::: "memory");
-}
-#elif defined(UKL_OPENCL_EMULATED_SG)
+#if defined(UKL_OPENCL_EMULATED_SG)
 // The SIMD group through threadgroup memory: each thread writes its value to its word of `__ukl_sg`, and reads its
 // source lane's. A barrier before the write keeps the last operation's reads ahead of it; one after makes the
 // writes seen. OpenCL 1.2's barrier is the workgroup's: every live thread of the threadgroup reaches each operation.
@@ -783,10 +757,10 @@ UKL_INLINE void ukl_sg_barrier() { mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_ME
 // its atomics: a plain load, `volatile` or not, may be answered by a cache another threadgroup's write has not
 // reached (Apple's). So an atomic load is an atomic read-modify-write that changes nothing, an atomic store an
 // exchange, and a coherent load (`ukl_ldc_*`, ukl/memory.h) reads its words' halves so.
-UKL_INLINE uint32_t ukl_atomic_load(UKL_GLOBAL uint32_t* p) { return atomic_or((volatile __global uint32_t*)p, 0u); }
+UKL_INLINE uint32_t ukl_atomic_load(UKL_COHERENT uint32_t* p) { return atomic_or(p, 0u); }
 // A poll of a word another group writes (Metal's comment): every atomic load here is already one.
-UKL_INLINE uint32_t ukl_atomic_poll(UKL_GLOBAL uint32_t* p) { return ukl_atomic_load(p); }
-UKL_INLINE void ukl_atomic_store(UKL_GLOBAL uint32_t* p, uint32_t v) { (void)atomic_xchg((volatile __global uint32_t*)p, v); }
+UKL_INLINE uint32_t ukl_atomic_poll(UKL_COHERENT uint32_t* p) { return ukl_atomic_load(p); }
+UKL_INLINE void ukl_atomic_store(UKL_COHERENT uint32_t* p, uint32_t v) { (void)atomic_xchg(p, v); }
 UKL_INLINE uint64_t __ukl_cl_coherent_load64(volatile __global const uint64_t* p)
 {
     volatile __global uint32_t* w = (volatile __global uint32_t*)p;
@@ -809,31 +783,160 @@ UKL_INLINE void __ukl_cl_coherent_store_bits64(volatile __global uint64_t* p, ui
     }
 }
 #define UKL_COHERENT_STORE_BITS64(p, m, x) __ukl_cl_coherent_store_bits64(p, m, x)
-UKL_INLINE uint32_t ukl_atomic_add(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_add((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_sub(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_sub((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_or(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_or((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_and(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_and((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_xchg((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_min((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_max((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg((volatile __global uint32_t*)p, e, n); }
-// A fence between this thread's device accesses as other threads see them. OpenCL 1.2's `mem_fence` orders a
-// work-item's own accesses alone; OpenCL C 3.0 (the device's sub-groups, `UKL_OPENCL_SUBGROUPS`) has a fence of device
-// scope (2.0's too: AMD's waves). Without it, on an Arc 140V a pool's taker read a pushed block's link from before its
-// push, and a block was handed out twice (`ukl/pool.h`).
+UKL_INLINE uint32_t ukl_atomic_add(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_add(p, v); }
+UKL_INLINE uint32_t ukl_atomic_sub(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_sub(p, v); }
+UKL_INLINE uint32_t ukl_atomic_or(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_or(p, v); }
+UKL_INLINE uint32_t ukl_atomic_and(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_and(p, v); }
+UKL_INLINE uint32_t ukl_atomic_exchange(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_xchg(p, v); }
+UKL_INLINE uint32_t ukl_atomic_min(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_min(p, v); }
+UKL_INLINE uint32_t ukl_atomic_max(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_max(p, v); }
+UKL_INLINE uint32_t ukl_atomic_cas(UKL_COHERENT uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg(p, e, n); }
+// A fence between this thread's device accesses as other threads see them: OpenCL C 3.0's (the device's sub-groups,
+// `UKL_OPENCL_SUBGROUPS`; 2.0's too: AMD's waves). OpenCL 1.2's `mem_fence` orders a work-item's own accesses alone
+// (on an Arc 140V a pool's taker read a pushed block's link from before its push, and a block was handed out twice;
+// on Apple's OpenCL a work queue's item read the word its pusher wrote as 0): there is none, `UKL_NO_DEVICE_FENCE`,
+// and `<ukl/msg.h>` hands off as on WebGPU.
 #if defined(UKL_OPENCL_SUBGROUPS)
-UKL_INLINE void ukl_fence_device() { atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_seq_cst, memory_scope_device); }
+UKL_INLINE void ukl_msg_fence_device() { atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_seq_cst, memory_scope_device); }
 #else
-UKL_INLINE void ukl_fence_device() { mem_fence(CLK_GLOBAL_MEM_FENCE); }
+#define UKL_NO_DEVICE_FENCE 1
 #endif
 UKL_INLINE uint32_t ukl_atomic_add_local(UKL_LOCAL uint32_t* p, uint32_t v) { return atomic_add((volatile __local uint32_t*)p, v); }
 UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return *(volatile __local uint32_t*)p; }
 UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { atomic_xchg((volatile __local uint32_t*)p, v); }
 #define UKL_CONSTANT_U32(name) __constant uint32_t name = (UKL_CONSTANT_0);
 
+#elif defined(UKL_WEBGPU)
+
+// WebGPU (ukl_webgpu_shim.h): C that rerail-ukl-vec's WGSL printer writes as WGSL construct by construct. Each
+// intrinsic is WGSL's own builtin, by a macro, so the WGSL calls it where the kernel does; the printer knows WGSL's
+// builtins by name. Address spaces are no qualifiers: a pointer's binding is the printer's to find. A function is a
+// WGSL function: WGSL's compilers inline as they choose.
+#define UKL_INLINE static
+#define UKL_FUNC static
+#define UKL_COLD static
+#define UKL_ONCE static
+#define UKL_SHARED static
+#define UKL_LARGE static
+#define UKL_RARE static
+#define UKL_GLOBAL
+#define UKL_COHERENT
+#define UKL_LOCAL
+#define UKL_PRIVATE
+#define UKL_TABLE const
+#define UKL_TABLE_SPACE const
+#define UKL_STATIC_ASSERT(c, m) _Static_assert(c, m)
+
+#define ukl_popcount32(x) countOneBits(x)
+#define ukl_clz32(x) countLeadingZeros(x)
+#define ukl_ctz32(x) countTrailingZeros(x)
+
+// 64-bit values are two words in WGSL (rerail-ukl-vec's printer: a `vec2u`): their counts of the words', and the high
+// half of a product of the four 32-bit products, which the printer writes of 16-bit halves (WGSL has no `mulhi`).
+UKL_INLINE uint32_t ukl_popcount64(uint64_t x) { return countOneBits((uint32_t)x) + countOneBits((uint32_t)(x >> 32)); }
+UKL_INLINE uint32_t ukl_clz64(uint64_t x)
+{
+    uint32_t hi = (uint32_t)(x >> 32);
+    return hi != 0u ? countLeadingZeros(hi) : 32u + countLeadingZeros((uint32_t)x);
+}
+UKL_INLINE uint32_t ukl_ctz64(uint64_t x)
+{
+    uint32_t lo = (uint32_t)x;
+    return lo != 0u ? countTrailingZeros(lo) : 32u + countTrailingZeros((uint32_t)(x >> 32));
+}
+UKL_INLINE uint64_t ukl_umulhi64(uint64_t a, uint64_t b)
+{
+    uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32), b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+    uint64_t lh = (uint64_t)a0 * b1, hl = (uint64_t)a1 * b0;
+    uint64_t mid = (((uint64_t)a0 * b0) >> 32) + (uint32_t)lh + (uint32_t)hl;
+    return (uint64_t)a1 * b1 + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
+UKL_INLINE int64_t ukl_mulhi64(int64_t a, int64_t b)
+{
+    uint64_t h = ukl_umulhi64((uint64_t)a, (uint64_t)b);
+    return (int64_t)(h - (a < 0 ? (uint64_t)b : 0u) - (b < 0 ? (uint64_t)a : 0u));
+}
+
+#define ukl_tg_barrier() workgroupBarrier()
+#define ukl_tg_barrier_device() (storageBarrier(), workgroupBarrier())
+
+// Relaxed atomics on a 32-bit word, in a buffer or in workgroup memory alike (WGSL's are relaxed). A poll is a load:
+// WGSL's atomics read the word where its writes meet.
+#define ukl_atomic_load(p) atomicLoad(p)
+#define ukl_atomic_poll(p) atomicLoad(p)
+#define ukl_atomic_store(p, v) atomicStore((p), (v))
+#define ukl_atomic_add(p, v) atomicAdd((p), (v))
+#define ukl_atomic_sub(p, v) atomicSub((p), (v))
+#define ukl_atomic_or(p, v) atomicOr((p), (v))
+#define ukl_atomic_and(p, v) atomicAnd((p), (v))
+#define ukl_atomic_exchange(p, v) atomicExchange((p), (v))
+#define ukl_atomic_cas(p, e, n) __wgsl_cas((p), (e), (n))
+// The invocation's index in the dispatch (x fastest), for a protocol of its own where plain data is not shared within
+// a dispatch (`<ukl/msg.h>`'s `UKL_SHARE` 0): WebGPU's only.
+#define ukl_invocation() __wgsl_invocation()
+// A row another group writes holds atomic words in WGSL, every access an atomic: a coherent value (`ukl_ldc_*`,
+// `ukl_stc_*`, ukl/memory.h) is read and written by its 32-bit halves, as OpenCL 1.2's. A store sets its bits of
+// each half by an and and an or, so a thread writing another byte of the word meanwhile keeps it.
+UKL_INLINE uint64_t ukl_wgsl_coherent_load64(UKL_GLOBAL const uint64_t* p)
+{
+    UKL_GLOBAL uint32_t* w = (UKL_GLOBAL uint32_t*)p;
+    return (uint64_t)atomicLoad(&w[0]) | ((uint64_t)atomicLoad(&w[1]) << 32);
+}
+#define UKL_COHERENT_LOAD64(p) ukl_wgsl_coherent_load64(p)
+UKL_INLINE void ukl_wgsl_coherent_store_bits64(UKL_GLOBAL uint64_t* p, uint64_t m, uint64_t x)
+{
+    UKL_GLOBAL uint32_t* w = (UKL_GLOBAL uint32_t*)p;
+    uint32_t ml = (uint32_t)m, mh = (uint32_t)(m >> 32), xl = (uint32_t)x & ml, xh = (uint32_t)(x >> 32) & mh;
+    if (ml != 0u) {
+        atomicAnd(&w[0], ~ml);
+        atomicOr(&w[0], xl);
+    }
+    if (mh != 0u) {
+        atomicAnd(&w[1], ~mh);
+        atomicOr(&w[1], xh);
+    }
+}
+#define UKL_COHERENT_STORE_BITS64(p, m, x) ukl_wgsl_coherent_store_bits64(p, m, x)
+#define ukl_atomic_min(p, v) atomicMin((p), (v))
+#define ukl_atomic_max(p, v) atomicMax((p), (v))
+#define ukl_atomic_add_local(p, v) atomicAdd((p), (v))
+#define ukl_atomic_load_local(p) atomicLoad(p)
+#define ukl_atomic_store_local(p, v) atomicStore((p), (v))
+
+// The SIMD group: WGSL's subgroup, at the device's size (`UKL_SIMD_WIDTH`, which the kernel is compiled for), its
+// lanes a 1-D workgroup's invocations in order. Shuffles as Metal's: a lane out of the group reads its own value
+// (WGSL leaves it undefined, so those that can be out say so). The ballot is the first word of WGSL's.
+#define ukl_sg_shuffle(v, l) subgroupShuffle((v), (l))
+#define ukl_sg_shuffle_xor(v, m) subgroupShuffleXor((v), (m))
+UKL_INLINE uint32_t ukl_sg_shuffle_up(uint32_t v, uint32_t d)
+{
+    uint32_t r = subgroupShuffleUp(v, d);
+    return subgroupInvocationId() >= d ? r : v;
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
+{
+    uint32_t r = subgroupShuffleDown(v, d);
+    return subgroupInvocationId() + d < UKL_SIMD_WIDTH ? r : v;
+}
+#if UKL_SIMD_WIDTH <= 32
+#define ukl_sg_ballot(b) subgroupBallot(b).x
+#endif
+#define UKL_NATIVE_SG_REDUCE 1
+#define ukl_sg_sum_native(v) subgroupAdd(v)
+#define ukl_sg_min_native(v) subgroupMin(v)
+#define ukl_sg_max_native(v) subgroupMax(v)
+#define UKL_NATIVE_SG_SCAN 1
+#define ukl_sg_inclusive_sum_native(v) subgroupInclusiveAdd(v)
+#define ukl_sg_exclusive_sum_native(v) subgroupExclusiveAdd(v)
+#define UKL_NATIVE_F16 1
+#define ukl_f16_to_f32_native(h) __wgsl_f16_to_f32(h)
+#define UKL_NATIVE_DOT2_F16 1
+#define ukl_dot2_f16_native(a, b, acc) __wgsl_dot2_f16((a), (b), (acc))
+
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
 #endif
+
 
 // The same atomics on a coherent word (`UKL_COHERENT`): an atomic is served where the word's writes meet already.
 // Overloads in C++ backends whose coherent memory is a qualifier of its own: Metal's `coherent(device)`, and CUDA's
@@ -958,13 +1061,14 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 #define ukl_tail_launch(Counts) ((void)(Counts), 0)
 #endif
 
-// `UKL_OPENCL_NV_APART` (above) on every backend but NVIDIA's OpenCL: inlined.
-#ifndef UKL_OPENCL_NV_APART
-#define UKL_OPENCL_NV_APART UKL_INLINE
-#endif
-
 // A loop of a constant count unrolled whole (its arrays indexed by constants: registers, not a stack): clang's and
 // nvcc's take the pragma; a compiler that does not know it ignores it (C99 6.10.6), the loop as written.
 #ifndef UKL_UNROLL
 #define UKL_UNROLL _Pragma("unroll")
+#endif
+
+// A function on a kernel's hot path, inlined at every call: the vector path's own (above), else `UKL_INLINE` (CUDA's
+// `__forceinline__`; another backend's compiler's choice).
+#ifndef UKL_HOT
+#define UKL_HOT UKL_INLINE
 #endif

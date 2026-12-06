@@ -93,6 +93,7 @@ pub use rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::sizing;
 pub mod kept_strata;
 pub mod maintained;
 pub mod cone_rounds;
+pub mod cone_vm;
 pub mod calls;
 pub mod prepared;
 pub use rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::maintain;
@@ -2176,7 +2177,7 @@ fn run_observed_within(
     let combining = crate::code_rule_dsl::logic::profile::span(|| "parse the program".into());
     // The combined program as a version (decision 0281's path, step 7a): the readers before preparation read its
     // fields where they are (`fields`), and its rules' shape (`shape::Shape`); an edit of them is a version's edit.
-    let (mut v, mut texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+    let (mut v, mut texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
     let mut shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), in the program before anything
     // is cut from it: its stages (decision 0709) and its constants' run read them as the program does. Added after
@@ -2199,7 +2200,7 @@ fn run_observed_within(
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
             added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+            (v, texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
             shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
         }
         declared = d;
@@ -2225,7 +2226,7 @@ fn run_observed_within(
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
             added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+            (v, texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
         }
         declared = d;
     }
@@ -2316,7 +2317,7 @@ fn run_observed_within(
     // A phase's preparation ahead runs none of its stages: it takes what they hand it from their plan, as the run does
     // here (`phases::planned_ahead`), and ends once prepared, before any row is read.
     let started = if options.get(constants::OWN).is_some() { None } else { phases::start(&v, &shape, root, modes, binding, chunk_nodes, typing, options)? };
-    let planned_ahead = phases::planned_ahead(&v, &shape, options)?;
+    let planned_ahead = phases::planned_ahead(&v, &shape, root, modes, binding, chunk_nodes, typing, options)?;
     let (mut phased, mut phased_blocks, mut phase_runs, phases_under_way, planned_keys) = match (started, planned_ahead) {
         _ if options.get(constants::OWN).is_some() => (Default::default(), Default::default(), Vec::new(), None, None),
         (Some((under_way, names, keys)), _) => (names.into_iter().map(|rel| (rel, Vec::new())).collect(), Default::default(), Vec::new(), Some(under_way), Some(keys)),
@@ -2376,14 +2377,15 @@ fn run_observed_within(
         constants::state_options(v, &rows.option, &rows.option_item)?;
         constants::state_references(v)?;
         cone_capture_setting(v)?;
-        state_cones(v)?;
         match options.get(constants::OWN).and_then(|v| v.as_array()) {
             Some(wanted) => {
                 let wanted: Vec<String> = wanted.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
                 *v = constants::as_outputs_of(v, &wanted)?;
+                state_cones(v)?;
                 Ok(Default::default())
             }
             None => {
+                state_cones(v)?;
                 let (consulted, plans, frame, solved) = constants::fold(v, programs, read, added, root, modes, binding, chunk_nodes, typing, options)?;
                 constants_frames.borrow_mut().extend(frame);
                 constants_native.set(solved);
@@ -6124,14 +6126,19 @@ fn run_observed_within(
     let tape_texts: parking_lot::Mutex<BTreeMap<String, (usize, usize, std::collections::HashSet<[u8; 32]>)>> = Default::default();
     // The file-local program pruned to each set of relations partial hits miss (`cone_of`), made once a run.
     let cones: parking_lot::Mutex<HashMap<BTreeSet<String>, Arc<lower::Lowered>>> = parking_lot::Mutex::new(HashMap::new());
-    // A file's facts and tape, built once for the run's paths of one text and grammar (a host file's own grammar is
-    // its path's): the paths that share them take them. The durable store keys them by the full tape key.
-    type BuiltSource = (Arc<core::Facts>, Option<crate::code_rule_dsl::tape::TapeDoc>);
-    // Upstream phases are done once `main` starts its own waves: stop writing to `RunDocCache` so `main` is read-only.
-    if !phases::in_phase() {
-        crate::code_rule_dsl::facts::layer_source::RunDocCache::stop_writing();
+    // A file's facts, restored tape, and facts digest, built once for the run's paths of one text and grammar
+    // (shared across all stages of the run via `profile::shared`, bounded by `budget::share(256 MiB)` without
+    // cyclic FIFO eviction thrash, decision 0442).
+    type BuiltSource = (Arc<core::Facts>, Option<crate::code_rule_dsl::tape::TapeDoc>, [u8; 32]);
+    #[derive(Default)]
+    struct RunBuiltSourcesInner {
+        entries: HashMap<[u8; 32], (Arc<BuiltSource>, usize)>,
+        bytes: usize,
     }
-    let built_sources = crate::code_rule_dsl::facts::layer_source::SharedBuiltSources::current();
+    #[derive(Default)]
+    struct RunBuiltSources(parking_lot::RwLock<RunBuiltSourcesInner>);
+    let built_sources = crate::code_rule_dsl::logic::profile::shared::<RunBuiltSources>();
+    let built_cap = rerail_accel::budget::share(256 << 20);
     let claims: [parking_lot::Mutex<()>; 64] = std::array::from_fn(|_| parking_lot::Mutex::new(()));
     let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
@@ -6175,15 +6182,44 @@ fn run_observed_within(
             key.update(own.as_bytes());
             key.finalize().into()
         };
-        let held = {
-            let _claim = claims[usize::from(shared[0]) % claims.len()].lock();
-            if let Some(held) = built_sources
-                .tape(shared)
-                .map(|h| h.downcast::<BuiltSource>().expect("the corpus's built source"))
-                .filter(|h| !keep_tapes || h.1.is_some())
-            {
-                if tapes.is_some() {
+        let fast_hit = built_sources
+            .0
+            .read()
+            .entries
+            .get(&shared)
+            .filter(|(h, _)| !keep_tapes || h.1.is_some())
+            .map(|(h, _)| Arc::clone(h));
+        let held = if let Some(held) = fast_hit {
+            if tapes.is_some() {
+                if tape.is_none()
+                    && let Some((source, _)) = if host(path) { &host_text } else { &by_text }.get(&crate::content_store::HashKey::from_sha256_digest(source_digest))
+                {
+                    late_sources.lock().expect("the late sources").push(*source);
+                }
+                if tape.is_some() {
                     file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            held
+        } else {
+            let _claim = claims[usize::from(shared[0]) % claims.len()].lock();
+            let cached = built_sources
+                .0
+                .read()
+                .entries
+                .get(&shared)
+                .filter(|(h, _)| !keep_tapes || h.1.is_some())
+                .map(|(h, _)| Arc::clone(h));
+            if let Some(held) = cached {
+                if tapes.is_some() {
+                    if tape.is_none()
+                        && let Some((source, _)) = if host(path) { &host_text } else { &by_text }.get(&crate::content_store::HashKey::from_sha256_digest(source_digest))
+                    {
+                        late_sources.lock().expect("the late sources").push(*source);
+                    }
+                    if tape.is_some() {
+                        file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 held
             } else {
@@ -6213,13 +6249,29 @@ fn run_observed_within(
                 }
                 .map_err(|e| Error::Plan(format!("{path}: {e:?}")))?;
                 let Built::Facts(facts) = built else { return Err(Error::Plan(format!("{path} did not parse"))) };
+                let digest_span = crate::code_rule_dsl::logic::profile::span(|| "digest".into());
+                let fdigest = core::digest(&facts);
+                drop(digest_span);
                 let bytes = facts.tape_bytes() + facts.source.len() + std::mem::size_of::<BuiltSource>();
-                let result = Arc::new((Arc::new(facts), tape));
-                built_sources.put_tape(shared, result.clone(), bytes);
+                let result = Arc::new((Arc::new(facts), tape, fdigest));
+                {
+                    let mut inner = built_sources.0.write();
+                    let RunBuiltSourcesInner { entries, bytes: total } = &mut *inner;
+                    if let Some((old, old_bytes)) = entries.get_mut(&shared) {
+                        if old.1.is_none() && result.1.is_some() {
+                            *total = total.saturating_sub(*old_bytes) + bytes;
+                            *old = Arc::clone(&result);
+                            *old_bytes = bytes;
+                        }
+                    } else if total.saturating_add(bytes) <= built_cap {
+                        entries.insert(shared, (Arc::clone(&result), bytes));
+                        *total += bytes;
+                    }
+                }
                 result
             }
         };
-        let (facts, tape) = held.as_ref();
+        let (facts, tape, digest) = held.as_ref();
         let tape = tape.as_ref();
         if let Some(w) = &w_graph
             && own == "python"
@@ -6230,10 +6282,7 @@ fn run_observed_within(
         // The tape, in the file's context: kept only for a program that reads W's values, f-string trees or string
         // annotations off it, or runs matchers over it (decision 0106).
         let tape = tape.cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
-        let digest_span = crate::code_rule_dsl::logic::profile::span(|| "digest".into());
-        let digest = core::digest(facts);
-        drop(digest_span);
-        Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
+        Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest: *digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
     };
     // Files resolved a window at a time (`resolve`), each window decoded in parallel across the pool so large
     // warm/incremental corpora saturate all cores instead of serializing 256 files at a time.
@@ -7232,10 +7281,11 @@ fn run_observed_within(
         if let (false, Some((made, docs)), Some(values), Some(grower)) = (asked_before.is_empty(), kept_guests.as_mut(), values.as_ref(), grower.as_mut()) {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "tape values asked before, admitted".into());
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
+            let mut by_key: HashMap<u32, usize> = docs.iter().enumerate().map(|(i, d)| (d.key, i)).collect();
             for asked in &asked_before {
                 // Its value, the keys of the nodes its rows hold, and whether it was made here, as `parse_answer` admits it.
                 let entry = match asked {
-                    memo::Answered::Embed { at, grammar, .. } => match made.admit(docs, *at, grammar, &guest_parses).map_err(Error::Plan)? {
+                    memo::Answered::Embed { at, grammar, .. } => match made.admit_indexed(docs, &mut by_key, *at, grammar, &guest_parses).map_err(Error::Plan)? {
                         guests::Got::New(d) => {
                             values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             tape_text_made(&tape_texts, grammar, &d);
@@ -7248,7 +7298,7 @@ fn run_observed_within(
                         guests::Got::Not => continue,
                     },
                     memo::Answered::Value(request) => {
-                        let Some(d) = made.admit_value(docs, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
+                        let Some(d) = made.admit_value_indexed(docs, &mut by_key, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let owner = match request {
                             guests::Request::Parse { .. } => None,
@@ -7274,6 +7324,7 @@ fn run_observed_within(
             let mut given_rows: BTreeMap<String, Vec<Vector<i64>>> = given.iter().map(|g| (g.clone(), Vec::new())).collect();
             // Every row's value asked, answered (`made.admit`), then all of them admitted at once (`admit_values`).
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
+            let mut by_key: HashMap<u32, usize> = docs.iter().enumerate().map(|(i, d)| (d.key, i)).collect();
             // A request's node leaves the chunk for the guests (decision 0724 §9): located by the chunk's cells. A
             // parse's asker is its document's key (`rr::lower`'s `demand`), no cell: a key is in the cells' range.
             let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
@@ -7288,7 +7339,7 @@ fn run_observed_within(
                 let entry = match (req, &row[..]) {
                     (guests::DEMAND, &[at, g]) => {
                         let Some(grammar) = text(g)? else { continue };
-                        let (key, fresh) = match made.admit(docs, at, &grammar, &guest_parses).map_err(Error::Plan)? {
+                        let (key, fresh) = match made.admit_indexed(docs, &mut by_key, at, &grammar, &guest_parses).map_err(Error::Plan)? {
                             guests::Got::New(d) => {
                                 values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 tape_text_made(&tape_texts, &grammar, &d);
@@ -7306,7 +7357,7 @@ fn run_observed_within(
                     (guests::PARSE, &[at, g, x]) => {
                         let (Some(grammar), Some(text)) = (text(g)?, text(x)?) else { continue };
                         let request = guests::Request::Parse { at, grammar, text };
-                        let Some(d) = made.admit_value(docs, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
+                        let Some(d) = made.admit_value_indexed(docs, &mut by_key, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         answered.push(memo::Answered::Value(request));
                         (d.key, None, false)
@@ -7314,7 +7365,7 @@ fn run_observed_within(
                     (guests::SPLICE, &[node, t2]) => {
                         let Some(with) = text(t2)? else { continue };
                         let request = guests::Request::Splice { node, with };
-                        let Some(d) = made.admit_value(docs, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
+                        let Some(d) = made.admit_value_indexed(docs, &mut by_key, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         answered.push(memo::Answered::Value(request));
                         (d.key, Some(rerail_blocks::located::Located(node).key()), false)
@@ -9071,50 +9122,136 @@ fn run_observed_within(
                 return Ok(vec![(crate::code_rule_dsl::logic::rr::INTERFACE.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::TAIL_REQUEST {
+                use crate::code_rule_dsl::logic::profile::CarriedExt;
+                use rayon::prelude::*;
                 // Each module's tail asked, in rank order: its scope's tails, which rank below it, are made first
-                // (decision 0639 §6a).
+                // (decision 0639 §6a). Modules sharing the same rank are independent and run in parallel across cores!
                 let _s = crate::code_rule_dsl::logic::profile::span(|| format!("answer {rel}: modules tailed"));
                 let mut asked: Vec<_> = rows.iter().collect();
                 asked.sort_by_key(|r| r.get(1).copied().unwrap_or_default());
-                let mut out = Vec::new();
+                let mut parsed_items: Vec<(i64, i64, String, String, String, String, String, String, String)> = Vec::with_capacity(asked.len());
                 for row in asked {
-                    let [tail, _, key, files, scope, reached, scope_tails, linked] = &row[..] else { return Err(Error::Plan(format!("{rel} takes a tail key, a rank, a key, files, a scope, its files, its tails and its scope in link order"))); };
-                    let tail_text = text(*tail)?;
-                    // A module that does not tail is not answered: a program that reads it tails it where it reads
-                    // it, and meets the error there.
-                    let image = match crate::code_rule_dsl::logic::rr::tail_planned_module(&tail_text, &text(*key)?, &text(*files)?, &text(*scope)?, &text(*reached)?, &text(*scope_tails)?, &text(*linked)?) {
-                        Ok(image) => image,
-                        Err(e) => {
-                            crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not tail (decision 0639 §6a)", || e.to_string());
-                            continue;
-                        }
+                    let [tail, rank, key, files, scope, reached, scope_tails, linked] = &row[..] else {
+                        return Err(Error::Plan(format!("{rel} takes a tail key, a rank, a key, files, a scope, its files, its tails and its scope in link order")));
                     };
-                    world.consulted_lookup(rel, &tail_text, "", "held".to_owned());
-                    out.push(rerail_blocks::vector![*tail, atoms(&[image.as_str()])?[0]]);
+                    parsed_items.push((
+                        *rank,
+                        *tail,
+                        text(*tail)?,
+                        text(*key)?,
+                        text(*files)?,
+                        text(*scope)?,
+                        text(*reached)?,
+                        text(*scope_tails)?,
+                        text(*linked)?,
+                    ));
+                }
+                let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+                let mut out = Vec::with_capacity(parsed_items.len());
+                let mut start = 0usize;
+                while start < parsed_items.len() {
+                    let rank = parsed_items[start].0;
+                    let mut end = start + 1;
+                    while end < parsed_items.len() && parsed_items[end].0 == rank {
+                        end += 1;
+                    }
+                    let slice = &parsed_items[start..end];
+                    let results: Vec<(i64, &str, std::result::Result<String, String>)> = if slice.len() > 1 {
+                        crate::code_rule_dsl::logic::profile::on_cores(|| {
+                            slice
+                                .par_iter()
+                                .carried()
+                                .map(|(_, tail, tail_text, key, files, scope, reached, scope_tails, linked)| {
+                                    let _in = carry.enter();
+                                    let res = crate::code_rule_dsl::logic::rr::tail_planned_module(
+                                        tail_text, key, files, scope, reached, scope_tails, linked,
+                                    ).map_err(|e| e.to_string());
+                                    (*tail, tail_text.as_str(), res)
+                                })
+                                .collect()
+                        })
+                    } else {
+                        let (_, tail, tail_text, key, files, scope, reached, scope_tails, linked) = &slice[0];
+                        let res = crate::code_rule_dsl::logic::rr::tail_planned_module(
+                            tail_text, key, files, scope, reached, scope_tails, linked,
+                        ).map_err(|e| e.to_string());
+                        vec![(*tail, tail_text.as_str(), res)]
+                    };
+                    for (tail, tail_text, res) in results {
+                        // A module that does not tail is not answered: a program that reads it tails it where it reads
+                        // it, and meets the error there.
+                        let image = match res {
+                            Ok(image) => image,
+                            Err(e) => {
+                                crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not tail (decision 0639 §6a)", || e.clone());
+                                continue;
+                            }
+                        };
+                        world.consulted_lookup(rel, tail_text, "", "held".to_owned());
+                        out.push(rerail_blocks::vector![tail, atoms(&[image.as_str()])?[0]]);
+                    }
+                    start = end;
                 }
                 return Ok(vec![(crate::code_rule_dsl::logic::rr::TAILED.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::LOWER_REQUEST {
+                use crate::code_rule_dsl::logic::profile::CarriedExt;
+                use rayon::prelude::*;
                 // Each module asked, in rank order: its scope's images, which rank below it, are made first
-                // (decision 0639 §3).
+                // (decision 0639 §3). Modules sharing the same rank are independent and run in parallel across cores!
                 let _s = crate::code_rule_dsl::logic::profile::span(|| format!("answer {rel}: modules lowered"));
                 let mut asked: Vec<_> = rows.iter().collect();
                 asked.sort_by_key(|r| r.get(1).copied().unwrap_or_default());
-                let mut out = Vec::new();
+                let mut parsed_items: Vec<(i64, i64, String, String, String, String)> = Vec::with_capacity(asked.len());
                 for row in asked {
-                    let [key, _, files, scope, reached] = &row[..] else { return Err(Error::Plan(format!("{rel} takes a key, a rank, files, a scope and its files"))); };
-                    let key_text = text(*key)?;
-                    // A module that does not lower is not answered: a program that reads it lowers it where it
-                    // reads it, and meets the error there, in its own place.
-                    let image = match crate::code_rule_dsl::logic::rr::lower_planned_module(&key_text, &text(*files)?, &text(*scope)?, &text(*reached)?) {
-                        Ok(image) => image,
-                        Err(e) => {
-                            crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not lower (decision 0639 §3)", || e.to_string());
-                            continue;
-                        }
+                    let [key, rank, files, scope, reached] = &row[..] else {
+                        return Err(Error::Plan(format!("{rel} takes a key, a rank, files, a scope and its files")));
                     };
-                    world.consulted_lookup(rel, &key_text, "", "held".to_owned());
-                    out.push(rerail_blocks::vector![*key, atoms(&[image.as_str()])?[0]]);
+                    parsed_items.push((*rank, *key, text(*key)?, text(*files)?, text(*scope)?, text(*reached)?));
+                }
+                let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+                let mut out = Vec::with_capacity(parsed_items.len());
+                let mut start = 0usize;
+                while start < parsed_items.len() {
+                    let rank = parsed_items[start].0;
+                    let mut end = start + 1;
+                    while end < parsed_items.len() && parsed_items[end].0 == rank {
+                        end += 1;
+                    }
+                    let slice = &parsed_items[start..end];
+                    let results: Vec<(i64, &str, std::result::Result<String, String>)> = if slice.len() > 1 {
+                        crate::code_rule_dsl::logic::profile::on_cores(|| {
+                            slice
+                                .par_iter()
+                                .carried()
+                                .map(|(_, key, key_text, files, scope, reached)| {
+                                    let _in = carry.enter();
+                                    let res = crate::code_rule_dsl::logic::rr::lower_planned_module(
+                                        key_text, files, scope, reached,
+                                    ).map_err(|e| e.to_string());
+                                    (*key, key_text.as_str(), res)
+                                })
+                                .collect()
+                        })
+                    } else {
+                        let (_, key, key_text, files, scope, reached) = &slice[0];
+                        let res = crate::code_rule_dsl::logic::rr::lower_planned_module(key_text, files, scope, reached).map_err(|e| e.to_string());
+                        vec![(*key, key_text.as_str(), res)]
+                    };
+                    for (key, key_text, res) in results {
+                        // A module that does not lower is not answered: a program that reads it lowers it where it
+                        // reads it, and meets the error there, in its own place.
+                        let image = match res {
+                            Ok(image) => image,
+                            Err(e) => {
+                                crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not lower (decision 0639 §3)", || e.clone());
+                                continue;
+                            }
+                        };
+                        world.consulted_lookup(rel, key_text, "", "held".to_owned());
+                        out.push(rerail_blocks::vector![key, atoms(&[image.as_str()])?[0]]);
+                    }
+                    start = end;
                 }
                 return Ok(vec![(crate::code_rule_dsl::logic::rr::LOWERED.to_owned(), out.into())]);
             }
@@ -14997,17 +15134,22 @@ pub struct Swapped {
 pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Option<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Vec<Swapped>)>> {
     use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
     use crate::code_rule_dsl::logic::program_image::{RelId, cones};
-    if crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").is_ok_and(|m| m == "rules") {
+    let mode = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").ok();
+    if mode.as_deref() == Some("rules")
+        || crate::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
+    {
         return Ok(None);
     }
     let mut all = exec::executors();
+    if mode.as_deref() == Some("auto") || all.is_empty() {
+        return swap_auto_only(v);
+    }
     if all.is_empty() {
         return Ok(None);
     }
     // Callees before their callers, and an executor that reads another's exits after it: a callee's exits are its
     // callers' inputs, and an exit read as rows is a base of its reader's cone. Matched the other way, the reader's cone
-    // took the rules that read the exits, and the maker's cone, found from what reads them, lost them (python.links,
-    // matched before python.refs, left python.refs' per-file exits' rules in the program).
+    // took the rules that read the exits, and the maker's cone, found from what reads them, lost them.
     let after = |e: &dyn exec::Executor, f: &dyn exec::Executor| e.calls().contains(&f.name()) || f.exits().iter().any(|(x, _)| e.reads().contains(x));
     let mut ordered: Vec<&'static dyn exec::Executor> = Vec::with_capacity(all.len());
     while !all.is_empty() {
@@ -15015,11 +15157,34 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         ordered.push(all.remove(at));
     }
     let all = ordered;
+    let n_rels = v.rel_end() as usize;
+    let mut derived = vec![false; n_rels];
+    let mut rel_readers: Vec<Vec<RelId>> = vec![Vec::new(); n_rels];
+    for r in v.rules() {
+        let h = r.head().rel();
+        derived[h.index()] = true;
+        for a in r.reads() {
+            rel_readers[a.rel().index()].push(h);
+        }
+    }
+    // Fast skip: if no registered hand-written executor has any derived exit in `v`, fall through to generic `cone_vm`.
+    if !all.iter().any(|e| e.exits().iter().any(|(n, _)| v.find(n).and_then(|a| v.rel_of(a)).is_some_and(|r| derived[r.index()]))) {
+        return swap_auto_only(v);
+    }
+    for rs in &mut rel_readers {
+        rs.sort_unstable();
+        rs.dedup();
+    }
     let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let strata = crate::code_rule_dsl::logic::program_image::analyses::strata(v, &about).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
     let mut taken: std::collections::BTreeSet<RelId> = Default::default();
     let mut matched: Vec<(&'static dyn exec::Executor, cones::Cone, Vec<(&'static str, String)>)> = Vec::new();
     for e in all {
         if e.calls().iter().any(|c| !matched.iter().any(|(m, _, _)| m.name() == *c)) {
+            continue;
+        }
+        let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| derived[r.index()] && !taken.contains(r)).collect();
+        if exits.is_empty() {
             continue;
         }
         // What it reads as rows is an input of its cone, made by rules (or another executor) outside it.
@@ -15029,31 +15194,50 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // exits it reads looked unread, and the cone took their inputs in and dropped their rules.
         let own: std::collections::BTreeSet<RelId> = e.relations().iter().filter_map(|(n, _)| v.find(n).and_then(|a| v.rel_of(a))).collect();
         let mut downstream: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
-        loop {
-            let more: Vec<RelId> = v.rules().filter(|r| !downstream.contains(&r.head().rel()) && !own.contains(&r.head().rel()) && r.reads().any(|a| own.contains(&a.rel()) || downstream.contains(&a.rel()))).map(|r| r.head().rel()).collect();
-            if more.is_empty() {
-                break;
+        let mut queue: Vec<RelId> = own.iter().copied().collect();
+        while let Some(u) = queue.pop() {
+            for &rd in &rel_readers[u.index()] {
+                if !own.contains(&rd) && downstream.insert(rd) {
+                    queue.push(rd);
+                }
             }
-            downstream.extend(more);
         }
-        let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
+        let mut boundaries: Vec<&'static str> = e.boundary().to_vec();
+        {
+            let mut cs: Vec<&str> = e.calls().to_vec();
+            while let Some(c) = cs.pop() {
+                if let Some((ce, _, _)) = matched.iter().find(|(m, _, _)| m.name() == c) {
+                    boundaries.extend_from_slice(ce.boundary());
+                    cs.extend_from_slice(ce.calls());
+                }
+            }
+        }
+        let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(boundaries.iter()).chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
         // A read of the executor's the program derives from its relations leaves the cone, as an output does: never in
         // it. (Only those: a dead relation reading its internals, taken for leaving, would push them out of the cone.)
-        let read_downstream: std::collections::BTreeSet<RelId> = e.reads().iter().filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| downstream.contains(r)).collect();
-        let g = cones::Graph::taking_named(v, &about, &|r| read_downstream.contains(&r), &|_| None, &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
-        let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| g.rel(n)).filter(|r| g.derived(*r)).collect();
-        if exits.is_empty() {
-            continue;
-        }
+        let read_downstream: std::collections::BTreeSet<RelId> = e.reads().iter().chain(boundaries.iter()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| downstream.contains(r)).collect();
         // No live cone: its exits are read by nothing that runs, so nothing is made either way.
-        let Some(cone) = g.cone_of(&exits) else { continue };
+        let Some((g, cone)) = cones::Graph::for_swap(v, &about, &strata, &|r| read_downstream.contains(&r), &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n) || boundaries.contains(&n), &exits) else {
+            continue;
+        };
         // Its relations must be the executor's, each with the executor's rules: a stage cut from the program holds
-        // some of them (decision 0766).
+        // some of them (decision 0766). Compiler-synthesized aggregate demand/context guards (`rr_demand_agg_*`,
+        // `rr_h_ctx_*`) read exclusively by matched `rr_h_agg_*` helpers inside the cone are accepted automatically
+        // (they are purely demand semi-joins whose outer rules and aggregate bodies are already verified by digest).
         let table = e.relations();
+        let is_agg_guard = |r: RelId| {
+            let n = g.name(r);
+            (n.starts_with("rr_demand_agg_") || n.starts_with("rr_h_ctx_"))
+                && !rel_readers[r.index()].is_empty()
+                && rel_readers[r.index()].iter().all(|&rd| cone.relations.binary_search(&rd).is_ok() && g.name(rd).starts_with("rr_h_agg_"))
+        };
         let off: Vec<String> = cone
             .relations
             .iter()
             .filter_map(|r| {
+                if is_agg_guard(*r) {
+                    return None;
+                }
                 // By content: a relation a merge of identical relations renamed (`rf_start` as `start`) is the same one.
                 let (n, d) = (g.name(*r), g.digest(*r));
                 if table.iter().any(|(_, k)| *k == d) {
@@ -15091,6 +15275,22 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // stage's copy of it (`staged_…__NAME`), among the cones' inputs and bases. One no cone reaches is not read
         // (`ExecCall::read_opt`): what reads it is not made here.
         let mut reach: std::collections::BTreeSet<String> = cone.inputs.iter().chain(&cone.bases).map(|r| g.name(*r).to_owned()).collect();
+        // An input that is one of the executor's own relations (by content: a program that reads it outside the cone
+        // keeps its rules, `rf_link` and `rf_edge` where the reference stages' test reads them) it makes all the same,
+        // from its own reads: the relations that input's rules read, to their bases, are reached too. Else it is made
+        // with those reads missing (python.links with no `rf_named_sym`: no edge).
+        let mut up: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
+        let mut todo: Vec<RelId> = cone.inputs.iter().copied().filter(|r| table.iter().any(|(_, k)| *k == g.digest(*r))).collect();
+        while let Some(r) = todo.pop() {
+            for x in v.rules().filter(|x| x.head().rel() == r) {
+                for a in x.reads() {
+                    if up.insert(a.rel()) {
+                        todo.push(a.rel());
+                    }
+                }
+            }
+        }
+        reach.extend(up.iter().map(|r| v.rel_name(*r).to_owned()));
         let mut callees: Vec<&str> = e.calls().to_vec();
         while let Some(c) = callees.pop() {
             if let Some((ce, _, cr)) = matched.iter().find(|(m, _, _)| m.name() == c) {
@@ -15135,7 +15335,14 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // An input it does not read is one its exits need and it would not have: the cone is not its to make.
         // One of its own relations (by content) is no read: it makes it itself, though the program, whose other rules
         // read it, makes it too (`start`, merged with python.refs' `rf_start`).
-        let unread: Vec<&str> = cone.inputs.iter().filter(|r| !table.iter().any(|(_, k)| *k == g.digest(**r))).map(|r| g.name(*r)).filter(|n| !reads.iter().any(|(_, p)| p == n)).collect();
+        let is_boundary = |n: &str| {
+            let plain = match n.strip_prefix("staged_").and_then(|r| r.split_once("__")) {
+                Some((h, rest)) if h.bytes().all(|b| b.is_ascii_hexdigit()) => rest,
+                _ => n,
+            };
+            boundaries.contains(&plain)
+        };
+        let unread: Vec<&str> = cone.inputs.iter().filter(|r| !table.iter().any(|(_, k)| *k == g.digest(**r))).map(|r| g.name(*r)).filter(|n| !reads.iter().any(|(_, p)| p == n) && !is_boundary(n)).collect();
         if !unread.is_empty() {
             crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || format!("{}: reads {} it does not read", e.name(), unread.join(", ")));
             continue;
@@ -15144,7 +15351,7 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         matched.push((e, cone, reads));
     }
     if matched.is_empty() {
-        return Ok(None);
+        return swap_auto_only(v);
     }
     // What no rule makes now: every matched cone's relations but its exits.
     let gone: std::collections::BTreeSet<RelId> = matched.iter().flat_map(|(_, c, _)| c.relations.iter().copied().filter(|r| c.exits.binary_search(r).is_err())).collect();
@@ -15198,6 +15405,70 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     let (now, _) = b.finish().map_err(Error::Plan)?;
     for s in &out {
         crate::code_rule_dsl::logic::profile::decision("cones made by their executors", || format!("{}: {} relations not made, {} exits as rows, {} by value", s.executor, s.dropped.len(), s.rows.len(), s.by_value.len()));
+    }
+    Ok(Some((now, out)))
+}
+
+/// Swaps maximal compilable per-file syntax cones using the generic compiled-cone VM (`cone_vm`) without relying on
+/// any hand-written language cone executors (`RERAIL_CONES=auto`).
+fn swap_auto_only(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Option<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Vec<Swapped>)>> {
+    use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
+    use crate::code_rule_dsl::logic::program_image::RelId;
+    if v.rules().take(6).count() < 6 {
+        return Ok(None);
+    }
+    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let strata = crate::code_rule_dsl::logic::program_image::analyses::strata(v, &about).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+    let auto = cone_vm::compile_auto_cones(v, &about, &strata, &std::collections::BTreeSet::new());
+    if auto.is_empty() {
+        return Ok(None);
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    let mut drop: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
+    let mut swapped_names: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for ac in &auto {
+        let exit_set: std::collections::BTreeSet<RelId> = ac.exits.iter().copied().collect();
+        for &r in &ac.relations {
+            if ac.keep_rules.contains(&r) {
+                continue;
+            }
+            swapped_names.insert(v.rel_name(r));
+            if !exit_set.contains(&r) {
+                drop.insert(r);
+            }
+        }
+    }
+    // Remove pre-existing `.form` declarations for any relation absorbed into the compiled cone before adding ours.
+    b.fields().retain_settings_with(&|key, text| {
+        key != "form" || !text.split_whitespace().next().is_some_and(|r| swapped_names.contains(r))
+    });
+    let mut out = Vec::with_capacity(auto.len());
+    for ac in &auto {
+        let exit_set: std::collections::BTreeSet<RelId> = ac.exits.iter().copied().collect();
+        let reads_clause = if ac.reads.is_empty() {
+            String::new()
+        } else {
+            let joined = ac.reads.join(" ");
+            format!(" args {joined} reads {joined}")
+        };
+        let mut rows_names = Vec::with_capacity(ac.exits.len());
+        for &ex in &ac.exits {
+            let name = v.rel_name(ex);
+            b.fields().add_setting("form", &format!("{name} {}{reads_clause}", exec::form_name(ac.executor, name)));
+            rows_names.push(name.to_owned());
+        }
+        let dropped: Vec<String> = ac.relations.iter().filter(|r| !exit_set.contains(r)).map(|r| v.rel_name(*r).to_owned()).collect();
+        out.push(Swapped { executor: ac.executor.name(), dropped, rows: rows_names, by_value: Vec::new() });
+    }
+    let ids: Vec<_> = v.rules().filter(|r| drop.contains(&r.head().rel())).map(|r| r.id()).collect();
+    for id in ids {
+        b.remove(id);
+    }
+    let (now, _) = b.finish().map_err(Error::Plan)?;
+    for s in &out {
+        crate::code_rule_dsl::logic::profile::decision("cones made by their executors", || {
+            format!("{}: {} relations not made, {} exits as rows, 0 by value", s.executor, s.dropped.len(), s.rows.len())
+        });
     }
     Ok(Some((now, out)))
 }

@@ -36,13 +36,15 @@
 // The pool (u32s, coherent): its header (`UKL_LEX_H` words: the host's layout, and what the phases say, which tier
 // 2's kernels read), the maps' tree (a word a node, at `UKL_LEX_OM`), the spans' words (`UKL_LEX_SPAN` a span, at
 // `UKL_LEX_OS`: its map, its entry lane, its counts' prefix in its group) and the counts' tree (`UKL_LEX_K` words a
-// node, at `UKL_LEX_OP`). The arrivals: the maps' tree's nodes, then the counts' (`UKL_LEX_TREE` words each).
+// node, at `UKL_LEX_OP`). The arrivals: the maps' tree's nodes, then the counts' (`UKL_LEX_TREE` words each). A node
+// is a message (`<ukl/msg.h>`, under the run's epoch): the second child to arrive reads the first's while both run.
 
 #pragma once
 #include <ukl/simd.h>
 #include <ukl/warp.h>
 
 #include <ukl/lex_pool.h>
+#include <ukl/msg.h>
 
 #define UKL_LEX_PH_CARRY 0u
 #define UKL_LEX_PH_COUNT 1u
@@ -75,12 +77,11 @@ typedef struct UklLex {
     UKL_LOCAL uint32_t* uni;
     // WRITE_G's: its SIMD group's stage of a step's records (`<ukl/warp.h>`'s `ukl_g_put_exact`).
     UKL_LOCAL uint32_t* gst;
-    uint32_t phase;
 } UklLex;
 
 // File `f`'s parts (its row of the table: in the block, its source in bytes, then its pool, records, types and tokens
-// in words; its arrivals in `meet`, in words), for phase `ph`.
-UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet, uint32_t ph)
+// in words; its arrivals in `meet`, in words).
+UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet)
 {
     r->blk = blk;
     r->src = at[0];
@@ -89,7 +90,6 @@ UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* a
     r->types = at[3];
     r->tokens = at[4];
     r->meet = meet + at[5];
-    r->phase = ph;
 }
 
 // WRITE_G's writes (a measurement's switch: 0 runs its pass counting, nothing written).
@@ -137,10 +137,27 @@ UKL_INLINE uint32_t ukl_lex_map_then(uint32_t a, uint32_t b)
 // The trees: the maps' (`t` 0, a word a node) and the counts' (`t` 1, `UKL_LEX_K` words a node), each `UKL_LEX_TREE`
 // nodes (leaves first, then each level's).
 #define UKL_LEX_TREE(m) (2u * (m)[UKL_LEX_CHUNKS] + 64u)
-UKL_INLINE UKL_COHERENT uint32_t* ukl_lex_node(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x)
+UKL_INLINE UklMsg ukl_lex_node(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x)
 {
     UKL_COHERENT uint32_t* m = (UKL_COHERENT uint32_t*)UKL_LEX_M(r);
-    return t == 0u ? m + m[UKL_LEX_OM] + x : m + m[UKL_LEX_OP] + x * UKL_LEX_K;
+    return ukl_msg(t == 0u ? m + m[UKL_LEX_OM] + x * UKL_MSG_WORDS(1u) : m + m[UKL_LEX_OP] + x * UKL_MSG_WORDS(UKL_LEX_K));
+}
+// The run's tag: its epoch's.
+UKL_INLINE uint32_t ukl_lex_tag(UKL_PRIVATE UklLex* r) { return ukl_msg_tag(UKL_LEX_M(r)[UKL_LEX_EPOCH]); }
+// A node's word `k` set; read, once its writer's arrival is seen or a phase after (a bounded wait: on WebGPU its
+// words may arrive after the arrival they come before).
+#define UKL_LEX_SPIN (1u << 20)
+UKL_INLINE void ukl_lex_set(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x, uint32_t k, uint32_t v)
+{
+    ukl_msg_set(ukl_lex_node(r, t, x), k, v, ukl_lex_tag(r));
+}
+UKL_INLINE uint32_t ukl_lex_get(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x, uint32_t k)
+{
+    UklMsg n = ukl_lex_node(r, t, x);
+    uint32_t tag = ukl_lex_tag(r), v = 0u;
+    for (uint32_t i = 0u; i < UKL_LEX_SPIN && !ukl_msg_get(n, k, tag, &v); i++) {
+    }
+    return v;
 }
 // A span's words.
 UKL_INLINE UKL_COHERENT uint32_t* ukl_lex_span(UKL_PRIVATE UklLex* r, uint32_t s)
@@ -153,9 +170,11 @@ UKL_INLINE UKL_COHERENT uint32_t* ukl_lex_span(UKL_PRIVATE UklLex* r, uint32_t s
 UKL_INLINE bool ukl_lex_meet(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x)
 {
     uint32_t epoch = UKL_LEX_M(r)[UKL_LEX_EPOCH];
-    ukl_fence_device();
+    UklMsg n = ukl_lex_node(r, t, x);
+    ukl_msg_release(n);
     bool last = ukl_atomic_exchange(&r->meet[t * UKL_LEX_TREE(UKL_LEX_M(r)) + x], epoch) == epoch;
-    ukl_fence_device();
+    if (last)
+        ukl_msg_acquire(n);
     return last;
 }
 
@@ -163,13 +182,13 @@ UKL_INLINE bool ukl_lex_meet(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x)
 UKL_INLINE void ukl_lex_root(UKL_PRIVATE UklLex* r, uint32_t top)
 {
     UklLexPool m = UKL_LEX_M(r);
-    UKL_COHERENT const uint32_t* s = ukl_lex_node(r, 1u, top);
-    uint32_t count = s[0], typed = 0u;
+    uint32_t count = ukl_lex_get(r, 1u, top, 0u), typed = 0u;
     for (uint32_t k = 1u; k <= UKL_LEX_TYPES; k++) {
-        m[UKL_LEX_TYPE0 + k - 1u] = s[k];
-        typed += s[k];
+        uint32_t v = ukl_lex_get(r, 1u, top, k);
+        m[UKL_LEX_TYPE0 + k - 1u] = v;
+        typed += v;
     }
-    m[UKL_LEX_NEWLINES] = s[UKL_LEX_TYPES + 1u];
+    m[UKL_LEX_NEWLINES] = ukl_lex_get(r, 1u, top, UKL_LEX_TYPES + 1u);
     m[UKL_LEX_TYPED] = typed;
     m[UKL_LEX_COUNT] = count;
     // Past the room: what the file needs, and nothing written.
@@ -201,17 +220,15 @@ UKL_INLINE void ukl_lex_up(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t i)
         bool two = 2u * p + 1u < lv;
         if (two && !ukl_lex_meet(r, t, up + p))
             return;
-        UKL_COHERENT uint32_t* to = ukl_lex_node(r, t, up + p);
-        UKL_COHERENT const uint32_t* a = ukl_lex_node(r, t, base + 2u * p);
+        uint32_t a = base + 2u * p, b = a + 1u;
         if (!two) {
             for (uint32_t k = 0u; k < w; k++)
-                to[k] = a[k];
+                ukl_lex_set(r, t, up + p, k, ukl_lex_get(r, t, a, k));
         } else if (t == 0u) {
-            to[0] = ukl_lex_map_then(a[0], ukl_lex_node(r, t, base + 2u * p + 1u)[0]);
+            ukl_lex_set(r, t, up + p, 0u, ukl_lex_map_then(ukl_lex_get(r, t, a, 0u), ukl_lex_get(r, t, b, 0u)));
         } else {
-            UKL_COHERENT const uint32_t* b = ukl_lex_node(r, t, base + 2u * p + 1u);
             for (uint32_t k = 0u; k < w; k++)
-                to[k] = a[k] + b[k];
+                ukl_lex_set(r, t, up + p, k, ukl_lex_get(r, t, a, k) + ukl_lex_get(r, t, b, k));
         }
         base = up;
         lv = (lv + 1u) >> 1;
@@ -238,12 +255,11 @@ UKL_INLINE uint32_t ukl_lex_path(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t i, 
         uint32_t c = i >> (l - 1u);
         if (c % 2u == 0u)
             continue;
-        UKL_COHERENT const uint32_t* a = ukl_lex_node(r, t, below + c - 1u);
         if (t == 0u) {
-            map = ukl_lex_map_then(map, a[0]);
+            map = ukl_lex_map_then(map, ukl_lex_get(r, t, below + c - 1u, 0u));
         } else {
             for (uint32_t k = 0u; k < UKL_LEX_K; k++)
-                s[k] += a[k];
+                s[k] += ukl_lex_get(r, t, below + c - 1u, k);
         }
     }
     return map;
@@ -266,7 +282,7 @@ UKL_INLINE uint32_t ukl_lex_next_chunk(UKL_PRIVATE UklLex* r, uint32_t c)
     UklLexPool m = UKL_LEX_M(r);
     uint32_t n = m[UKL_LEX_CHUNKS], lv = n, base = 0u, i = c, h = 0u;
     for (;; h++) {
-        if ((i & 1u) == 0u && i + 1u < lv && ukl_lex_node(r, 1u, base + i + 1u)[0] != 0u) {
+        if ((i & 1u) == 0u && i + 1u < lv && ukl_lex_get(r, 1u, base + i + 1u, 0u) != 0u) {
             i += 1u;
             break;
         }
@@ -284,7 +300,7 @@ UKL_INLINE uint32_t ukl_lex_next_chunk(UKL_PRIVATE UklLex* r, uint32_t c)
             size = (size + 1u) >> 1;
         }
         i *= 2u;
-        if (ukl_lex_node(r, 1u, b + i)[0] == 0u)
+        if (ukl_lex_get(r, 1u, b + i, 0u) == 0u)
             i += 1u;
     }
     return i;
@@ -340,7 +356,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         w[0] = map;
         uint32_t all = ukl_sg_shuffle(ukl_lex_scan_maps(map, sg __UKL_ARGS), UKL_SIMD_WIDTH - 1u __UKL_ARGS);
         if (sg == 0u) {
-            ukl_lex_node(r, 0u, c)[0] = all;
+            ukl_lex_set(r, 0u, c, 0u, all);
             ukl_lex_up(r, 0u, c);
             // The chunk's words of the long records' state: no record yet, the size, the state's place, the long pass's
             // counts.
@@ -368,12 +384,11 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         if (from < blocks_in)
             ukl_lex_from(r->blk, r->src, n, from, to, lane, at, r->starts, r->types, false, r->starts, none, r->tokens, 0u);
         w[1] = lane;
-        UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
         for (uint32_t k = 0u; k < UKL_LEX_K; k++) {
             w[2u + k] = ukl_sg_exclusive_sum(at[k], sg __UKL_ARGS);
             uint32_t all = ukl_sg_sum(at[k] __UKL_ARGS);
             if (sg == 0u)
-                leaf[k] = all;
+                ukl_lex_set(r, 1u, c, k, all);
         }
         if (sg == 0u)
             ukl_lex_up(r, 1u, c);
@@ -401,9 +416,8 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
             uint32_t st = ukl_lex_long_st(r, c);
             if (st != 0u)
                 r->blk[st + UKL_LONG_C_LANE] = chunk;
-            UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
             for (uint32_t k = 0u; k < UKL_LEX_K; k++)
-                leaf[k] = at[k];
+                ukl_lex_set(r, 1u, c, k, at[k]);
             ukl_lex_up(r, 1u, c);
         }
         return;
@@ -451,11 +465,13 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     // record's.)
 }
 
-// Thread `t` of phase `r->phase`'s grid: lane `t % UKL_SIMD_WIDTH` of chunk `t / UKL_SIMD_WIDTH`'s group; none past the
-// chunks, and the writes none past the records' room (each a group's whole).
-UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t __UKL_PARAMS)
+// Thread `t` of phase `ph`'s grid: lane `t % UKL_SIMD_WIDTH` of chunk `t / UKL_SIMD_WIDTH`'s group; none past the
+// chunks, and the writes none past the records' room (each a group's whole). The phase is each kernel's constant,
+// passed as a value: a compiler that builds only the side a constant condition takes (the CPU's vector path,
+// rerail-ukl-vec's `ssa`) then builds only the kernel's own phase.
+UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t ph __UKL_PARAMS)
 {
-    uint32_t ph = r->phase, c = t / UKL_SIMD_WIDTH, sg = t % UKL_SIMD_WIDTH;
+    uint32_t c = t / UKL_SIMD_WIDTH, sg = t % UKL_SIMD_WIDTH;
     if (c >= UKL_LEX_M(r)[UKL_LEX_CHUNKS])
         return;
     if (ph >= UKL_LEX_PH_WRITE && ukl_atomic_poll(&UKL_LEX_M(r)[UKL_LEX_SHORT]) != 0u)

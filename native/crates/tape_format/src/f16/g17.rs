@@ -450,10 +450,46 @@ impl Head17 {
             }
         }
         let e_at = u32_at(bytes, E_AT) as usize;
-        if e_at != 0 && (!e_at.is_multiple_of(8) || e_at + 16 > bytes.len()) {
-            return Err(bad());
-        }
-        let (presence, aux) = presence::find(&bytes[..home_end(bytes)], end, blocks)?;
+        let (presence, aux) = if e_at != 0 {
+            if e_at < end || !e_at.is_multiple_of(8) || e_at + 24 > bytes.len() {
+                return Err(bad());
+            }
+            let mut cursor = e_at + 24;
+            for k in 0..2 {
+                let (starts, entries) = (u32_at(bytes, e_at + 8 * k) as usize, u32_at(bytes, e_at + 8 * k + 4) as usize);
+                let starts_end = starts.checked_add(4 * (side_blocks + 1)).ok_or_else(bad)?;
+                if starts != cursor || starts_end != entries || entries > bytes.len() {
+                    return Err(bad());
+                }
+                let mut last = 0usize;
+                for blk in 0..=side_blocks {
+                    let x = u32_at(bytes, starts + 4 * blk) as usize;
+                    if (blk == 0 && x != 0) || x < last {
+                        return Err(bad());
+                    }
+                    last = x;
+                }
+                cursor = entries.checked_add(8usize.checked_mul(last).ok_or_else(bad)?).ok_or_else(bad)?;
+                if cursor > bytes.len() {
+                    return Err(bad());
+                }
+            }
+            let (g_entries, g_count) = (u32_at(bytes, e_at + 16) as usize, u32_at(bytes, e_at + 20) as usize);
+            if g_entries != 0 {
+                if g_entries != cursor {
+                    return Err(bad());
+                }
+                cursor = g_entries.checked_add(8usize.checked_mul(g_count).ok_or_else(bad)?).ok_or_else(bad)?;
+            } else if g_count != 0 {
+                return Err(bad());
+            }
+            if cursor != bytes.len() {
+                return Err(bad());
+            }
+            presence::find_before_e(&bytes[..e_at], end, blocks)?
+        } else {
+            presence::find(bytes, end, blocks)?
+        };
         let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
         Ok(Head17 { n, mark, source_len, newlines, at, presence, aux, e: e_at })
     }
@@ -529,13 +565,30 @@ impl Tape17 {
     pub fn lines_at(&self) -> usize {
         self.at[2]
     }
+    /// Its E/granule list's start offset in its home, or 0 if none.
+    pub(super) fn e_at(&self) -> usize {
+        self.e
+    }
+    /// Its presence's unpadded byte range `(start, end)` in its home, if it has one.
+    pub(super) fn presence_range(&self) -> Option<(usize, usize)> {
+        (self.presence != 0).then(|| (self.presence, self.presence + presence::len_at(self.bytes(), self.presence) as usize))
+    }
     /// Its auxiliary index's bytes in its home, if it has one.
     pub fn aux_bytes(&self) -> Option<&[u8]> {
         (self.aux != 0).then(|| &self.bytes()[self.aux..self.home_end()])
     }
     /// Its presence's bytes in its home, if it has one.
     pub fn presence_bytes(&self) -> Option<&[u8]> {
-        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.home_end() } else { self.aux }])
+        (self.presence != 0).then(|| {
+            let end = if self.aux != 0 {
+                self.aux
+            } else if self.e != 0 {
+                self.presence + presence::len_at(self.bytes(), self.presence) as usize
+            } else {
+                self.home_end()
+            };
+            &self.bytes()[self.presence..end]
+        })
     }
     /// Its groups' first byte's address (a multiple of 64 where its home is at a cache line).
     pub fn groups_addr(&self) -> usize {
@@ -705,24 +758,42 @@ impl Tape for F17<'_> {
         let codes = &b[self.t.at[6]..self.t.at[6] + n];
         let (cut, per, _) = self.lang.device();
         let (starts, entries) = (u32_at(b, self.t.at[1]) as usize, u32_at(b, self.t.at[1] + 4) as usize);
-        let mut m = [0u64; super::PART / 64];
-        for blk in 0..n.div_ceil(super::PART) {
+        const BATCH_PARTS: usize = 64; // 64 KB contiguous run per SME2 streaming entry
+        const WORDS_PER_PART: usize = super::PART / 64;
+        let mut batch_m = [0u64; BATCH_PARTS * WORDS_PER_PART];
+        let total_blks = n.div_ceil(super::PART);
+        let mut blk = 0usize;
+        while blk < total_blks {
             if !block(blk as u32) {
+                blk += 1;
                 continue;
             }
-            let (from, to) = (blk * super::PART, ((blk + 1) * super::PART).min(n));
-            super::code_groups(&codes[from..to], &byte, &mut m);
+            // Coalesce contiguous accepted `PART` blocks (up to 64 KB) into one bulk SME2/AVX-512 scan.
+            let run_start = blk;
+            let mut run_end = blk + 1;
+            while run_end < total_blks && run_end - run_start < BATCH_PARTS && block(run_end as u32) {
+                run_end += 1;
+            }
+            let from = run_start * super::PART;
+            let to = (run_end * super::PART).min(n);
+            let run_words = (to - from).div_ceil(64);
+            super::code_groups_bulk(&codes[from..to], &byte, &mut batch_m[..run_words]);
             if tail {
-                for e in u32_at(b, starts + 4 * blk)..u32_at(b, starts + 4 * blk + 4) {
-                    let at = entries + 8 * e as usize;
-                    let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
-                    let number = cut + (u32::from(codes[x]) - cut) * per + low;
-                    m[(x - from) / 64] |= u64::from(set.contains(number)) << ((x - from) % 64);
+                for b_idx in run_start..run_end {
+                    let b_from = b_idx * super::PART;
+                    let w_base = (b_idx - run_start) * WORDS_PER_PART;
+                    for e in u32_at(b, starts + 4 * b_idx)..u32_at(b, starts + 4 * b_idx + 4) {
+                        let at = entries + 8 * e as usize;
+                        let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
+                        let number = cut + (u32::from(codes[x]) - cut) * per + low;
+                        batch_m[w_base + (x - b_from) / 64] |= u64::from(set.contains(number)) << ((x - b_from) % 64);
+                    }
                 }
             }
-            for (k, &word) in m[..(to - from).div_ceil(64)].iter().enumerate() {
+            for (k, &word) in batch_m[..run_words].iter().enumerate() {
                 f(from + 64 * k, word);
             }
+            blk = run_end;
         }
     }
 }

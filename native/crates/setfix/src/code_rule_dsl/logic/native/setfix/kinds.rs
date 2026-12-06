@@ -84,7 +84,7 @@ pub(super) fn own_read(j: &JoinRule, i: usize) -> Option<OwnRead<'_>> {
     }
     let (rel, _) = j.src_in(rel, ix);
     let v = rel.view.as_ref()?;
-    // A filtered view's rows are those found at its first scan (`View::ids`), not its filters checked against the source
+    // A filtered view's rows are those found at its first scan (`HeldView::ids`), not its filters checked against the source
     // later (whose values may have grown since: on `all` that read gave other rows, decision 0706 step 2's record).
     if !v.read_by_own() {
         if trace() { eprintln!("RERAIL_KIND_TRACE refused {:?}: eqs {} ids {}", rel.name.get(), v.eqs.len(), v.ids.is_some()); }

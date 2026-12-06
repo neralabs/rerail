@@ -256,7 +256,7 @@ impl Tw {
     #[inline(always)]
     pub fn flush(&mut self, before: u32) {
         while let Some(&(k, s, e)) = self.extras.get(self.flushed) {
-            if s >= before {
+            if s > before || (s == before && s != e) {
                 break;
             }
             self.flushed += 1;

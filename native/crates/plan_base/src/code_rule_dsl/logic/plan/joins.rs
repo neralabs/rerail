@@ -1050,6 +1050,8 @@ pub trait Pricer: Send + Sync {
     /// that the cache fits. Keep predictions deterministic for an analysis and its retained state.
     fn cache_pairs(&self, _input: PairCacheInput) -> Option<bool> { None }
     fn use_bloom(&self, _input: BloomProbeInput) -> Option<bool> { None }
+    /// Optional flattened residual decision-tree forest for fused GPU join-order DP (`plan_batch_ukl`).
+    fn flat_residual_forest(&self) -> Option<Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>> { None }
 }
 
 /// The machine's batch pricer, the learned model's (decision 0442: the machine's), and whether one is set.
@@ -1080,6 +1082,15 @@ pub fn set_pricer(p: Option<Arc<dyn Pricer>>) {
 /// Whether a batch pricer is set: every searched line's choice is then made in its round.
 pub fn pricing() -> bool {
     pricer().1.load(Relaxed)
+}
+
+/// Returns the installed learned join model's projected flat residual forest (if any) without locking when unset.
+pub fn flat_residual_forest() -> Option<Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>> {
+    let held = pricer();
+    if !held.1.load(Relaxed) {
+        return None;
+    }
+    held.0.read().as_ref()?.flat_residual_forest()
 }
 
 /// A small generator for exploration and random orders: `RERAIL_JOIN_SEED` fixes it.

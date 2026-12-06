@@ -34,6 +34,10 @@ pub struct Kernel {
     /// Whether its levels take a thread's id in its group as its SIMD group's and its lane's (`Level::Lid`): then
     /// `run` takes only a group whose lanes are so (1-D, or its first dimension a multiple of the SIMD width).
     pub lid: bool,
+    /// Whether its levels take a thread's id in the grid's first dimension as its SIMD group's and its lane's too
+    /// (`vectorize_joining`'s second try): then `run` takes, of more than one group in that dimension, only groups
+    /// whose first dimension is a multiple of the SIMD width (where the id's remainder by it is the lane's).
+    pub gid: bool,
     /// Its code tape compiled (`jit`), on its first launch that asks for it, or why it could not be.
     pub jit: std::sync::OnceLock<Result<crate::jit::Jit, String>>,
     /// Its SSA compiled (`cl`), on its first launch that asks for it, or why it could not be.
@@ -43,16 +47,16 @@ pub struct Kernel {
 type R<T> = Result<T, Error>;
 
 /// The kept form's first bytes, and its version: a change to the layout below changes it.
-const KEPT: &[u8; 8] = b"UKLVEC02";
+const KEPT: &[u8; 8] = b"UKLVEC03";
 
 impl Kernel {
-    /// The kernel as bytes, for a store of compiled kernels (the device's): its name, its flag, then each tape's
+    /// The kernel as bytes, for a store of compiled kernels (the device's): its name, its flags, then each tape's
     /// nodes (`[key, start, end, size]` each) and words, each a count and its words, little-endian.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = KEPT.to_vec();
         out.extend((self.name.len() as u64).to_le_bytes());
         out.extend(self.name.as_bytes());
-        out.push(u8::from(self.lid));
+        out.push(u8::from(self.lid) | u8::from(self.gid) << 1);
         for t in [&self.tape, &self.code] {
             out.extend((t.nodes.len() as u64).to_le_bytes());
             out.extend(t.nodes.iter().flatten().flat_map(|w| w.to_le_bytes()));
@@ -76,7 +80,8 @@ impl Kernel {
         let len = |s: &[u8]| usize::try_from(u64::from_le_bytes(s.try_into().ok()?)).ok();
         let n = len(take(8)?)?;
         let name = String::from_utf8(take(n)?.to_vec()).ok()?;
-        let lid = take(1)?[0] != 0;
+        let flags = take(1)?[0];
+        let (lid, gid) = (flags & 1 != 0, flags & 2 != 0);
         let mut tapes = Vec::new();
         for _ in 0..2 {
             let word = |c: &[u8; 4]| u32::from_le_bytes(*c);
@@ -95,7 +100,7 @@ impl Kernel {
         }
         let code = tapes.pop()?;
         let tape = tapes.pop()?;
-        Some(Kernel { tape, code, name, lid, jit: Default::default(), cl: Default::default() })
+        Some(Kernel { tape, code, name, lid, gid, jit: Default::default(), cl: Default::default() })
     }
 }
 
@@ -106,7 +111,19 @@ pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
 
 /// `vectorize`, a function of more than `join_nodes` nodes written once for its calls (`joins`): the Rust of
 /// the kernels of groups (`group_rust_joined`), whose functions' instances its kernels share, `GROUP_JOIN_NODES`.
+///
+/// A thread's id in the grid's first dimension is taken as varying first, so the kernel runs in a group of any shape.
+/// Where that breaks the barrier rule, it is taken as `Lid` (its quotient by the SIMD width the SIMD group's, its
+/// remainder the lane's, as a thread's id in its group is), and the kernel runs only where it is so (`Kernel::gid`).
 pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kernel> {
+    match vectorize_with(p, kernel, join_nodes, false) {
+        Err(e) => vectorize_with(p, kernel, join_nodes, true).map_err(|_| e),
+        k => k,
+    }
+}
+
+/// `vectorize_joining`, a thread's id in the grid's first dimension taken as `Lid` where `gid`.
+fn vectorize_with(p: &Program, kernel: u32, join_nodes: usize, gid: bool) -> R<Kernel> {
     let f = &p.funcs[kernel as usize];
     let node = f.node.ok_or_else(|| Error(format!("{} has no body", f.name)))?;
     let kv = View::new(&p.tape);
@@ -124,6 +141,7 @@ pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kerne
         let e = emit(p, &kv, kernel, node, &known, &no_sites)?;
         let t1 = std::time::Instant::now();
         let mut a = Analysis::new(&e.b);
+        a.gid = gid;
         a.ids = e.ids.clone();
         a.dynamic = true;
         a.run(&e.b);
@@ -160,6 +178,7 @@ pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kerne
     let e = emit(p, &kv, kernel, node, &none_known, &sites)?;
     let mut b = e.b;
     let mut a = Analysis::new(&b);
+    a.gid = gid;
     a.run(&b);
     let fields = a.check(&b, p, &f.name)?;
     let lid = a.lev.contains(&Level::Lid) || rows(&b);
@@ -168,7 +187,7 @@ pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kerne
     }
     let tape = b.finish();
     let code = crate::code::compile(&tape)?;
-    Ok(Kernel { tape, code, name: f.name.clone(), lid, jit: Default::default(), cl: Default::default() })
+    Ok(Kernel { tape, code, name: f.name.clone(), lid: lid || gid, gid, jit: Default::default(), cl: Default::default() })
 }
 
 /// The nodes past which a function is written once for its calls (`joins`).
@@ -666,6 +685,8 @@ struct Analysis {
     /// A round's (`dynamic`): the bodies made, by function and context; the body each call is put in; the contexts
     /// that have none yet.
     dynamic: bool,
+    /// A thread's id in the grid's first dimension taken as `Lid` (`vectorize_with`).
+    gid: bool,
     ids: HashMap<Spec, u32>,
     assign: HashMap<usize, u32>,
     wanted: HashMap<usize, Context>,
@@ -738,7 +759,7 @@ impl Analysis {
             let (mut s, mut g, mut e) = match kind(b, i) {
                 Kind::Builtin => {
                     let x = Builtin::of(b.word(i, 0));
-                    (x.syncs(), x == Builtin::Barrier, x.syncs() || is_atomic(x) || x == Builtin::Yield)
+                    (x.syncs(), x == Builtin::Barrier, x.syncs() || is_atomic(x) || x == Builtin::Yield || x == Builtin::ClockNs)
                 }
                 Kind::Store | Kind::Update | Kind::Copy | Kind::Zero | Kind::Call | Kind::Return | Kind::Break | Kind::Continue => (false, false, true),
                 _ => (false, false, false),
@@ -784,6 +805,7 @@ impl Analysis {
             effects: HashMap::new(),
             writes: HashMap::new(),
             dynamic: false,
+            gid: false,
             ids: HashMap::new(),
             assign: HashMap::new(),
             wanted: HashMap::new(),
@@ -1274,11 +1296,15 @@ impl Analysis {
                     // A 1-D group's thread id: its SIMD group's and lane's apart (`run` refuses another group's
                     // shape for a kernel that takes it so); the lane's index, the lane's.
                     Builtin::LocalId if constant(b, k[0]) == Some(0) => Level::Lid,
+                    // The grid's, where taken so: its group's first lane's id a multiple of the SIMD width.
+                    Builtin::GlobalId if self.gid && constant(b, k[0]) == Some(0) => Level::Lid,
                     // A thread's id in the second or third dimension: its SIMD group's (`run` takes such a kernel only
                     // in a group whose SIMD groups each lie in one row of the first dimension).
                     Builtin::LocalId | Builtin::GlobalId if matches!(constant(b, k[0]), Some(1 | 2)) => Level::SimdGroup,
                     Builtin::SubGroupLocalId => Level::Lane,
                     Builtin::LocalId | Builtin::GlobalId => Level::Varying,
+                    // Read once by the SIMD group: its own, another's another time.
+                    Builtin::ClockNs => Level::SimdGroup,
                     Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::Barrier | Builtin::MemFence | Builtin::SubGroupBarrier | Builtin::Yield => Level::Uniform,
                     // A SIMD group's ballot or reduction: its own; of what is alike at a lane in every SIMD group, the
                     // whole group's.

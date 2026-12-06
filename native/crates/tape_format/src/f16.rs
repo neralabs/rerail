@@ -836,6 +836,66 @@ UKL_DEFINE_KERNEL(tests, t_random,
 }
 "#;
 
+/// The reads of `t_random` from a seed (each dispatch's threads reading another's nodes), and the rolling cache's turn
+/// (`clif_tc_turn`), appended to the 16z reads' program by the test of the cache where plain data is not shared
+/// within a dispatch (`UKL_SHARE_OFF`).
+#[cfg(test)]
+const TURNED_KERNELS: &str = r#"
+typedef struct SeededArgs {
+    uint32_t n;
+    uint32_t threads;
+    uint32_t rounds;
+    uint32_t cache;
+    uint32_t seed;
+} SeededArgs;
+UKL_REFLECT_STRUCT(SeededArgs, n, threads, rounds, cache, seed)
+
+UKL_DEFINE_KERNEL(tests, t_random_seeded,
+                  ARGS,     SeededArgs, args,  ,
+                  RWBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   want,  "[n * 4]",
+                  RWBUFFER, uint32_t,   out,   "[threads * 2]",
+                  GID0,     uint32_t,   i,     )
+{
+    if (i >= args.threads)
+        return;
+    UKL_GLOBAL const uint8_t* zc = tape + args.cache;
+    uint32_t x = ((i + args.seed) % args.threads) * 0x9E3779B9u + 1u, wrong = 0u, silent = 0u;
+    for (uint32_t r = 0u; r < args.rounds; r++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        uint32_t node = x % args.n;
+        ROBUFFER(uint32_t) w = want + node * 4u;
+        uint32_t bad = 0u;
+        bad += clif_tape_number(tape, view, zc, node) != w[0] ? 1u : 0u;
+        bad += clif_tape_start(tape, view, zc, node) != w[1] ? 1u : 0u;
+        bad += clif_tape_end(tape, view, zc, node) != w[2] ? 1u : 0u;
+        bad += clif_tape_parent(tape, view, zc, node) != w[3] ? 1u : 0u;
+        wrong += bad;
+        if (bad != 0u && ukl_atomic_load_at(zc, CLIF_T_C_FAILED) == 0u)
+            silent += bad;
+    }
+    out[2u * i] = wrong;
+    out[2u * i + 1u] = silent;
+}
+
+typedef struct TurnArgs {
+    uint32_t cache;
+} TurnArgs;
+UKL_REFLECT_STRUCT(TurnArgs, cache)
+
+UKL_DEFINE_KERNEL(tests, t_turn,
+                  ARGS,     TurnArgs, args, ,
+                  RWBUFFER, uint8_t,  tape, "[bytes]",
+                  LID0,     uint32_t, lid,  ,
+                  LSZ0,     uint32_t, lsz,  )
+{
+    clif_tc_turn(tape + args.cache, lid, lsz);
+}
+"#;
+
 /// The reads' program over `header` (`tape.h`, or `tape_z.h`): its name and its text, as the device layer compiles it
 /// (`rerail_gpu::kernels::program`; this crate is below the device layer, so its callers compile it).
 #[cfg(any(test, feature = "test-hooks"))]
@@ -889,6 +949,7 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
+        let has_e = buf.len() >= g17::HEAD && buf.starts_with(MAGIC17) && u32_at(buf, g17::E_AT) != 0;
         let buf = &buf[..g17::home_end(buf)];
         let (end, blocks) = if buf.starts_with(MAGIC17) {
             g17::end_and_blocks(buf)?
@@ -905,7 +966,8 @@ impl<'a> StoredPresence<'a> {
         if end > buf.len() {
             return None;
         }
-        let at = presence::find(buf, end, blocks).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
+        let found = if has_e { presence::find_before_e(buf, end, blocks) } else { presence::find(buf, end, blocks) };
+        let at = found.ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
         Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
     }
@@ -1119,16 +1181,37 @@ impl Written {
             Written::F16(t) => (&mut t.buf, &mut t.p),
             Written::F16Z(t) => (&mut t.buf, &mut t.p),
             // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
-            // lays it with the presence where it is given `lay`).
+            // lays it with the presence where it is given `lay`). Where an E/granule list already sits after the
+            // presence (`E_AT`), relocate it after the newly laid index so `presence::find` sees the index.
             Written::F17(t) => {
-                if t.presence_bytes().is_none() || t.aux_bytes().is_some() {
+                let Some((pres_at, pres_end)) = t.presence_range() else {
+                    return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
+                };
+                if t.aux_bytes().is_some() {
                     return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
                 }
                 crate::aux_index::AuxIndex::read(aux)?;
-                let mut v = t.bytes().to_vec();
-                let at = presence::aux_at(t.bytes().len() - t.presence_bytes().map_or(0, <[u8]>::len), v.len());
+                let old_e = t.e_at();
+                let mut v = t.bytes()[..pres_end].to_vec();
+                let at = presence::aux_at(pres_at, pres_end);
                 v.resize(at, 0);
                 v.extend_from_slice(aux);
+                if old_e != 0 {
+                    let new_e = v.len().next_multiple_of(8);
+                    v.resize(new_e, 0);
+                    v.extend_from_slice(&t.bytes()[old_e..]);
+                    let delta = u32::try_from(new_e.checked_sub(old_e).ok_or("E list moved backwards")?)
+                        .map_err(|_| "format 17 E list offset overflow")?;
+                    for off in [0usize, 4, 8, 12, 16] {
+                        let cur = u32_at(&v, new_e + off);
+                        if off < 16 || cur != 0 {
+                            let next = cur.checked_add(delta).ok_or("format 17 E list offset overflow")?;
+                            v[new_e + off..new_e + off + 4].copy_from_slice(&next.to_le_bytes());
+                        }
+                    }
+                    let new_e32 = u32::try_from(new_e).map_err(|_| "format 17 E list offset overflow")?;
+                    v[g17::E_AT..g17::E_AT + 4].copy_from_slice(&new_e32.to_le_bytes());
+                }
                 *t = g17::Tape17::from_bytes(&v)?;
                 return Ok(());
             }
@@ -1228,7 +1311,7 @@ pub mod presence {
     }
 
     /// The bytes of the presence at `at` in the home `buf`, from its header (`HEAD`, its words, its faults).
-    fn len_at(buf: &[u8], at: usize) -> u64 {
+    pub(super) fn len_at(buf: &[u8], at: usize) -> u64 {
         let w = |k: usize| u64::from(u32_at(buf, at + 4 * k));
         HEAD as u64 + 8 * (w(0) + w(1)) * w(2) + 4 * w(3)
     }
@@ -1238,7 +1321,17 @@ pub mod presence {
     /// or one more than the blocks, then, where the home holds one, its auxiliary index (`aux_at`), whose header and
     /// directory are checked (`AuxIndex::read`). An auxiliary index is laid only after a presence.
     pub(super) fn find(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
-        if buf.len() == end {
+        find_in(buf, end, blocks, false)
+    }
+
+    /// [`find`] over the prefix of a format 17 home before its 8-byte-aligned E/granule list (`E_AT`), permitting
+    /// 0..7 zero alignment bytes after the presence or auxiliary index.
+    pub(super) fn find_before_e(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
+        find_in(buf, end, blocks, true)
+    }
+
+    fn find_in(buf: &[u8], end: usize, blocks: usize, padded_to_8: bool) -> Result<(usize, usize), String> {
+        if buf.len() == end || (padded_to_8 && end <= buf.len() && end.next_multiple_of(8) == buf.len() && buf[end..].iter().all(|&b| b == 0)) {
             return Ok((0, 0));
         }
         let at = at(end);
@@ -1253,7 +1346,7 @@ pub mod presence {
             return Err(bad());
         }
         let past = past as usize;
-        if past == buf.len() {
+        if past == buf.len() || (padded_to_8 && past.next_multiple_of(8) == buf.len() && buf[past..].iter().all(|&b| b == 0)) {
             return Ok((at, 0));
         }
         let aux = aux_at(at, past);
@@ -1261,7 +1354,8 @@ pub mod presence {
             return Err(bad());
         }
         let index = crate::aux_index::AuxIndex::read(&buf[aux..]).map_err(|e| format!("a tape's auxiliary index in its home: {e}"))?;
-        if aux + index.extent() != buf.len() {
+        let aux_end = aux + index.extent();
+        if aux_end != buf.len() && !(padded_to_8 && aux_end <= buf.len() && aux_end.next_multiple_of(8) == buf.len() && buf[aux_end..].iter().all(|&b| b == 0)) {
             return Err("a tape's home with bytes past its auxiliary index".into());
         }
         Ok((at, aux))
@@ -1530,13 +1624,13 @@ fn byte_table(lang: &Lang, set: &CodeSet) -> (ByteSet, bool) {
     (ByteSet::of(&byte), set.any_from(cut))
 }
 
-/// A set of byte values as simdjson's nibble tables (Hyperscan's "truffle"): byte `b` is in it where bit `b >> 4`
-/// of `low[b & 15]` is set (`b` below 128), or bit `(b >> 4) - 8` of `high[b & 15]` (128 and above). Each half is
-/// a nibble classification (`classify`), the high nibble's bit from a fixed table, so 64 codes are tested by four
-/// lookups, not a lookup a code.
+/// A set of byte values as simdjson's nibble tables (Hyperscan's "truffle") plus a 256-byte 0/1 table
+/// for 512-bit SME2 (`svtbl2_u8`) and AVX-512VBMI (`vpermi2b`) bulk scanning (`try_match_byteset256_masks_u8`).
 struct ByteSet {
     low: [u8; 16],
     high: [u8; 16],
+    mem256: [u8; 256],
+    has_hi: bool,
 }
 
 /// The high nibble's bit in `ByteSet::low` (0 for a byte at 128 or above) and in `ByteSet::high`.
@@ -1546,15 +1640,19 @@ const NIBBLE_HIGH: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, 1
 impl ByteSet {
     fn of(member: &[bool; 256]) -> Self {
         let (mut low, mut high) = ([0u8; 16], [0u8; 16]);
+        let mut mem256 = [0u8; 256];
+        let mut has_hi = false;
         for (b, _) in member.iter().enumerate().filter(|(_, member)| **member) {
+            mem256[b] = 1;
             let (lo, hi) = (b & 15, b >> 4);
             if hi < 8 {
                 low[lo] |= 1 << hi;
             } else {
+                has_hi = true;
                 high[lo] |= 1 << (hi - 8);
             }
         }
-        Self { low, high }
+        Self { low, high, mem256, has_hi }
     }
 }
 
@@ -1581,7 +1679,32 @@ unsafe fn groups_of<S: rerail_simd8::Simd8x64>(codes: &[u8], set: &ByteSet, out:
 }
 
 rerail_simd8::dispatch! {
-    fn code_groups(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) -> () = groups_of, on code_groups_on;
+    fn code_groups_simd8(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) -> () = groups_of, on code_groups_on;
+}
+
+/// Bit `j` of `out[g]`: code byte `64 g + j` is in `set`. Dispatches to 512-bit SME2 (`svtbl2_u8` +
+/// `svdot_u32` + `svuzp1`) or AVX-512VBMI when available, else `Simd8x64` (`Avx512`/NEON/AVX2).
+#[inline]
+fn code_groups(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) {
+    if rerail_ukl_lanes::wide_ops::try_match_byteset256_masks_u8(out, codes, &set.mem256, set.has_hi) {
+        return;
+    }
+    code_groups_simd8(codes, set, out);
+}
+
+/// Bulk multi-`PART` scan over contiguous `codes` into `out` (`out.len() >= codes.len().div_ceil(64)`):
+/// amortizes SME2 512-bit `smstart`/`smstop` across up to 64 KB contiguous runs (`g17::match_groups_in`).
+#[inline]
+fn code_groups_bulk(codes: &[u8], set: &ByteSet, out: &mut [u64]) {
+    if rerail_ukl_lanes::wide_ops::try_match_byteset256_masks_u8(out, codes, &set.mem256, set.has_hi) {
+        return;
+    }
+    for (p, chunk) in codes.chunks(PART).enumerate() {
+        let mut m = [0u64; PART / 64];
+        code_groups_simd8(chunk, set, &mut m);
+        let words = chunk.len().div_ceil(64);
+        out[p * (PART / 64)..p * (PART / 64) + words].copy_from_slice(&m[..words]);
+    }
 }
 
 /// A format 16 tape read in place with its language's choices, through the tape's reads (`crate::reads`, written directly,
@@ -3055,6 +3178,57 @@ mod tests {
         }
     }
 
+    /// The model's spans, codes and links against every CPU reader. The compiled reads take a
+    /// separate rolling cache for 16z. The same trees can be run on a device (below).
+    #[test]
+    #[ignore = "seeded reader parity; run by name"]
+    fn generated_trees_match_the_rust_and_compiled_readers() {
+        let jit = rerail_clif::jit::Reads::new();
+        generated_tapes(|d, lang, number, image| {
+            if let Written::F16Z(z) = image {
+                let cache = ZCache::of([z]);
+                let reader = z.reader(lang, Some(&cache)).unwrap();
+                same(d, &reader, number);
+                let jit_cache = ZCache::of([z]);
+                let view = jit_cache.view_for(&z.view(lang).unwrap());
+                same_reads(&jit, &reader, z.as_bytes(), &view, jit_cache.at());
+            } else {
+                let reader = image.reader(lang).unwrap();
+                same(d, &reader, number);
+                let view = view_in_place(image.as_bytes(), lang).unwrap();
+                same_reads(&jit, &reader, image.as_bytes(), &view, std::ptr::null());
+            }
+        });
+    }
+
+    fn generated_tapes(mut check: impl FnMut(&crate::aux_index::sample::Doc, &Lang, &[u32], &Written)) {
+        use crate::aux_index::sample::Doc;
+        let count = std::env::var("RERAIL_FUZZ_TREES").map_or(64, |v| v.parse::<u32>().unwrap());
+        assert!(count > 0);
+        let sizes = [1, 11, 12, 13, 31, 32, 33, 63, 64, 65, 255, 256, 257, Z - 1, Z, Z + 1, 2 * Z + 1];
+        let trees: Box<dyn Iterator<Item = Doc>> = match Doc::fuzz_corpus() {
+            Some(trees) => Box::new(trees.into_iter()),
+            None => Box::new((0..count).map(|seed| Doc::generated(seed, sizes[seed as usize % sizes.len()]))),
+        };
+        let mut nodes = 0;
+        let mut trees_checked = 0;
+        for d in trees {
+            trees_checked += 1;
+            nodes += d.len();
+            let lang = lang_of(&d.table);
+            let number = numbers(&lang, &d.table).unwrap();
+            for name in ["16", "16z", "17", "17p", "17l", "17b"] {
+                let format = crate::Format::parse(name).unwrap();
+                let image = write_present(&lang, d.len(), &d.source, crate::newlines::Terminators::Lf, 0, format, |i| {
+                    let (code, start, end, subtree_end) = d.nodes[i];
+                    Node { number: number[code as usize], start, end, subtree_end }
+                }).unwrap();
+                check(&d, &lang, &number, &image);
+            }
+        }
+        eprintln!("{trees_checked} trees, {nodes} nodes, six tape layouts");
+    }
+
     /// The CLIF reads (decision 0310) read every node as this crate's readers do: format 16 with every side list
     /// in use, and 16z; the format's numbers they are written for are this crate's.
     #[test]
@@ -3727,6 +3901,24 @@ mod tests {
     }
     rerail_gpu::pod_struct!(RandomArgs { n, threads, rounds, cache });
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SeededArgs {
+        n: u32,
+        threads: u32,
+        rounds: u32,
+        cache: u32,
+        seed: u32,
+    }
+    rerail_gpu::pod_struct!(SeededArgs { n, threads, rounds, cache, seed });
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TurnArgs {
+        cache: u32,
+    }
+    rerail_gpu::pod_struct!(TurnArgs { cache });
+
     /// `t`'s every read of every node, as the kernel lays them out; `parent_end` each node's parent's subtree's end.
     fn reads_of<T: Tape>(t: &T) -> (Vec<u32>, Vec<u32>) {
         const NONE: u32 = u32::MAX;
@@ -3801,7 +3993,6 @@ mod tests {
     /// `<ukl/reads/tape.h>` reads 16; `tape_z.h` reads both. Without a device it passes, saying so.
     #[test]
     fn the_device_reads_read_every_node_as_the_crate_does() {
-        use rerail_clif::view::cache;
         if rerail_gpu::shared::get().is_none() {
             eprintln!("no device: the reads as UKL did not run");
             return;
@@ -3833,7 +4024,12 @@ mod tests {
         }
         // 16z: the tape, then its cache (each block decoded once into it), passed by its offset.
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
-        let mut view = z.view(&lang).unwrap();
+        device_reads_z(z_reads, &z, &lang);
+    }
+
+    fn device_reads_z(z_reads: &rerail_gpu::kernels::Program, z: &Tape16Z, lang: &Lang) {
+        use rerail_clif::view::cache;
+        let mut view = z.view(lang).unwrap();
         let blocks = z.p.block_count() as u32;
         let spec = cache::Spec::new(3, blocks + 1, view.columns[3] as usize);
         let at = z.as_bytes().len().next_multiple_of(64);
@@ -3841,7 +4037,23 @@ mod tests {
         bytes.resize(at + spec.bytes(), 0);
         spec.init(&mut bytes[at..]).unwrap();
         (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
-        same_device_reads(z_reads, "16z, tape_z.h", &z.reader(&lang, Some(&ZCache::of([&z]))).unwrap(), &bytes, &view, at);
+        same_device_reads(z_reads, "16z, tape_z.h", &z.reader(lang, Some(&ZCache::of([z]))).unwrap(), &bytes, &view, at);
+    }
+
+    #[test]
+    #[ignore = "generated reader parity on a compute device"]
+    fn generated_trees_match_the_device_readers() {
+        assert!(rerail_gpu::shared::get().is_some(), "this campaign requires a device");
+        let (name, text) = super::device_reads_kernel("tape_z.h");
+        let program = rerail_gpu::kernels::program(&name, &text).unwrap();
+        generated_tapes(|_, lang, _, image| match image {
+            Written::F16Z(z) => device_reads_z(program, z, lang),
+            _ => {
+                let view = view_in_place(image.as_bytes(), lang).unwrap();
+                let reader = image.reader(lang).unwrap();
+                same_device_reads(program, reader.format(), &reader, image.as_bytes(), &view, 0);
+            }
+        });
     }
 
     /// Decision 0353 step 4b: a rolling cache shared by threads (`view::cache`, its stamps checked after each read)
@@ -3975,6 +4187,94 @@ mod tests {
         assert_eq!(silent, 0, "reads wrong with no failure counted yet: {:?}", counts.named());
         assert!(counts.rotated > 0, "the cache turned: {:?}", counts.named());
         assert!(wrong <= u64::from(counts.failed), "{wrong} reads wrong, {} failures", counts.failed);
+    }
+
+    /// The rolling cache's protocol where plain data is not shared within a dispatch (WebGPU's: `<ukl/msg.h>`'s
+    /// `UKL_SHARE` 0), run on a backend that shares (`UKL_SHARE_OFF`, a test's switch) and gives any function its
+    /// invocation (OpenCL, CUDA; Metal gives none): the reads of `the_device_reads_16z_through_a_cache_that_turns`
+    /// over several dispatches, each thread's nodes another's each dispatch, the cache's turn (`clif_tc_turn`, one
+    /// group) between two. Within a dispatch a lookup reads only entries a turn published or its own; the turn
+    /// publishes and turns. No read is wrong before a failure is counted, the cache turned, and the later dispatches
+    /// hit what the earlier ones filled.
+    #[test]
+    fn the_device_reads_16z_through_a_cache_turned_between_dispatches() {
+        use rerail_clif::view::cache;
+        use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
+        let Some(shared) = rerail_gpu::shared::get() else {
+            eprintln!("no device: the reads as UKL did not run");
+            return;
+        };
+        let backend = rerail_gpu::device::backend();
+        if !matches!(backend, "OpenCL" | "CUDA") {
+            eprintln!("{backend} gives no function its invocation: the protocol runs on OpenCL (RERAIL_GPU=opencl) or CUDA");
+            return;
+        }
+        let (name, text) = device_reads_kernel("tape_z.h");
+        let text = format!("{text}{TURNED_KERNELS}");
+        let program = rerail_gpu::kernels::program_with(&format!("{name}_unshared"), &text, &[("UKL_SHARE_OFF", "1")]).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let plain = Plain(&nodes, &table);
+        let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
+        let own = ZCache::host(z.block_count(), z.entry_size());
+        let t = z.reader(&lang, Some(&own)).unwrap();
+        let n = t.len();
+        let want: Vec<u32> = (0..n).flat_map(|i| [t.code(i), t.start(i) as u32, t.end(i) as u32, t.parent(i).map_or(u32::MAX, |p| p as u32)]).collect();
+        let mut view = z.view(&lang).unwrap();
+        let blocks = z.p.block_count() as u32;
+        // A generation's entries: room for a dispatch's own fills (each thread's blocks, once each).
+        let (threads, rounds, dispatches) = (64u32, 8u32, 6u32);
+        let spec = cache::Spec::new(3, threads * rounds, view.columns[3] as usize);
+        let at = z.as_bytes().len().next_multiple_of(64);
+        let mut bytes = z.as_bytes().to_vec();
+        bytes.resize(at + spec.bytes(), 0);
+        spec.init(&mut bytes[at..]).unwrap();
+        bytes.resize(bytes.len().next_multiple_of(8) + 8, 0);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
+        // SAFETY: the view is plain u32s.
+        let words = unsafe { std::slice::from_raw_parts(std::ptr::from_ref(&view).cast::<u32>(), size_of::<TapeView>() / 4) };
+        let (tb, vb, wb) = (buffer_of(&bytes).unwrap(), buffer_of(words).unwrap(), buffer_of(&want).unwrap());
+        let out = alloc::<u32>(2 * threads as usize).unwrap();
+        let (mut wrong, mut silent) = (0u64, 0u64);
+        // The blocks decoded by the end of each dispatch, and the lookups failed and the turns.
+        let (mut misses, mut trail) = (Vec::new(), Vec::new());
+        for d in 0..dispatches {
+            let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+            launch(&q, program.function("t_random_seeded").unwrap())
+                .value("args", &SeededArgs { n: n as u32, threads, rounds, cache: at as u32, seed: d * 7919 % threads })
+                .buffer("tape", &tb)
+                .buffer("view", &vb)
+                .buffer("want", &wb)
+                .buffer("out", &out)
+                .run(&[threads.div_ceil(64) as u64], &[64])
+                .unwrap();
+            q.flush().await_().unwrap();
+            let words: Vec<u32> = read(&out, 2 * threads as usize);
+            wrong += words.iter().step_by(2).map(|&w| u64::from(w)).sum::<u64>();
+            silent += words.iter().skip(1).step_by(2).map(|&w| u64::from(w)).sum::<u64>();
+            // SAFETY: the cache `Spec::init` made at its offset, in the bytes read back.
+            let back: Vec<u8> = read(&tb, bytes.len());
+            let k = unsafe { cache::Counts::read(back.as_ptr().add(at)) };
+            misses.push(k.misses);
+            trail.push((k.misses, k.failed, k.rotated));
+            // The system's step between dispatches: the turn, one group.
+            let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+            launch(&q, program.function("t_turn").unwrap()).value("args", &TurnArgs { cache: at as u32 }).buffer("tape", &tb).run(&[1], &[64]).unwrap();
+            q.flush().await_().unwrap();
+        }
+        let back: Vec<u8> = read(&tb, bytes.len());
+        // SAFETY: as above.
+        let counts = unsafe { cache::Counts::read(back.as_ptr().add(at)) };
+        eprintln!("{backend}: {dispatches} dispatches of {} reads, wrong {wrong} (before any failure {silent}), (decoded, failed, turned) by each's end {trail:?}: {:?}", threads * rounds * 4, counts.named());
+        assert_eq!(silent, 0, "reads wrong with no failure counted yet: {:?}", counts.named());
+        assert_eq!(counts.failed, 0, "a dispatch's own fills fit its head: {:?}", counts.named());
+        assert_eq!(wrong, 0);
+        assert!(counts.rotated > 0, "the cache turned between dispatches: {:?}", counts.named());
+        // Later dispatches read what earlier ones filled and a turn published: the last decodes fewer than the first.
+        let last = misses[misses.len() - 1] - misses[misses.len() - 2];
+        assert!(last < misses[0], "the last dispatch decoded as many blocks as the first: {misses:?} ({blocks} blocks)");
     }
 
     /// A read through the entry the last read found (`Hint`) answers as a lookup does while the cache turns under
@@ -5319,5 +5619,62 @@ mod tests {
         _ = both::<Fixed<1, 2, 2>>([1, 2, 2]);
         _ = both::<Fixed<4, 4, 8>>([4, 4, 8]);
         _ = both::<Fixed<3, 1, 1>>([3, 1, 1]);
+    }
+
+    #[test]
+    fn phase3_bulk_code_groups_parity_and_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let n = 64 * PART; // 64 KB contiguous format-17 codes block
+        let mut codes = vec![0u8; n];
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        for c in &mut codes {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            *c = (s >> 8) as u8;
+        }
+        for has_hi in [false, true] {
+            let mut member = [false; 256];
+            for b in 0..256 {
+                if (b < 128 || has_hi) && (b % 9 == 0 || b % 17 == 2) {
+                    member[b] = true;
+                }
+            }
+            let set = ByteSet::of(&member);
+            let mut out_old = vec![0u64; n / 64];
+            let mut out_new = vec![0u64; n / 64];
+            for (p, chunk) in codes.chunks(PART).enumerate() {
+                let mut m = [0u64; PART / 64];
+                code_groups_simd8(chunk, &set, &mut m);
+                out_old[p * (PART / 64)..(p + 1) * (PART / 64)].copy_from_slice(&m);
+            }
+            code_groups_bulk(&codes, &set, &mut out_new);
+            assert_eq!(out_new, out_old, "bulk code_groups mismatch has_hi={has_hi}");
+
+            let iters = 4_000usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                for (p, chunk) in black_box(&codes).chunks(PART).enumerate() {
+                    let mut m = [0u64; PART / 64];
+                    code_groups_simd8(chunk, &set, &mut m);
+                    out_old[p * (PART / 64)..(p + 1) * (PART / 64)].copy_from_slice(&m);
+                }
+                black_box(&out_old);
+            }
+            let dt_old = t0.elapsed().as_secs_f64();
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                code_groups_bulk(black_box(&codes), &set, &mut out_new);
+                black_box(&out_new);
+            }
+            let dt_new = t1.elapsed().as_secs_f64();
+            let bytes = (n * iters) as f64;
+            eprintln!(
+                "BENCH f16::code_groups 64KB (has_hi={has_hi}, backend={:?}): simd8_per_part={:.2} GB/s  bulk_wide={:.2} GB/s  speedup={:.2}x",
+                rerail_ukl_lanes::wide_ops::wide_backend(),
+                bytes / dt_old / 1e9,
+                bytes / dt_new / 1e9,
+                dt_old / dt_new,
+            );
+        }
     }
 }

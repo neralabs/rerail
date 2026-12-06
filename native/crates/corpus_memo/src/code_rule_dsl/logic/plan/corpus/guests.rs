@@ -533,17 +533,26 @@ impl Guests {
     /// answer): its tape value made (`Got::New`, added to `docs`), or a place more of one made before (`Got::Placed`,
     /// its document in `docs` given the place); `Got::Not` for a place asked before, or one with no tape.
     pub fn admit(&mut self, docs: &mut Vec<Document>, at: i64, grammar: &str, parses: &Parses<'_>) -> Result<Got, String> {
+        let mut by_key: HashMap<u32, usize> = docs.iter().enumerate().map(|(i, d)| (d.key, i)).collect();
+        self.admit_indexed(docs, &mut by_key, at, grammar, parses)
+    }
+
+    /// Like `admit`, reusing a caller-maintained `key -> index in docs` map so batches of embeds stay O(1) per row
+    /// instead of rebuilding `by_key` and linearly scanning `docs` on every request.
+    pub fn admit_indexed(&mut self, docs: &mut Vec<Document>, by_key: &mut HashMap<u32, usize>, at: i64, grammar: &str, parses: &Parses<'_>) -> Result<Got, String> {
         if !self.made.insert((at, grammar.to_owned())) {
             return Ok(Got::Not);
         }
-        let got = {
-            let by_key: HashMap<u32, &Document> = docs.iter().map(|d| (d.key, d)).collect();
-            self.guest(&by_key, at, grammar, parses)?
-        };
+        let got = self.guest(docs, by_key, at, grammar, parses)?;
         match &got {
-            Got::New(d) => docs.push(Document::clone(d)),
+            Got::New(d) => {
+                let idx = docs.len();
+                by_key.insert(d.key, idx);
+                docs.push(Document::clone(d));
+            }
             Got::Placed(key, place) => {
-                if let Some(Made::Tape { places }) = docs.iter_mut().find(|d| d.key == *key).and_then(|d| d.guest.as_mut()).map(|g| &mut Arc::make_mut(g).made)
+                if let Some(&idx) = by_key.get(key)
+                    && let Some(Made::Tape { places }) = docs[idx].guest.as_mut().map(|g| &mut Arc::make_mut(g).made)
                     && !places.contains(place)
                 {
                     places.push(place.clone());
@@ -562,6 +571,12 @@ impl Guests {
     /// `@parse`'s or `@splice`'s value (`request`), asked inside the chunk's fixpoint (decision 0431 §8, Q325): made and
     /// added to `docs`, or `None` where it was asked before, made before (its askers then grow), or makes no value.
     pub fn admit_value(&mut self, docs: &mut Vec<Document>, request: Request, parses: &Parses<'_>) -> Result<Option<Document>, String> {
+        let mut by_key: HashMap<u32, usize> = docs.iter().enumerate().map(|(i, d)| (d.key, i)).collect();
+        self.admit_value_indexed(docs, &mut by_key, request, parses)
+    }
+
+    /// Like `admit_value`, reusing a caller-maintained `key -> index in docs` map.
+    pub fn admit_value_indexed(&mut self, docs: &mut Vec<Document>, by_key: &mut HashMap<u32, usize>, request: Request, parses: &Parses<'_>) -> Result<Option<Document>, String> {
         if !self.asked.insert(request.clone()) {
             return Ok(None);
         }
@@ -570,30 +585,31 @@ impl Guests {
             self.unseen += 1;
             return Ok(None);
         }
-        let made = {
-            let by_key: HashMap<u32, &Document> = docs.iter().map(|d| (d.key, d)).collect();
-            match request {
-                Request::Parse { at, grammar, text } => {
-                    let asker = super::memo::document_of(at);
-                    if self.known(&grammar, &format!("parse:{text}"), asker) {
-                        return Ok(None);
-                    }
-                    self.value(&by_key, asker, &grammar, text.clone(), Made::Parse { text }, parses)?
+        let made = match request {
+            Request::Parse { at, grammar, text } => {
+                let asker = super::memo::document_of(at);
+                if self.known(&grammar, &format!("parse:{text}"), asker) {
+                    return Ok(None);
                 }
-                Request::Splice { node, with } => {
-                    let asker = super::memo::document_of(node);
-                    if self.known("", &format!("splice:{node}:{with}"), asker) {
-                        return Ok(None);
-                    }
-                    match self.splice(&by_key, docs, node, &with)? {
-                        Some((grammar, text, tape, _)) => self.value(&by_key, asker, &grammar, text, Made::Splice { tape, node, with }, parses)?,
-                        None => None,
-                    }
+                self.value(docs, by_key, asker, &grammar, text.clone(), Made::Parse { text }, parses)?
+            }
+            Request::Splice { node, with } => {
+                let asker = super::memo::document_of(node);
+                if self.known("", &format!("splice:{node}:{with}"), asker) {
+                    return Ok(None);
+                }
+                match self.splice(docs, by_key, node, &with)? {
+                    Some((grammar, text, tape, _)) => self.value(docs, by_key, asker, &grammar, text, Made::Splice { tape, node, with }, parses)?,
+                    None => None,
                 }
             }
         };
         match &made {
-            Some(d) => docs.push(d.clone()),
+            Some(d) => {
+                let idx = docs.len();
+                by_key.insert(d.key, idx);
+                docs.push(d.clone());
+            }
             None => self.refused += 1,
         }
         Ok(made)
@@ -602,9 +618,10 @@ impl Guests {
     /// The guest at host node `at` a rule parses as `grammar_name`: the program its host holds through an embedding
     /// of that name (made with the batch, `seed`, else made here), or the string there, made a tape value (decision
     /// 0431): one per grammar and text, its places the strings it was parsed at; a text made already gains a place.
-    fn guest(&mut self, by_key: &HashMap<u32, &Document>, at: i64, grammar_name: &str, parses: &Parses<'_>) -> Result<Got, String> {
+    fn guest(&mut self, docs: &[Document], by_key: &HashMap<u32, usize>, at: i64, grammar_name: &str, parses: &Parses<'_>) -> Result<Got, String> {
         let host_key = rerail_blocks::located::Located(at).key();
-        let Some(host) = by_key.get(&host_key).copied() else { return Ok(Got::Not) };
+        let Some(&idx) = by_key.get(&host_key) else { return Ok(Got::Not) };
+        let host = &docs[idx];
         if let Some(via) = embedding(host, grammar_name) {
             return Ok(self.program(host, at, via, "program")?.map_or(Got::Not, |d| Got::New(Box::new(d))));
         }
@@ -830,14 +847,15 @@ impl Guests {
     /// A value document (decision 0058 §4): `text` parsed as `grammar_name`, with no host, in the hidden documents,
     /// asked for by document `asker`. Its places are its own text's. It is its askers' files' (O96): `memo` keeps its
     /// rows with each, and its path is the first's.
-    fn value(&mut self, by_key: &HashMap<u32, &Document>, asker: i64, grammar_name: &str, text: String, made: Made, parses: &Parses<'_>) -> Result<Option<Document>, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn value(&mut self, docs: &[Document], by_key: &HashMap<u32, usize>, asker: i64, grammar_name: &str, text: String, made: Made, parses: &Parses<'_>) -> Result<Option<Document>, String> {
         let Some((label, fragment)) = grammar(grammar_name) else { return Ok(None) };
         let (identity, known_as) = match &made {
             Made::Splice { node, with, .. } => (format!("splice:{node}:{with}"), String::new()),
             _ => (format!("parse:{text}"), grammar_name.to_owned()),
         };
         let files = self.files_of(asker);
-        let path = files.first().and_then(|f| u32::try_from(*f).ok()).and_then(|f| by_key.get(&f)).map_or_else(String::new, |d| d.path.clone());
+        let path = files.first().and_then(|f| u32::try_from(*f).ok()).and_then(|f| by_key.get(&f)).map_or_else(String::new, |&idx| docs[idx].path.clone());
         let path = path.as_str();
         let Some((facts, root, digest)) = parse(path, label, fragment, text, parses)? else { return Ok(None) };
         let key = self.key_for(&[b"value", grammar_name.as_bytes(), identity.as_bytes()], Range::Hidden, path);
@@ -859,8 +877,9 @@ impl Guests {
 
     /// `@splice(_, node, with)`: the grammar, text, tape and path of node's document with node's text replaced by
     /// the text of a document whose tape is `with`; `None` when either is not in the chunk.
-    fn splice(&mut self, by_key: &HashMap<u32, &Document>, docs: &[Document], node: i64, with: &str) -> Result<Option<(String, String, String, String)>, String> {
-        let Some(d) = by_key.get(&rerail_blocks::located::Located(node).key()).copied() else { return Ok(None) };
+    fn splice(&mut self, docs: &[Document], by_key: &HashMap<u32, usize>, node: i64, with: &str) -> Result<Option<(String, String, String, String)>, String> {
+        let Some(&idx) = by_key.get(&rerail_blocks::located::Located(node).key()) else { return Ok(None) };
+        let d = &docs[idx];
         let Some(w) = docs.iter().find(|x| *syntax::tape_hex(&x.digest) == *with) else { return Ok(None) };
         let ids = self.numbering(d)?;
         let Some((_, id, _)) = ids.at((node & 0xffff_ffff) as u32) else { return Ok(None) };

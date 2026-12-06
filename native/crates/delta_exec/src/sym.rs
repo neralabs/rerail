@@ -21,6 +21,10 @@ const BYTES_CAP: u64 = 64 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Atoms(pub BlockId);
 
+/// A read of `len` bytes at `at` of a block, pinned while its reader holds it.
+trait ReadRange: FnMut(usize, usize) -> Result<RangePin, String> {}
+impl<F: FnMut(usize, usize) -> Result<RangePin, String>> ReadRange for F {}
+
 impl Atoms {
     /// An empty atoms block.
     pub fn new(dir: &mut Directory) -> Atoms {
@@ -44,7 +48,7 @@ impl Atoms {
 
 
     /// The atoms read by ranges where they lie: a lookup brings the bytes it reads, and no more of the block.
-    fn ranged(self, dir: &Directory) -> Result<Ranged<impl FnMut(usize, usize) -> Result<RangePin, String> + '_>, String> {
+    fn ranged(self, dir: &Directory) -> Result<Ranged<impl ReadRange + '_>, String> {
         Ranged::of(move |at, len| dir.read_range("atoms", self.0, at, len))
     }
 

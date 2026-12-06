@@ -249,6 +249,8 @@ struct P<'a> {
     pieces: Vec<(u32, u32, bool)>,
     /// The furthest refusal (a look ahead's included): where a refused file is reported.
     far: u32,
+    budget: &'a dyn Fn() -> bool,
+    ticks: u32,
 }
 
 /// `src` parsed.
@@ -261,31 +263,37 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            // A byte-order mark: tree-sitter's lexer passes it.
-            next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
-            extras: Vec::new(),
-            e: 0,
-            w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
-            last_end: 0,
-            depth: 0,
-            no_struct: false,
-            low: false,
-            closure_body: false,
-            pieces: Vec::new(),
-            far: 0,
+        let w = {
+            let budget = || finish.exhausted();
+            let mut p = P {
+                src,
+                lx: &lx,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                // A byte-order mark: tree-sitter's lexer passes it.
+                next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
+                extras: Vec::new(),
+                e: 0,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
+                last_end: 0,
+                depth: 0,
+                no_struct: false,
+                low: false,
+                closure_body: false,
+                pieces: Vec::new(),
+                far: 0,
+                budget: &budget,
+                ticks: 0,
+            };
+            if let Err(r) = p.source_file() {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.w
         };
-        if let Err(r) = p.source_file() {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match finish.finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
                 if w == widths && !finish.again() {
@@ -362,6 +370,9 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn fill(&mut self, k: usize) {
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -371,15 +382,19 @@ impl<'a> P<'a> {
     #[cold]
     fn lex_batch(&mut self) {
         const BATCH: usize = 16;
-        if let Some(t) = self.toks.last().filter(|t| t.kind == T::Eof) {
-            let t = *t;
-            self.toks.push(t);
+        if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+            return;
+        }
+        if self.toks.len() > self.src.len() + 16 {
+            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0 });
             return;
         }
         self.toks.reserve(BATCH);
         for _ in 0..BATCH {
+            let prev = self.next;
             let t = match self.lx.token(self.next, &mut self.extras) {
-                Ok(t) => t,
+                Ok(t) if t.kind == T::Eof || t.end as usize > prev => t,
+                Ok(t) => Tok { kind: T::Eof, word: u8::MAX, start: t.start, end: t.start },
                 // A token the lexer refuses is refused where the parser reads it.
                 Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, start: at, end: at },
                 Err(Refusal::TooLarge) => Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0 },
@@ -395,7 +410,7 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn tok(&mut self) -> Tok {
         self.fill(0);
-        self.toks[self.i]
+        self.toks[self.i.min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -405,7 +420,7 @@ impl<'a> P<'a> {
 
     fn peek_at(&mut self, k: usize) -> Tok {
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     /// Whether the next token is the word `code`.
@@ -507,9 +522,19 @@ impl<'a> P<'a> {
         self.w.close(n, x.end);
     }
 
+    #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks & 4095 == 0 && (self.budget)() {
+            return Err(Refusal::TooLarge);
+        }
+        Ok(())
+    }
+
     /// The next token read, its extras before it written.
     #[inline(always)]
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -637,6 +662,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();

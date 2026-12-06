@@ -44,6 +44,38 @@ fn the_training_program_checks_against_the_kernels() {
     assert_eq!(n.0[14..], [r#"getPartitionSplitsKernel [("numActiveFeatures", 2)]"#, "bestPartitionSplitKernel []"]);
 }
 
+/// The full outer forest training program (`train-forest` in `randomforest_train.scm`) checks cleanly against the
+/// kernels' declared rows, and every declared buffer struct size matches Rust's `size_of`.
+#[test]
+fn the_forest_training_program_checks_against_the_kernels() {
+    let structs = crate::randomforest::forest_structs();
+    let check_size = |name: &str, expected: usize| {
+        let s = structs.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("missing struct {name}"));
+        assert_eq!(s.size(), Some(expected as u32), "struct {name} size mismatch");
+    };
+    check_size("W32", std::mem::size_of::<W>());
+    check_size("WIndexed", std::mem::size_of::<WIndexed>());
+    check_size("PartitionIndex", std::mem::size_of::<PartitionIndex>());
+    check_size("PartitionInfo", std::mem::size_of::<PartitionInfo>());
+    check_size("RowPartitionInfo", std::mem::size_of::<RowPartitionInfo>());
+    check_size("UpdateWorkEntry", std::mem::size_of::<UpdateWorkEntry>());
+    check_size("TreeDepthInfo", std::mem::size_of::<TreeDepthInfo>());
+    check_size("TreeTrainingInfo", std::mem::size_of::<TreeTrainingInfo>());
+    check_size("PartitionSplit", std::mem::size_of::<PartitionSplit>());
+    check_size("IndexedPartitionSplit", std::mem::size_of::<IndexedPartitionSplit>());
+    check_size("CompactPartitionSplit", std::mem::size_of::<CompactPartitionSplit>());
+    check_size("CompactIndexedSplit", std::mem::size_of::<CompactIndexedSplit>());
+    check_size("LevelSplitRange", std::mem::size_of::<LevelSplitRange>());
+    check_size("SplitChildren", std::mem::size_of::<SplitChildren>());
+    check_size("FlatTreeMeta", std::mem::size_of::<FlatTreeMeta>());
+    check_size("PredictNode", std::mem::size_of::<crate::randomforest_predict::PredictNode>());
+    check_size("ForestCursors", 8);
+    let c = crate::randomforest::train_forest_program().unwrap_or_else(|e| panic!("{e}"));
+    assert!(c.kinds.iter().all(|k| *k != rerail_uglycl::Kind::Unused), "every parameter of train-forest is used");
+    assert!(!c.buffers.is_empty(), "train-forest owns its working buffers");
+    assert_eq!(c.words.len(), 2, "train-forest has batch-state and forest-cursors words");
+}
+
 /// Every kernel's template is made from its rows, and has a parameter for each buffer and threadgroup row and each
 /// field of its `ARGS` structures.
 #[test]

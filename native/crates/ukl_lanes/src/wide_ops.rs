@@ -1,0 +1,2381 @@
+//! Wide non-GEMM vector, transpose, LUT classification, and parallel-scan operations across
+//! Apple SME2 (512-bit Streaming SVE2 & ZA), Apple AMX (M1–M3), ARM64 NEON, x86-64 AVX-512/AVX2,
+//! and portable scalar fallback.
+//!
+//! Covers roadmap items **P4** (SME2 512-bit Streaming SVE2 non-GEMM ops), **P5** (hardware
+//! 16×16 `u32` & 64×64 `u8` transpose + AoS↔SoA), **P6** (hardware 16-entry and 128-entry ASCII
+//! LUT classification), and **P8** (Apple AMX 512-bit vector ALU & 16×16 parallel prefix scan).
+#![allow(clippy::missing_safety_doc)]
+
+use crate::matrix::{Backend, backend};
+
+/// Active wide-ops backend (extends [`crate::matrix::Backend`] with SIMD tiers).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WideBackend {
+    Sme2,
+    AppleAmx,
+    Avx512,
+    Avx2,
+    Neon,
+    Scalar,
+}
+
+/// Best wide-ops backend available at run time on this CPU.
+pub fn wide_backend() -> WideBackend {
+    match backend() {
+        Backend::Sme2 => return WideBackend::Sme2,
+        Backend::AppleAmx => return WideBackend::AppleAmx,
+        Backend::Scalar => {}
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::x86::avx512() {
+            return WideBackend::Avx512;
+        }
+        if crate::x86::avx2() {
+            return WideBackend::Avx2;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return WideBackend::Neon;
+    }
+    #[allow(unreachable_code)]
+    WideBackend::Scalar
+}
+
+// ============================================================================
+// Portable scalar reference implementations
+// ============================================================================
+
+pub mod scalar {
+    pub fn popcnt_u32(dst: &mut [u32], src: &[u32]) {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d = s.count_ones();
+        }
+    }
+
+    pub fn popcnt_sum_u64(src: &[u64]) -> u64 {
+        let mut total = 0u64;
+        for &x in src {
+            total += u64::from(x.count_ones());
+        }
+        total
+    }
+
+    pub fn prefix_sum_u32(dst: &mut [u32], src: &[u32]) {
+        let mut acc = 0u32;
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            acc = acc.wrapping_add(s);
+            *d = acc;
+        }
+    }
+
+    pub fn count_eq_u8(src: &[u8], needle: u8) -> usize {
+        let mut n = 0usize;
+        for &b in src {
+            n += usize::from(b == needle);
+        }
+        n
+    }
+
+    pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        let mut total = 0usize;
+        for (w, chunk) in src.chunks(64).enumerate() {
+            let mut m = 0u64;
+            for (j, &b) in chunk.iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
+        let n = src.len();
+        let mut total = 0usize;
+        for (w, chunk) in src.chunks(64).enumerate() {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in chunk.iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let next_off = (w + 1) * 64;
+            let next_nl = (nl >> 1) | (u64::from(next_off < n && src[next_off] == b'\n') << 63);
+            let m = nl | (cr & !next_nl);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    pub fn fma_f32(dst: &mut [f32], a: &[f32], b: &[f32], c: &[f32]) {
+        for i in 0..dst.len() {
+            dst[i] = a[i] * b[i] + c[i];
+        }
+    }
+
+    pub fn eor3_u32(dst: &mut [u32], a: &[u32], b: &[u32], c: &[u32]) {
+        for i in 0..dst.len() {
+            dst[i] = a[i] ^ b[i] ^ c[i];
+        }
+    }
+
+    pub fn transpose_16x16_u32(dst: &mut [u32], dst_stride: usize, src: &[u32], src_stride: usize) {
+        for r in 0..16 {
+            for c in 0..16 {
+                dst[c * dst_stride + r] = src[r * src_stride + c];
+            }
+        }
+    }
+
+    pub fn transpose_64x64_u8(dst: &mut [u8], dst_stride: usize, src: &[u8], src_stride: usize) {
+        for r in 0..64 {
+            for c in 0..64 {
+                dst[c * dst_stride + r] = src[r * src_stride + c];
+            }
+        }
+    }
+
+    pub fn aos4_to_soa4_u32(out0: &mut [u32], out1: &mut [u32], out2: &mut [u32], out3: &mut [u32], src: &[u32]) {
+        let n = out0.len();
+        for i in 0..n {
+            out0[i] = src[i * 4];
+            out1[i] = src[i * 4 + 1];
+            out2[i] = src[i * 4 + 2];
+            out3[i] = src[i * 4 + 3];
+        }
+    }
+
+    pub fn soa4_to_aos4_u32(dst: &mut [u32], in0: &[u32], in1: &[u32], in2: &[u32], in3: &[u32]) {
+        let n = in0.len();
+        for i in 0..n {
+            dst[i * 4] = in0[i];
+            dst[i * 4 + 1] = in1[i];
+            dst[i * 4 + 2] = in2[i];
+            dst[i * 4 + 3] = in3[i];
+        }
+    }
+
+    pub fn classify_u4(dst: &mut [u8], src: &[u8], lut16: &[u8; 16]) {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d = lut16[(s & 0x0F) as usize];
+        }
+    }
+
+    pub fn classify_ascii128(dst: &mut [u8], src: &[u8], lut128: &[u8; 128]) {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d = if s < 128 { lut128[s as usize] } else { 0 };
+        }
+    }
+
+    pub fn scan16_rows_u32(dst: &mut [u32], dst_stride: usize, src: &[u32], src_stride: usize) {
+        for r in 0..16 {
+            let mut acc = 0u32;
+            for c in 0..16 {
+                acc = acc.wrapping_add(src[r * src_stride + c]);
+                dst[r * dst_stride + c] = acc;
+            }
+        }
+    }
+
+    pub fn scan16_rows_f32(dst: &mut [f32], dst_stride: usize, src: &[f32], src_stride: usize) {
+        for r in 0..16 {
+            let mut acc = 0.0f32;
+            for c in 0..16 {
+                acc += src[r * src_stride + c];
+                dst[r * dst_stride + c] = acc;
+            }
+        }
+    }
+
+    pub fn scan16_rows_i16_to_i32(dst: &mut [i32], dst_stride: usize, src: &[i16], src_stride: usize) {
+        for r in 0..16 {
+            let mut acc = 0i32;
+            for c in 0..16 {
+                acc = acc.wrapping_add(i32::from(src[r * src_stride + c]));
+                dst[r * dst_stride + c] = acc;
+            }
+        }
+    }
+}
+
+// ============================================================================
+// ARM64 NEON implementations (baseline SIMD for M1–M5 and non-SME ARM64)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+pub mod neon {
+    use core::arch::aarch64::*;
+
+    /// 128-bit NEON 4×4 `u32` block transpose helper (`vtrn1q`/`vtrn2q` + `vzip1q`/`vzip2q`).
+    #[inline(always)]
+    unsafe fn transpose_4x4_u32(dst: *mut u32, dst_stride: usize, src: *const u32, src_stride: usize) {
+        unsafe {
+            let r0 = vld1q_u32(src);
+            let r1 = vld1q_u32(src.add(src_stride));
+            let r2 = vld1q_u32(src.add(src_stride * 2));
+            let r3 = vld1q_u32(src.add(src_stride * 3));
+            let t0 = vtrn1q_u32(r0, r1);
+            let t1 = vtrn2q_u32(r0, r1);
+            let t2 = vtrn1q_u32(r2, r3);
+            let t3 = vtrn2q_u32(r2, r3);
+            let c0 = vreinterpretq_u32_u64(vtrn1q_u64(vreinterpretq_u64_u32(t0), vreinterpretq_u64_u32(t2)));
+            let c1 = vreinterpretq_u32_u64(vtrn1q_u64(vreinterpretq_u64_u32(t1), vreinterpretq_u64_u32(t3)));
+            let c2 = vreinterpretq_u32_u64(vtrn2q_u64(vreinterpretq_u64_u32(t0), vreinterpretq_u64_u32(t2)));
+            let c3 = vreinterpretq_u32_u64(vtrn2q_u64(vreinterpretq_u64_u32(t1), vreinterpretq_u64_u32(t3)));
+            vst1q_u32(dst, c0);
+            vst1q_u32(dst.add(dst_stride), c1);
+            vst1q_u32(dst.add(dst_stride * 2), c2);
+            vst1q_u32(dst.add(dst_stride * 3), c3);
+        }
+    }
+
+    pub fn transpose_16x16_u32(dst: &mut [u32], dst_stride: usize, src: &[u32], src_stride: usize) {
+        for br in (0..16).step_by(4) {
+            for bc in (0..16).step_by(4) {
+                unsafe {
+                    transpose_4x4_u32(
+                        dst.as_mut_ptr().add(bc * dst_stride + br),
+                        dst_stride,
+                        src.as_ptr().add(br * src_stride + bc),
+                        src_stride,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn popcnt_u32(dst: &mut [u32], src: &[u32]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        unsafe {
+            while i + 4 <= n {
+                let v = vld1q_u32(src.as_ptr().add(i));
+                let c = vpaddlq_u16(vpaddlq_u8(vcntq_u8(vreinterpretq_u8_u32(v))));
+                vst1q_u32(dst.as_mut_ptr().add(i), c);
+                i += 4;
+            }
+        }
+        while i < n {
+            dst[i] = src[i].count_ones();
+            i += 1;
+        }
+    }
+
+    pub fn popcnt_sum_u64(src: &[u64]) -> u64 {
+        let n = src.len();
+        let mut i = 0usize;
+        let mut total = 0u64;
+        unsafe {
+            let mut acc = vdupq_n_u64(0);
+            while i + 2 <= n {
+                let v = vld1q_u64(src.as_ptr().add(i));
+                let c8 = vcntq_u8(vreinterpretq_u8_u64(v));
+                let c16 = vpaddlq_u8(c8);
+                let c32 = vpaddlq_u16(c16);
+                let c64 = vpaddlq_u32(c32);
+                acc = vaddq_u64(acc, c64);
+                i += 2;
+            }
+            total += vaddvq_u64(acc);
+        }
+        while i < n {
+            total += u64::from(src[i].count_ones());
+            i += 1;
+        }
+        total
+    }
+
+    #[inline(always)]
+    unsafe fn pack64(m0: uint8x16_t, m1: uint8x16_t, m2: uint8x16_t, m3: uint8x16_t, place: uint8x16_t) -> u64 {
+        unsafe {
+            let ab = vpaddq_u8(vandq_u8(m0, place), vandq_u8(m1, place));
+            let cd = vpaddq_u8(vandq_u8(m2, place), vandq_u8(m3, place));
+            let s = vpaddq_u8(ab, cd);
+            let s = vpaddq_u8(s, s);
+            vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s))
+        }
+    }
+
+    pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let n = src.len();
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        unsafe {
+            let place = vld1q_u8(PLACE.as_ptr());
+            let vn = vdupq_n_u8(needle);
+            while i + 64 <= n {
+                let p = src.as_ptr().add(i);
+                let m = pack64(
+                    vceqq_u8(vld1q_u8(p), vn),
+                    vceqq_u8(vld1q_u8(p.add(16)), vn),
+                    vceqq_u8(vld1q_u8(p.add(32)), vn),
+                    vceqq_u8(vld1q_u8(p.add(48)), vn),
+                    place,
+                );
+                out_masks[w] = m;
+                total += m.count_ones() as usize;
+                i += 64;
+                w += 1;
+            }
+        }
+        if i < n {
+            let mut m = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let n = src.len();
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        unsafe {
+            let place = vld1q_u8(PLACE.as_ptr());
+            let vlf = vdupq_n_u8(b'\n');
+            let vcr = vdupq_n_u8(b'\r');
+            while i + 64 <= n {
+                let p = src.as_ptr().add(i);
+                let (v0, v1, v2, v3) = (vld1q_u8(p), vld1q_u8(p.add(16)), vld1q_u8(p.add(32)), vld1q_u8(p.add(48)));
+                let nl = pack64(vceqq_u8(v0, vlf), vceqq_u8(v1, vlf), vceqq_u8(v2, vlf), vceqq_u8(v3, vlf), place);
+                let cr = pack64(vceqq_u8(v0, vcr), vceqq_u8(v1, vcr), vceqq_u8(v2, vcr), vceqq_u8(v3, vcr), place);
+                let next_nl = (nl >> 1) | (u64::from(i + 64 < n && src[i + 64] == b'\n') << 63);
+                let m = nl | (cr & !next_nl);
+                out_masks[w] = m;
+                total += m.count_ones() as usize;
+                i += 64;
+                w += 1;
+            }
+        }
+        if i < n {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let m = nl | (cr & !(nl >> 1));
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    pub fn count_eq_u8(src: &[u8], needle: u8) -> usize {
+        let n = src.len();
+        let mut i = 0usize;
+        let mut total = 0usize;
+        unsafe {
+            let vneedle = vdupq_n_u8(needle);
+            while i + 16 <= n {
+                let mut block = vdupq_n_u8(0);
+                let limit = (n - i).min(255 * 16);
+                let chunks = limit / 16;
+                for _ in 0..chunks {
+                    let v = vld1q_u8(src.as_ptr().add(i));
+                    let eq = vceqq_u8(v, vneedle);
+                    block = vsubq_u8(block, eq); // subtracting 0xFF adds 1
+                    i += 16;
+                }
+                total += usize::from(vaddlvq_u8(block));
+            }
+        }
+        while i < n {
+            total += usize::from(src[i] == needle);
+            i += 1;
+        }
+        total
+    }
+
+    pub fn fma_f32(dst: &mut [f32], a: &[f32], b: &[f32], c: &[f32]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        unsafe {
+            while i + 4 <= n {
+                let va = vld1q_f32(a.as_ptr().add(i));
+                let vb = vld1q_f32(b.as_ptr().add(i));
+                let vc = vld1q_f32(c.as_ptr().add(i));
+                vst1q_f32(dst.as_mut_ptr().add(i), vfmaq_f32(vc, va, vb));
+                i += 4;
+            }
+        }
+        while i < n {
+            dst[i] = a[i] * b[i] + c[i];
+            i += 1;
+        }
+    }
+
+    /// 16-byte/op NEON `vqtbl1q_u8` 4-bit LUT classification.
+    pub fn classify_u4(dst: &mut [u8], src: &[u8], lut16: &[u8; 16]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        unsafe {
+            let tbl = vld1q_u8(lut16.as_ptr());
+            let mask = vdupq_n_u8(0x0F);
+            while i + 16 <= n {
+                let v = vandq_u8(vld1q_u8(src.as_ptr().add(i)), mask);
+                vst1q_u8(dst.as_mut_ptr().add(i), vqtbl1q_u8(tbl, v));
+                i += 16;
+            }
+        }
+        while i < n {
+            dst[i] = lut16[(src[i] & 0x0F) as usize];
+            i += 1;
+        }
+    }
+
+    /// 16-byte/op NEON 128-entry ASCII LUT classification via 2× `vqtbl4q_u8` + `vorrq_u8`.
+    pub fn classify_ascii128(dst: &mut [u8], src: &[u8], lut128: &[u8; 128]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        unsafe {
+            let t_lo = uint8x16x4_t(
+                vld1q_u8(lut128.as_ptr()),
+                vld1q_u8(lut128.as_ptr().add(16)),
+                vld1q_u8(lut128.as_ptr().add(32)),
+                vld1q_u8(lut128.as_ptr().add(48)),
+            );
+            let t_hi = uint8x16x4_t(
+                vld1q_u8(lut128.as_ptr().add(64)),
+                vld1q_u8(lut128.as_ptr().add(80)),
+                vld1q_u8(lut128.as_ptr().add(96)),
+                vld1q_u8(lut128.as_ptr().add(112)),
+            );
+            let v64 = vdupq_n_u8(64);
+            while i + 16 <= n {
+                let idx = vld1q_u8(src.as_ptr().add(i));
+                let lo = vqtbl4q_u8(t_lo, idx);
+                // For idx in 64..128, idx - 64 is in 0..64; for idx < 64, wrapping sub gives >= 192 -> 0;
+                // for idx >= 128, idx - 64 >= 64 -> 0!
+                let hi = vqtbl4q_u8(t_hi, vsubq_u8(idx, v64));
+                vst1q_u8(dst.as_mut_ptr().add(i), vorrq_u8(lo, hi));
+                i += 16;
+            }
+        }
+        while i < n {
+            let s = src[i];
+            dst[i] = if s < 128 { lut128[s as usize] } else { 0 };
+            i += 1;
+        }
+    }
+
+    pub fn aos4_to_soa4_u32(out0: &mut [u32], out1: &mut [u32], out2: &mut [u32], out3: &mut [u32], src: &[u32]) {
+        let n = out0.len();
+        let mut i = 0usize;
+        unsafe {
+            while i + 4 <= n {
+                let t = vld4q_u32(src.as_ptr().add(i * 4));
+                vst1q_u32(out0.as_mut_ptr().add(i), t.0);
+                vst1q_u32(out1.as_mut_ptr().add(i), t.1);
+                vst1q_u32(out2.as_mut_ptr().add(i), t.2);
+                vst1q_u32(out3.as_mut_ptr().add(i), t.3);
+                i += 4;
+            }
+        }
+        while i < n {
+            out0[i] = src[i * 4];
+            out1[i] = src[i * 4 + 1];
+            out2[i] = src[i * 4 + 2];
+            out3[i] = src[i * 4 + 3];
+            i += 1;
+        }
+    }
+
+    pub fn soa4_to_aos4_u32(dst: &mut [u32], in0: &[u32], in1: &[u32], in2: &[u32], in3: &[u32]) {
+        let n = in0.len();
+        let mut i = 0usize;
+        unsafe {
+            while i + 4 <= n {
+                let t = uint32x4x4_t(
+                    vld1q_u32(in0.as_ptr().add(i)),
+                    vld1q_u32(in1.as_ptr().add(i)),
+                    vld1q_u32(in2.as_ptr().add(i)),
+                    vld1q_u32(in3.as_ptr().add(i)),
+                );
+                vst4q_u32(dst.as_mut_ptr().add(i * 4), t);
+                i += 4;
+            }
+        }
+        while i < n {
+            dst[i * 4] = in0[i];
+            dst[i * 4 + 1] = in1[i];
+            dst[i * 4 + 2] = in2[i];
+            dst[i * 4 + 3] = in3[i];
+            i += 1;
+        }
+    }
+}
+
+// ============================================================================
+// x86-64 AVX2 & AVX-512 implementations (P6 LUTs, P4 popcnt/eq/fma)
+// ============================================================================
+
+#[cfg(target_arch = "x86_64")]
+pub mod x86_wide {
+    extern crate std;
+    use core::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn classify_u4_avx2(dst: &mut [u8], src: &[u8], lut16: &[u8; 16]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        let tbl128 = unsafe { _mm_loadu_si128(lut16.as_ptr().cast()) };
+        let tbl = _mm256_broadcastsi128_si256(tbl128);
+        let mask = _mm256_set1_epi8(0x0F);
+        while i + 32 <= n {
+            let v = _mm256_and_si256(unsafe { _mm256_loadu_si256(src.as_ptr().add(i).cast()) }, mask);
+            let r = _mm256_shuffle_epi8(tbl, v);
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().add(i).cast(), r) };
+            i += 32;
+        }
+        while i < n {
+            dst[i] = lut16[(src[i] & 0x0F) as usize];
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw")]
+    pub unsafe fn classify_u4_avx512(dst: &mut [u8], src: &[u8], lut16: &[u8; 16]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        let tbl128 = unsafe { _mm_loadu_si128(lut16.as_ptr().cast()) };
+        let tbl = _mm512_broadcast_i32x4(tbl128);
+        let mask = _mm512_set1_epi8(0x0F);
+        while i + 64 <= n {
+            let v = _mm512_and_si512(unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) }, mask);
+            let r = _mm512_shuffle_epi8(tbl, v);
+            unsafe { _mm512_storeu_si512(dst.as_mut_ptr().add(i).cast(), r) };
+            i += 64;
+        }
+        while i < n {
+            dst[i] = lut16[(src[i] & 0x0F) as usize];
+            i += 1;
+        }
+    }
+
+    /// Full 128-entry ASCII LUT classification in ONE AVX-512 VBMI instruction (`vpermi2b`) per 64 B.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+    pub unsafe fn classify_ascii128_avx512vbmi(dst: &mut [u8], src: &[u8], lut128: &[u8; 128]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        let t0 = unsafe { _mm512_loadu_si512(lut128.as_ptr().cast()) };
+        let t1 = unsafe { _mm512_loadu_si512(lut128.as_ptr().add(64).cast()) };
+        let hi_bit = _mm512_set1_epi8(-128i8);
+        while i + 64 <= n {
+            let idx = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            // Mask off entries with bit 7 set (`idx >= 128` -> 0).
+            let k = _mm512_testn_epi8_mask(idx, hi_bit);
+            let r = _mm512_maskz_permutex2var_epi8(k, t0, idx, t1);
+            unsafe { _mm512_storeu_si512(dst.as_mut_ptr().add(i).cast(), r) };
+            i += 64;
+        }
+        while i < n {
+            let s = src[i];
+            dst[i] = if s < 128 { lut128[s as usize] } else { 0 };
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx512vpopcntdq")]
+    pub unsafe fn popcnt_u32_avx512(dst: &mut [u32], src: &[u32]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        while i + 16 <= n {
+            let v = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            let c = _mm512_popcnt_epi32(v);
+            unsafe { _mm512_storeu_si512(dst.as_mut_ptr().add(i).cast(), c) };
+            i += 16;
+        }
+        while i < n {
+            dst[i] = src[i].count_ones();
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw")]
+    pub unsafe fn count_eq_u8_avx512(src: &[u8], needle: u8) -> usize {
+        let n = src.len();
+        let mut i = 0usize;
+        let mut total = 0usize;
+        let vneedle = _mm512_set1_epi8(needle as i8);
+        while i + 64 <= n {
+            let v = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            let m = _mm512_cmpeq_epi8_mask(v, vneedle);
+            total += m.count_ones() as usize;
+            i += 64;
+        }
+        while i < n {
+            total += usize::from(src[i] == needle);
+            i += 1;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw")]
+    pub unsafe fn find_eq_masks_u8_avx512(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        let n = src.len();
+        let vneedle = _mm512_set1_epi8(needle as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            let m = _mm512_cmpeq_epi8_mask(v, vneedle);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut m = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw")]
+    pub unsafe fn find_crlf_masks_u8_avx512(out_masks: &mut [u64], src: &[u8]) -> usize {
+        let n = src.len();
+        let vlf = _mm512_set1_epi8(b'\n' as i8);
+        let vcr = _mm512_set1_epi8(b'\r' as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            let nl = _mm512_cmpeq_epi8_mask(v, vlf);
+            let cr = _mm512_cmpeq_epi8_mask(v, vcr);
+            let next_nl = (nl >> 1) | (u64::from(i + 64 < n && src[i + 64] == b'\n') << 63);
+            let m = nl | (cr & !next_nl);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let m = nl | (cr & !(nl >> 1));
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn find_eq_masks_u8_avx2(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        let n = src.len();
+        let vneedle = _mm256_set1_epi8(needle as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v0 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i).cast()) };
+            let v1 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i + 32).cast()) };
+            let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, vneedle)) as u32 as u64;
+            let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, vneedle)) as u32 as u64;
+            let m = m0 | (m1 << 32);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut m = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn find_crlf_masks_u8_avx2(out_masks: &mut [u64], src: &[u8]) -> usize {
+        let n = src.len();
+        let vlf = _mm256_set1_epi8(b'\n' as i8);
+        let vcr = _mm256_set1_epi8(b'\r' as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v0 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i).cast()) };
+            let v1 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i + 32).cast()) };
+            let nl = (_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, vlf)) as u32 as u64)
+                | ((_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, vlf)) as u32 as u64) << 32);
+            let cr = (_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, vcr)) as u32 as u64)
+                | ((_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, vcr)) as u32 as u64) << 32);
+            let next_nl = (nl >> 1) | (u64::from(i + 64 < n && src[i + 64] == b'\n') << 63);
+            let m = nl | (cr & !next_nl);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let m = nl | (cr & !(nl >> 1));
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn fma_f32_avx512(dst: &mut [f32], a: &[f32], b: &[f32], c: &[f32]) {
+        let n = dst.len();
+        let mut i = 0usize;
+        while i + 16 <= n {
+            let va = unsafe { _mm512_loadu_ps(a.as_ptr().add(i)) };
+            let vb = unsafe { _mm512_loadu_ps(b.as_ptr().add(i)) };
+            let vc = unsafe { _mm512_loadu_ps(c.as_ptr().add(i)) };
+            unsafe { _mm512_storeu_ps(dst.as_mut_ptr().add(i), _mm512_fmadd_ps(va, vb, vc)) };
+            i += 16;
+        }
+        while i < n {
+            dst[i] = a[i] * b[i] + c[i];
+            i += 1;
+        }
+    }
+
+    pub fn has_avx512vbmi() -> bool {
+        crate::x86::avx512() && std::is_x86_feature_detected!("avx512vbmi")
+    }
+
+    pub fn has_avx512vpopcntdq() -> bool {
+        crate::x86::avx512() && std::is_x86_feature_detected!("avx512vpopcntdq")
+    }
+}
+
+// ============================================================================
+// Runtime-dispatched public API
+// ============================================================================
+
+/// Per-element 32-bit popcount (`dst[i] = src[i].count_ones()`).
+pub fn popcnt_u32(dst: &mut [u32], src: &[u32]) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_popcnt_u32(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86_wide::has_avx512vpopcntdq() {
+        unsafe { x86_wide::popcnt_u32_avx512(dst, src) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::popcnt_u32(dst, src);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::popcnt_u32(dst, src);
+}
+
+/// Total set-bit count across a `u64` slice.
+pub fn popcnt_sum_u64(src: &[u64]) -> u64 {
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        return unsafe { crate::matrix::sme2::ukl_sme2_popcnt_sum_u64(src.as_ptr(), src.len()) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::popcnt_sum_u64(src)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::popcnt_sum_u64(src)
+}
+
+/// Wrapping inclusive prefix sum over a `u32` slice (`dst[i] = sum_{k=0..=i} src[k]`).
+pub fn prefix_sum_u32(dst: &mut [u32], src: &[u32]) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_prefix_sum_u32(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
+        return;
+    }
+    scalar::prefix_sum_u32(dst, src);
+}
+
+/// Count occurrences of byte `needle` in `src`.
+pub fn count_eq_u8(src: &[u8], needle: u8) -> usize {
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        return unsafe { crate::matrix::sme2::ukl_sme2_count_eq_u8(src.as_ptr(), src.len(), needle) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if crate::x86::avx512() {
+        return unsafe { x86_wide::count_eq_u8_avx512(src, needle) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::count_eq_u8(src, needle)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::count_eq_u8(src, needle)
+}
+
+/// Bulk 64-byte equality bitmask scanner (`A3`): writes one `u64` bitmask per 64 bytes of `src`
+/// (tail bits past `src.len()` are 0) and returns the total count of matching bytes.
+/// Dispatches to 512-bit Apple SME2 (`svcmpeq_n_u8` + `svaddp`), AVX-512BW (`_mm512_cmpeq_epi8_mask`),
+/// AVX2 (`_mm256_movemask_epi8`), or scalar fallback.
+pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+    assert!(out_masks.len() >= src.len().div_ceil(64));
+    if src.is_empty() {
+        return 0;
+    }
+    #[cfg(ukl_sme2)]
+    if src.len() >= 1024 && crate::matrix::sme2_available() {
+        return unsafe { crate::matrix::sme2::ukl_sme2_find_eq_masks_u8(out_masks.as_mut_ptr(), src.as_ptr(), src.len(), needle) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::x86::avx512() {
+            return unsafe { x86_wide::find_eq_masks_u8_avx512(out_masks, src, needle) };
+        }
+        if crate::x86::avx2() {
+            return unsafe { x86_wide::find_eq_masks_u8_avx2(out_masks, src, needle) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return neon::find_eq_masks_u8(out_masks, src, needle);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::find_eq_masks_u8(out_masks, src, needle)
+}
+
+/// Bulk 64-byte LF/CRLF line-terminator bitmask scanner (`A3`): single-pass `\n` + `\r` (excluding `\r`
+/// immediately followed by `\n`) into one `u64` bitmask per 64 bytes of `src`, returning total line-end count.
+pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
+    assert!(out_masks.len() >= src.len().div_ceil(64));
+    if src.is_empty() {
+        return 0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::x86::avx512() {
+            return unsafe { x86_wide::find_crlf_masks_u8_avx512(out_masks, src) };
+        }
+        if crate::x86::avx2() {
+            return unsafe { x86_wide::find_crlf_masks_u8_avx2(out_masks, src) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return neon::find_crlf_masks_u8(out_masks, src);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::find_crlf_masks_u8(out_masks, src)
+}
+
+/// Elementwise fused multiply-add: `dst[i] = a[i] * b[i] + c[i]`.
+pub fn fma_f32(dst: &mut [f32], a: &[f32], b: &[f32], c: &[f32]) {
+    assert_eq!(dst.len(), a.len());
+    assert_eq!(dst.len(), b.len());
+    assert_eq!(dst.len(), c.len());
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_fma_f32(dst.as_mut_ptr(), a.as_ptr(), b.as_ptr(), c.as_ptr(), dst.len()) };
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if crate::matrix::amx::available() {
+        unsafe { crate::matrix::amx::vec_fma_f32(dst, a, b, c) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if crate::x86::avx512() {
+        unsafe { x86_wide::fma_f32_avx512(dst, a, b, c) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::fma_f32(dst, a, b, c);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::fma_f32(dst, a, b, c);
+}
+
+/// Elementwise 3-way XOR: `dst[i] = a[i] ^ b[i] ^ c[i]` (uses 512-bit `sveor3_u32` on SME2).
+pub fn eor3_u32(dst: &mut [u32], a: &[u32], b: &[u32], c: &[u32]) {
+    assert_eq!(dst.len(), a.len());
+    assert_eq!(dst.len(), b.len());
+    assert_eq!(dst.len(), c.len());
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_eor3_u32(dst.as_mut_ptr(), a.as_ptr(), b.as_ptr(), c.as_ptr(), dst.len()) };
+        return;
+    }
+    scalar::eor3_u32(dst, a, b, c);
+}
+
+/// Hardware 16×16 `u32` matrix transpose (SME2 ZA → Apple AMX `EXTRX` → NEON 4×4 → Scalar).
+pub fn transpose_16x16_u32(dst: &mut [u32], dst_stride: usize, src: &[u32], src_stride: usize) {
+    assert!(src.len() >= 15 * src_stride + 16 && dst.len() >= 15 * dst_stride + 16);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_transpose_16x16_u32(
+                dst.as_mut_ptr(),
+                dst_stride as u32,
+                src.as_ptr(),
+                src_stride as u32,
+            );
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if crate::matrix::amx::available() {
+        unsafe { crate::matrix::amx::transpose_16x16_u32(dst, dst_stride, src, src_stride) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::transpose_16x16_u32(dst, dst_stride, src, src_stride);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::transpose_16x16_u32(dst, dst_stride, src, src_stride);
+}
+
+/// Batched hardware 16×16 `u32` matrix transpose over `num_tiles` contiguous 256-word tiles
+/// (amortizes `smstart`/`smstop` on SME2 and `amx_set`/`amx_clr` on Apple AMX across the batch).
+pub fn transpose_16x16_u32_batch(dst: &mut [u32], src: &[u32], num_tiles: usize) {
+    assert!(dst.len() >= num_tiles * 256 && src.len() >= num_tiles * 256);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_transpose_16x16_u32_batch(dst.as_mut_ptr(), src.as_ptr(), num_tiles) };
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if crate::matrix::amx::available() {
+        unsafe { crate::matrix::amx::transpose_16x16_u32_batch(dst, src, num_tiles) };
+        return;
+    }
+    for t in 0..num_tiles {
+        transpose_16x16_u32(&mut dst[t * 256..(t + 1) * 256], 16, &src[t * 256..(t + 1) * 256], 16);
+    }
+}
+
+/// Hardware 64×64 `u8` matrix transpose (SME2 ZA → Scalar).
+pub fn transpose_64x64_u8(dst: &mut [u8], dst_stride: usize, src: &[u8], src_stride: usize) {
+    assert!(src.len() >= 63 * src_stride + 64 && dst.len() >= 63 * dst_stride + 64);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_transpose_64x64_u8(
+                dst.as_mut_ptr(),
+                dst_stride as u32,
+                src.as_ptr(),
+                src_stride as u32,
+            );
+        }
+        return;
+    }
+    scalar::transpose_64x64_u8(dst, dst_stride, src, src_stride);
+}
+
+/// Batched hardware 64×64 `u8` matrix transpose over `num_tiles` contiguous 4 KB tiles.
+pub fn transpose_64x64_u8_batch(dst: &mut [u8], src: &[u8], num_tiles: usize) {
+    assert!(dst.len() >= num_tiles * 4096 && src.len() >= num_tiles * 4096);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_transpose_64x64_u8_batch(dst.as_mut_ptr(), src.as_ptr(), num_tiles) };
+        return;
+    }
+    for t in 0..num_tiles {
+        scalar::transpose_64x64_u8(&mut dst[t * 4096..(t + 1) * 4096], 64, &src[t * 4096..(t + 1) * 4096], 64);
+    }
+}
+
+/// 4-field AoS → SoA unpack of `n` `[u32; 4]` records (SME2 512-bit `svld4_u32` → NEON `vld4q_u32` → Scalar).
+pub fn aos4_to_soa4_u32(out0: &mut [u32], out1: &mut [u32], out2: &mut [u32], out3: &mut [u32], src: &[u32]) {
+    let n = out0.len();
+    assert!(out1.len() == n && out2.len() == n && out3.len() == n && src.len() >= n * 4);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_aos4_to_soa4_u32(
+                out0.as_mut_ptr(),
+                out1.as_mut_ptr(),
+                out2.as_mut_ptr(),
+                out3.as_mut_ptr(),
+                src.as_ptr(),
+                n,
+            );
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::aos4_to_soa4_u32(out0, out1, out2, out3, src);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::aos4_to_soa4_u32(out0, out1, out2, out3, src);
+}
+
+/// 4-field SoA → AoS pack of `n` `[u32; 4]` records (SME2 512-bit `svst4_u32` → NEON `vst4q_u32` → Scalar).
+pub fn soa4_to_aos4_u32(dst: &mut [u32], in0: &[u32], in1: &[u32], in2: &[u32], in3: &[u32]) {
+    let n = in0.len();
+    assert!(in1.len() == n && in2.len() == n && in3.len() == n && dst.len() >= n * 4);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_soa4_to_aos4_u32(
+                dst.as_mut_ptr(),
+                in0.as_ptr(),
+                in1.as_ptr(),
+                in2.as_ptr(),
+                in3.as_ptr(),
+                n,
+            );
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::soa4_to_aos4_u32(dst, in0, in1, in2, in3);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::soa4_to_aos4_u32(dst, in0, in1, in2, in3);
+}
+
+/// 4-bit LUT classification (`dst[i] = lut16[src[i] & 0x0F]`):
+/// SME2 `svtbl_u8` (64 B/op) → AVX-512 `vpshufb` (64 B/op) → AVX2 (32 B/op) → NEON `vqtbl1q_u8` (16 B/op) → Scalar.
+pub fn classify_u4(dst: &mut [u8], src: &[u8], lut16: &[u8; 16]) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_classify_u4(dst.as_mut_ptr(), src.as_ptr(), dst.len(), lut16.as_ptr()) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::x86::avx512() {
+            unsafe { x86_wide::classify_u4_avx512(dst, src, lut16) };
+            return;
+        }
+        if crate::x86::avx2() {
+            unsafe { x86_wide::classify_u4_avx2(dst, src, lut16) };
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::classify_u4(dst, src, lut16);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::classify_u4(dst, src, lut16);
+}
+
+/// Full 128-entry ASCII LUT classification (`dst[i] = src[i] < 128 ? lut128[src[i]] : 0`):
+/// SME2 `svtbl2_u8` (64 B/op in 1 op) → AVX-512VBMI `vpermi2b` (64 B/op in 1 op) → NEON 2× `vqtbl4q_u8` (16 B/op) → Scalar.
+pub fn classify_ascii128(dst: &mut [u8], src: &[u8], lut128: &[u8; 128]) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_classify_ascii128(dst.as_mut_ptr(), src.as_ptr(), dst.len(), lut128.as_ptr()) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86_wide::has_avx512vbmi() {
+        unsafe { x86_wide::classify_ascii128_avx512vbmi(dst, src, lut128) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        neon::classify_ascii128(dst, src, lut128);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::classify_ascii128(dst, src, lut128);
+}
+
+/// 16 parallel 16-element exact `u32` inclusive prefix scans (SME2 ZA vertical scan → Scalar).
+pub fn scan16_rows_u32(dst: &mut [u32], dst_stride: usize, src: &[u32], src_stride: usize) {
+    assert!(src.len() >= 15 * src_stride + 16 && dst.len() >= 15 * dst_stride + 16);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_scan16_rows_u32(
+                dst.as_mut_ptr(),
+                dst_stride as u32,
+                src.as_ptr(),
+                src_stride as u32,
+            );
+        }
+        return;
+    }
+    scalar::scan16_rows_u32(dst, dst_stride, src, src_stride);
+}
+
+/// Batched 16×16 parallel exact `u32` inclusive prefix scans across `num_tiles` contiguous tiles.
+pub fn scan16_rows_u32_batch(dst: &mut [u32], src: &[u32], num_tiles: usize) {
+    assert!(dst.len() >= num_tiles * 256 && src.len() >= num_tiles * 256);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_scan16_rows_u32_batch(dst.as_mut_ptr(), src.as_ptr(), num_tiles) };
+        return;
+    }
+    for t in 0..num_tiles {
+        scalar::scan16_rows_u32(&mut dst[t * 256..(t + 1) * 256], 16, &src[t * 256..(t + 1) * 256], 16);
+    }
+}
+
+/// 16 parallel 16-element `f32` inclusive prefix scans (SME2 ZA → Apple AMX `FMA32` matmul → Scalar).
+pub fn scan16_rows_f32(dst: &mut [f32], dst_stride: usize, src: &[f32], src_stride: usize) {
+    assert!(src.len() >= 15 * src_stride + 16 && dst.len() >= 15 * dst_stride + 16);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_scan16_rows_f32(
+                dst.as_mut_ptr(),
+                dst_stride as u32,
+                src.as_ptr(),
+                src_stride as u32,
+            );
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if crate::matrix::amx::available() {
+        unsafe { crate::matrix::amx::scan16_rows_f32(dst, dst_stride, src, src_stride) };
+        return;
+    }
+    scalar::scan16_rows_f32(dst, dst_stride, src, src_stride);
+}
+
+/// Batched 16×16 parallel `f32` inclusive prefix scans across `num_tiles` contiguous tiles.
+pub fn scan16_rows_f32_batch(dst: &mut [f32], src: &[f32], num_tiles: usize) {
+    assert!(dst.len() >= num_tiles * 256 && src.len() >= num_tiles * 256);
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_scan16_rows_f32_batch(dst.as_mut_ptr(), src.as_ptr(), num_tiles) };
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if crate::matrix::amx::available() {
+        unsafe { crate::matrix::amx::scan16_rows_f32_batch(dst, src, num_tiles) };
+        return;
+    }
+    for t in 0..num_tiles {
+        scalar::scan16_rows_f32(&mut dst[t * 256..(t + 1) * 256], 16, &src[t * 256..(t + 1) * 256], 16);
+    }
+}
+
+/// 16 parallel 16-element exact `i16 -> i32` inclusive prefix scans (Apple AMX `MAC16` matmul → Scalar).
+pub fn scan16_rows_i16_to_i32(dst: &mut [i32], dst_stride: usize, src: &[i16], src_stride: usize) {
+    assert!(src.len() >= 15 * src_stride + 16 && dst.len() >= 15 * dst_stride + 16);
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if crate::matrix::amx::available() {
+        unsafe { crate::matrix::amx::scan16_rows_i16_to_i32(dst, dst_stride, src, src_stride) };
+        return;
+    }
+    scalar::scan16_rows_i16_to_i32(dst, dst_stride, src, src_stride);
+}
+
+/// 256-entry ByteSet bitmask scan for format-16 `code_groups`: bit `j` of `out_masks[g]` is 1 iff
+/// `mem256[codes[64*g + j]] != 0` (where each entry of `mem256` is `0` or `1`).
+/// Dispatches to 512-bit Apple SME2 (`svtbl2_u8` + `svdot_u32` + `svuzp1`), x86-64 AVX-512VBMI
+/// (`_mm512_permutex2var_epi8` + `_mm512_test_epi8_mask`), or returns `false` so caller uses its
+/// `Simd8x64` nibble path.
+#[inline]
+pub fn try_match_byteset256_masks_u8(out_masks: &mut [u64], codes: &[u8], mem256: &[u8; 256], has_hi: bool) -> bool {
+    let words = codes.len().div_ceil(64);
+    assert!(out_masks.len() >= words);
+    #[cfg(ukl_sme2)]
+    if codes.len() >= 2048 && crate::matrix::sme2_available() {
+        unsafe {
+            crate::matrix::sme2::ukl_sme2_match_byteset256_masks_u8(
+                out_masks.as_mut_ptr(),
+                codes.as_ptr(),
+                codes.len(),
+                mem256.as_ptr(),
+                u32::from(has_hi),
+            );
+        }
+        return true;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if codes.len() >= 64 && x86_wide::has_avx512vbmi() {
+        #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+        unsafe fn avx512_vbmi_match(out_masks: &mut [u64], codes: &[u8], mem256: &[u8; 256], has_hi: bool) {
+            use core::arch::x86_64::*;
+            unsafe {
+                let t0 = _mm512_loadu_si512(mem256.as_ptr().cast());
+                let t1 = _mm512_loadu_si512(mem256.as_ptr().add(64).cast());
+                let t2 = _mm512_loadu_si512(mem256.as_ptr().add(128).cast());
+                let t3 = _mm512_loadu_si512(mem256.as_ptr().add(192).cast());
+                let msb = _mm512_set1_epi8(-128i8);
+                let mut i = 0usize;
+                let mut w = 0usize;
+                while i + 64 <= codes.len() {
+                    let v = _mm512_loadu_si512(codes.as_ptr().add(i).cast());
+                    let hi_mask = _mm512_movepi8_mask(v);
+                    let lo_hit = _mm512_maskz_permutex2var_epi8(!hi_mask, t0, v, t1);
+                    let hit = if has_hi {
+                        let hi_hit = _mm512_maskz_permutex2var_epi8(hi_mask, t2, _mm512_xor_si512(v, msb), t3);
+                        _mm512_or_si512(lo_hit, hi_hit)
+                    } else {
+                        lo_hit
+                    };
+                    out_masks[w] = _mm512_test_epi8_mask(hit, hit);
+                    i += 64;
+                    w += 1;
+                }
+                if i < codes.len() {
+                    let rem = codes.len() - i;
+                    let mut m = 0u64;
+                    for j in 0..rem {
+                        m |= u64::from(mem256[usize::from(codes[i + j])] != 0) << j;
+                    }
+                    out_masks[w] = m;
+                }
+            }
+        }
+        unsafe { avx512_vbmi_match(out_masks, codes, mem256, has_hi) };
+        return true;
+    }
+    let _ = (out_masks, codes, mem256, has_hi);
+    false
+}
+
+/// 512-bit batched Stage-1 ASCII-128 multi-class bitmask packer for `*_lean` language lexers
+/// (`rust_lean`, `ecma_lean`, `python_lean`, `c_lean`): processes `n_blocks = src.len() / 64`
+/// full 64-byte blocks into `out[0..n_blocks]` where bit `j` of `out[b][m]` is
+/// `(src[64*b + j] < 128) && ((lut128[src[64*b + j]] >> m) & 1)`.
+///
+/// If `first_nul` is `Some(slot)`, writes `Some(offset)` of the first NUL byte in the full
+/// blocks (or `None` if none). Dispatches to 512-bit Apple SME2 (`svtbl2_u8` + `svdot_u32` +
+/// `svuzp1` for `>= 32` blocks = 2 KB) or x86-64 AVX-512VBMI (`_mm512_maskz_permutex2var_epi8` +
+/// `_mm512_test_epi8_mask` for `>= 4` blocks = 256 B); returns `false` if caller should use
+/// its `Simd8x64` path.
+#[inline]
+pub fn try_stage1_ascii128_masks<const M: usize>(
+    out: &mut [[u64; M]],
+    src: &[u8],
+    lut128: &[u8; 128],
+    first_nul: Option<&mut Option<usize>>,
+) -> bool {
+    const { assert!(M >= 1 && M <= 8, "at most 8 class bits per u8 LUT entry") };
+    let n_blocks = src.len() / 64;
+    if n_blocks == 0 || out.len() < n_blocks {
+        return false;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use core::arch::aarch64::*;
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let track_nul = first_nul.is_some();
+        let mut nul: Option<usize> = None;
+        // SAFETY: NEON is mandatory on aarch64; `n_blocks * 64 <= src.len()` and `out.len() >= n_blocks`.
+        unsafe {
+            let lp = lut128.as_ptr();
+            let t_lo = uint8x16x4_t(vld1q_u8(lp), vld1q_u8(lp.add(16)), vld1q_u8(lp.add(32)), vld1q_u8(lp.add(48)));
+            let t_hi = uint8x16x4_t(vld1q_u8(lp.add(64)), vld1q_u8(lp.add(80)), vld1q_u8(lp.add(96)), vld1q_u8(lp.add(112)));
+            let off64 = vdupq_n_u8(64);
+            let place = vld1q_u8(PLACE.as_ptr());
+            let mut blk = 0usize;
+            while blk < n_blocks {
+                let p = src.as_ptr().add(blk * 64);
+                let v0 = vld1q_u8(p);
+                let v1 = vld1q_u8(p.add(16));
+                let v2 = vld1q_u8(p.add(32));
+                let v3 = vld1q_u8(p.add(48));
+                if track_nul && nul.is_none() {
+                    let mn = vminq_u8(vminq_u8(v0, v1), vminq_u8(v2, v3));
+                    if vminvq_u8(mn) == 0 {
+                        for j in 0..64 {
+                            if *p.add(j) == 0 {
+                                nul = Some(blk * 64 + j);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let c0 = vorrq_u8(vqtbl4q_u8(t_lo, v0), vqtbl4q_u8(t_hi, vsubq_u8(v0, off64)));
+                let c1 = vorrq_u8(vqtbl4q_u8(t_lo, v1), vqtbl4q_u8(t_hi, vsubq_u8(v1, off64)));
+                let c2 = vorrq_u8(vqtbl4q_u8(t_lo, v2), vqtbl4q_u8(t_hi, vsubq_u8(v2, off64)));
+                let c3 = vorrq_u8(vqtbl4q_u8(t_lo, v3), vqtbl4q_u8(t_hi, vsubq_u8(v3, off64)));
+                let dst = out.get_unchecked_mut(blk);
+                let mut m = 0usize;
+                while m < M {
+                    let bit = vdupq_n_u8(1u8 << m);
+                    let r0 = vandq_u8(vtstq_u8(c0, bit), place);
+                    let r1 = vandq_u8(vtstq_u8(c1, bit), place);
+                    let r2 = vandq_u8(vtstq_u8(c2, bit), place);
+                    let r3 = vandq_u8(vtstq_u8(c3, bit), place);
+                    let s = vpaddq_u8(vpaddq_u8(r0, r1), vpaddq_u8(r2, r3));
+                    let s = vpaddq_u8(s, s);
+                    *dst.get_unchecked_mut(m) = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s));
+                    m += 1;
+                }
+                blk += 1;
+            }
+        }
+        if let Some(slot) = first_nul {
+            *slot = nul;
+        }
+        return true;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if n_blocks >= 4 && x86_wide::has_avx512vbmi() {
+        #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+        unsafe fn avx512vbmi_stage1<const M: usize>(
+            out: &mut [[u64; M]],
+            src: &[u8],
+            n_blocks: usize,
+            lut128: &[u8; 128],
+            track_nul: bool,
+        ) -> Option<usize> {
+            use core::arch::x86_64::*;
+            unsafe {
+                let t0 = _mm512_loadu_si512(lut128.as_ptr().cast());
+                let t1 = _mm512_loadu_si512(lut128.as_ptr().add(64).cast());
+                let z = _mm512_setzero_si512();
+                let mut nul = None;
+                for blk in 0..n_blocks {
+                    let v = _mm512_loadu_si512(src.as_ptr().add(blk * 64).cast());
+                    if track_nul && nul.is_none() {
+                        let zm = _mm512_cmpeq_epi8_mask(v, z);
+                        if zm != 0 {
+                            nul = Some(blk * 64 + zm.trailing_zeros() as usize);
+                        }
+                    }
+                    let ascii = !_mm512_movepi8_mask(v);
+                    let cls = _mm512_maskz_permutex2var_epi8(ascii, t0, v, t1);
+                    let dst = out.get_unchecked_mut(blk);
+                    for m in 0..M {
+                        dst[m] = _mm512_test_epi8_mask(cls, _mm512_set1_epi8((1u8 << m) as i8));
+                    }
+                }
+                nul
+            }
+        }
+        let nul = unsafe { avx512vbmi_stage1::<M>(out, src, n_blocks, lut128, first_nul.is_some()) };
+        if let Some(slot) = first_nul {
+            *slot = nul;
+        }
+        return true;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (out, src, lut128, first_nul);
+        false
+    }
+}
+
+/// Hardware-accelerated Batcher 16×8 `u64` sorting network + 16×8 → 8×16 transpose across
+/// `num_blocks` contiguous 128-element (`16 rows × 8 lanes`) blocks (`setfix::keysort::sort_lanes`).
+/// Uses 512-bit Apple SME2 (`svmin_u64`/`svmax_u64` + ZA 64-bit tile transpose) or x86-64 AVX-512F
+/// (`_mm512_min_epu64`/`_mm512_max_epu64`); returns `false` if caller should run its portable SIMD path.
+#[inline]
+pub fn try_sort_u64_blocks_16x8(src: &[u64], dst: &mut [u64]) -> bool {
+    if src.is_empty() || !src.len().is_multiple_of(128) || dst.len() < src.len() {
+        return false;
+    }
+    let num_blocks = src.len() / 128;
+    #[cfg(ukl_sme2)]
+    if crate::matrix::sme2_available() {
+        unsafe { crate::matrix::sme2::ukl_sme2_sort_u64_blocks_16x8(src.as_ptr(), dst.as_mut_ptr(), num_blocks) };
+        return true;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if crate::x86::avx512() {
+        #[target_feature(enable = "avx512f")]
+        unsafe fn avx512_sort_blocks(src: &[u64], dst: &mut [u64], num_blocks: usize) {
+            use core::arch::x86_64::*;
+            const NET: [(usize, usize); 63] = [
+                (0,1),(2,3),(4,5),(6,7),(8,9),(10,11),(12,13),(14,15),
+                (0,2),(1,3),(4,6),(5,7),(8,10),(9,11),(12,14),(13,15),
+                (1,2),(5,6),(9,10),(13,14),
+                (0,4),(1,5),(2,6),(3,7),(8,12),(9,13),(10,14),(11,15),
+                (2,4),(3,5),(10,12),(11,13),
+                (1,2),(3,4),(5,6),(9,10),(11,12),(13,14),
+                (0,8),(1,9),(2,10),(3,11),(4,12),(5,13),(6,14),(7,15),
+                (4,8),(5,9),(6,10),(7,11),
+                (2,4),(3,5),(6,8),(7,9),(10,12),(11,13),
+                (1,2),(3,4),(5,6),(7,8),(9,10),(11,12),(13,14),
+            ];
+            unsafe {
+                for blk in 0..num_blocks {
+                    let s = src.as_ptr().add(blk * 128);
+                    let d = dst.as_mut_ptr().add(blk * 128);
+                    let mut v = [_mm512_setzero_si512(); 16];
+                    for r in 0..16 {
+                        v[r] = _mm512_loadu_si512(s.add(r * 8).cast());
+                    }
+                    for &(i, j) in &NET {
+                        let (x, y) = (v[i], v[j]);
+                        v[i] = _mm512_min_epu64(x, y);
+                        v[j] = _mm512_max_epu64(x, y);
+                    }
+                    let mut tmp = [0u64; 8];
+                    for r in 0..16 {
+                        _mm512_storeu_si512(tmp.as_mut_ptr().cast(), v[r]);
+                        for l in 0..8 {
+                            *d.add(l * 16 + r) = tmp[l];
+                        }
+                    }
+                }
+            }
+        }
+        unsafe { avx512_sort_blocks(src, dst, num_blocks) };
+        return true;
+    }
+    let _ = (src, dst, num_blocks);
+    false
+}
+
+/// Bit-width-aware fused-histogram 11-bit LSD radix sort for packed unsigned `u64` keys
+/// (`setfix::runs::sort_one_value` and `sort_narrow`).
+///
+/// - Checks monotonic/nearly-sorted runs in one linear pass (0 descents → returns immediately;
+///   nearly-sorted runs with `< n/32` descents → delegates to `sort_unstable` / driftsort).
+/// - For general unsorted keys with `n >= 2048`, computes all active 11-bit histograms in ONE
+///   fused pass, skips any constant digit position in O(1), and scatters into `scratch`
+///   (`scratch.len() >= keys.len()`, zero memset overhead via `MaybeUninit`).
+/// - Returns `true` if sorted by fast path (presorted or radix), `false` if caller should run
+///   its comparison sort (`n < 2048` or nearly-sorted run).
+pub fn try_radix_sort_u64_bits(keys: &mut [u64], scratch: &mut [core::mem::MaybeUninit<u64>], total_bits: u32) -> bool {
+    let n = keys.len();
+    if n < 2 {
+        return true;
+    }
+    // Single pass: check for already-sorted / nearly-sorted runs before allocating/histogramming.
+    let mut descents = 0usize;
+    let mut prev = keys[0];
+    for &k in &keys[1..] {
+        descents += usize::from(k < prev);
+        prev = k;
+    }
+    if descents == 0 {
+        return true;
+    }
+    if n < 2048 || descents * 32 < n || scratch.len() < n {
+        return false;
+    }
+    const RADIX_BITS: u32 = 11;
+    const RADIX: usize = 1 << RADIX_BITS;
+    const MASK: u64 = (RADIX - 1) as u64;
+    let passes = total_bits.clamp(1, 64).div_ceil(RADIX_BITS) as usize;
+    let mut hists = [[0u32; RADIX]; 6];
+    let first = keys[0];
+    // Fused single-read histogram pass for all active 11-bit digits (4x unrolled for ILP).
+    match passes {
+        1 => {
+            for &k in keys.iter() {
+                hists[0][(k & MASK) as usize] += 1;
+            }
+        }
+        2 => {
+            for &k in keys.iter() {
+                hists[0][(k & MASK) as usize] += 1;
+                hists[1][((k >> 11) & MASK) as usize] += 1;
+            }
+        }
+        3 => {
+            for &k in keys.iter() {
+                hists[0][(k & MASK) as usize] += 1;
+                hists[1][((k >> 11) & MASK) as usize] += 1;
+                hists[2][((k >> 22) & MASK) as usize] += 1;
+            }
+        }
+        4 => {
+            for &k in keys.iter() {
+                hists[0][(k & MASK) as usize] += 1;
+                hists[1][((k >> 11) & MASK) as usize] += 1;
+                hists[2][((k >> 22) & MASK) as usize] += 1;
+                hists[3][((k >> 33) & MASK) as usize] += 1;
+            }
+        }
+        5 => {
+            for &k in keys.iter() {
+                hists[0][(k & MASK) as usize] += 1;
+                hists[1][((k >> 11) & MASK) as usize] += 1;
+                hists[2][((k >> 22) & MASK) as usize] += 1;
+                hists[3][((k >> 33) & MASK) as usize] += 1;
+                hists[4][((k >> 44) & MASK) as usize] += 1;
+            }
+        }
+        _ => {
+            for &k in keys.iter() {
+                hists[0][(k & MASK) as usize] += 1;
+                hists[1][((k >> 11) & MASK) as usize] += 1;
+                hists[2][((k >> 22) & MASK) as usize] += 1;
+                hists[3][((k >> 33) & MASK) as usize] += 1;
+                hists[4][((k >> 44) & MASK) as usize] += 1;
+                hists[5][((k >> 55) & MASK) as usize] += 1;
+            }
+        }
+    }
+
+    let mut active = [0u32; 6];
+    let mut n_active = 0usize;
+    for p in 0..passes {
+        let shift = (p as u32) * RADIX_BITS;
+        let first_d = ((first >> shift) & MASK) as usize;
+        if hists[p][first_d] as usize == n {
+            continue;
+        }
+        // Exclusive prefix sum in place.
+        let mut sum = 0u32;
+        for c in hists[p].iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum = sum.wrapping_add(v);
+        }
+        active[n_active] = p as u32;
+        n_active += 1;
+    }
+    if n_active == 0 {
+        return true;
+    }
+
+    // First active pass: keys -> scratch (initializes all `n` slots of `scratch`).
+    let p0 = active[0] as usize;
+    let s0 = active[0] * RADIX_BITS;
+    {
+        let off = &mut hists[p0];
+        let dst_ptr = scratch.as_mut_ptr().cast::<u64>();
+        for &k in keys.iter() {
+            let d = ((k >> s0) & MASK) as usize;
+            let pos = off[d] as usize;
+            off[d] = (pos + 1) as u32;
+            // SAFETY: prefix sum guarantees `pos < n` and every `0..n` is written exactly once.
+            unsafe { dst_ptr.add(pos).write(k) };
+        }
+    }
+    // SAFETY: all `n` elements of `scratch[..n]` were just initialized.
+    let buf: &mut [u64] = unsafe { core::slice::from_raw_parts_mut(scratch.as_mut_ptr().cast::<u64>(), n) };
+    let mut in_buf = true;
+    for &pa in &active[1..n_active] {
+        let p = pa as usize;
+        let shift = pa * RADIX_BITS;
+        let off = &mut hists[p];
+        if in_buf {
+            let dst_ptr = keys.as_mut_ptr();
+            for &k in buf.iter() {
+                let d = ((k >> shift) & MASK) as usize;
+                let pos = off[d] as usize;
+                off[d] = (pos + 1) as u32;
+                unsafe { dst_ptr.add(pos).write(k) };
+            }
+        } else {
+            let dst_ptr = buf.as_mut_ptr();
+            for &k in keys.iter() {
+                let d = ((k >> shift) & MASK) as usize;
+                let pos = off[d] as usize;
+                off[d] = (pos + 1) as u32;
+                unsafe { dst_ptr.add(pos).write(k) };
+            }
+        }
+        in_buf = !in_buf;
+    }
+    if in_buf {
+        keys.copy_from_slice(buf);
+    }
+    true
+}
+
+/// Bit-width-aware fused-histogram 8-bit LSD radix sort for packed 128-bit keys `[hi, lo]`
+/// (`setfix::runs::sort_wide`). Skips constant bytes in O(1) and returns immediately on presorted input.
+pub fn try_radix_sort_u128_bits(
+    keys: &mut [[u64; 2]],
+    scratch: &mut [core::mem::MaybeUninit<[u64; 2]>],
+    total_bits: u32,
+) -> bool {
+    let n = keys.len();
+    if n < 2 {
+        return true;
+    }
+    let mut descents = 0usize;
+    let mut prev = keys[0];
+    for &k in &keys[1..] {
+        descents += usize::from(k < prev);
+        prev = k;
+    }
+    if descents == 0 {
+        return true;
+    }
+    if n < 2048 || descents * 32 < n || scratch.len() < n {
+        return false;
+    }
+    let bytes = total_bits.clamp(1, 128).div_ceil(8) as usize;
+    let mut hists = [[0u32; 256]; 16];
+    let first = keys[0];
+    for &k in keys.iter() {
+        let lo = k[1];
+        let hi = k[0];
+        let lo_bytes = bytes.min(8);
+        for p in 0..lo_bytes {
+            hists[p][((lo >> (p * 8)) & 0xff) as usize] += 1;
+        }
+        for p in 8..bytes {
+            hists[p][((hi >> ((p - 8) * 8)) & 0xff) as usize] += 1;
+        }
+    }
+    let mut active = [0u8; 16];
+    let mut n_active = 0usize;
+    for p in 0..bytes {
+        let first_d = if p < 8 {
+            ((first[1] >> (p * 8)) & 0xff) as usize
+        } else {
+            ((first[0] >> ((p - 8) * 8)) & 0xff) as usize
+        };
+        if hists[p][first_d] as usize == n {
+            continue;
+        }
+        let mut sum = 0u32;
+        for c in hists[p].iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum = sum.wrapping_add(v);
+        }
+        active[n_active] = p as u8;
+        n_active += 1;
+    }
+    if n_active == 0 {
+        return true;
+    }
+
+    let scatter = |src: &[[u64; 2]], dst_ptr: *mut [u64; 2], p: usize, off: &mut [u32; 256]| {
+        if p < 8 {
+            let sh = p * 8;
+            for &k in src {
+                let d = ((k[1] >> sh) & 0xff) as usize;
+                let pos = off[d] as usize;
+                off[d] = (pos + 1) as u32;
+                unsafe { dst_ptr.add(pos).write(k) };
+            }
+        } else {
+            let sh = (p - 8) * 8;
+            for &k in src {
+                let d = ((k[0] >> sh) & 0xff) as usize;
+                let pos = off[d] as usize;
+                off[d] = (pos + 1) as u32;
+                unsafe { dst_ptr.add(pos).write(k) };
+            }
+        }
+    };
+
+    let p0 = active[0] as usize;
+    scatter(keys, scratch.as_mut_ptr().cast::<[u64; 2]>(), p0, &mut hists[p0]);
+    // SAFETY: all `n` elements of `scratch[..n]` were just initialized.
+    let buf: &mut [[u64; 2]] = unsafe { core::slice::from_raw_parts_mut(scratch.as_mut_ptr().cast::<[u64; 2]>(), n) };
+    let mut in_buf = true;
+    for &pa in &active[1..n_active] {
+        let p = pa as usize;
+        if in_buf {
+            scatter(buf, keys.as_mut_ptr(), p, &mut hists[p]);
+        } else {
+            scatter(keys, buf.as_mut_ptr(), p, &mut hists[p]);
+        }
+        in_buf = !in_buf;
+    }
+    if in_buf {
+        keys.copy_from_slice(buf);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::time::Instant;
+    use std::vec;
+    use std::vec::Vec;
+
+    #[test]
+    fn p4_streaming_vec_ops_match_scalar() {
+        let wb = wide_backend();
+        std::eprintln!("active wide_ops backend: {wb:?}");
+        for &n in &[0usize, 1, 3, 4, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257, 1025] {
+            let src_u32: Vec<u32> = (0..n).map(|i| (i as u32).wrapping_mul(0x9E37_79B9).rotate_left((i % 31) as u32) ^ 0xA5A5_5A5A).collect();
+            let mut got = vec![0u32; n];
+            let mut want = vec![0u32; n];
+            popcnt_u32(&mut got, &src_u32);
+            scalar::popcnt_u32(&mut want, &src_u32);
+            assert_eq!(got, want, "{wb:?} popcnt_u32 n={n}");
+
+            let src_u64: Vec<u64> = (0..n).map(|i| (i as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9).rotate_right((i % 61) as u32)).collect();
+            assert_eq!(popcnt_sum_u64(&src_u64), scalar::popcnt_sum_u64(&src_u64), "{wb:?} popcnt_sum_u64 n={n}");
+
+            prefix_sum_u32(&mut got, &src_u32);
+            scalar::prefix_sum_u32(&mut want, &src_u32);
+            assert_eq!(got, want, "{wb:?} prefix_sum_u32 n={n}");
+
+            let bytes: Vec<u8> = (0..n).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+            for needle in [0u8, 11, 48, 250, 255] {
+                assert_eq!(count_eq_u8(&bytes, needle), scalar::count_eq_u8(&bytes, needle), "{wb:?} count_eq_u8 n={n} needle={needle}");
+            }
+
+            let af: Vec<f32> = (0..n).map(|i| ((i % 19) as f32 - 9.0) * 0.25).collect();
+            let bf: Vec<f32> = (0..n).map(|i| ((i % 17) as f32 - 8.0) * 0.5).collect();
+            let cf: Vec<f32> = (0..n).map(|i| ((i % 13) as f32 - 6.0) * 0.125).collect();
+            let mut got_f = vec![0.0f32; n];
+            let mut want_f = vec![0.0f32; n];
+            fma_f32(&mut got_f, &af, &bf, &cf);
+            scalar::fma_f32(&mut want_f, &af, &bf, &cf);
+            for i in 0..n {
+                assert!((got_f[i] - want_f[i]).abs() <= 1e-5, "{wb:?} fma_f32 n={n} [{i}]: got={} want={}", got_f[i], want_f[i]);
+            }
+
+            let b_u32: Vec<u32> = (0..n).map(|i| (i as u32).wrapping_mul(0x85EB_CA6B)).collect();
+            let c_u32: Vec<u32> = (0..n).map(|i| (i as u32).wrapping_mul(0xC2B2_AE35)).collect();
+            eor3_u32(&mut got, &src_u32, &b_u32, &c_u32);
+            scalar::eor3_u32(&mut want, &src_u32, &b_u32, &c_u32);
+            assert_eq!(got, want, "{wb:?} eor3_u32 n={n}");
+        }
+    }
+
+    #[test]
+    fn p5_transpose_and_aos_soa_match_scalar() {
+        let wb = wide_backend();
+        for (src_stride, dst_stride) in [(16usize, 16usize), (20, 24), (32, 16)] {
+            // Exercise all 32 bits including bit 31 (sign bit) to verify bit-exact raw transpose.
+            let src: Vec<u32> = (0..16 * src_stride)
+                .map(|i| (i as u32).wrapping_mul(0x9E37_79B9).wrapping_add(3) ^ if i % 2 == 0 { 0x8000_0000 } else { 0 })
+                .collect();
+            let mut got = vec![0xDEAD_BEEFu32; 16 * dst_stride];
+            let mut want = got.clone();
+            transpose_16x16_u32(&mut got, dst_stride, &src, src_stride);
+            scalar::transpose_16x16_u32(&mut want, dst_stride, &src, src_stride);
+            assert_eq!(got, want, "{wb:?} transpose_16x16_u32 stride=({src_stride},{dst_stride})");
+        }
+
+        for (src_stride, dst_stride) in [(64usize, 64usize), (72, 80)] {
+            let src: Vec<u8> = (0..64 * src_stride).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect();
+            let mut got = vec![0xAAu8; 64 * dst_stride];
+            let mut want = got.clone();
+            transpose_64x64_u8(&mut got, dst_stride, &src, src_stride);
+            scalar::transpose_64x64_u8(&mut want, dst_stride, &src, src_stride);
+            assert_eq!(got, want, "{wb:?} transpose_64x64_u8 stride=({src_stride},{dst_stride})");
+        }
+
+        for &n in &[0usize, 1, 4, 15, 16, 17, 65, 259] {
+            let aos: Vec<u32> = (0..n * 4).map(|i| (i as u32).wrapping_mul(0x27D4_EB2D)).collect();
+            let (mut g0, mut g1, mut g2, mut g3) = (vec![0u32; n], vec![0u32; n], vec![0u32; n], vec![0u32; n]);
+            let (mut w0, mut w1, mut w2, mut w3) = (vec![0u32; n], vec![0u32; n], vec![0u32; n], vec![0u32; n]);
+            aos4_to_soa4_u32(&mut g0, &mut g1, &mut g2, &mut g3, &aos);
+            scalar::aos4_to_soa4_u32(&mut w0, &mut w1, &mut w2, &mut w3, &aos);
+            assert_eq!((&g0, &g1, &g2, &g3), (&w0, &w1, &w2, &w3), "{wb:?} aos4_to_soa4 n={n}");
+
+            let mut roundtrip = vec![0u32; n * 4];
+            soa4_to_aos4_u32(&mut roundtrip, &g0, &g1, &g2, &g3);
+            assert_eq!(roundtrip, aos, "{wb:?} soa4_to_aos4 roundtrip n={n}");
+        }
+    }
+
+    #[test]
+    fn p6_lut_classification_matches_scalar() {
+        let wb = wide_backend();
+        let lut16: [u8; 16] = [10, 21, 32, 43, 54, 65, 76, 87, 98, 109, 120, 131, 142, 153, 164, 175];
+        // Realistic JSON/lexer ASCII class table (whitespace, digits, quotes, braces, delimiters)
+        let mut lut128 = [0u8; 128];
+        for c in 0..128u8 {
+            lut128[c as usize] = match c {
+                b' ' | b'\t' | b'\n' | b'\r' => 1,
+                b'0'..=b'9' => 2,
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => 3,
+                b'"' | b'\'' => 4,
+                b'{' | b'}' | b'[' | b']' => 5,
+                b':' | b',' | b';' => 6,
+                _ => 7,
+            };
+        }
+        for &n in &[0usize, 1, 7, 15, 16, 17, 31, 32, 63, 64, 65, 128, 256, 317] {
+            // Cover all 256 possible byte values including >= 128 (non-ASCII UTF-8 bytes must map to 0).
+            let src: Vec<u8> = (0..n).map(|i| ((i * 7 + (i >> 3)) & 0xFF) as u8).collect();
+            let mut got4 = vec![0u8; n];
+            let mut want4 = vec![0u8; n];
+            classify_u4(&mut got4, &src, &lut16);
+            scalar::classify_u4(&mut want4, &src, &lut16);
+            assert_eq!(got4, want4, "{wb:?} classify_u4 n={n}");
+
+            let mut got128 = vec![0xFFu8; n];
+            let mut want128 = vec![0xFFu8; n];
+            classify_ascii128(&mut got128, &src, &lut128);
+            scalar::classify_ascii128(&mut want128, &src, &lut128);
+            assert_eq!(got128, want128, "{wb:?} classify_ascii128 n={n}");
+        }
+    }
+
+    #[test]
+    fn p8_parallel_16x16_prefix_scans_match_scalar() {
+        let wb = wide_backend();
+        for (src_stride, dst_stride) in [(16usize, 16usize), (20, 24)] {
+            let src_u32: Vec<u32> = (0..16 * src_stride).map(|i| ((i * 13 + 5) % 1000) as u32).collect();
+            let mut got_u = vec![0u32; 16 * dst_stride];
+            let mut want_u = vec![0u32; 16 * dst_stride];
+            scan16_rows_u32(&mut got_u, dst_stride, &src_u32, src_stride);
+            scalar::scan16_rows_u32(&mut want_u, dst_stride, &src_u32, src_stride);
+            assert_eq!(got_u, want_u, "{wb:?} scan16_rows_u32 stride=({src_stride},{dst_stride})");
+
+            let src_f32: Vec<f32> = (0..16 * src_stride).map(|i| (((i * 7 + 1) % 15) as f32 - 7.0) * 0.25).collect();
+            let mut got_f = vec![0.0f32; 16 * dst_stride];
+            let mut want_f = vec![0.0f32; 16 * dst_stride];
+            scan16_rows_f32(&mut got_f, dst_stride, &src_f32, src_stride);
+            scalar::scan16_rows_f32(&mut want_f, dst_stride, &src_f32, src_stride);
+            for r in 0..16 {
+                for c in 0..16 {
+                    let idx = r * dst_stride + c;
+                    assert!((got_f[idx] - want_f[idx]).abs() <= 1e-4, "{wb:?} scan16_rows_f32 [{r},{c}]: got={} want={}", got_f[idx], want_f[idx]);
+                }
+            }
+
+            let src_i16: Vec<i16> = (0..16 * src_stride).map(|i| (((i * 23 + 3) % 2001) as i32 - 1000) as i16).collect();
+            let mut got_i = vec![0i32; 16 * dst_stride];
+            let mut want_i = vec![0i32; 16 * dst_stride];
+            scan16_rows_i16_to_i32(&mut got_i, dst_stride, &src_i16, src_stride);
+            scalar::scan16_rows_i16_to_i32(&mut want_i, dst_stride, &src_i16, src_stride);
+            assert_eq!(got_i, want_i, "{wb:?} scan16_rows_i16_to_i32 stride=({src_stride},{dst_stride})");
+        }
+    }
+
+    #[test]
+    fn bench_wide_ops_report() {
+        use core::hint::black_box;
+        let wb = wide_backend();
+        let n_bytes = 256 * 1024usize;
+        let n_u32 = 64 * 1024usize;
+        let iters = 200usize;
+
+        let src_u32: Vec<u32> = (0..n_u32).map(|i| (i as u32).wrapping_mul(0x9E37_79B9)).collect();
+        let mut dst_u32 = vec![0u32; n_u32];
+        let src_u8: Vec<u8> = (0..n_bytes).map(|i| ((i * 37 + 13) & 0x7F) as u8).collect();
+        let mut dst_u8 = vec![0u8; n_bytes];
+        let lut16: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(13));
+        let lut128: [u8; 128] = core::array::from_fn(|i| ((i * 7 + 1) & 7) as u8);
+
+        // 1. P4: popcnt_u32
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            scalar::popcnt_u32(black_box(&mut dst_u32), black_box(&src_u32));
+        }
+        let sc_pop = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            popcnt_u32(black_box(&mut dst_u32), black_box(&src_u32));
+        }
+        let hw_pop = t1.elapsed().as_secs_f64();
+        let bytes_pop = (n_u32 * 8 * iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [{wb:?}] P4 popcnt_u32 (256KB x {iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_pop / sc_pop, bytes_pop / hw_pop, sc_pop / hw_pop
+        );
+
+        // 2. P4: prefix_sum_u32
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            scalar::prefix_sum_u32(black_box(&mut dst_u32), black_box(&src_u32));
+        }
+        let sc_ps = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            prefix_sum_u32(black_box(&mut dst_u32), black_box(&src_u32));
+        }
+        let hw_ps = t1.elapsed().as_secs_f64();
+        std::eprintln!(
+            "BENCH [{wb:?}] P4 prefix_sum_u32 (256KB x {iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_pop / sc_ps, bytes_pop / hw_ps, sc_ps / hw_ps
+        );
+
+        // 3. P4: count_eq_u8
+        let t0 = Instant::now();
+        let mut s_acc = 0usize;
+        for _ in 0..iters {
+            s_acc += scalar::count_eq_u8(black_box(&src_u8), 42);
+        }
+        let sc_eq = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        let mut h_acc = 0usize;
+        for _ in 0..iters {
+            h_acc += count_eq_u8(black_box(&src_u8), 42);
+        }
+        let hw_eq = t1.elapsed().as_secs_f64();
+        assert_eq!(s_acc, h_acc);
+        let bytes_u8 = (n_bytes * iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [{wb:?}] P4 count_eq_u8 (256KB x {iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_u8 / sc_eq, bytes_u8 / hw_eq, sc_eq / hw_eq
+        );
+
+        // 4. P5: batched transpose_16x16_u32 (256 tiles = 256 KB) & transpose_64x64_u8 (64 tiles = 256 KB)
+        let n_t16 = 256usize;
+        let m16_src: Vec<u32> = (0..n_t16 * 256).map(|i| i as u32).collect();
+        let mut m16_dst = vec![0u32; n_t16 * 256];
+        let b_iters = 200usize;
+        let t0 = Instant::now();
+        for _ in 0..b_iters {
+            for t in 0..n_t16 {
+                scalar::transpose_16x16_u32(black_box(&mut m16_dst[t * 256..(t + 1) * 256]), 16, black_box(&m16_src[t * 256..(t + 1) * 256]), 16);
+            }
+        }
+        let sc_t16 = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..b_iters {
+            transpose_16x16_u32_batch(black_box(&mut m16_dst), black_box(&m16_src), n_t16);
+        }
+        let hw_t16 = t1.elapsed().as_secs_f64();
+        let bytes_t16 = (n_t16 * 256 * 8 * b_iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [{wb:?}] P5 transpose_16x16_u32_batch (256KB x {b_iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_t16 / sc_t16, bytes_t16 / hw_t16, sc_t16 / hw_t16
+        );
+
+        let n_t64 = 64usize;
+        let m64_src: Vec<u8> = (0..n_t64 * 4096).map(|i| i as u8).collect();
+        let mut m64_dst = vec![0u8; n_t64 * 4096];
+        let t0 = Instant::now();
+        for _ in 0..b_iters {
+            for t in 0..n_t64 {
+                scalar::transpose_64x64_u8(black_box(&mut m64_dst[t * 4096..(t + 1) * 4096]), 64, black_box(&m64_src[t * 4096..(t + 1) * 4096]), 64);
+            }
+        }
+        let sc_t64 = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..b_iters {
+            transpose_64x64_u8_batch(black_box(&mut m64_dst), black_box(&m64_src), n_t64);
+        }
+        let hw_t64 = t1.elapsed().as_secs_f64();
+        let bytes_t64 = (n_t64 * 4096 * 2 * b_iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [{wb:?}] P5 transpose_64x64_u8_batch (256KB x {b_iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_t64 / sc_t64, bytes_t64 / hw_t64, sc_t64 / hw_t64
+        );
+
+        // 5. P6: classify_u4 & classify_ascii128
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            scalar::classify_u4(black_box(&mut dst_u8), black_box(&src_u8), &lut16);
+        }
+        let sc_l4 = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            classify_u4(black_box(&mut dst_u8), black_box(&src_u8), &lut16);
+        }
+        let hw_l4 = t1.elapsed().as_secs_f64();
+        let bytes_lut = (n_bytes * 2 * iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [{wb:?}] P6 classify_u4 (256KB x {iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_lut / sc_l4, bytes_lut / hw_l4, sc_l4 / hw_l4
+        );
+
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            scalar::classify_ascii128(black_box(&mut dst_u8), black_box(&src_u8), &lut128);
+        }
+        let sc_l128 = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            classify_ascii128(black_box(&mut dst_u8), black_box(&src_u8), &lut128);
+        }
+        let hw_l128 = t1.elapsed().as_secs_f64();
+        std::eprintln!(
+            "BENCH [{wb:?}] P6 classify_ascii128 (256KB x {iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_lut / sc_l128, bytes_lut / hw_l128, sc_l128 / hw_l128
+        );
+
+        // 6. P8: batched scan16_rows_u32 & scan16_rows_f32 (256 tiles = 256 KB)
+        let s16_src: Vec<u32> = (0..n_t16 * 256).map(|i| (i % 17) as u32).collect();
+        let mut s16_dst = vec![0u32; n_t16 * 256];
+        let t0 = Instant::now();
+        for _ in 0..b_iters {
+            for t in 0..n_t16 {
+                scalar::scan16_rows_u32(black_box(&mut s16_dst[t * 256..(t + 1) * 256]), 16, black_box(&s16_src[t * 256..(t + 1) * 256]), 16);
+            }
+        }
+        let sc_s16 = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..b_iters {
+            scan16_rows_u32_batch(black_box(&mut s16_dst), black_box(&s16_src), n_t16);
+        }
+        let hw_s16 = t1.elapsed().as_secs_f64();
+        std::eprintln!(
+            "BENCH [{wb:?}] P8 scan16_rows_u32_batch (256KB x {b_iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_t16 / sc_s16, bytes_t16 / hw_s16, sc_s16 / hw_s16
+        );
+
+        let sf_src: Vec<f32> = (0..n_t16 * 256).map(|i| (i % 11) as f32 * 0.25).collect();
+        let mut sf_dst = vec![0.0f32; n_t16 * 256];
+        let t0 = Instant::now();
+        for _ in 0..b_iters {
+            for t in 0..n_t16 {
+                scalar::scan16_rows_f32(black_box(&mut sf_dst[t * 256..(t + 1) * 256]), 16, black_box(&sf_src[t * 256..(t + 1) * 256]), 16);
+            }
+        }
+        let sc_sf = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..b_iters {
+            scan16_rows_f32_batch(black_box(&mut sf_dst), black_box(&sf_src), n_t16);
+        }
+        let hw_sf = t1.elapsed().as_secs_f64();
+        std::eprintln!(
+            "BENCH [{wb:?}] P8 scan16_rows_f32_batch (256KB x {b_iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_t16 / sc_sf, bytes_t16 / hw_sf, sc_sf / hw_sf
+        );
+
+        // 7. P4/P8: fma_f32 (256KB x 4 arrays = 1MB per iter x 200)
+        let fa: Vec<f32> = (0..n_u32).map(|i| (i % 19) as f32 * 0.25).collect();
+        let fb: Vec<f32> = (0..n_u32).map(|i| (i % 17) as f32 * 0.5).collect();
+        let fc: Vec<f32> = (0..n_u32).map(|i| (i % 13) as f32 * 0.125).collect();
+        let mut fd = vec![0.0f32; n_u32];
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            scalar::fma_f32(black_box(&mut fd), black_box(&fa), black_box(&fb), black_box(&fc));
+        }
+        let sc_fma = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            fma_f32(black_box(&mut fd), black_box(&fa), black_box(&fb), black_box(&fc));
+        }
+        let hw_fma = t1.elapsed().as_secs_f64();
+        let bytes_fma = (n_u32 * 16 * iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [{wb:?}] P4/P8 fma_f32 (1MB x {iters}): scalar={:.2} GB/s  hw={:.2} GB/s  speedup={:.2}x",
+            bytes_fma / sc_fma, bytes_fma / hw_fma, sc_fma / hw_fma
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn p9_p10_neon_f32_shuffles_and_fast_bits_bench() {
+        use core::arch::aarch64::*;
+        use core::hint::black_box;
+        use std::time::Instant;
+        use crate::neon::w32;
+
+        // 1. P10: Verify fast 32-lane NEON bits(k) matches reference for every single bit + random masks.
+        unsafe fn old_bits(k: &[uint32x4_t; 8]) -> u32 {
+            unsafe {
+                let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());
+                let mut b = 0u32;
+                for r in 0..8 {
+                    b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);
+                }
+                b
+            }
+        }
+        let make_mask = |bits: u32| -> w32::R<8> {
+            let mut a = [0u32; 32];
+            for j in 0..32 {
+                if (bits >> j) & 1 != 0 {
+                    a[j] = u32::MAX;
+                }
+            }
+            unsafe { w32::regs8(a) }
+        };
+        let mut patterns = vec![0u32, u32::MAX, 0xAAAA_AAAA, 0x5555_5555, 0x0F0F_0F0F, 0xF0F0_F0F0];
+        for bit in 0..32 {
+            patterns.push(1u32 << bit);
+            patterns.push(!(1u32 << bit));
+        }
+        for i in 0..256u32 {
+            patterns.push(i.wrapping_mul(0x9E37_79B9).rotate_left(i % 31));
+        }
+        for &pat in &patterns {
+            let k = make_mask(pat);
+            let got = unsafe { w32::bits(&k) };
+            let want = unsafe { old_bits(&k) };
+            assert_eq!(got, pat, "P10 fast NEON bits(k) failed on {pat:#010x}");
+            assert_eq!(got, want);
+        }
+
+        // Benchmark P10 NEON bits(k) (old 8x vaddvq vs new vuzp1+vpaddq)
+        let masks: Vec<w32::R<8>> = patterns.iter().map(|&p| make_mask(p)).collect();
+        let iters = 200_000usize;
+        let t0 = Instant::now();
+        let mut s_old = 0u32;
+        for _ in 0..iters {
+            for k in &masks {
+                s_old ^= unsafe { old_bits(black_box(k)) };
+            }
+        }
+        let dt_old = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        let mut s_new = 0u32;
+        for _ in 0..iters {
+            for k in &masks {
+                s_new ^= unsafe { w32::bits(black_box(k)) };
+            }
+        }
+        let dt_new = t1.elapsed().as_secs_f64();
+        assert_eq!(s_old, s_new);
+        let calls = (masks.len() * iters) as f64 / 1e9;
+        std::eprintln!(
+            "BENCH [NEON] P10 bits(32 lanes) ({:.1}M calls): old_8x_vaddvq={:.2} Gops/s  new_vuzp_vpadd={:.2} Gops/s  speedup={:.2}x",
+            calls * 1000.0, calls / dt_old, calls / dt_new, dt_old / dt_new
+        );
+
+        // 2. P9: Verify native NEON f32 arithmetic/FMA & intra-register shuffles + benchmark vs scalar transmute.
+        let a: [f32; 4] = [-3.5, 2.25, 0.5, 11.0];
+        let b: [f32; 4] = [1.5, -4.0, 8.0, 0.25];
+        let c: [f32; 4] = [0.75, 1.0, -2.5, 3.0];
+        unsafe {
+            let va: uint32x4_t = core::mem::transmute(a);
+            let vb: uint32x4_t = core::mem::transmute(b);
+            let vc: uint32x4_t = core::mem::transmute(c);
+            let add: [f32; 4] = core::mem::transmute(w32::vfaddq_f32_bits(va, vb));
+            let sub: [f32; 4] = core::mem::transmute(w32::vfsubq_f32_bits(va, vb));
+            let mul: [f32; 4] = core::mem::transmute(w32::vfmulq_f32_bits(va, vb));
+            let div: [f32; 4] = core::mem::transmute(w32::vfdivq_f32_bits(va, vb));
+            let fma: [f32; 4] = core::mem::transmute(w32::vfmaq_f32_bits(va, vb, vc));
+            let fmin: [f32; 4] = core::mem::transmute(w32::vfminq_f32_bits(va, vb));
+            let fmax: [f32; 4] = core::mem::transmute(w32::vfmaxq_f32_bits(va, vb));
+            for j in 0..4 {
+                assert!((add[j] - (a[j] + b[j])).abs() < 1e-6);
+                assert!((sub[j] - (a[j] - b[j])).abs() < 1e-6);
+                assert!((mul[j] - (a[j] * b[j])).abs() < 1e-6);
+                assert!((div[j] - (a[j] / b[j])).abs() < 1e-6);
+                assert!((fma[j] - a[j].mul_add(b[j], c[j])).abs() < 1e-5);
+                assert_eq!(fmin[j], a[j].min(b[j]));
+                assert_eq!(fmax[j], a[j].max(b[j]));
+            }
+            let x: [u32; 4] = [10, 20, 30, 40];
+            let vx: uint32x4_t = core::mem::transmute(x);
+            let x1: [u32; 4] = core::mem::transmute(w32::vshuf_xor1_u32(vx));
+            let x2: [u32; 4] = core::mem::transmute(w32::vshuf_xor2_u32(vx));
+            assert_eq!(x1, [20, 10, 40, 30]);
+            assert_eq!(x2, [30, 40, 10, 20]);
+
+            // Benchmark P9 native 32-lane NEON vfmaq_f32_bits vs scalar [u32; 32] transmute loop
+            let ra = w32::regs8(core::array::from_fn(|j| ((j as f32) * 0.25 - 3.0).to_bits()));
+            let rb = w32::regs8(core::array::from_fn(|j| ((j as f32) * 0.125 + 1.0).to_bits()));
+            let mut rc_old = w32::regs8([0.0f32.to_bits(); 32]);
+            let mut rc_new = rc_old;
+            let fma_iters = 5_000_000usize;
+            let t0 = Instant::now();
+            for _ in 0..fma_iters {
+                let wa = w32::words8(black_box(ra));
+                let wb = w32::words8(black_box(rb));
+                let wc = w32::words8(black_box(rc_old));
+                rc_old = w32::regs8(core::array::from_fn(|j| {
+                    f32::from_bits(wa[j]).mul_add(f32::from_bits(wb[j]), f32::from_bits(wc[j])).to_bits()
+                }));
+            }
+            let dt_sc = t0.elapsed().as_secs_f64();
+            let t1 = Instant::now();
+            for _ in 0..fma_iters {
+                let a8 = black_box(ra);
+                let b8 = black_box(rb);
+                let c8 = black_box(rc_new);
+                rc_new = w32::R(core::array::from_fn(|r| w32::vfmaq_f32_bits(a8.0[r], b8.0[r], c8.0[r])));
+            }
+            let dt_vec = t1.elapsed().as_secs_f64();
+            assert_eq!(w32::words8(rc_old), w32::words8(rc_new));
+            let gflops = (32.0 * 2.0 * fma_iters as f64) / 1e9;
+            std::eprintln!(
+                "BENCH [NEON] P9 32-lane FMA ({fma_iters} iters): scalar_transmute={:.2} GFLOP/s  native_vfmaq={:.2} GFLOP/s  speedup={:.2}x",
+                gflops / dt_sc, gflops / dt_vec, dt_sc / dt_vec
+            );
+        }
+    }
+
+    #[test]
+    fn phase3_end_to_end_byteset_keysort_and_radix_parity_and_bench() {
+        use core::hint::black_box;
+        // 1. 256-entry ByteSet bitmask scanner (`f16::code_groups`): test both has_hi=false and has_hi=true
+        //    across full 1024-byte PART blocks and partial tails.
+        let mut codes = vec![0u8; 4096 + 37];
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        for b in &mut codes {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            *b = (s >> 8) as u8;
+        }
+        for has_hi in [false, true] {
+            let mut mem256 = [0u8; 256];
+            for b in 0..256usize {
+                if (b < 128 || has_hi) && (b % 7 == 0 || b % 19 == 3) {
+                    mem256[b] = 1;
+                }
+            }
+            for &len in &[256usize, 512, 1024, 1024 + 19, 4096 + 37] {
+                let words = len.div_ceil(64);
+                let mut got = vec![0u64; words];
+                let mut want = vec![0u64; words];
+                for (i, &c) in codes[..len].iter().enumerate() {
+                    if mem256[usize::from(c)] != 0 {
+                        want[i / 64] |= 1u64 << (i % 64);
+                    }
+                }
+                if try_match_byteset256_masks_u8(&mut got, &codes[..len], &mem256, has_hi) {
+                    assert_eq!(got, want, "byteset256 mismatch len={len} has_hi={has_hi}");
+                }
+            }
+            // Benchmark 1024-byte PART scanning (real format-16 block size)
+            let part = &codes[..1024];
+            let mut out = [0u64; 16];
+            if try_match_byteset256_masks_u8(&mut out, part, &mem256, has_hi) {
+                let iters = 200_000usize;
+                let t0 = Instant::now();
+                for _ in 0..iters {
+                    try_match_byteset256_masks_u8(&mut out, black_box(part), &mem256, has_hi);
+                    black_box(&out);
+                }
+                let dt = t0.elapsed().as_secs_f64();
+                let gbps = (1024.0 * iters as f64) / dt / 1e9;
+                std::eprintln!("BENCH [{:?}] Phase3 f16::code_groups 1024B PART (has_hi={has_hi}): {:.2} GB/s", wide_backend(), gbps);
+            }
+        }
+
+        // 2. 16x8 u64 Batcher sorting network + ZA transpose (`setfix::keysort::sort_lanes`)
+        let blocks = 8usize; // 1024 keys = full CHUNK
+        let mut src = vec![0u64; blocks * 128];
+        for v in &mut src {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            *v = s;
+        }
+        let mut dst = vec![0u64; src.len()];
+        let mut ref_dst = vec![0u64; src.len()];
+        for b in 0..blocks {
+            for l in 0..8 {
+                let mut col: Vec<u64> = (0..16).map(|r| src[b * 128 + r * 8 + l]).collect();
+                col.sort_unstable();
+                ref_dst[b * 128 + l * 16..b * 128 + (l + 1) * 16].copy_from_slice(&col);
+            }
+        }
+        if try_sort_u64_blocks_16x8(&src, &mut dst) {
+            assert_eq!(dst, ref_dst, "sort_u64_blocks_16x8 mismatch");
+            let iters = 50_000usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                try_sort_u64_blocks_16x8(black_box(&src), &mut dst);
+                black_box(&dst);
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            let gbps = ((src.len() * 8) as f64 * iters as f64) / dt / 1e9;
+            std::eprintln!("BENCH [{:?}] Phase3 keysort 16x8 u64 Batcher+ZA (1024 keys): {:.2} GB/s", wide_backend(), gbps);
+        }
+
+        // 3. Bit-width LSD radix sort (`setfix::runs::sort_one_value`, `sort_narrow`, `sort_wide`)
+        for total_bits in [16u32, 32, 44, 55, 64] {
+            let mask = if total_bits == 64 { u64::MAX } else { (1u64 << total_bits) - 1 };
+            let mut keys: Vec<u64> = (0..8192).map(|_| {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                s & mask
+            }).collect();
+            let mut want = keys.clone();
+            want.sort_unstable();
+            let mut scratch: Vec<u64> = Vec::with_capacity(keys.len());
+            assert!(try_radix_sort_u64_bits(&mut keys, scratch.spare_capacity_mut(), total_bits));
+            assert_eq!(keys, want, "radix_sort_u64 bits={total_bits}");
+            // Presorted fast exit:
+            assert!(try_radix_sort_u64_bits(&mut keys, scratch.spare_capacity_mut(), total_bits));
+            assert_eq!(keys, want);
+        }
+        for total_bits in [72u32, 96, 128] {
+            let hi_bits = total_bits - 64;
+            let hi_mask = if hi_bits == 64 { u64::MAX } else { (1u64 << hi_bits) - 1 };
+            let mut keys: Vec<[u64; 2]> = (0..8192).map(|_| {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                let lo = s;
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                [s & hi_mask, lo]
+            }).collect();
+            let mut want = keys.clone();
+            want.sort_unstable();
+            let mut scratch: Vec<[u64; 2]> = Vec::with_capacity(keys.len());
+            assert!(try_radix_sort_u128_bits(&mut keys, scratch.spare_capacity_mut(), total_bits));
+            assert_eq!(keys, want, "radix_sort_u128 bits={total_bits}");
+        }
+
+        // 4. 512-bit SME2 / AVX-512VBMI batched Stage-1 ASCII-128 multi-class bitmask scanner
+        let mut lut128 = [0u8; 128];
+        for b in 0..128usize {
+            let c = b as u8;
+            let mut m = 0u8;
+            if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' { m |= 1 << 0; }
+            if matches!(c, b' ' | b'\t' | b'\x0b' | b'\x0c') { m |= 1 << 1; }
+            if matches!(c, b'\n' | b'\r') { m |= 1 << 2; }
+            if matches!(c, b'"' | b'\'' | b'`' | b'\\' | b'$' | b'\n' | b'\r') { m |= 1 << 3; }
+            if matches!(c, b'*' | b'\n' | b'\r') { m |= 1 << 4; }
+            if matches!(c, b'/' | b'\\' | b'[' | b']' | b'\n' | b'\r') { m |= 1 << 5; }
+            if matches!(c, b'<' | b'>' | b'{' | b'}' | b'&' | b'\n') { m |= 1 << 6; }
+            lut128[b] = m;
+        }
+        let n_blocks = 1024usize; // 64 KB source file
+        let mut text = vec![0u8; n_blocks * 64 + 17];
+        for (i, b) in text.iter_mut().enumerate() {
+            *b = match i % 29 {
+                0 => b' ', 4 => b'\n', 9 => b'"', 13 => b'/', 17 => b'{', 21 => 0xC3, 25 => b'$',
+                _ => b'a' + (i % 26) as u8,
+            };
+        }
+        text[33_333] = 0; // inject a NUL byte mid-file
+        let mut got7 = vec![[0u64; 7]; n_blocks];
+        let mut nul = None;
+        if try_stage1_ascii128_masks(&mut got7, &text, &lut128, Some(&mut nul)) {
+            assert_eq!(nul, Some(33_333), "first_nul mismatch");
+            let mut want7 = vec![[0u64; 7]; n_blocks];
+            for blk in 0..n_blocks {
+                for j in 0..64 {
+                    let b = text[blk * 64 + j];
+                    let cls = if b < 128 { lut128[usize::from(b)] } else { 0 };
+                    for m in 0..7 {
+                        if (cls >> m) & 1 != 0 {
+                            want7[blk][m] |= 1u64 << j;
+                        }
+                    }
+                }
+            }
+            assert_eq!(got7, want7, "stage1_ascii128_masks 7-class mismatch");
+            text[33_333] = b'x'; // clean file without NUL for realistic benchmark
+            let iters = 3_000usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                let mut n0 = None;
+                try_stage1_ascii128_masks(&mut got7, black_box(&text), &lut128, Some(&mut n0));
+                black_box((&got7, n0));
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            let gbps = ((n_blocks * 64) as f64 * iters as f64) / dt / 1e9;
+            std::eprintln!("BENCH [{:?}] Phase4 Stage-1 7-mask+NUL (64KB ecma_lean shape): {:.2} GB/s", wide_backend(), gbps);
+        }
+    }
+}

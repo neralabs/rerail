@@ -206,7 +206,7 @@ UKL_DEFINE_KERNEL(anchor_scan, anchors,
  DocView d=docs[file];
  // The documents' blocks (decision 0749), in registers.
  TapeBatch blocks=tape_batch(UKL_BLOCKS8_BOUND,docs,args.documents);TapeBlocks s=&blocks;
- uint32_t i=id-d.node_base,kind=tape_kind(s,d,i),start=tape_start(s,d,i),end=tape_end(s,d,i);
+ TapeDoc t=tape_doc(s,d);uint32_t i=id-d.node_base,kind=tape_kind(t,i),start=tape_start(t,i),end=tape_end(t,i);
  UKL_GLOBAL const uint8_t* source=tape_source(s,d);
  uint32_t group=0xffffffffu; {tests}
  if(group!=0xffffffffu){{uint32_t word=groupEnabled[file*{group_words}u+(group>>5u)];

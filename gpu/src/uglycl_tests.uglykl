@@ -94,6 +94,8 @@ UKL_DEFINE_KERNEL(uglycl_tests, visit,
     q.capacity = args.capacity;
     q.ring = 0u;
     q.budget = 1u;
+    // The takes' reach (read only where plain data is not shared within a launch): a word the control keeps free.
+    q.limit = control + 7u;
     uint32_t item = 0u;
     if (!ukl_wq_take(q, &item))
         return;

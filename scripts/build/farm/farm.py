@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 74
+VERSION = 76
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1728,6 +1728,10 @@ def take_lease(host, checkout, hours=None):
         now = time.time()
         new = {"checkout": checkout, "since": held["since"] if held else now, "until": now + hours * 3600}
         write_json(lease_path(host["name"]), new)
+        if not held:
+            # Its idle work stopped at once (farm 76), not at the watcher's next minute.
+            import idle
+            idle.hold_now(host["name"], "leased")
         return new, None
     finally:
         lock.release()
@@ -2001,6 +2005,10 @@ def ssh_alias(host):
     return g.get("hostkeyalias") or g.get("hostname") or host
 
 
+# The longest command sent over a shared connection (`ssh`).
+SHARED_COMMAND_MOST = 16 << 10
+
+
 def ssh(host, command, channel=None, address=None, alias=None):
     """The ssh command running `command` on `host`, over the channel's shared connection: to its
     route when it has one (or to `address`, unshared, to try one; its key checked as `alias`'s)."""
@@ -2008,7 +2016,10 @@ def ssh(host, command, channel=None, address=None, alias=None):
     via = []
     if r.get("address"):
         via = ["-o", "HostName=" + r["address"].replace("%", "%%"), "-o", f"HostKeyAlias={r.get('alias') or ssh_alias(host)}"]
-    if address is not None:
+    if address is not None or len(command) > SHARED_COMMAND_MOST:
+        # A long command (a job's, farm-agent `exec`) goes over a connection of its own: on macOS a shared one's
+        # client sends it, then its stdin, stdout and stderr, down the master's socket, and while the command still
+        # fills that socket passing them fails ("mm_send_fd: sendmsg(2): Message too long"), the run never started.
         shared = ["-o", "ControlPath=none"]
     else:
         # Each route has its own masters: one made over another link is never reused.

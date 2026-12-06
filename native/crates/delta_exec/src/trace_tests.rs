@@ -328,9 +328,11 @@ fn fold(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, head: BlockId, 
     }
     let scratch = scratch_slot(dir, items);
     let mut params = [0u8; MergeP::SIZE];
-    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
-    reg.run(dir, &MERGE, &[head, out, scratch], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
+    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, sym: 0 }.write(&mut params);
+    let pat = dir.make(kind::CONTROL, 8);
+    reg.run(dir, &MERGE, &[head, out, scratch, pat], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
     dir.release(scratch);
+    dir.release(pat);
     dir.freeze(out).unwrap();
     out
 }
@@ -641,6 +643,60 @@ fn every_index_kind_answers_its_probes() {
     let (pairs, _) = random_run(&mut rng(8), &Rows::new());
     let tiled = Version { status: Status::Default, ..Version::twin(reg.op(&CONSOLIDATE).unwrap(), "consolidate, tiled", rerail_delta_twins::trace::CONSOLIDATE, &PIPELINE) };
     reg.registry().check(&tiled, &consolidate_case(&s, &pairs), &[Tiling::WHOLE, Tiling { tile: 1, seed: 2 }, Tiling { tile: 5, seed: 6 }]).unwrap();
+}
+
+/// What a plan prices a probe and a column by (the *Priced Chain Orders* page, §4; P2), read from a trace in place: a
+/// probe by columns an index answers costs 1 a layer, one by columns none answers every row of each; a column's
+/// reading is the newest layer's sketch's, which is the state's whole (`stats_of`, every live row read).
+#[test]
+fn a_probe_is_priced_by_its_members_indexes_and_a_column_read_by_its_sketch() {
+    use rerail_blocks::layer::IndexSpec;
+    let mut s = shape();
+    s.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }, IndexSpec::Hash(vec![2, 1]), IndexSpec::Bloom(vec![1, 2])];
+    let reg = crate::op::Runner::new().unwrap();
+    let mut dir = Directory::default();
+    let mut t = Trace::new(&s).unwrap().with_roll_up(RollUp::Never);
+    let mut r = rng(33);
+    let mut set = Rows::new();
+    for _ in 0..4 {
+        let (pairs, next) = random_run(&mut r, &set);
+        let id = runs(&mut dir, &t, &pairs);
+        t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+        set = next;
+    }
+    let l = t.read(&dir, &[t.head()]).unwrap();
+    let table = l.table();
+    let st = t.state(&table, t.head()).unwrap();
+    let floor = st.floor().expect("a trace's state");
+    let members: Vec<u64> = floor.members().map(|(_, m)| m.n() as u64).collect();
+    let (layers, rows) = (members.len() as u64, members.iter().sum::<u64>());
+    assert!(layers == 4 && rows > 0, "four layers: {members:?}");
+    // The canonical order (partition first), the order on 1, the hash on (2, 1): each a layer's one search.
+    for cols in [&[0u16][..], &[0, 1], &[1], &[2, 1]] {
+        assert_eq!(floor.probe_price(cols), layers, "{cols:?}: a search a layer");
+    }
+    // No index on 2 alone (the hash's key is (2, 1)), nor (1, 2) (the order's key is 1 alone, the Bloom filter answers
+    // no probe): every row of every layer walked; of no key, every row.
+    for cols in [&[2u16][..], &[1, 2], &[]] {
+        assert_eq!(floor.probe_price(cols), rows, "{cols:?}: every row");
+    }
+    for c in 0..3 {
+        let whole = rerail_blocks::bistate::stats_of(&st, ColumnIndex::new(c as u16));
+        let got = floor.reading(c);
+        assert_eq!((got.rows, got.ndv, got.sq), (whole.rows, whole.ndv, whole.sq), "column {c}: the newest layer's sketch reads as the state's every row");
+    }
+    // A value's exact rows (P3's postings), where the sketch keeps them: each the set's count, an absent value none.
+    let mut exact = 0;
+    for c in 0..3 {
+        let values: BTreeSet<i64> = set.iter().map(|x| x[c]).chain([i64::MIN + 7]).collect();
+        for v in values {
+            if let Some(n) = floor.count(c, v) {
+                assert_eq!(n, set.iter().filter(|x| x[c] == v).count() as u64, "column {c}, value {v}: its exact rows");
+                exact += 1;
+            }
+        }
+    }
+    assert!(exact > 0, "some column's sketch keeps exact counts");
 }
 
 /// A chain of any depth is read whole: 14 layers with no roll-up scan, probe and change as their set does, and a

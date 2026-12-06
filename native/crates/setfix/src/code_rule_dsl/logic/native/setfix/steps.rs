@@ -16,14 +16,8 @@ use crate::code_rule_dsl::logic::analysis::Decision;
 use crate::code_rule_dsl::logic::analysis::scalars::Kind as ScalarKind;
 use crate::code_rule_dsl::logic::strings::{Matcher, functions::Kind};
 
-/// A step's value: a slot's or a constant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Slot(usize),
-    Const(i64),
-}
-
-rerail_section::plain_archive!(Key, Term, Ranged);
+/// A step's value (`rule::Key`, archived as itself there).
+pub use rerail_exec::rule::Key;
 
 /// Where an atom's rows come from: the component's relation's delta or whole, or a derived relation read through
 /// one of its indexes.
@@ -232,7 +226,7 @@ pub enum Edit {
     /// The scalar step's summaries are its bag's (`scalars::plan`).
     Bag(usize, Arc<scalars::Bag>),
     /// The step (an atom, a count, a min or max, a strjoin) probes its input through this index (`index_then`), its
-    /// keys in the index's column order (`in_index_order`, t50 step 9).
+    /// keys in the index's column order (`rule::compile::in_index_order`, t50 step 9).
     Index(usize, Arc<Csr>),
     /// The split is at the last "." alone (`last_splits`).
     Last(usize),
@@ -251,7 +245,8 @@ impl Plan {
                 }
                 Edit::Index(i, ix) => {
                     if let Step::Atom { src: Src::In(_, at), keys, .. } | Step::Scalar { src: Src::In(_, at), keys, .. } | Step::StrJoin { src: Src::In(_, at), keys, .. } = &mut self.steps[i] {
-                        super::in_index_order(&ix, keys);
+                        let order: Vec<usize> = ix.cols.iter().copied().collect();
+                        rerail_exec::rule::compile::in_index_order(&order, keys);
                         *at = Bound(ix);
                     }
                 }

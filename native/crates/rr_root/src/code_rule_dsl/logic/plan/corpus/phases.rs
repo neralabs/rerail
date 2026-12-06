@@ -707,7 +707,7 @@ pub(super) fn wanted_in(prog: &(impl ProgramFields + ?Sized), shape: &super::sha
         if phase.is_empty() || export.is_empty() || own.as_deref() == Some(phase) || phase.starts_with("rr_") {
             continue;
         }
-        if staged(phase).is_some() || source(phase, dir)?.is_some() {
+        if staged(phase).is_some() || locate(phase, dir).is_some() {
             out.entry(phase.to_owned()).or_default().push((rel.to_owned(), export.to_owned()));
         }
     }
@@ -2175,10 +2175,12 @@ struct Plan {
 /// A phase `name` read by `reader` (`reads`, its relations and the exports): planned once, its wanted exports every
 /// reader's. Its program is checked once, each reader's reads of it as they are met. `todo` gets the phase where its
 /// exports grew, so its own reads are planned again.
-fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, reads: &[(String, String)], dir: Option<&Path>, nodes: &mut BTreeMap<String, Planned>, todo: &mut Vec<String>) -> Result<()> {
+fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, reads: &[(String, String)], dir: Option<&Path>, pre_sources: &HashMap<String, String>, nodes: &mut BTreeMap<String, Planned>, todo: &mut Vec<String>) -> Result<()> {
     // Phase 1 ran before any phase, for the run (`PhaseOne`): its exports are handed on as it left them.
     if name == SOURCES {
-        let _ = source(name, dir)?.expect("sources.rerail, a builtin phase program");
+        if !pre_sources.contains_key(name) {
+            let _ = source(name, dir)?.expect("sources.rerail, a builtin phase program");
+        }
         return Ok(());
     }
     // A stage (decision 0709): a phase cut from the program it runs before, held for the run, not a file.
@@ -2188,7 +2190,10 @@ fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, r
         // stage's program has no source; a phase file's text keys its asked rounds' kept asks (decision 0705).
         let src = match &staged {
             Some(_) => String::new(),
-            None => source(name, dir)?.expect("a phase program"),
+            None => match pre_sources.get(name) {
+                Some(s) => s.clone(),
+                None => source(name, dir)?.expect("a phase program"),
+            },
         };
         let (program, entry) = match &staged {
             Some(p) => (std::sync::Arc::clone(p), None),
@@ -2271,9 +2276,108 @@ fn plan(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, dir: 
         top.retain(|name, _| !is_given(name));
     }
     let mut nodes: BTreeMap<String, Planned> = BTreeMap::new();
+    let mut pre_sources: HashMap<String, String> = HashMap::new();
     let mut todo: Vec<String> = Vec::new();
+    // Discover all transitive phase files (`struct`, `types`, `points_to`, `py_names`, `sources`, ...) via fast raw
+    // text scanning, resolve ALL of their include graphs in ONE batched `settings::program_texts` (`phase0::graphs`)
+    // call, and pre-lower all phase programs concurrently in one parallel wave across cores.
+    let prelower = |names: &[&str], nodes: &BTreeMap<String, Planned>, pre_sources: &mut HashMap<String, String>| -> Result<()> {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
+        use rayon::prelude::*;
+        let lib_root = crate::code_rule_dsl::logic::rr::library_root();
+        let mut seen_phases: BTreeSet<String> = nodes.keys().cloned().chain(pre_sources.keys().cloned()).collect();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        for &name in names {
+            if !is_given(name) && staged(name).is_none() && seen_phases.insert(name.to_owned()) {
+                queue.push_back(name.to_owned());
+            }
+        }
+        let mut discovered: Vec<(String, PathBuf)> = Vec::new();
+        let mut seen_includes: BTreeSet<PathBuf> = BTreeSet::new();
+        let scan_text = |text: &str, own_phase: &str, base_dir: &Path, found_phases: &mut Vec<String>, inc_queue: &mut Vec<PathBuf>| {
+            for raw_line in text.lines() {
+                let line = raw_line.split("//").next().unwrap_or("");
+                let trimmed = line.trim_start();
+                if let Some(rest) = trimmed.strip_prefix("#include")
+                    && let Some(inc) = rest.split('"').nth(1)
+                {
+                    let cand = lib_root.join(inc);
+                    if cand.is_file() {
+                        inc_queue.push(cand);
+                    } else {
+                        let rel = base_dir.join(inc);
+                        if rel.is_file() {
+                            inc_queue.push(rel);
+                        }
+                    }
+                }
+                for tok in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                    if let Some((phase, export)) = tok.split_once(SEP)
+                        && !phase.is_empty()
+                        && !export.is_empty()
+                        && phase != own_phase
+                        && phase != "observer"
+                        && !phase.starts_with("rr_")
+                        && !is_given(phase)
+                        && staged(phase).is_none()
+                    {
+                        found_phases.push(phase.to_owned());
+                    }
+                }
+            }
+        };
+        while let Some(name) = queue.pop_front() {
+            let Some(path) = locate(&name, dir) else { continue };
+            if name != SOURCES
+                && let Ok(raw) = std::fs::read_to_string(&path)
+            {
+                let mut found_phases = Vec::new();
+                let mut inc_queue = Vec::new();
+                let parent = path.parent().unwrap_or(&lib_root);
+                scan_text(&raw, &name, parent, &mut found_phases, &mut inc_queue);
+                while let Some(inc_path) = inc_queue.pop() {
+                    if seen_includes.insert(inc_path.clone())
+                        && let Ok(inc_text) = std::fs::read_to_string(&inc_path)
+                    {
+                        let p = inc_path.parent().unwrap_or(&lib_root);
+                        scan_text(&inc_text, &name, p, &mut found_phases, &mut inc_queue);
+                    }
+                }
+                for p in found_phases {
+                    if !seen_phases.contains(&p) && locate(&p, dir).is_some() && seen_phases.insert(p.clone()) {
+                        queue.push_back(p);
+                    }
+                }
+            }
+            discovered.push((name, path));
+        }
+        if !discovered.is_empty() {
+            let path_refs: Vec<&Path> = discovered.iter().map(|(_, p)| p.as_path()).collect();
+            if let Ok(texts) = crate::code_rule_dsl::logic::settings::program_texts(&path_refs) {
+                let mut to_lower: Vec<String> = Vec::with_capacity(texts.len());
+                for ((name, _), src) in discovered.into_iter().zip(texts) {
+                    to_lower.push(src.clone());
+                    pre_sources.insert(name, src);
+                }
+                if to_lower.len() > 1 {
+                    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+                    crate::code_rule_dsl::logic::profile::on_cores(|| {
+                        to_lower.par_iter()
+                            .carried()
+                            .for_each(|src| {
+                                let _in = carry.enter();
+                                let _ = lowered_entry(src);
+                            });
+                    });
+                }
+            }
+        }
+        Ok(())
+    };
+    let top_names: Vec<&str> = top.keys().map(String::as_str).collect();
+    prelower(&top_names, &nodes, &mut pre_sources)?;
     for (name, reads) in &top {
-        want(prog, shape.made.contains("load"), name, reads, dir, &mut nodes, &mut todo)?;
+        want(prog, shape.made.contains("load"), name, reads, dir, &pre_sources, &mut nodes, &mut todo)?;
     }
     while let Some(name) = todo.pop() {
         let node = &nodes[&name];
@@ -2295,9 +2399,11 @@ fn plan(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, dir: 
         };
         let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(&handed).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(&handed)));
         let ups = wanted_in(&*handed, &shape, dir)?;
+        let up_names: Vec<&str> = ups.keys().filter(|u| !is_given(u)).map(String::as_str).collect();
+        prelower(&up_names, &nodes, &mut pre_sources)?;
         for (up, reads) in &ups {
             if !is_given(up) {
-                want(&*handed, shape.made.contains("load"), up, reads, dir, &mut nodes, &mut todo)?;
+                want(&*handed, shape.made.contains("load"), up, reads, dir, &pre_sources, &mut nodes, &mut todo)?;
             }
         }
         let node = nodes.get_mut(&name).expect("planned");
@@ -2706,11 +2812,64 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
         return Ok((f, b, Vec::new()));
     }
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref().map(|(f, _)| f))?;
+    facts_with_plan(plan, handed, root, modes, binding, chunk_nodes, typing, options)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_prepare_ahead(state: &std::sync::Arc<AheadState>, node: &std::sync::Arc<Planned>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) {
+    {
+        let mut slots = state.slots.lock();
+        if slots.contains_key(&node.name) {
+            return;
+        }
+        slots.insert(node.name.clone(), AheadSlot::UnderWay);
+    }
+    let mut down = Facts::new();
+    for reads in node.ups.values() {
+        for (rel, _) in reads {
+            down.entry(rel.clone()).or_default();
+        }
+    }
+    let node = std::sync::Arc::clone(node);
+    let (root, modes, typing, options, state) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(state));
+    let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
+    let thread = format!("rerail-prepare {}", node.name);
+    let name = node.name.clone();
+    let job = {
+        let (name, state) = (name.clone(), std::sync::Arc::clone(&state));
+        move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _in = carry.enter("a phase prepared ahead");
+                let _state = state_here.enter();
+                // The run's work ahead of it: no store write here, the symbols it makes included
+                // (`Atoms::due`); the store's writer appends them (decision 0104).
+                crate::code_rule_dsl::logic::profile::ahead_of_the_run();
+                prepare_planned(&node, down, &root, &modes, binding, chunk_nodes, &typing, &options)
+            }));
+            let mut slots = state.slots.lock();
+            // A run that ended before its program was prepared, and why: its run stops on it (`take`).
+            let failed = match r {
+                Ok(Ok(())) => matches!(slots.get(&name), Some(AheadSlot::UnderWay)).then(|| "its preparation ahead ended before its program was prepared".to_owned()),
+                Ok(Err(e)) => Some(format!("its preparation ahead failed: {e}")),
+                Err(panic) => Some(format!("its preparation ahead panicked: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())),
+            };
+            if let Some(why) = failed {
+                slots.insert(name.clone(), AheadSlot::Done(Err(why)));
+            }
+        }
+    };
+    if rerail_accel::exec::service(&thread, Some(rerail_accel::exec::POOL_STACK), job).is_err() {
+        state.slots.lock().insert(name, AheadSlot::Done(Err("its preparation ahead's thread did not start".to_owned())));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn facts_with_plan(plan: Plan, handed: Option<(Facts, super::memo::BlockFacts)>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, super::memo::BlockFacts, Vec<PhaseRun>)> {
     // The run's stages made once (`StageMemo`): bound by the run's own `facts`, read by every phase's run under it.
     let _memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(StageMemo(Some(Default::default()))));
     // And what each stage's run held for the programs that read it (decision 0734), as long.
     let _held = crate::code_rule_dsl::logic::profile::bound::<SharedInners>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(SharedInners(Some(Default::default()))));
-    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref().map(|(f, _)| f))?;
     // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
     // `RERAIL_SOURCES_PHASE=off`) reads none.
     let one = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| p.0.as_ref().map(|o| o.rows.clone())).unwrap_or_default();
@@ -2753,44 +2912,7 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     let _ahead_join = ahead.as_ref().map(|s| AheadJoin(std::sync::Arc::clone(s)));
     if let Some(state) = &ahead {
         for i in (0..n).filter(|&i| !ready(i, &ran)) {
-            let mut down = Facts::new();
-            for reads in plan.nodes[i].ups.values() {
-                for (rel, _) in reads {
-                    down.entry(rel.clone()).or_default();
-                }
-            }
-            let node = std::sync::Arc::clone(&plan.nodes[i]);
-            state.slots.lock().insert(node.name.clone(), AheadSlot::UnderWay);
-            let (root, modes, typing, options, state) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(state));
-            let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
-            let thread = format!("rerail-prepare {}", node.name);
-            let name = node.name.clone();
-            let job = {
-                let (name, state) = (name.clone(), std::sync::Arc::clone(&state));
-                move || {
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _in = carry.enter("a phase prepared ahead");
-                        let _state = state_here.enter();
-                        // The run's work ahead of it: no store write here, the symbols it makes included
-                        // (`Atoms::due`); the store's writer appends them (decision 0104).
-                        crate::code_rule_dsl::logic::profile::ahead_of_the_run();
-                        prepare_planned(&node, down, &root, &modes, binding, chunk_nodes, &typing, &options)
-                    }));
-                    let mut slots = state.slots.lock();
-                    // A run that ended before its program was prepared, and why: its run stops on it (`take`).
-                    let failed = match r {
-                        Ok(Ok(())) => matches!(slots.get(&name), Some(AheadSlot::UnderWay)).then(|| "its preparation ahead ended before its program was prepared".to_owned()),
-                        Ok(Err(e)) => Some(format!("its preparation ahead failed: {e}")),
-                        Err(panic) => Some(format!("its preparation ahead panicked: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())),
-                    };
-                    if let Some(why) = failed {
-                        slots.insert(name.clone(), AheadSlot::Done(Err(why)));
-                    }
-                }
-            };
-            if rerail_accel::exec::service(&thread, Some(rerail_accel::exec::POOL_STACK), job).is_err() {
-                state.slots.lock().insert(name, AheadSlot::Done(Err("its preparation ahead's thread did not start".to_owned())));
-            }
+            spawn_prepare_ahead(state, &plan.nodes[i], root, modes, binding, chunk_nodes, typing, options);
         }
     }
     let mut started = vec![false; n];
@@ -2927,7 +3049,8 @@ impl Plan {
 /// whose run then prepared its program after its upstream phases (`points_to`, and the data layer's chain of four
 /// stages, each prepared on the run's critical path). `None` where `facts` plans nothing: no preparation ahead, a phase
 /// with no stage of its own (handed its facts), or the constants' run.
-pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serde_json::Value) -> Result<Option<(BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>)>> {
+#[allow(clippy::too_many_arguments)]
+pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Option<(BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>)>> {
     if !Ahead::only() || options.get(super::constants::OWN).is_some() {
         return Ok(None);
     }
@@ -2937,7 +3060,17 @@ pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serd
         return Ok(None);
     }
     // What `facts` hands its run: the relations the phase was handed, and its stages' exports over them.
-    let (mut names, keys) = plan(prog, shape, dir.as_deref(), handed.as_ref())?.read();
+    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref())?;
+    // Prepare the phase's inner cut stages ahead too, while upstream phases are still running, so they do not pay a
+    // cold prepare + constants fold on the critical path once this phase starts.
+    if prepare_ahead()
+        && let Some(state) = crate::code_rule_dsl::logic::profile::bound::<Ahead>().0
+    {
+        for node in &plan.nodes {
+            spawn_prepare_ahead(&state, node, root, modes, binding, chunk_nodes, typing, options);
+        }
+    }
+    let (mut names, keys) = plan.read();
     names.extend(handed.into_iter().flat_map(|h| h.into_keys()));
     Ok(Some((names, keys)))
 }
@@ -2965,13 +3098,13 @@ pub fn start(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape
     }
     let (names, keys) = plan.read();
     let slot: std::sync::Arc<parking_lot::Mutex<Option<_>>> = Default::default();
-    let (prog, shape, root, modes, typing, options, left) = (std::sync::Arc::clone(prog), std::sync::Arc::clone(shape), root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
+    let (root, modes, typing, options, left) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
     let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
     let started = rerail_accel::exec::service("rerail-phases", Some(rerail_accel::exec::POOL_STACK), move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _in = carry.enter("the run's phases, beside its preparation");
             let _state = state_here.enter();
-            facts(&*prog, &shape, &root, &modes, binding, chunk_nodes, &typing, &options)
+            facts_with_plan(plan, None, &root, &modes, binding, chunk_nodes, &typing, &options)
         }));
         *left.lock() = Some(r);
     });

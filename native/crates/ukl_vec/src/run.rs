@@ -200,19 +200,24 @@ pub struct Launch {
 /// poll another's progress (`Yield`). So a persistent grid of up to `resident` groups meets its barriers, and a
 /// larger one fails their bound, as on a GPU that holds fewer; a run is the same every time.
 pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
+    run_with_pool(p, k, args, launch, None)
+}
+
+/// `run`, fanning out non-waiting SSA launches across `par` when given.
+pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par: Option<crate::exec::ParMap<'_>>) -> R<()> {
     // A development hook: each launch's kernel, executor, groups and time, with `RERAIL_UKL_VEC_TIMES`.
     if std::env::var_os("RERAIL_UKL_VEC_TIMES").is_some() {
         let t = std::time::Instant::now();
-        let r = run_in(p, k, args, launch);
+        let r = run_in(p, k, args, launch, par);
         eprintln!("LAUNCH {} {:?} {:?}x{:?} {:.1} us", k.name, launch.exec, launch.grid, launch.block, t.elapsed().as_secs_f64() * 1e6);
         return r;
     }
-    run_in(p, k, args, launch)
+    run_in(p, k, args, launch, par)
 }
 
-fn run_in(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
+fn run_in(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par: Option<crate::exec::ParMap<'_>>) -> R<()> {
     if launch.exec == Exec::Ssa {
-        return crate::exec::run(p, k, args, launch);
+        return crate::exec::run_with_pool(p, k, args, launch, par);
     }
     let Launch { grid, block, local, resident, exec } = launch;
     let cv = View::new(&k.code);
@@ -227,6 +232,9 @@ fn run_in(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
     }
     if k.lid && !(block[1] == 1 && block[2] == 1) && !(block[0] as usize).is_multiple_of(W) {
         return Err(Error(format!("{} takes a thread's id in its group as its SIMD group's and lane's: a group of {block:?} is not one", k.name)));
+    }
+    if k.gid && grid[0] > 1 && !(block[0] as usize).is_multiple_of(W) {
+        return Err(Error(format!("{} takes a thread's id in the grid as its SIMD group's and lane's: {grid:?} groups of {block:?} are not so", k.name)));
     }
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
     let nsg = threads.div_ceil(W);
@@ -494,6 +502,7 @@ impl Cx<'_> {
         Ok(match b {
             Builtin::LocalSize => u64::from(dim(self.block, 1)),
             Builtin::GroupId => u64::from(dim(self.group, 0)),
+            Builtin::ClockNs => crate::clock_ns(),
             Builtin::NumGroups => u64::from(dim(self.grid, 1)),
             Builtin::GlobalSize => u64::from(dim(self.grid, 1)) * u64::from(dim(self.block, 1)),
             Builtin::Popcount => u64::from((ops::norm(m, a) & width(m)).count_ones()),

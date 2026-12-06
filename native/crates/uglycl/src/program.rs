@@ -26,6 +26,9 @@ pub enum Decl {
     Word { name: String, ty: Option<String>, init: Vec<(String, i64)>, line: usize },
     /// `(room name [type] #:capacity e [#:element-bytes b])`, its type as a word's.
     Room { name: String, ty: Option<String>, capacity: Expr, element_bytes: Option<i64>, line: usize },
+    /// `(buffer name [type] #:count e [#:element-bytes b])`: a program-owned fixed-size working buffer (allocated
+    /// uninitialized by the launcher, never parked or grown).
+    Buffer { name: String, ty: Option<String>, count: Expr, element_bytes: Option<i64>, line: usize },
     /// `(queue name #:capacity e)`: `ukl/workqueue.h`'s linear queue of `e` items.
     Queue { name: String, capacity: Expr, line: usize },
 }
@@ -33,12 +36,12 @@ pub enum Decl {
 impl Decl {
     pub fn name(&self) -> &str {
         match self {
-            Decl::Word { name, .. } | Decl::Room { name, .. } | Decl::Queue { name, .. } => name,
+            Decl::Word { name, .. } | Decl::Room { name, .. } | Decl::Buffer { name, .. } | Decl::Queue { name, .. } => name,
         }
     }
     pub fn line(&self) -> usize {
         match self {
-            Decl::Word { line, .. } | Decl::Room { line, .. } | Decl::Queue { line, .. } => *line,
+            Decl::Word { line, .. } | Decl::Room { line, .. } | Decl::Buffer { line, .. } | Decl::Queue { line, .. } => *line,
         }
     }
 }
@@ -120,8 +123,10 @@ pub enum Expr {
     /// `(at w)`, word `w`'s first control word's index, a host value (named `@w`): what a kernel that writes the
     /// word in a buffer of control words is told.
     Name(String),
-    /// `+ - *`, `/` (`quotient`), `m` (`min`) or `M` (`max`), over two operands.
+    /// `+ - *`, `/` (`quotient`), `%` (`remainder`), `<` (`shl`), `m` (`min`) or `M` (`max`), over two operands.
     Bin(char, Box<Expr>, Box<Expr>),
+    /// `(slice buf elem-offset)`: a buffer (parameter, working buffer, or room) at element offset `elem-offset`.
+    Slice(String, Box<Expr>),
 }
 
 pub type Env = HashMap<String, i64>;
@@ -139,11 +144,15 @@ impl Expr {
                     '*' => a * b,
                     '/' if b == 0 => return Err("division by zero".into()),
                     '/' => a / b,
+                    '%' if b == 0 => return Err("division by zero".into()),
+                    '%' => a % b,
+                    '<' => a.wrapping_shl(b.clamp(0, 62) as u32),
                     'm' => a.min(b),
                     'M' => a.max(b),
                     _ => unreachable!(),
                 }
             }
+            Expr::Slice(n, _) => return Err(format!("(slice {n} ...) is a buffer, not a scalar")),
         })
     }
 
@@ -155,6 +164,7 @@ impl Expr {
                 a.names(out);
                 b.names(out);
             }
+            Expr::Slice(_, off) => off.names(out),
         }
     }
 
@@ -188,6 +198,15 @@ impl Expr {
                 (None, None) => Expr::Name(n.clone()),
             },
             Expr::Bin(op, a, b) => Expr::Bin(*op, Box::new(a.subst(m)?), Box::new(b.subst(m)?)),
+            Expr::Slice(n, off) => {
+                let off = off.subst(m)?;
+                match m.get(n) {
+                    Some(Expr::Name(b)) => Expr::Slice(b.clone(), Box::new(off)),
+                    Some(Expr::Slice(b, base)) => Expr::Slice(b.clone(), Box::new(Expr::bin('+', (**base).clone(), off))),
+                    Some(e) => return Err(format!("(slice {n} ...): {n} is bound to {e}, not a buffer")),
+                    None => Expr::Slice(n.clone(), Box::new(off)),
+                }
+            }
         })
     }
 }
@@ -199,9 +218,12 @@ impl std::fmt::Display for Expr {
             Expr::Name(n) if n.starts_with('@') => write!(f, "(at {})", &n[1..]),
             Expr::Name(n) => write!(f, "{n}"),
             Expr::Bin('/', a, b) => write!(f, "(quotient {a} {b})"),
+            Expr::Bin('%', a, b) => write!(f, "(remainder {a} {b})"),
+            Expr::Bin('<', a, b) => write!(f, "(shl {a} {b})"),
             Expr::Bin('m', a, b) => write!(f, "(min {a} {b})"),
             Expr::Bin('M', a, b) => write!(f, "(max {a} {b})"),
             Expr::Bin(op, a, b) => write!(f, "({op} {a} {b})"),
+            Expr::Slice(n, off) => write!(f, "(slice {n} {off})"),
         }
     }
 }
@@ -330,7 +352,7 @@ impl Parser {
         // Its declarations first, then its statements.
         let mut decls = Vec::new();
         let mut at = 2;
-        while let Some(d) = items.get(at).filter(|d| matches!(d.head(), Some("word" | "room" | "queue"))) {
+        while let Some(d) = items.get(at).filter(|d| matches!(d.head(), Some("word" | "room" | "buffer" | "queue"))) {
             decls.push(self.decl(d)?);
             at += 1;
         }
@@ -382,6 +404,18 @@ impl Parser {
                     Some(_) => return err(n, format!("room {name}: #:element-bytes is a number")),
                 };
                 Ok(Decl::Room { name, ty, capacity: self.expr(&c)?, element_bytes, line })
+            }
+            "buffer" => {
+                let ty = items.get(2).and_then(Node::sym).map(str::to_owned);
+                let (kws, end) = keywords(&format!("buffer {name}"), &items, if ty.is_some() { 3 } else { 2 })?;
+                only(n, &format!("buffer {name}"), &kws, &["count", "element-bytes"])?;
+                let Some(c) = kw(&kws, "count").filter(|_| end == items.len()) else { return err(n, format!("buffer {name}: `(buffer name [type] #:count e)`")) };
+                let element_bytes = match kw(&kws, "element-bytes").map(|b| b.atom()) {
+                    None => None,
+                    Some(Atom::Int(b)) => Some(b),
+                    Some(_) => return err(n, format!("buffer {name}: #:element-bytes is a number")),
+                };
+                Ok(Decl::Buffer { name, ty, count: self.expr(&c)?, element_bytes, line })
             }
             _ => {
                 let (kws, end) = keywords(&format!("queue {name}"), &items, 2)?;
@@ -498,7 +532,7 @@ impl Parser {
                 let args = kws.iter().map(|(k, v)| Ok(((*k).to_owned(), self.expr(v)?))).collect::<Result<_, String>>()?;
                 out.push(Stmt::Call { program, args, line });
             }
-            "word" | "room" | "queue" => return err(n, format!("`{head}` is a declaration: a program's declarations come before its statements")),
+            "word" | "room" | "buffer" | "queue" => return err(n, format!("`{head}` is a declaration: a program's declarations come before its statements")),
             "define" | "let" | "let*" | "letrec" | "set!" | "lambda" => return err(n, format!("`{head}` is not a form of a program's body")),
             op if LIBRARY_OPS.contains(&op) => {
                 let site = self.call(n)?;
@@ -612,20 +646,26 @@ impl Parser {
                 [w] if w.sym().is_some() => Ok(Expr::Name(format!("@{}", w.sym().expect("a symbol")))),
                 _ => err(n, "`(at w)` takes a word's name"),
             },
+            Atom::List if n.head() == Some("slice") => match &n.items()[1..] {
+                [b, off] if b.sym().is_some() => Ok(Expr::Slice(b.sym().expect("a symbol").to_owned(), Box::new(self.expr(off)?))),
+                _ => err(n, "`(slice buffer offset)` takes a buffer name and an element offset expression"),
+            },
             Atom::List => {
                 let op = match n.head() {
                     Some("+") => '+',
                     Some("-") => '-',
                     Some("*") => '*',
                     Some("quotient") => '/',
+                    Some("remainder") => '%',
+                    Some("shl") => '<',
                     Some("min") => 'm',
                     Some("max") => 'M',
-                    _ => return err(n, "an expression is a number, a name, or `+ - * quotient min max` of them"),
+                    _ => return err(n, "an expression is a number, a name, or `+ - * quotient remainder shl min max` of them"),
                 };
                 let args = n.items()[1..].iter().map(|a| self.expr(a)).collect::<Result<Vec<_>, _>>()?;
                 match (op, args.len()) {
                     ('-', 1) => Ok(Expr::Bin('-', Box::new(Expr::Int(0)), Box::new(args[0].clone()))),
-                    (_, 0 | 1) | ('/', 3..) => err(n, "an operation takes two operands (`+`, `-`, `*`, `min` and `max` more)"),
+                    (_, 0 | 1) | ('/' | '%' | '<', 3..) => err(n, "an operation takes two operands (`+`, `-`, `*`, `min` and `max` more)"),
                     _ => Ok(args.into_iter().reduce(|a, b| Expr::Bin(op, Box::new(a), Box::new(b))).unwrap()),
                 }
             }
@@ -746,6 +786,7 @@ fn inline(programs: &[Program], body: &[Stmt], out: &mut Program, stack: &mut Ve
                     out.decls.push(match d {
                         Decl::Word { ty, init, line, .. } => Decl::Word { name, ty: ty.clone(), init: init.clone(), line: *line },
                         Decl::Room { ty, capacity, element_bytes, line, .. } => Decl::Room { name, ty: ty.clone(), capacity: capacity.subst(&cm)?, element_bytes: *element_bytes, line: *line },
+                        Decl::Buffer { ty, count, element_bytes, line, .. } => Decl::Buffer { name, ty: ty.clone(), count: count.subst(&cm)?, element_bytes: *element_bytes, line: *line },
                         Decl::Queue { capacity, line, .. } => Decl::Queue { name, capacity: capacity.subst(&cm)?, line: *line },
                     });
                 }

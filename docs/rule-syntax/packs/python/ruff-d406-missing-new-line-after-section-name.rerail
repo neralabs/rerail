@@ -1,4 +1,4 @@
-.policy "ruff-d406-missing-new-line-after-section-name" revision 2
+.policy "ruff-d406-missing-new-line-after-section-name" revision 3
 .description "End a NumPy-style section name at the end of its line, with no colon or trailing whitespace after it."
 .language python
 .mode steer
@@ -11,7 +11,7 @@
 //   -------
 #include "python/docstrings-sections.rerail"
 
-.violation D406(at: place, k: symbol) code "D406"
+.violation D406(at: loc, k: symbol) code "D406"
     "Remove the colon or trailing whitespace after the section name `{k}` so the line holds only the name."
     suppress ruff "D406"
-D406(at, v) :- doc_style(s, "numpy"), doc_section(s, i, v, _, _, suf), suf != "", doc_at(s, i, at).
+D406(at, v) :- doc_style(s, "numpy"), doc_section(s, i, v, _, _, suf), suf != "", doc_name_at(s, i, at).
