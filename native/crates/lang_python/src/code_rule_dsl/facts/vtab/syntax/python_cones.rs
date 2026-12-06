@@ -100,7 +100,8 @@ pub static SCOPES_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// How many times `python.refs` has run (its tests' check that the swap took it).
 pub static REFS_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-const READS: &[&str] = &["ann_host", "pkg"];
+const READS: &[&str] = &["pkg"];
+const BOUNDARY: &[&str] = &["ann_host"];
 
 /// The exits, in `Value`'s order, with their columns.
 const EXITS: &[(&str, &[&str])] = &[
@@ -746,6 +747,9 @@ impl Executor for Scopes {
     }
     fn tape(&self) -> &'static [&'static str] {
         &["kind"]
+    }
+    fn boundary(&self) -> &'static [&'static str] {
+        BOUNDARY
     }
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
         SCOPES_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1614,8 +1618,8 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_attr", 0x486bf8cbd3771ce7),
     ("rf_bare_declared", 0xe2925358e997060b),
     ("rf_base", 0xddbf73f51801f8ce),
-    ("rf_bind", 0xf95df7b55d0dc193),
-    ("rf_bound_at", 0x8fb0a4acfb1aa7f5),
+    ("rf_bind", 0xea102eabc3a0d3a4),
+    ("rf_bound_at", 0xfcd10d6e323ccdea),
     ("rf_bscope", 0x7ea970ef98df7fa4),
     ("rf_builtin", 0x51a60168d9da87c6),
     ("rf_class_name", 0x90058bcf2e7a980d),
@@ -1623,7 +1627,7 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_class_own", 0xf6e59d3bd0b2806b),
     ("rf_cls_at", 0xaa9e983d124e978d),
     ("rf_cond", 0x474d0d87c585cfc2),
-    ("rf_crossing", 0x1fda00d3705c9df2),
+    ("rf_crossing", 0x41d8b1aac57c99de),
     ("rf_dcond", 0x75aa89ee6196ef3e),
     ("rf_dead_import", 0xed00bf28d7158882),
     ("rf_dec_callee", 0xfcac61df1ca7d52a),
@@ -1646,27 +1650,27 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_file_open", 0x778a57b5187c27bb),
     ("rf_fn_at", 0x9aafbfa0f0644bf8),
     ("rf_fn_body", 0x6b1859ecb4b7e106),
-    ("rf_fn_follows", 0xd0a7ce012b20860c),
+    ("rf_fn_follows", 0x53213ed2bbfde101),
     ("rf_fn_in", 0xbf05295953d43e30),
     ("rf_fn_last", 0xb2e5acf03400b1c7),
     ("rf_fn_last_at", 0x62aa25c040e56704),
     ("rf_fn_n", 0x6892a5456cdf58f4),
-    ("rf_fn_read", 0xebabc069e0c977ca),
-    ("rf_fn_seen", 0x02675286629589b5),
-    ("rf_fn_seen_at", 0xb3718a474fbef436),
+    ("rf_fn_read", 0xb44f92f9ece64b25),
+    ("rf_fn_seen", 0xd9c560df642e9d5c),
+    ("rf_fn_seen_at", 0xb187dbce208b0a16),
     ("rf_forward", 0x3f0f52d3030fc3b1),
     ("rf_from_at", 0x32463c09b472be91),
     ("rf_from_function", 0x7d65a624a2ac2eec),
     ("rf_future", 0x0393cb12a0133d62),
-    ("rf_has_resolved", 0xfa4179d77485a573),
+    ("rf_has_resolved", 0xd9dcdc162de0da5d),
     ("rf_head", 0xa810890c7562f0a2),
-    ("rf_head_open", 0x4e233c294a0aa63f),
+    ("rf_head_open", 0x979c6642f5577429),
     ("rf_import_target", 0xa861a3c2be2a84b9),
     ("rf_imported", 0x14d96728e61871d5),
     ("rf_in", 0xc197d66d2bc709c2),
     ("rf_in_annot", 0x37f497ec487ac94b),
     ("rf_in_body", 0x7b158aac8a957110),
-    ("rf_in_loop", 0xd598506cb497a50d),
+    ("rf_in_loop", 0xd9834cc92a263925),
     ("rf_init", 0xef7631c5fa362ee7),
     ("rf_init_arg", 0x92d58bed374dadf3),
     ("rf_init_def", 0x16972ddc63385e91),
@@ -1675,9 +1679,9 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_init_param", 0xdfb7510596fa1bab),
     ("rf_is_class", 0xe6ed88428aeaede3),
     ("rf_is_function", 0x497c1d7161fa8a44),
-    ("rf_is_param_head", 0x136310aebe9ecdf1),
+    ("rf_is_param_head", 0x80f029fa9455bd1a),
     ("rf_keyword_only", 0x3cbbf0366f778e18),
-    ("rf_local", 0x4419a55335878f29),
+    ("rf_local", 0x8cde83f1ab169c6e),
     ("rf_mbind", 0xdab7e42016518db7),
     ("rf_member_import", 0x751ffdf3fcd02d7b),
     ("rf_member_key", 0xd2d5e8ba9c3adf29),
@@ -1692,21 +1696,21 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_module_name", 0x611b6bd667937244),
     ("rf_mreset", 0x542d5c0fedc72661),
     ("rf_muncond", 0x3bdc8bd0442c7854),
-    ("rf_named", 0x53d13eb8117ea927),
+    ("rf_named", 0xc0228546966fcb9d),
     ("rf_named_class", 0x19ff6225ab5a3be7),
     ("rf_named_def", 0x9cb209b96900c725),
     ("rf_named_fn", 0xd00249a1cd37900e),
     ("rf_named_sym", 0x93bdb1ba27f73c5e),
-    ("rf_names", 0xd3500ff4946fcc18),
+    ("rf_names", 0x3761d9a0e86d4a1b),
     ("rf_nested", 0xc75139ec558d59ea),
     ("rf_nonclass_name", 0x20605d8a9d84f3e6),
     ("rf_object", 0x5e8cd2a161095cce),
-    ("rf_opaque", 0xd0c8166440058085),
-    ("rf_opaque_site", 0x471e425f97f819fa),
+    ("rf_opaque", 0x22bd78db2c997a43),
+    ("rf_opaque_site", 0x569f3203c348e577),
     ("rf_owner", 0x4abd8bebb8f8a7b7),
     ("rf_owner_class", 0xd43ddd7d2572788d),
-    ("rf_param_of", 0x563d6f640703c45f),
-    ("rf_param_site", 0x5dcc8cc063bdae9a),
+    ("rf_param_of", 0x583dfeed911ce5cc),
+    ("rf_param_site", 0xde2228b36945908f),
     ("rf_param_splat", 0x47167db0428bd1d4),
     ("rf_path_module", 0x3b377b2962ef11fa),
     ("rf_plain_attr", 0x8816f4c879defb3d),
@@ -1717,13 +1721,13 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_rebound", 0xd1f31cea34130968),
     ("rf_receiver_name", 0x9bc62c692fca22ca),
     ("rf_redefines", 0xd738b8bac5ecbdfa),
-    ("rf_ref", 0x983c850d03621194),
-    ("rf_ref_sym", 0x1d376cfc78d4cb68),
-    ("rf_resolved", 0xf0036f5348f12dc4),
+    ("rf_ref", 0x13fb3703b5c8fddd),
+    ("rf_ref_sym", 0xe8ba189a828062e8),
+    ("rf_resolved", 0x02da7ab81e1e3b25),
     ("rf_same_qn", 0x483eb1760a02e193),
     ("rf_scope_out", 0x6fbf46a94019af3d),
-    ("rf_seen_at", 0x84fc0872405e3074),
-    ("rf_seen_bind", 0x5d5e61f9d8bdcf70),
+    ("rf_seen_at", 0x1c06f74cf1985cdb),
+    ("rf_seen_bind", 0x766f31412c3099f6),
     ("rf_selfish", 0x4cd432f871858245),
     ("rf_shadowed", 0xd01e72b80d56b198),
     ("rf_sib_earlier", 0x2f15ca129d63cbbe),
@@ -1738,8 +1742,8 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_top", 0x8788bb6d5ffcf92c),
     ("rf_unparen", 0xe109d66fa1e41eb1),
     ("rf_unparen_in", 0xe93d726ab5aaeea8),
-    ("rf_unq_bare", 0x4a4b6ef72e576e85),
-    ("rf_unq_sym", 0xaf8c9ec00170e121),
+    ("rf_unq_bare", 0xff5af8647484b223),
+    ("rf_unq_sym", 0x2cf06c515fd3d855),
     ("rf_value_head", 0x2cf40b1c29230506),
     ("rf_value_last", 0xb42969d621891ccf),
     ("rr_h_agg_0548ce070cc82c1910f379d3af8cfa0f", 0xfb7cf7fee52b3c18),
@@ -2187,6 +2191,9 @@ impl Executor for Refs {
     }
     fn tape(&self) -> &'static [&'static str] {
         &["kind"]
+    }
+    fn boundary(&self) -> &'static [&'static str] {
+        BOUNDARY
     }
     fn calls(&self) -> &'static [&'static str] {
         &["python.scopes"]

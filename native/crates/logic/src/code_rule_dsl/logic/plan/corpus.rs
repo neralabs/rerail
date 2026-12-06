@@ -14059,12 +14059,22 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
                 }
             }
         }
-        let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
+        let mut boundaries: Vec<&'static str> = e.boundary().to_vec();
+        {
+            let mut cs: Vec<&str> = e.calls().to_vec();
+            while let Some(c) = cs.pop() {
+                if let Some((ce, _, _)) = matched.iter().find(|(m, _, _)| m.name() == c) {
+                    boundaries.extend_from_slice(ce.boundary());
+                    cs.extend_from_slice(ce.calls());
+                }
+            }
+        }
+        let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(boundaries.iter()).chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
         // A read of the executor's the program derives from its relations leaves the cone, as an output does: never in
         // it. (Only those: a dead relation reading its internals, taken for leaving, would push them out of the cone.)
-        let read_downstream: std::collections::BTreeSet<RelId> = e.reads().iter().filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| downstream.contains(r)).collect();
+        let read_downstream: std::collections::BTreeSet<RelId> = e.reads().iter().chain(boundaries.iter()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| downstream.contains(r)).collect();
         // No live cone: its exits are read by nothing that runs, so nothing is made either way.
-        let Some((g, cone)) = cones::Graph::for_swap(v, &about, &strata, &|r| read_downstream.contains(&r), &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n), &exits) else {
+        let Some((g, cone)) = cones::Graph::for_swap(v, &about, &strata, &|r| read_downstream.contains(&r), &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n) || boundaries.contains(&n), &exits) else {
             continue;
         };
         // Its relations must be the executor's, each with the executor's rules: a stage cut from the program holds
@@ -14182,7 +14192,14 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // An input it does not read is one its exits need and it would not have: the cone is not its to make.
         // One of its own relations (by content) is no read: it makes it itself, though the program, whose other rules
         // read it, makes it too (`start`, merged with python.refs' `rf_start`).
-        let unread: Vec<&str> = cone.inputs.iter().filter(|r| !table.iter().any(|(_, k)| *k == g.digest(**r))).map(|r| g.name(*r)).filter(|n| !reads.iter().any(|(_, p)| p == n)).collect();
+        let is_boundary = |n: &str| {
+            let plain = match n.strip_prefix("staged_").and_then(|r| r.split_once("__")) {
+                Some((h, rest)) if h.bytes().all(|b| b.is_ascii_hexdigit()) => rest,
+                _ => n,
+            };
+            boundaries.contains(&plain)
+        };
+        let unread: Vec<&str> = cone.inputs.iter().filter(|r| !table.iter().any(|(_, k)| *k == g.digest(**r))).map(|r| g.name(*r)).filter(|n| !reads.iter().any(|(_, p)| p == n) && !is_boundary(n)).collect();
         if !unread.is_empty() {
             crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || format!("{}: reads {} it does not read", e.name(), unread.join(", ")));
             continue;
