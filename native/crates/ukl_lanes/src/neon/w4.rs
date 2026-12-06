@@ -1,7 +1,7 @@
 //! The prelude of every kernel's Rust at 4 lanes on NEON (1 registers a value), written by rerail-ukl-vec's Rust
 //! (`rs::prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use core::arch::aarch64::*;
 
@@ -486,6 +486,43 @@ pub unsafe fn lda_u8(a: R<2>, k: R<1>) -> R<1> {
 	let at = addrs_w(a, k);
 	ldj_u8(|j| at[j] as *const u8)
 }
+#[inline(always)]
+pub unsafe fn lda_u8_o(a: R<2>, k: R<1>) -> R<1> {
+	lda_u8_c(a[0], a[1], k[0])
+}
+#[inline(never)]
+unsafe extern "C" fn lda_u8_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	lda_u8(a, k)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u8(a: R<2>) -> R<1> {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	ldj_u8(|j| at[j] as *const u8)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u8_o(a: R<2>) -> R<1> {
+	ldaf_u8_c(a[0], a[1])
+}
+#[inline(never)]
+unsafe extern "C" fn ldaf_u8_c(a0: uint32x4_t, a1: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	ldaf_u8(a)
+}
+#[inline(always)]
+pub unsafe fn ldg_u8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ld_u8(b, ix, s)
+}
+#[inline(always)]
+pub unsafe fn ldg_u8_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ldg_u8_c(b, ix[0], s)
+}
+#[inline(never)]
+unsafe extern "C" fn ldg_u8_c(b: *const u8, ix0: uint32x4_t, s: usize) -> R<1> {
+	let ix = R([ix0]);
+	ldg_u8(b, ix, s)
+}
 #[inline]
 pub unsafe fn stj_u8(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words1(v));
@@ -495,23 +532,74 @@ pub unsafe fn stj_u8(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u8).write_unaligned(x[j] as u8);
 	}
 }
-/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on `stj_u8`, or in all.
-#[inline(always)]
-pub unsafe fn sta_u8(a: R<2>, k: R<1>, v: R<1>) {
-	let at = addrs_w(a, k);
-	stj_u8(k, v, |j| at[j] as *mut u8)
-}
-#[inline(always)]
-pub unsafe fn staf_u8(a: R<2>, v: R<1>) {
-	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
-	stjf_u8(v, |j| at[j] as *mut u8)
-}
 #[inline]
 pub unsafe fn stjf_u8(v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words1(v);
 	for j in 0..4 {
 		(at(j) as *mut u8).write_unaligned(x[j] as u8);
 	}
+}
+#[inline(always)]
+pub unsafe fn sta_u8(a: R<2>, k: R<1>, v: R<1>) {
+	let at = addrs_w(a, k);
+	stj_u8(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn sta_u8_o(a: R<2>, k: R<1>, v: R<1>) {
+	sta_u8_c(a[0], a[1], k[0], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn sta_u8_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t, v0: uint32x4_t) {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	let v = R([v0]);
+	sta_u8(a, k, v)
+}
+#[inline(always)]
+pub unsafe fn staf_u8(a: R<2>, v: R<1>) {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	stjf_u8(v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn staf_u8_o(a: R<2>, v: R<1>) {
+	staf_u8_c(a[0], a[1], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn staf_u8_c(a0: uint32x4_t, a1: uint32x4_t, v0: uint32x4_t) {
+	let a = R([a0, a1]);
+	let v = R([v0]);
+	staf_u8(a, v)
+}
+#[inline(always)]
+pub unsafe fn stg_u8(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<1>) {
+	let i = words1(ix);
+	stj_u8(k, v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stg_u8_o(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<1>) {
+	stg_u8_c(b, ix[0], s, k[0], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn stg_u8_c(b: *mut u8, ix0: uint32x4_t, s: usize, k0: uint32x4_t, v0: uint32x4_t) {
+	let ix = R([ix0]);
+	let k = R([k0]);
+	let v = R([v0]);
+	stg_u8(b, ix, s, k, v)
+}
+#[inline(always)]
+pub unsafe fn stgf_u8(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
+	let i = words1(ix);
+	stjf_u8(v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stgf_u8_o(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
+	stgf_u8_c(b, ix[0], s, v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn stgf_u8_c(b: *mut u8, ix0: uint32x4_t, s: usize, v0: uint32x4_t) {
+	let ix = R([ix0]);
+	let v = R([v0]);
+	stgf_u8(b, ix, s, v)
 }
 #[inline]
 pub unsafe fn ldj_i8(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
@@ -527,6 +615,43 @@ pub unsafe fn lda_i8(a: R<2>, k: R<1>) -> R<1> {
 	let at = addrs_w(a, k);
 	ldj_i8(|j| at[j] as *const u8)
 }
+#[inline(always)]
+pub unsafe fn lda_i8_o(a: R<2>, k: R<1>) -> R<1> {
+	lda_i8_c(a[0], a[1], k[0])
+}
+#[inline(never)]
+unsafe extern "C" fn lda_i8_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	lda_i8(a, k)
+}
+#[inline(always)]
+pub unsafe fn ldaf_i8(a: R<2>) -> R<1> {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	ldj_i8(|j| at[j] as *const u8)
+}
+#[inline(always)]
+pub unsafe fn ldaf_i8_o(a: R<2>) -> R<1> {
+	ldaf_i8_c(a[0], a[1])
+}
+#[inline(never)]
+unsafe extern "C" fn ldaf_i8_c(a0: uint32x4_t, a1: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	ldaf_i8(a)
+}
+#[inline(always)]
+pub unsafe fn ldg_i8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ld_i8(b, ix, s)
+}
+#[inline(always)]
+pub unsafe fn ldg_i8_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ldg_i8_c(b, ix[0], s)
+}
+#[inline(never)]
+unsafe extern "C" fn ldg_i8_c(b: *const u8, ix0: uint32x4_t, s: usize) -> R<1> {
+	let ix = R([ix0]);
+	ldg_i8(b, ix, s)
+}
 #[inline]
 pub unsafe fn ldj_u16(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 4];
@@ -541,6 +666,43 @@ pub unsafe fn lda_u16(a: R<2>, k: R<1>) -> R<1> {
 	let at = addrs_w(a, k);
 	ldj_u16(|j| at[j] as *const u8)
 }
+#[inline(always)]
+pub unsafe fn lda_u16_o(a: R<2>, k: R<1>) -> R<1> {
+	lda_u16_c(a[0], a[1], k[0])
+}
+#[inline(never)]
+unsafe extern "C" fn lda_u16_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	lda_u16(a, k)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u16(a: R<2>) -> R<1> {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	ldj_u16(|j| at[j] as *const u8)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u16_o(a: R<2>) -> R<1> {
+	ldaf_u16_c(a[0], a[1])
+}
+#[inline(never)]
+unsafe extern "C" fn ldaf_u16_c(a0: uint32x4_t, a1: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	ldaf_u16(a)
+}
+#[inline(always)]
+pub unsafe fn ldg_u16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ld_u16(b, ix, s)
+}
+#[inline(always)]
+pub unsafe fn ldg_u16_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ldg_u16_c(b, ix[0], s)
+}
+#[inline(never)]
+unsafe extern "C" fn ldg_u16_c(b: *const u8, ix0: uint32x4_t, s: usize) -> R<1> {
+	let ix = R([ix0]);
+	ldg_u16(b, ix, s)
+}
 #[inline]
 pub unsafe fn stj_u16(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words1(v));
@@ -550,23 +712,74 @@ pub unsafe fn stj_u16(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u16).write_unaligned(x[j] as u16);
 	}
 }
-/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on `stj_u16`, or in all.
-#[inline(always)]
-pub unsafe fn sta_u16(a: R<2>, k: R<1>, v: R<1>) {
-	let at = addrs_w(a, k);
-	stj_u16(k, v, |j| at[j] as *mut u8)
-}
-#[inline(always)]
-pub unsafe fn staf_u16(a: R<2>, v: R<1>) {
-	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
-	stjf_u16(v, |j| at[j] as *mut u8)
-}
 #[inline]
 pub unsafe fn stjf_u16(v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words1(v);
 	for j in 0..4 {
 		(at(j) as *mut u16).write_unaligned(x[j] as u16);
 	}
+}
+#[inline(always)]
+pub unsafe fn sta_u16(a: R<2>, k: R<1>, v: R<1>) {
+	let at = addrs_w(a, k);
+	stj_u16(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn sta_u16_o(a: R<2>, k: R<1>, v: R<1>) {
+	sta_u16_c(a[0], a[1], k[0], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn sta_u16_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t, v0: uint32x4_t) {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	let v = R([v0]);
+	sta_u16(a, k, v)
+}
+#[inline(always)]
+pub unsafe fn staf_u16(a: R<2>, v: R<1>) {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	stjf_u16(v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn staf_u16_o(a: R<2>, v: R<1>) {
+	staf_u16_c(a[0], a[1], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn staf_u16_c(a0: uint32x4_t, a1: uint32x4_t, v0: uint32x4_t) {
+	let a = R([a0, a1]);
+	let v = R([v0]);
+	staf_u16(a, v)
+}
+#[inline(always)]
+pub unsafe fn stg_u16(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<1>) {
+	let i = words1(ix);
+	stj_u16(k, v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stg_u16_o(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<1>) {
+	stg_u16_c(b, ix[0], s, k[0], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn stg_u16_c(b: *mut u8, ix0: uint32x4_t, s: usize, k0: uint32x4_t, v0: uint32x4_t) {
+	let ix = R([ix0]);
+	let k = R([k0]);
+	let v = R([v0]);
+	stg_u16(b, ix, s, k, v)
+}
+#[inline(always)]
+pub unsafe fn stgf_u16(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
+	let i = words1(ix);
+	stjf_u16(v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stgf_u16_o(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
+	stgf_u16_c(b, ix[0], s, v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn stgf_u16_c(b: *mut u8, ix0: uint32x4_t, s: usize, v0: uint32x4_t) {
+	let ix = R([ix0]);
+	let v = R([v0]);
+	stgf_u16(b, ix, s, v)
 }
 #[inline]
 pub unsafe fn ldj_i16(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
@@ -582,6 +795,43 @@ pub unsafe fn lda_i16(a: R<2>, k: R<1>) -> R<1> {
 	let at = addrs_w(a, k);
 	ldj_i16(|j| at[j] as *const u8)
 }
+#[inline(always)]
+pub unsafe fn lda_i16_o(a: R<2>, k: R<1>) -> R<1> {
+	lda_i16_c(a[0], a[1], k[0])
+}
+#[inline(never)]
+unsafe extern "C" fn lda_i16_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	lda_i16(a, k)
+}
+#[inline(always)]
+pub unsafe fn ldaf_i16(a: R<2>) -> R<1> {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	ldj_i16(|j| at[j] as *const u8)
+}
+#[inline(always)]
+pub unsafe fn ldaf_i16_o(a: R<2>) -> R<1> {
+	ldaf_i16_c(a[0], a[1])
+}
+#[inline(never)]
+unsafe extern "C" fn ldaf_i16_c(a0: uint32x4_t, a1: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	ldaf_i16(a)
+}
+#[inline(always)]
+pub unsafe fn ldg_i16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ld_i16(b, ix, s)
+}
+#[inline(always)]
+pub unsafe fn ldg_i16_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ldg_i16_c(b, ix[0], s)
+}
+#[inline(never)]
+unsafe extern "C" fn ldg_i16_c(b: *const u8, ix0: uint32x4_t, s: usize) -> R<1> {
+	let ix = R([ix0]);
+	ldg_i16(b, ix, s)
+}
 #[inline]
 pub unsafe fn ldj_u32(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 4];
@@ -596,6 +846,43 @@ pub unsafe fn lda_u32(a: R<2>, k: R<1>) -> R<1> {
 	let at = addrs_w(a, k);
 	ldj_u32(|j| at[j] as *const u8)
 }
+#[inline(always)]
+pub unsafe fn lda_u32_o(a: R<2>, k: R<1>) -> R<1> {
+	lda_u32_c(a[0], a[1], k[0])
+}
+#[inline(never)]
+unsafe extern "C" fn lda_u32_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	lda_u32(a, k)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u32(a: R<2>) -> R<1> {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	ldj_u32(|j| at[j] as *const u8)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u32_o(a: R<2>) -> R<1> {
+	ldaf_u32_c(a[0], a[1])
+}
+#[inline(never)]
+unsafe extern "C" fn ldaf_u32_c(a0: uint32x4_t, a1: uint32x4_t) -> R<1> {
+	let a = R([a0, a1]);
+	ldaf_u32(a)
+}
+#[inline(always)]
+pub unsafe fn ldg_u32(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ld_u32(b, ix, s)
+}
+#[inline(always)]
+pub unsafe fn ldg_u32_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
+	ldg_u32_c(b, ix[0], s)
+}
+#[inline(never)]
+unsafe extern "C" fn ldg_u32_c(b: *const u8, ix0: uint32x4_t, s: usize) -> R<1> {
+	let ix = R([ix0]);
+	ldg_u32(b, ix, s)
+}
 #[inline]
 pub unsafe fn stj_u32(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words1(v));
@@ -605,23 +892,74 @@ pub unsafe fn stj_u32(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u32).write_unaligned(x[j] as u32);
 	}
 }
-/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on `stj_u32`, or in all.
-#[inline(always)]
-pub unsafe fn sta_u32(a: R<2>, k: R<1>, v: R<1>) {
-	let at = addrs_w(a, k);
-	stj_u32(k, v, |j| at[j] as *mut u8)
-}
-#[inline(always)]
-pub unsafe fn staf_u32(a: R<2>, v: R<1>) {
-	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
-	stjf_u32(v, |j| at[j] as *mut u8)
-}
 #[inline]
 pub unsafe fn stjf_u32(v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words1(v);
 	for j in 0..4 {
 		(at(j) as *mut u32).write_unaligned(x[j] as u32);
 	}
+}
+#[inline(always)]
+pub unsafe fn sta_u32(a: R<2>, k: R<1>, v: R<1>) {
+	let at = addrs_w(a, k);
+	stj_u32(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn sta_u32_o(a: R<2>, k: R<1>, v: R<1>) {
+	sta_u32_c(a[0], a[1], k[0], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn sta_u32_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t, v0: uint32x4_t) {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	let v = R([v0]);
+	sta_u32(a, k, v)
+}
+#[inline(always)]
+pub unsafe fn staf_u32(a: R<2>, v: R<1>) {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	stjf_u32(v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn staf_u32_o(a: R<2>, v: R<1>) {
+	staf_u32_c(a[0], a[1], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn staf_u32_c(a0: uint32x4_t, a1: uint32x4_t, v0: uint32x4_t) {
+	let a = R([a0, a1]);
+	let v = R([v0]);
+	staf_u32(a, v)
+}
+#[inline(always)]
+pub unsafe fn stg_u32(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<1>) {
+	let i = words1(ix);
+	stj_u32(k, v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stg_u32_o(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<1>) {
+	stg_u32_c(b, ix[0], s, k[0], v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn stg_u32_c(b: *mut u8, ix0: uint32x4_t, s: usize, k0: uint32x4_t, v0: uint32x4_t) {
+	let ix = R([ix0]);
+	let k = R([k0]);
+	let v = R([v0]);
+	stg_u32(b, ix, s, k, v)
+}
+#[inline(always)]
+pub unsafe fn stgf_u32(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
+	let i = words1(ix);
+	stjf_u32(v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stgf_u32_o(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
+	stgf_u32_c(b, ix[0], s, v[0])
+}
+#[inline(never)]
+unsafe extern "C" fn stgf_u32_c(b: *mut u8, ix0: uint32x4_t, s: usize, v0: uint32x4_t) {
+	let ix = R([ix0]);
+	let v = R([v0]);
+	stgf_u32(b, ix, s, v)
 }
 #[inline]
 pub unsafe fn ldj_u64(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
@@ -638,6 +976,43 @@ pub unsafe fn lda_u64(a: R<2>, k: R<1>) -> R<2> {
 	let at = addrs_w(a, k);
 	ldj_u64(|j| at[j] as *const u8)
 }
+#[inline(always)]
+pub unsafe fn lda_u64_o(a: R<2>, k: R<1>) -> R<2> {
+	lda_u64_c(a[0], a[1], k[0])
+}
+#[inline(never)]
+unsafe extern "C" fn lda_u64_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t) -> R<2> {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	lda_u64(a, k)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u64(a: R<2>) -> R<2> {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	ldj_u64(|j| at[j] as *const u8)
+}
+#[inline(always)]
+pub unsafe fn ldaf_u64_o(a: R<2>) -> R<2> {
+	ldaf_u64_c(a[0], a[1])
+}
+#[inline(never)]
+unsafe extern "C" fn ldaf_u64_c(a0: uint32x4_t, a1: uint32x4_t) -> R<2> {
+	let a = R([a0, a1]);
+	ldaf_u64(a)
+}
+#[inline(always)]
+pub unsafe fn ldg_u64(b: *const u8, ix: R<1>, s: usize) -> R<2> {
+	ld_u64(b, ix, s)
+}
+#[inline(always)]
+pub unsafe fn ldg_u64_o(b: *const u8, ix: R<1>, s: usize) -> R<2> {
+	ldg_u64_c(b, ix[0], s)
+}
+#[inline(never)]
+unsafe extern "C" fn ldg_u64_c(b: *const u8, ix0: uint32x4_t, s: usize) -> R<2> {
+	let ix = R([ix0]);
+	ldg_u64(b, ix, s)
+}
 #[inline]
 pub unsafe fn stj_u64(k: R<1>, v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words2(v));
@@ -647,17 +1022,6 @@ pub unsafe fn stj_u64(k: R<1>, v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u64).write_unaligned((x[4 + j] as u64) << 32 | x[j] as u64);
 	}
 }
-/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on `stj_u64`, or in all.
-#[inline(always)]
-pub unsafe fn sta_u64(a: R<2>, k: R<1>, v: R<2>) {
-	let at = addrs_w(a, k);
-	stj_u64(k, v, |j| at[j] as *mut u8)
-}
-#[inline(always)]
-pub unsafe fn staf_u64(a: R<2>, v: R<2>) {
-	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
-	stjf_u64(v, |j| at[j] as *mut u8)
-}
 #[inline]
 pub unsafe fn stjf_u64(v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words2(v);
@@ -665,21 +1029,85 @@ pub unsafe fn stjf_u64(v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 		(at(j) as *mut u64).write_unaligned((x[4 + j] as u64) << 32 | x[j] as u64);
 	}
 }
+#[inline(always)]
+pub unsafe fn sta_u64(a: R<2>, k: R<1>, v: R<2>) {
+	let at = addrs_w(a, k);
+	stj_u64(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn sta_u64_o(a: R<2>, k: R<1>, v: R<2>) {
+	sta_u64_c(a[0], a[1], k[0], v[0], v[1])
+}
+#[inline(never)]
+unsafe extern "C" fn sta_u64_c(a0: uint32x4_t, a1: uint32x4_t, k0: uint32x4_t, v0: uint32x4_t, v1: uint32x4_t) {
+	let a = R([a0, a1]);
+	let k = R([k0]);
+	let v = R([v0, v1]);
+	sta_u64(a, k, v)
+}
+#[inline(always)]
+pub unsafe fn staf_u64(a: R<2>, v: R<2>) {
+	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 1]));
+	stjf_u64(v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+pub unsafe fn staf_u64_o(a: R<2>, v: R<2>) {
+	staf_u64_c(a[0], a[1], v[0], v[1])
+}
+#[inline(never)]
+unsafe extern "C" fn staf_u64_c(a0: uint32x4_t, a1: uint32x4_t, v0: uint32x4_t, v1: uint32x4_t) {
+	let a = R([a0, a1]);
+	let v = R([v0, v1]);
+	staf_u64(a, v)
+}
+#[inline(always)]
+pub unsafe fn stg_u64(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<2>) {
+	let i = words1(ix);
+	stj_u64(k, v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stg_u64_o(b: *mut u8, ix: R<1>, s: usize, k: R<1>, v: R<2>) {
+	stg_u64_c(b, ix[0], s, k[0], v[0], v[1])
+}
+#[inline(never)]
+unsafe extern "C" fn stg_u64_c(b: *mut u8, ix0: uint32x4_t, s: usize, k0: uint32x4_t, v0: uint32x4_t, v1: uint32x4_t) {
+	let ix = R([ix0]);
+	let k = R([k0]);
+	let v = R([v0, v1]);
+	stg_u64(b, ix, s, k, v)
+}
+#[inline(always)]
+pub unsafe fn stgf_u64(b: *mut u8, ix: R<1>, s: usize, v: R<2>) {
+	let i = words1(ix);
+	stjf_u64(v, |j| b.wrapping_add(i[j] as usize * s))
+}
+#[inline(always)]
+pub unsafe fn stgf_u64_o(b: *mut u8, ix: R<1>, s: usize, v: R<2>) {
+	stgf_u64_c(b, ix[0], s, v[0], v[1])
+}
+#[inline(never)]
+unsafe extern "C" fn stgf_u64_c(b: *mut u8, ix0: uint32x4_t, s: usize, v0: uint32x4_t, v1: uint32x4_t) {
+	let ix = R([ix0]);
+	let v = R([v0, v1]);
+	stgf_u64(b, ix, s, v)
+}
 /// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
 /// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
 pub static NO_LANE: [u8; 4096] = [0; 4096];
-/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
+/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.
 #[inline(always)]
 pub unsafe fn addrs(lo: R<1>, hi: R<1>, k: R<1>) -> [usize; 4] {
-	let (l, h, b) = (words1(lo), words1(hi), bits(&k));
-	if b == 0 {
-		return [NO_LANE.as_ptr() as usize; 4];
-	}
-	let f = b.trailing_zeros() as usize % 4;
+	let z = vdupq_n_u64(NO_LANE.as_ptr() as u64);
 	let mut a = [0usize; 4];
-	for j in 0..4 {
-		let i = if b >> j & 1 != 0 { j } else { f };
-		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	for r in 0..1 {
+		let (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));
+		let (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));
+		let v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);
+		let v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);
+		a[4 * r] = vgetq_lane_u64::<0>(v0) as usize;
+		a[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;
+		a[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;
+		a[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;
 	}
 	a
 }

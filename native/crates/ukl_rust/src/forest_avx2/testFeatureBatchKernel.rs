@@ -1,7 +1,7 @@
 //! `testFeatureBatchKernel` at 8 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx2::*;
@@ -128,6 +128,74 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 	})
 }
 
+/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
+/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
+		let a: R<1> = R(core::array::from_fn(|r| vld1q_u32(s.add(8 * r))));
+		let o: R<1> = R(core::array::from_fn(|r| vld1q_u32(d.add(8 * r))));
+		let v: R<1> = bsl_r(*k, a, o);
+		for r in 0..1 {
+			vst1q_u32(d.add(8 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places zeroed (`cpyw`).
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+unsafe fn zrow(t: u64, k: &R<1>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let d = (t as usize + 32 * c) as *mut u32;
+		let o: R<1> = R(core::array::from_fn(|r| vld1q_u32(d.add(8 * r))));
+		let v: R<1> = bsl_r(*k, R([vdupq_n_u32(0); 1]), o);
+		for r in 0..1 {
+			vst1q_u32(d.add(8 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places at each lane's own address (`cpyw`).
+#[inline(always)]
+unsafe fn cpywg(t: [u64; 8], f: [u64; 8], k: &R<1>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::copy((f[j] as usize + 32 * c) as *const u8, (t[j] as usize + 32 * c) as *mut u8, 4);
+			}
+		}
+	}
+}
+#[inline(always)]
+unsafe fn zrowg(t: [u64; 8], k: &R<1>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::write_bytes((t[j] as usize + 32 * c) as *mut u8, 0, 4);
+			}
+		}
+	}
+}
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..8 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -143,7 +211,7 @@ pub(super) struct Cx<'a> {
 #[inline]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-unsafe fn b1_extract16BitRange32(cx: Cx, k: R<1>, a0: u64, a1: u16, a2: R<1>) -> R<1> {
+unsafe fn b1_extract16BitRange32(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u16, a2: R<1>) -> R<1> {
 	let mut v1: R<1>;
 	let mut v11: u16;
 	let mut v13: R<1>;
@@ -238,6 +306,7 @@ unsafe fn b1_extract16BitRange32(cx: Cx, k: R<1>, a0: u64, a1: u16, a2: R<1>) ->
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_testFeatureBatchKernel_p0(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<1>;
 	let mut v3: u64;
 	let mut v4: u64;
@@ -451,6 +520,7 @@ unsafe fn b0_testFeatureBatchKernel_p0(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<1>;
 	let mut v32: u32;
 	let mut v42: u32;
@@ -573,9 +643,9 @@ unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 						v209 = any(&v208);
 						if v209 {
 							'b14: {
-								v212 = fla((cx.fp as u64).wrapping_add(27136), 4);
-								{ let p = ((cx.fp as u64).wrapping_add(27136)) as *mut u32; let v: R<1> = splat(v136 as u32); for r in 0..1 { let o = vld1q_u32(p.add(8 * r)); vst1q_u32(p.add(8 * r), vbslq_u32(v208.0[r], v.0[r], o)); } }
-								v215 = b1_extract16BitRange32(Cx { fp: cx.fp.wrapping_add(28672), ..cx }, v208, v144, ((v146 as u16)), v181);
+								v212 = fla((fp as u64).wrapping_add(27136), 4);
+								{ let v = splat(v136 as u32); { let o: R<1> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r)))); let w: R<1> = bsl_r(v208, v, o); for r in 0..1 { vst1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *mut u32).add(8 * r), w.0[r]); } } }
+								v215 = b1_extract16BitRange32(cx, fp.wrapping_add(28672), v208, v144, ((v146 as u16)), v181);
 								v218 = clt_r(v215, splat(v42 as u32));
 								v219 = and_r(v208, v218);
 								v220 = bic_r(v208, v218);
@@ -583,7 +653,7 @@ unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 								if v221 {
 									'b17: {
 										v227 = add64(splat64(v11 as u64), mul64(cat_w(v215, R([vdupq_n_u32(0); 1])), splat64(12u64 as u64)));
-										{ let p = ((cx.fp as u64).wrapping_add(27136)) as *mut u32; let v: R<1> = v201; for r in 0..1 { let o = vld1q_u32(p.add(8 * r)); vst1q_u32(p.add(8 * r), vbslq_u32(v219.0[r], v.0[r], o)); } }
+										{ let v = v201; { let o: R<1> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r)))); let w: R<1> = bsl_r(v219, v, o); for r in 0..1 { vst1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *mut u32).add(8 * r), w.0[r]); } } }
 										v230 = ({ let w0 = words1(v196); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 										v231 = and_r(v219, v230);
 										v232 = any(&v231);
@@ -600,13 +670,13 @@ unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 										}
 									}
 									'b24: {
-										v246 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+										v246 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 										v248 = ({ let w0 = words1(v246); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 										v249 = and_r(v219, v248);
 										v250 = any(&v249);
 										if v250 {
 											v252 = add64(v227, splat64(4u64 as u64));
-											v253 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+											v253 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 											v254 = (((v28 as u64)) as *const f32).read_unaligned();
 											v255 = R(core::array::from_fn::<_, 1, _>(|r| vfaddq_f32_bits(v253.0[r], splat(v254.to_bits()).0[r])));
 											v256 = (((v29 as u64)) as *const f32).read_unaligned();
@@ -627,7 +697,7 @@ unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 							if v235 {
 								'b25: {
 									v267 = add64(splat64(v150 as u64), mul64(cat_w(v215, R([vdupq_n_u32(0); 1])), splat64(12u64 as u64)));
-									{ let p = ((cx.fp as u64).wrapping_add(27136)) as *mut u32; let v: R<1> = v201; for r in 0..1 { let o = vld1q_u32(p.add(8 * r)); vst1q_u32(p.add(8 * r), vbslq_u32(v220.0[r], v.0[r], o)); } }
+									{ let v = v201; { let o: R<1> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r)))); let w: R<1> = bsl_r(v220, v, o); for r in 0..1 { vst1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *mut u32).add(8 * r), w.0[r]); } } }
 									v270 = ({ let w0 = words1(v196); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 									v271 = and_r(v220, v270);
 									v272 = any(&v271);
@@ -644,13 +714,13 @@ unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 									}
 								}
 								'b28: {
-									v284 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+									v284 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 									v286 = ({ let w0 = words1(v284); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 									v287 = and_r(v220, v286);
 									v288 = any(&v287);
 									if v288 {
 										v290 = add64(v267, splat64(4u64 as u64));
-										v291 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+										v291 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 										v292 = (((v28 as u64)) as *const f32).read_unaligned();
 										v293 = R(core::array::from_fn::<_, 1, _>(|r| vfaddq_f32_bits(v291.0[r], splat(v292.to_bits()).0[r])));
 										v294 = (((v29 as u64)) as *const f32).read_unaligned();
@@ -697,6 +767,7 @@ unsafe fn b0_testFeatureBatchKernel_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_testFeatureBatchKernel_p2(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<1>;
 	let mut v42: u32;
 	let mut v141: u32;
@@ -838,6 +909,7 @@ unsafe fn b0_testFeatureBatchKernel_p(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_testFeatureBatchKernel_f0(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<1>;
 	let mut v3: u64;
 	let mut v4: u64;
@@ -1050,6 +1122,7 @@ unsafe fn b0_testFeatureBatchKernel_f0(cx: Cx, st: *mut u8) -> u32 {
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v32: u32;
 	let mut v42: u32;
 	let mut v84: u32;
@@ -1172,9 +1245,9 @@ unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 						v209 = any(&v208);
 						if v209 {
 							'b14: {
-								v212 = fla((cx.fp as u64).wrapping_add(27136), 4);
-								{ let p = ((cx.fp as u64).wrapping_add(27136)) as *mut u32; let v: R<1> = splat(v136 as u32); for r in 0..1 { let o = vld1q_u32(p.add(8 * r)); vst1q_u32(p.add(8 * r), vbslq_u32(v208.0[r], v.0[r], o)); } }
-								v215 = b1_extract16BitRange32(Cx { fp: cx.fp.wrapping_add(28672), ..cx }, v208, v144, ((v146 as u16)), v181);
+								v212 = fla((fp as u64).wrapping_add(27136), 4);
+								{ let v = splat(v136 as u32); { let o: R<1> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r)))); let w: R<1> = bsl_r(v208, v, o); for r in 0..1 { vst1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *mut u32).add(8 * r), w.0[r]); } } }
+								v215 = b1_extract16BitRange32(cx, fp.wrapping_add(28672), v208, v144, ((v146 as u16)), v181);
 								v218 = clt_r(v215, splat(v42 as u32));
 								v219 = and_r(v208, v218);
 								v220 = bic_r(v208, v218);
@@ -1182,7 +1255,7 @@ unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 								if v221 {
 									'b17: {
 										v227 = add64(splat64(v11 as u64), mul64(cat_w(v215, R([vdupq_n_u32(0); 1])), splat64(12u64 as u64)));
-										{ let p = ((cx.fp as u64).wrapping_add(27136)) as *mut u32; let v: R<1> = v201; for r in 0..1 { let o = vld1q_u32(p.add(8 * r)); vst1q_u32(p.add(8 * r), vbslq_u32(v219.0[r], v.0[r], o)); } }
+										{ let v = v201; { let o: R<1> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r)))); let w: R<1> = bsl_r(v219, v, o); for r in 0..1 { vst1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *mut u32).add(8 * r), w.0[r]); } } }
 										v230 = ({ let w0 = words1(v196); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 										v231 = and_r(v219, v230);
 										v232 = any(&v231);
@@ -1199,13 +1272,13 @@ unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 										}
 									}
 									'b24: {
-										v246 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+										v246 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 										v248 = ({ let w0 = words1(v246); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 										v249 = and_r(v219, v248);
 										v250 = any(&v249);
 										if v250 {
 											v252 = add64(v227, splat64(4u64 as u64));
-											v253 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+											v253 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 											v254 = (((v28 as u64)) as *const f32).read_unaligned();
 											v255 = R(core::array::from_fn::<_, 1, _>(|r| vfaddq_f32_bits(v253.0[r], splat(v254.to_bits()).0[r])));
 											v256 = (((v29 as u64)) as *const f32).read_unaligned();
@@ -1226,7 +1299,7 @@ unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 							if v235 {
 								'b25: {
 									v267 = add64(splat64(v150 as u64), mul64(cat_w(v215, R([vdupq_n_u32(0); 1])), splat64(12u64 as u64)));
-									{ let p = ((cx.fp as u64).wrapping_add(27136)) as *mut u32; let v: R<1> = v201; for r in 0..1 { let o = vld1q_u32(p.add(8 * r)); vst1q_u32(p.add(8 * r), vbslq_u32(v220.0[r], v.0[r], o)); } }
+									{ let v = v201; { let o: R<1> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r)))); let w: R<1> = bsl_r(v220, v, o); for r in 0..1 { vst1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *mut u32).add(8 * r), w.0[r]); } } }
 									v270 = ({ let w0 = words1(v196); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 									v271 = and_r(v220, v270);
 									v272 = any(&v271);
@@ -1243,13 +1316,13 @@ unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 									}
 								}
 								'b28: {
-									v284 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+									v284 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 									v286 = ({ let w0 = words1(v284); let w1 = words1(splat(f32::from_bits(0u32).to_bits())); regs1(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 									v287 = and_r(v220, v286);
 									v288 = any(&v287);
 									if v288 {
 										v290 = add64(v267, splat64(4u64 as u64));
-										v291 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(27136)) as *const u32).add(8 * r))));
+										v291 = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(27136)).wrapping_add(0) as *const u32).add(8 * r))));
 										v292 = (((v28 as u64)) as *const f32).read_unaligned();
 										v293 = R(core::array::from_fn::<_, 1, _>(|r| vfaddq_f32_bits(v291.0[r], splat(v292.to_bits()).0[r])));
 										v294 = (((v29 as u64)) as *const f32).read_unaligned();
@@ -1295,6 +1368,7 @@ unsafe fn b0_testFeatureBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_testFeatureBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v42: u32;
 	let mut v141: u32;
 	let mut v150: u64;

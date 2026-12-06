@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Bits in `bestSplitAndAssignBatchKernel`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx2::*;
@@ -33,9 +33,9 @@ pub unsafe fn bestSplitAndAssignBatchKernel_w8(argv: *const *const u8, l: &Launc
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i1056e1b27b4d9d83(cx);
+			i2bc613b520d86082(cx);
 		} else {
-			i87aac8478594840c(cx, clt_r(iota(lid0), splat(n)));
+			i0c4294c6bdc37924(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

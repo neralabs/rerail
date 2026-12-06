@@ -1,7 +1,7 @@
 //! `predictForestKernel` at 16 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx512::*;
@@ -38,7 +38,7 @@ pub unsafe fn predictForestKernel_w16(argv: *const *const u8, l: &Launch) {
 				continue;
 			}
 			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 28160), tg, argv };
-			let next = if lid0 + 16 <= n { i88e2cc8f37e1cd75(cx, st) } else { i7da459d8d1b10fa5(cx, clt_r(iota(lid0), splat(n)), st) };
+			let next = if lid0 + 16 <= n { ic6c2b51122aa9cb3(cx, st) } else { ice15713a7278231f(cx, clt_r(iota(lid0), splat(n)), st) };
 			(st as *mut u32).write(next);
 			more |= next != 4294967295;
 		}

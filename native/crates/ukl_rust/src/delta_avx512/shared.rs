@@ -1,7 +1,7 @@
 //! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,
 //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx512::*;
@@ -123,6 +123,74 @@ pub(super) unsafe fn scratch(need: usize) -> *mut u8 {
 	})
 }
 
+/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
+/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
+		let a: R<1> = R(core::array::from_fn(|r| vld1q_u32(s.add(16 * r))));
+		let o: R<1> = R(core::array::from_fn(|r| vld1q_u32(d.add(16 * r))));
+		let v: R<1> = bsl_r(*k, a, o);
+		for r in 0..1 {
+			vst1q_u32(d.add(16 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places zeroed (`cpyw`).
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn zrow(t: u64, k: &R<1>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let d = (t as usize + 32 * c) as *mut u32;
+		let o: R<1> = R(core::array::from_fn(|r| vld1q_u32(d.add(16 * r))));
+		let v: R<1> = bsl_r(*k, R([vdupq_n_u32(0); 1]), o);
+		for r in 0..1 {
+			vst1q_u32(d.add(16 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places at each lane's own address (`cpyw`).
+#[inline(always)]
+pub(super) unsafe fn cpywg(t: [u64; 16], f: [u64; 16], k: &R<1>, n: usize) {
+	let b = bits(k);
+	for j in 0..16 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::copy((f[j] as usize + 32 * c) as *const u8, (t[j] as usize + 32 * c) as *mut u8, 4);
+			}
+		}
+	}
+}
+#[inline(always)]
+pub(super) unsafe fn zrowg(t: [u64; 16], k: &R<1>, n: usize) {
+	let b = bits(k);
+	for j in 0..16 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::write_bytes((t[j] as usize + 32 * c) as *mut u8, 0, 4);
+			}
+		}
+	}
+}
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..16 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -207,3 +275,8 @@ pub(super) use super::shared_70::*;
 pub(super) use super::shared_71::*;
 pub(super) use super::shared_72::*;
 pub(super) use super::shared_73::*;
+pub(super) use super::shared_74::*;
+pub(super) use super::shared_75::*;
+pub(super) use super::shared_76::*;
+pub(super) use super::shared_77::*;
+pub(super) use super::shared_78::*;

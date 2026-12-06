@@ -1,7 +1,7 @@
 //! `markCodesKernel` at 8 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx2::*;
@@ -29,9 +29,9 @@ pub unsafe fn markCodesKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			ie0ecb16a97b1fc55(cx);
+			i878c89d523df78b6(cx);
 		} else {
-			i88e8f7baed196aa3(cx, clt_r(iota(lid0), splat(n)));
+			ib3c31541ecd2cb0e(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

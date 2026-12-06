@@ -1,7 +1,7 @@
 //! `initBatchTreesKernel` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -27,9 +27,9 @@ pub unsafe fn initBatchTreesKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			ia748351d6fc4144a(cx);
+			i041007b3afc0c4af(cx);
 		} else {
-			i4bacfe682b365b8b(cx, clt_r(iota(lid0), splat(n)));
+			ied2c3548a8f78554(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

@@ -1,7 +1,7 @@
 //! `mix_lanes` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -121,6 +121,68 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 	})
 }
 
+/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
+/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
+unsafe fn cpyw(t: u64, f: u64, k: &R<2>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
+		let a: R<2> = R(core::array::from_fn(|r| vld1q_u32(s.add(4 * r))));
+		let o: R<2> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let v: R<2> = bsl_r(*k, a, o);
+		for r in 0..2 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places zeroed (`cpyw`).
+unsafe fn zrow(t: u64, k: &R<2>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let d = (t as usize + 32 * c) as *mut u32;
+		let o: R<2> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let v: R<2> = bsl_r(*k, R([vdupq_n_u32(0); 2]), o);
+		for r in 0..2 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places at each lane's own address (`cpyw`).
+#[inline(always)]
+unsafe fn cpywg(t: [u64; 8], f: [u64; 8], k: &R<2>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::copy((f[j] as usize + 32 * c) as *const u8, (t[j] as usize + 32 * c) as *mut u8, 4);
+			}
+		}
+	}
+}
+#[inline(always)]
+unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::write_bytes((t[j] as usize + 32 * c) as *mut u8, 0, 4);
+			}
+		}
+	}
+}
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..8 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -134,6 +196,7 @@ pub(super) struct Cx<'a> {
 
 /// `mix_lanes`'s chunk of some lanes.
 unsafe fn b0_mix_lanes_p(cx: Cx, k: R<2>) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v0: R<2>;
 	let mut v1: u64;
 	let mut v2: u64;
@@ -324,6 +387,7 @@ unsafe fn b0_mix_lanes_p(cx: Cx, k: R<2>) {
 
 /// `mix_lanes`'s chunk of every lane.
 unsafe fn b0_mix_lanes_f(cx: Cx) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v0: R<2>;
 	let mut v1: u64;
 	let mut v2: u64;

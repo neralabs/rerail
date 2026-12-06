@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Shuffle in `predictForest1LaneKernel`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx2::*;
@@ -33,9 +33,9 @@ pub unsafe fn predictForest1LaneKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i365c6f9cd9173aef(cx);
+			ie88500b7c83b247f(cx);
 		} else {
-			i1bc4b558649ac462(cx, clt_r(iota(lid0), splat(n)));
+			iddd3deb1e5e06c58(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

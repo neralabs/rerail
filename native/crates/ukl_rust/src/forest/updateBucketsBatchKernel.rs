@@ -1,7 +1,7 @@
 //! `updateBucketsBatchKernel` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -126,6 +126,68 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 	})
 }
 
+/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
+/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
+unsafe fn cpyw(t: u64, f: u64, k: &R<2>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
+		let a: R<2> = R(core::array::from_fn(|r| vld1q_u32(s.add(4 * r))));
+		let o: R<2> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let v: R<2> = bsl_r(*k, a, o);
+		for r in 0..2 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places zeroed (`cpyw`).
+unsafe fn zrow(t: u64, k: &R<2>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let d = (t as usize + 32 * c) as *mut u32;
+		let o: R<2> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let v: R<2> = bsl_r(*k, R([vdupq_n_u32(0); 2]), o);
+		for r in 0..2 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places at each lane's own address (`cpyw`).
+#[inline(always)]
+unsafe fn cpywg(t: [u64; 8], f: [u64; 8], k: &R<2>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::copy((f[j] as usize + 32 * c) as *const u8, (t[j] as usize + 32 * c) as *mut u8, 4);
+			}
+		}
+	}
+}
+#[inline(always)]
+unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::write_bytes((t[j] as usize + 32 * c) as *mut u8, 0, 4);
+			}
+		}
+	}
+}
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..8 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -139,7 +201,9 @@ pub(super) struct Cx<'a> {
 
 /// `extract16BitRange32`, called.
 #[inline]
-unsafe fn b1_extract16BitRange32(cx: Cx, k: R<2>, a0: u64, a1: u16, a2: R<2>) -> R<2> {
+unsafe extern "C" fn b1_extract16BitRange32(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1: u16, a2_0: uint32x4_t, a2_1: uint32x4_t) -> R<2> {
+	let k = R([k_0, k_1]);
+	let a2 = R([a2_0, a2_1]);
 	let mut v1: R<2>;
 	let mut v11: u16;
 	let mut v13: R<2>;
@@ -232,6 +296,7 @@ unsafe fn b1_extract16BitRange32(cx: Cx, k: R<2>, a0: u64, a1: u16, a2: R<2>) ->
 /// `updateBucketsBatchKernel`'s region 0 (Start) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
 unsafe fn b0_updateBucketsBatchKernel_p0(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<2>;
 	let mut v3: u64;
 	let mut v4: u64;
@@ -469,13 +534,13 @@ unsafe fn b0_updateBucketsBatchKernel_p0(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						v209 = 1u32.max(v201);
 						v211 = v208.min(v58.checked_div(v209).unwrap_or(0));
 						v212 = v211.wrapping_mul(v201);
-						v213 = (cx.fp as u64).wrapping_add(24320);
+						v213 = (fp as u64).wrapping_add(24320);
 						core::ptr::write_bytes((v213 as u64) as *mut u8, 0, 12);
 						core::ptr::write_bytes((v213 as u64) as *mut u8, 0, 8);
 						(((v213 as u64)) as *mut i32).write_unaligned((0i64 as i32));
-						v217 = (cx.fp as u64).wrapping_add(24324);
+						v217 = (fp as u64).wrapping_add(24324);
 						(((v217 as u64)) as *mut i32).write_unaligned((0i64 as i32));
-						v219 = (cx.fp as u64).wrapping_add(24328);
+						v219 = (fp as u64).wrapping_add(24328);
 						(((v219 as u64)) as *mut i32).write_unaligned((0i64 as i32));
 						v221 = v105;
 						(v223, v224) = (v2, v221);
@@ -532,6 +597,7 @@ unsafe fn b0_updateBucketsBatchKernel_p0(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 /// `updateBucketsBatchKernel`'s region 1 (Split(227, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
 unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<2>;
 	let mut v56: u32;
 	let mut v100: u32;
@@ -689,9 +755,9 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						v262 = ld_u32((0u64.wrapping_add((v146 as u64))) as *const u8, ix_on(v255, v246), 16);
 						v264 = ld_u16((0u64.wrapping_add((v146 as u64)).wrapping_add(4u64)) as *const u8, ix_on(v255, v246), 16);
 						v266 = ld_u16((0u64.wrapping_add((v146 as u64)).wrapping_add(6u64)) as *const u8, ix_on(v255, v246), 16);
-						v267 = fla((cx.fp as u64).wrapping_add(26368), 4);
+						v267 = fla((fp as u64).wrapping_add(26368), 4);
 						v269 = ld_u32((0u64.wrapping_add((v146 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v255, v246), 16);
-						{ let p = ((cx.fp as u64).wrapping_add(26368)) as *mut u32; let v: R<2> = v269; for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v255.0[r], v.0[r], o)); } }
+						{ let v = v269; { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v255, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 						v272 = ld_u32((0u64.wrapping_add((v146 as u64)).wrapping_add(12u64)) as *const u8, ix_on(v255, v246), 16);
 						if ((v137 < (0i64 as i32))) {
 							v276 = v266;
@@ -702,9 +768,9 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 							(v304, v305, v306) = (v282, v284, splat(0u32 as u32));
 							break 'b9;
 						} else {
-							v286 = fla((cx.fp as u64).wrapping_add(29696), 4);
-							{ let p = ((cx.fp as u64).wrapping_add(29696)) as *mut u32; let v: R<2> = splat(0u32 as u32); for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v255.0[r], v.0[r], o)); } }
-							v288 = b1_extract16BitRange32(Cx { fp: cx.fp.wrapping_add(31232), ..cx }, v255, v202, v203, v262);
+							v286 = fla((fp as u64).wrapping_add(29696), 4);
+							{ let v = splat(0u32 as u32); { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v255, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
+							v288 = b1_extract16BitRange32(cx, fp.wrapping_add(31232), v255[0], v255[1], v202, v203, v262[0], v262[1]);
 							v289 = v288;
 							v293 = bsl_r(v255, add_r(mul_r(v264, splat(v140 as u32)), v289), v248);
 							v294 = v266;
@@ -723,9 +789,9 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						if v311 {
 							'b15: {
 								v315 = add64(splat64(v17 as u64), mul64(cat_w(v304, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v316 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
-								v317 = fla((cx.fp as u64).wrapping_add(29696), 4);
-								{ let p = ((cx.fp as u64).wrapping_add(29696)) as *mut u32; let v: R<2> = v272; for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v309.0[r], v.0[r], o)); } }
+								v316 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
+								v317 = fla((fp as u64).wrapping_add(29696), 4);
+								{ let v = v272; { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v309, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 								v320 = ({ let w0 = words2(v316); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v321 = and_r(v309, v320);
 								v322 = any(&v321);
@@ -742,13 +808,13 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 								}
 							}
 							'b23: {
-								v336 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+								v336 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 								v338 = ({ let w0 = words2(v336); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v339 = and_r(v309, v338);
 								v340 = any(&v339);
 								if v340 {
 									v342 = add64(v315, splat64(4u64 as u64));
-									v343 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+									v343 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 									v344 = (((v40 as u64)) as *const f32).read_unaligned();
 									v345 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v343.0[r], splat(v344.to_bits()).0[r])));
 									v346 = (((v41 as u64)) as *const f32).read_unaligned();
@@ -770,9 +836,9 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						if v325 {
 							'b24: {
 								v357 = add64(splat64(v204 as u64), mul64(cat_w(v305, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v358 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
-								v359 = fla((cx.fp as u64).wrapping_add(29696), 4);
-								{ let p = ((cx.fp as u64).wrapping_add(29696)) as *mut u32; let v: R<2> = v272; for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v310.0[r], v.0[r], o)); } }
+								v358 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
+								v359 = fla((fp as u64).wrapping_add(29696), 4);
+								{ let v = v272; { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v310, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 								v362 = ({ let w0 = words2(v358); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v363 = and_r(v310, v362);
 								v364 = any(&v363);
@@ -789,13 +855,13 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 								}
 							}
 							'b29: {
-								v377 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+								v377 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 								v379 = ({ let w0 = words2(v377); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v380 = and_r(v310, v379);
 								v381 = any(&v380);
 								if v381 {
 									v383 = add64(v357, splat64(4u64 as u64));
-									v384 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+									v384 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 									v385 = (((v40 as u64)) as *const f32).read_unaligned();
 									v386 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v384.0[r], splat(v385.to_bits()).0[r])));
 									v387 = (((v41 as u64)) as *const f32).read_unaligned();
@@ -863,6 +929,7 @@ unsafe fn b0_updateBucketsBatchKernel_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 /// `updateBucketsBatchKernel`'s region 2 (Split(251, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
 unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<2>;
 	let mut v56: u32;
 	let mut v106: u16;
@@ -1090,17 +1157,17 @@ unsafe fn b0_updateBucketsBatchKernel_p2(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 							}
 							v521 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(add_r(splat(v205 as u32), v464).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
 							v522 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v521.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-							v523 = fla((cx.fp as u64).wrapping_add(26368), 4);
-							{ let p = ((cx.fp as u64).wrapping_add(26368)) as *mut u32; let v: R<2> = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v521, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))))); for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v440.0[r], v.0[r], o)); } }
+							v523 = fla((fp as u64).wrapping_add(26368), 4);
+							{ let v = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v521, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))))); { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v440, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 							v530 = add64(splat64(v158 as u64), mul64(cat_w(mul_r(v470, splat(v56 as u32)), R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v533 = add64(v530, mul64(cat_w(v522, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v534 = lda_u32(v533, v440);
-							v535 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
+							v535 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
 							v538 = ceq_r(and_r(v534, v535), splat(0u32 as u32));
 							v539 = and_r(v440, v538);
 							v540 = any(&v539);
 							if v540 {
-								v563 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
+								v563 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
 								{ let a = l64(v533); let xs = words2(v563); let ys = [0; 8]; let b = bits(&v539); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed) as _; } } regs2(o) };
 								break 'b10;
 							} else {
@@ -1140,6 +1207,7 @@ unsafe fn b0_updateBucketsBatchKernel_p(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 /// `updateBucketsBatchKernel`'s region 0 (Start) of a chunk of every lane: the region it runs next.
 #[inline(never)]
 unsafe fn b0_updateBucketsBatchKernel_f0(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v2: R<2>;
 	let mut v3: u64;
 	let mut v4: u64;
@@ -1377,13 +1445,13 @@ unsafe fn b0_updateBucketsBatchKernel_f0(cx: Cx, st: *mut u8) -> u32 {
 						v209 = 1u32.max(v201);
 						v211 = v208.min(v58.checked_div(v209).unwrap_or(0));
 						v212 = v211.wrapping_mul(v201);
-						v213 = (cx.fp as u64).wrapping_add(24320);
+						v213 = (fp as u64).wrapping_add(24320);
 						core::ptr::write_bytes((v213 as u64) as *mut u8, 0, 12);
 						core::ptr::write_bytes((v213 as u64) as *mut u8, 0, 8);
 						(((v213 as u64)) as *mut i32).write_unaligned((0i64 as i32));
-						v217 = (cx.fp as u64).wrapping_add(24324);
+						v217 = (fp as u64).wrapping_add(24324);
 						(((v217 as u64)) as *mut i32).write_unaligned((0i64 as i32));
-						v219 = (cx.fp as u64).wrapping_add(24328);
+						v219 = (fp as u64).wrapping_add(24328);
 						(((v219 as u64)) as *mut i32).write_unaligned((0i64 as i32));
 						v221 = v105;
 						(v223, v224) = (v2, v221);
@@ -1439,6 +1507,7 @@ unsafe fn b0_updateBucketsBatchKernel_f0(cx: Cx, st: *mut u8) -> u32 {
 /// `updateBucketsBatchKernel`'s region 1 (Split(227, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
 unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v56: u32;
 	let mut v100: u32;
 	let mut v106: u16;
@@ -1596,9 +1665,9 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 						v262 = ld_u32((0u64.wrapping_add((v146 as u64))) as *const u8, ix_on(v255, v246), 16);
 						v264 = ld_u16((0u64.wrapping_add((v146 as u64)).wrapping_add(4u64)) as *const u8, ix_on(v255, v246), 16);
 						v266 = ld_u16((0u64.wrapping_add((v146 as u64)).wrapping_add(6u64)) as *const u8, ix_on(v255, v246), 16);
-						v267 = fla((cx.fp as u64).wrapping_add(26368), 4);
+						v267 = fla((fp as u64).wrapping_add(26368), 4);
 						v269 = ld_u32((0u64.wrapping_add((v146 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v255, v246), 16);
-						{ let p = ((cx.fp as u64).wrapping_add(26368)) as *mut u32; let v: R<2> = v269; for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v255.0[r], v.0[r], o)); } }
+						{ let v = v269; { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v255, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 						v272 = ld_u32((0u64.wrapping_add((v146 as u64)).wrapping_add(12u64)) as *const u8, ix_on(v255, v246), 16);
 						if ((v137 < (0i64 as i32))) {
 							v276 = v266;
@@ -1609,9 +1678,9 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 							(v304, v305, v306) = (v282, v284, splat(0u32 as u32));
 							break 'b9;
 						} else {
-							v286 = fla((cx.fp as u64).wrapping_add(29696), 4);
-							{ let p = ((cx.fp as u64).wrapping_add(29696)) as *mut u32; let v: R<2> = splat(0u32 as u32); for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v255.0[r], v.0[r], o)); } }
-							v288 = b1_extract16BitRange32(Cx { fp: cx.fp.wrapping_add(31232), ..cx }, v255, v202, v203, v262);
+							v286 = fla((fp as u64).wrapping_add(29696), 4);
+							{ let v = splat(0u32 as u32); { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v255, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
+							v288 = b1_extract16BitRange32(cx, fp.wrapping_add(31232), v255[0], v255[1], v202, v203, v262[0], v262[1]);
 							v289 = v288;
 							v293 = bsl_r(v255, add_r(mul_r(v264, splat(v140 as u32)), v289), v248);
 							v294 = v266;
@@ -1630,9 +1699,9 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 						if v311 {
 							'b15: {
 								v315 = add64(splat64(v17 as u64), mul64(cat_w(v304, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v316 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
-								v317 = fla((cx.fp as u64).wrapping_add(29696), 4);
-								{ let p = ((cx.fp as u64).wrapping_add(29696)) as *mut u32; let v: R<2> = v272; for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v309.0[r], v.0[r], o)); } }
+								v316 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
+								v317 = fla((fp as u64).wrapping_add(29696), 4);
+								{ let v = v272; { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v309, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 								v320 = ({ let w0 = words2(v316); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v321 = and_r(v309, v320);
 								v322 = any(&v321);
@@ -1649,13 +1718,13 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 								}
 							}
 							'b23: {
-								v336 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+								v336 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 								v338 = ({ let w0 = words2(v336); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v339 = and_r(v309, v338);
 								v340 = any(&v339);
 								if v340 {
 									v342 = add64(v315, splat64(4u64 as u64));
-									v343 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+									v343 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 									v344 = (((v40 as u64)) as *const f32).read_unaligned();
 									v345 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v343.0[r], splat(v344.to_bits()).0[r])));
 									v346 = (((v41 as u64)) as *const f32).read_unaligned();
@@ -1677,9 +1746,9 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 						if v325 {
 							'b24: {
 								v357 = add64(splat64(v204 as u64), mul64(cat_w(v305, R([vdupq_n_u32(0); 2])), splat64(12u64 as u64)));
-								v358 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
-								v359 = fla((cx.fp as u64).wrapping_add(29696), 4);
-								{ let p = ((cx.fp as u64).wrapping_add(29696)) as *mut u32; let v: R<2> = v272; for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v310.0[r], v.0[r], o)); } }
+								v358 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
+								v359 = fla((fp as u64).wrapping_add(29696), 4);
+								{ let v = v272; { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v310, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 								v362 = ({ let w0 = words2(v358); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v363 = and_r(v310, v362);
 								v364 = any(&v363);
@@ -1696,13 +1765,13 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 								}
 							}
 							'b29: {
-								v377 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+								v377 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 								v379 = ({ let w0 = words2(v377); let w1 = words2(splat(f32::from_bits(0u32).to_bits())); regs2(core::array::from_fn(|j| (if ((f32::from_bits(w0[j] as u32)) != (f32::from_bits(w1[j] as u32))) { u32::MAX } else { 0 }))) });
 								v380 = and_r(v310, v379);
 								v381 = any(&v380);
 								if v381 {
 									v383 = add64(v357, splat64(4u64 as u64));
-									v384 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(29696)) as *const u32).add(4 * r))));
+									v384 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(29696)).wrapping_add(0) as *const u32).add(4 * r))));
 									v385 = (((v40 as u64)) as *const f32).read_unaligned();
 									v386 = R(core::array::from_fn::<_, 2, _>(|r| vfaddq_f32_bits(v384.0[r], splat(v385.to_bits()).0[r])));
 									v387 = (((v41 as u64)) as *const f32).read_unaligned();
@@ -1769,6 +1838,7 @@ unsafe fn b0_updateBucketsBatchKernel_f1(cx: Cx, st: *mut u8) -> u32 {
 /// `updateBucketsBatchKernel`'s region 2 (Split(251, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
 unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v56: u32;
 	let mut v106: u16;
 	let mut v137: i32;
@@ -1996,17 +2066,17 @@ unsafe fn b0_updateBucketsBatchKernel_f2(cx: Cx, st: *mut u8) -> u32 {
 							}
 							v521 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(add_r(splat(v205 as u32), v464).0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
 							v522 = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v521.0[r], vdupq_n_s32(-(((5u32 as u32) % 32) as i32)))));
-							v523 = fla((cx.fp as u64).wrapping_add(26368), 4);
-							{ let p = ((cx.fp as u64).wrapping_add(26368)) as *mut u32; let v: R<2> = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v521, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))))); for r in 0..2 { let o = vld1q_u32(p.add(4 * r)); vst1q_u32(p.add(4 * r), vbslq_u32(v440.0[r], v.0[r], o)); } }
+							v523 = fla((fp as u64).wrapping_add(26368), 4);
+							{ let v = R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(splat(1u32 as u32).0[r], vreinterpretq_s32_u32(vandq_u32(and_r(v521, splat(31u32 as u32)).0[r], vdupq_n_u32(31)))))); { let o: R<2> = R(core::array::from_fn(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r)))); let w: R<2> = bsl_r(v440, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 							v530 = add64(splat64(v158 as u64), mul64(cat_w(mul_r(v470, splat(v56 as u32)), R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v533 = add64(v530, mul64(cat_w(v522, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 							v534 = lda_u32(v533, v440);
-							v535 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
+							v535 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
 							v538 = ceq_r(and_r(v534, v535), splat(0u32 as u32));
 							v539 = and_r(v440, v538);
 							v540 = any(&v539);
 							if v540 {
-								v563 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((cx.fp as u64).wrapping_add(26368)) as *const u32).add(4 * r))));
+								v563 = R(core::array::from_fn::<_, 2, _>(|r| vld1q_u32((((fp as u64).wrapping_add(26368)).wrapping_add(0) as *const u32).add(4 * r))));
 								{ let a = l64(v533); let xs = words2(v563); let ys = [0; 8]; let b = bits(&v539); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_or((xs[j] as u32), Relaxed) as _; } } regs2(o) };
 								break 'b10;
 							} else {

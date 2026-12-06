@@ -12,6 +12,7 @@ mod shared_5;
 mod shared_6;
 mod shared_7;
 mod shared_8;
+mod shared_9;
 mod decompressRowsKernel;
 mod predictForest1LaneKernel;
 mod predictValuesForest1LaneKernel;

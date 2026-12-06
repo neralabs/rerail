@@ -1,7 +1,7 @@
 //! `copyContinuationBatchKernel` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -27,9 +27,9 @@ pub unsafe fn copyContinuationBatchKernel_w8(argv: *const *const u8, l: &Launch)
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			i955cb04c47bb65c3(cx);
+			ief0736988e3de5be(cx);
 		} else {
-			i1d0ce5dc8f6999e2(cx, clt_r(iota(lid0), splat(n)));
+			i77278fb4a2a9edb3(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }
