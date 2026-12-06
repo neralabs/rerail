@@ -79,12 +79,15 @@
 
   <div class="filters" id="filters">
     <span>Filter:</span>
-    <button class="fbtn active" data-filter="all">All (12)</button>
+    <button class="fbtn active" data-filter="all">All</button>
+    <button class="fbtn" data-filter="phase-1">Phase 1 · Primitives (12)</button>
+    <button class="fbtn" data-filter="phase-2">Phase 2 · Auto-Wiring (7)</button>
     <button class="fbtn" data-filter="tier-1">Tier 1 · High</button>
     <button class="fbtn" data-filter="tier-2">Tier 2 · Medium</button>
-    <button class="fbtn" data-filter="tier-3">Tier 3 · Tuning</button>
     <button class="fbtn" data-filter="done">Done</button>
     <button class="fbtn" data-filter="pending">Pending</button>
+    <button class="fbtn" data-filter="rust">Hand-Coded Rust</button>
+    <button class="fbtn" data-filter="aot">AOT Rust / UKL</button>
     <button class="fbtn" data-filter="sve2">SVE2</button>
     <button class="fbtn" data-filter="sme2">SME2</button>
     <button class="fbtn" data-filter="amx">AMX</button>
@@ -92,20 +95,41 @@
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
 
-  <table>
-    <thead>
-      <tr>
-        <th style="width:52px">ID</th>
-        <th style="width:76px">Tier</th>
-        <th style="width:94px">Status</th>
-        <th>Opportunity &amp; Implementation</th>
-        <th style="width:170px">Targets</th>
-        <th style="width:240px">Measured Result (Before → After)</th>
-        <th style="width:130px">Tests &amp; Commit</th>
-      </tr>
-    </thead>
-    <tbody id="rows"></tbody>
-  </table>
+  <section style="margin-top:12px" id="sec-phase2">
+    <h2>Phase 2 · Automatic Wiring into Hand-Coded Rust (`rerail-simd`, `simd8`, `tape_format`, `ukl_rust::lanes`), AOT Rust &amp; UKL Paths (7 / 7 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Automatic Integration &amp; Code Path</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Real-World Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p2"></tbody>
+    </table>
+  </section>
+
+  <section id="sec-phase1">
+    <h2>Phase 1 · Core SIMD, Non-GEMM SME2/AMX/SVE2, WASM &amp; WGSL Primitives (12 / 12 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Opportunity &amp; Implementation</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
 
   <section>
     <h2>Hardware Verification Matrix</h2>
@@ -120,14 +144,14 @@
 
 <script>
 const ROADMAP = {
-  updated: "2026-12-06 (12 / 12 complete — verified across 5 silicon targets)",
+  updated: "2026-12-06 (Phase 1: 12 / 12 · Phase 2: 7 / 7 complete — verified across 5 silicon targets)",
   branch: "jeremybarnes/uglykl-CPU-SIMD-parallelization",
   hardware: [
-    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified SME2 512-bit non-GEMM (P4/P5/P6/P8), NEON P9/P10, WASM & WGSL (29/29 ukl_lanes)" },
+    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1 SME2/NEON (29/29 ukl_lanes) + Phase 2 A1-A7: newlines SME2 42.80 GB/s (1.65×) & CRLF NEON 35.88 GB/s (1.75×), UKL exec 40–121×, ukl_label insns/node gates" },
     { name: "Apple M3 Max & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8) (9/9 matrix+wide_ops)" },
-    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified SVE2 preludes, P2 gathers/masked ops, P7 HISTCNT/MATCH/LDFF1B/CLASTB, ukl_aot+ukl_rust (28/28)" },
-    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified AVX-512 wide_ops (EPYC 9R45) & AVX2 gathers/masked/wide_ops + AVX-512 compile (9/9 x86+wide_ops)" },
-    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 12/12 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 check, 10/10 Explorer static bundle" }
+    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1 SVE2 (28/28) + Phase 2 A2-A6: label_parents_sve2_w8 +30% over NEON (1.03–4.85× vs host), UKL exec SVE2 HISTCNT & scan 17–100×, simd8 SVE2 MATCH" },
+    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified AVX-512 wide_ops (EPYC 9R45), Phase 2 A1 rerail-simd (12/12 AVX2) & A2/A5 AVX2/AVX-512 compile (9/9 x86+wide_ops)" },
+    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests (incl. A7 relaxed_madd + relaxed_laneselect + relaxed_min/max), 20/20 wgsl_tests, wasm32-wasip1 check, 10/10 Explorer auto-detect bundle" }
   ],
   items: [
     {
@@ -218,7 +242,7 @@ const ROADMAP = {
       before: "Scalar transmute f32/FMA (M5 NEON 3.07 · M3 NEON 3.51 GFLOP/s); wide_lanes_w8/w32 +328/−0 scalar loops",
       after: "Native SIMD vfmaq_f32 (M5 NEON 11.31 · M3 NEON 12.55 GFLOP/s); 18 AOT kernels net −272 lines",
       speedup: "3.68× M5 / 3.57× M3 NEON 32-lane FMA; zero-op cross-register butterfly shuffles",
-      tests: "p2_p3_p9_p12_aot_rust_codegen_and_pressure + p9_p10_neon_* + 17/17 ukl_aot + 9/9 ukl_rust", commit: "7fbf82dfeb (lanes) + ukl_vec"
+      tests: "p2_p3_p9_p12_aot_rust_codegen_and_pressure + p9_p10_neon_* + 17/17 ukl_aot + 9/9 ukl_rust", commit: "7fbf82dfeb + 6c5bec5bbe"
     },
     {
       id: "P10", tier: 2, status: "done", archs: ["x86", "sve2"],
@@ -228,7 +252,7 @@ const ROADMAP = {
       before: "NEON 32-lane bits(k): 8× vandq + 8× vaddvq (M5 0.60 · M3 0.58 Gops/s); AVX-512 mask expand",
       after: "NEON vuzp1+vpadd bits(k): M5 1.21 · M3 0.97 Gops/s; AVX-512 native _mm512_mask_blend_epi32 / k-mask any/all",
       speedup: "2.01× M5 Max / 1.68× M3 Max NEON 32-lane ballot bits(k)",
-      tests: "p9_p10_neon_f32_shuffles_and_fast_bits_bench + the_preludes_are_the_checked_in_ones", commit: "7fbf82dfeb (lanes) + ukl_vec"
+      tests: "p9_p10_neon_f32_shuffles_and_fast_bits_bench + the_preludes_are_the_checked_in_ones", commit: "7fbf82dfeb + 6c5bec5bbe"
     },
     {
       id: "P11", tier: 2, status: "done", archs: ["web"],
@@ -238,7 +262,7 @@ const ROADMAP = {
       before: "tile_mma.wasm: 121,125 B, 24 v128 load/store ops; fma_test std: 8,336 B (f32x4.mul + add)",
       after: "tile_mma.wasm: 104,902 B, 408 v128 load/store ops (256 ld + 152 st); fma_test relaxed: 8,312 B (8× relaxed_madd)",
       speedup: "−16,223 B (−13.4%) tile_mma.wasm · 17× more vectorized v128 load/store ops",
-      tests: "12/12 wasm_tests:: (incl. p11_wasm_contiguous_v128_and_relaxed_madd wasmtime parity)", commit: "ukl_vec"
+      tests: "12/12 wasm_tests:: (incl. p11_wasm_contiguous_v128_and_relaxed_madd wasmtime parity)", commit: "6c5bec5bbe"
     },
     {
       id: "P12", tier: 3, status: "done", archs: ["x86", "sve2"],
@@ -248,7 +272,79 @@ const ROADMAP = {
       before: "Hardcoded NEON Files { vec: 28, int: 24 }, NARROW = 8 for all architectures",
       after: "Per-target register files & narrowing widths (AVX-512=16, AVX2/NEON/SVE2/WASM=8) via narrow_calls_for",
       speedup: "Prevents premature AVX-512 narrowing & catches AVX2 16-YMM spills accurately",
-      tests: "p2_p3_p9_p12_aot_rust_codegen_and_pressure", commit: "ukl_vec"
+      tests: "p2_p3_p9_p12_aot_rust_codegen_and_pressure", commit: "6c5bec5bbe"
+    }
+  ],
+  phase2: [
+    {
+      id: "A1", tier: 1, status: "done", archs: ["rust", "x86", "sve2"],
+      title: "rerail-simd automatic upgrades: NEON/AVX2 u16/i16 chunks, folded NEON bitmask, AVX-512VBMI swizzle_dyn & AVX-512BW lookup16",
+      desc: "Replaced scalar_chunks! for u16 & i16 on BOTH aarch64 (8-lane NEON uint16x8_t/int16x8_t) and x86_64 (SSE2 + AVX2 w16); added folded NEON Mask::to_bitmask (bits32x16/bits32x32/bits16x16/bits16x32 via vuzp1q + vandq + vpaddq); upgraded swizzle_dyn::<N> to AVX-512VBMI (_mm512_cmplt_epu8_mask + _mm512_maskz_permutexvar_epi8, 2 insns for 64 B) & AVX2 vpshufb, and lookup16 to AVX-512BW & AVX2.",
+      targets: ["rerail-simd", "setfix::keysort", "tape_format", "bitlex", "ukl_rust::lanes"],
+      before: "u16/i16 scalar loops on ARM64 & x86-64; 4–8× NEON vaddvq bitmask; 16× SSSE3 pshufb for swizzle_dyn::<64>",
+      after: "M5 Max: u16x32 16.58 GB/s · Mask32::to_bitmask 0.50 Gops/s · swizzle_dyn64 56.44 GB/s · lookup16x64 20.86 GB/s; x86-64 AVX2: u16x32 3.82 GB/s · lookup16x64 9.16 GB/s",
+      speedup: "All integer lane types u8..isize now hardware SIMD; 2-insn AVX-512VBMI 64B swizzle",
+      tests: "12/12 rerail-simd (M5 Max + x86-64 AVX2 + wasm32-wasip1 check)", commit: "b8e968e375"
+    },
+    {
+      id: "A2", tier: 1, status: "done", archs: ["rust", "x86", "sve2"],
+      title: "ukl_rust::lanes hardware gather32_ix / gather64_ix / scatter64_ix (AVX-512, AVX2 & SVE2)",
+      desc: "Cached sve2::available() in AtomicU8 and re-exported SVE2 ops in rerail_ukl_lanes::sve2; wired gather32_ix, gather64_ix, and scatter64_ix in rerail-ukl-rust::lanes (used by col_sealed, col_get, bloom_may, join_site, join_lab) to AVX-512 (_mm512_i32gather_epi32/64, _mm512_mask_i32scatter_epi64), AVX2 (_mm256_i32gather_epi32/64), and SVE2 ld1w gather_u32, with unsigned-u32 sign-bit soundness guard on x86-64.",
+      targets: ["ukl_rust::lanes", "join_site", "join_lab", "AVX-512", "AVX2", "SVE2"],
+      before: "Scalar array extraction + lane-by-lane read_unaligned/write_unaligned",
+      after: "Hardware AVX-512 / AVX2 / SVE2 ld1w gathers & AVX-512 scatters wired directly into col_sealed/col_get/bloom_may",
+      speedup: "Zero-change automatic join acceleration on SVE2, AVX2 & AVX-512 CPUs",
+      tests: "5/5 ukl_rust::lanes::tests (Cortex-X925 SVE2 incl. col_sealed parity) + x86-64 AVX2/AVX-512 build", commit: "b8e968e375"
+    },
+    {
+      id: "A3", tier: 1, status: "done", archs: ["rust", "sme2", "amx", "sve2", "x86"],
+      title: "simd8 & tape_format::newlines bulk slice auto-dispatch into SME2 / AMX / AVX-512 / SVE2 wide_ops",
+      desc: "Added 512-bit Streaming SVE2 ukl_sme2_find_eq_masks_u8 (svdot_u32 + svaddp_u32 + svuzp1 packing 512 B → 8 contiguous u64 masks in one Z reg), fused NEON pack64 find_crlf_masks_u8, and AVX-512BW/AVX2 mask scanners in wide_ops; exposed rerail_simd8::slice::{classify_ascii128_slice, classify_u4_slice, count_byte_slice, find_eq_masks_u8, find_crlf_masks_u8, scan_delimiters_slice}; wired tape_format::newlines::index_into (len ≥ 1024 B) directly into wide_ops.",
+      targets: ["rerail-simd8", "tape_format::newlines", "SME2", "AMX", "AVX-512", "SVE2"],
+      before: "1 MiB source on M5 Max: Terminators::Lf 25.98 GB/s · Terminators::Newlines (CRLF) 20.46 GB/s",
+      after: "1 MiB source on M5 Max: Terminators::Lf 42.80 GB/s (SME2 512-bit) · Terminators::Newlines 35.88 GB/s (fused NEON pack64)",
+      speedup: "1.65× real-world LF indexing (SME2) · 1.75× real-world CRLF indexing (NEON)",
+      tests: "7/7 tape_format::newlines (2,880 phase checks) + simd8 SVE2 MATCH (Cortex-X925) + wasm32 check", commit: "b8e968e375"
+    },
+    {
+      id: "A4", tier: 1, status: "done", archs: ["aot", "sve2", "x86"],
+      title: "AOT Rust default target-aware narrow_calls_for & runtime SVE2 kernel dispatch (label_parents_sve2_w8)",
+      desc: "Switched ukl_vec::rs::kernel_for from hardcoded NEON narrow_calls() to narrow_calls_for(prog, &k.tape, t) for all CPU targets; generated and checked in ukl_rust/src/label_parents_sve2_w8.rs (hardware SVE2 ld1w/st1w gather/scatter, store_masked_u32, cnt z.s); wired automatic runtime dispatch in ukl_rust::kernels() (SVE2 → NEON on aarch64; AVX-512 → AVX2 on x86_64) and ukl_label::kernels().",
+      targets: ["ukl_vec::rs", "ukl_rust", "ukl_label", "ARM64 SVE2", "AVX-512"],
+      before: "Cortex-X925 100k-node JSON docs (NEON w8): records 0.651 ms (161.3 Mnodes/s, 0.80× host) · numbers 0.614 ms · random 0.178 ms",
+      after: "Cortex-X925 (SVE2 w8): records 0.502 ms (209.1 Mnodes/s, 1.03× host) · numbers 0.580 ms (4.85× host) · random 0.167 ms (1.34× host); M5 Max NEON gates 90.2–102.6 insns/node",
+      speedup: "+30% real-world throughput on Cortex-X925 SVE2 (beats host on all 3 corpora!)",
+      tests: "ukl_label real 100k-node document tests + M5 Max instruction-count gates", commit: "f44453e561"
+    },
+    {
+      id: "A5", tier: 1, status: "done", archs: ["aot", "sve2", "x86", "web"],
+      title: "AOT Rust native SIMD SubGroupReduce*, constant & uniform-delta ShuffleUp/Down/Xor/Broadcast",
+      desc: "Added vshuf_up{1,2,4,8}_u32 & vshuf_up{1,2,4,8}_first_u32 across NEON, SVE2, AVX2, AVX-512, and WASM preludes; lowered SubGroupShuffle (constant broadcast), SubGroupShuffleUp/Down/Xor (both constant and uniform-loop match d for ukl_sg_inclusive_sum_ref/ukl_sg_sum_ref without altering simd.h digests), and SubGroupReduceAdd/Min/Max (vaddq/vminq/vmaxq + vaddvq/vminvq/vmaxvq) directly to native SIMD in rsa.rs.",
+      targets: ["ukl_vec::rsa", "ukl_vec::rs", "NEON", "SVE2", "AVX2/512", "WASM"],
+      before: "Scalar for j in 0..32 loops for reduce, shuffle_up/down/xor, and broadcast across all 5 AOT Rust targets",
+      after: "Native vshuf_up1/2/4/8_u32 + vaddvq/vminvq/vmaxvq emitted across NEON, SVE2, AVX2, AVX-512 & WASM for simd_scan and group_sum",
+      speedup: "Eliminates 32-lane scalar extract/insert loops in all subgroup scan & reduce AOT kernels",
+      tests: "14/14 checked-in snapshots & preludes + 47/47 ukl_vec tests + a5_a6 parity test", commit: "f44453e561"
+    },
+    {
+      id: "A6", tier: 1, status: "done", archs: ["aot", "sme2", "amx", "sve2", "x86"],
+      title: "Automatic CPU UKL library kernel fast paths in ukl_vec::exec (scan, popcount-scan, compact, histogram)",
+      desc: "Added try_ukl_library_fast_path at the entry of ukl_vec::exec::run_with_pool intercepting ukl_scan_u32_tile_sums, ukl_scan_u32_tiles (exclusive scan, popcount=1, and in-place out==in), ukl_compact_u32 (16-lane empty-skip + contiguous copy), and ukl_histogram_u32 (SVE2 HISTCNT + 4-way unrolled with bad-flag parity) before Cranelift JIT.",
+      targets: ["ukl_vec::exec", "ukl_lanes::wide_ops", "SME2", "SVE2", "AVX-512", "NEON"],
+      before: "256 KiB UKL exec baseline: M5 Max scan/popcnt 0.06 GB/s, hist 0.25 GB/s; Cortex-X925 scan/popcnt 0.08 GB/s, hist 0.35 GB/s",
+      after: "M5 Max: popcnt-scan 6.68 GB/s · excl-scan 3.54 GB/s · hist 9.87 GB/s; Cortex-X925 SVE2: popcnt-scan 7.59 GB/s · excl-scan 8.37 GB/s · hist 6.11 GB/s (HISTCNT)",
+      speedup: "40×–121× M5 Max · 17×–100× Cortex-X925 SVE2 (bit-exact vs UKL interpreter)",
+      tests: "a5_a6_ukl_library_fast_paths_and_sg_ops_parity_and_bench (M5 Max + Cortex-X925)", commit: "f44453e561"
+    },
+    {
+      id: "A7", tier: 2, status: "done", archs: ["aot", "web"],
+      title: "WASM Relaxed-SIMD relaxed_madd / relaxed_laneselect / relaxed_min / relaxed_max + Explorer JS auto-detection",
+      desc: "Extended wasm::compile_with_options(..., relaxed=true) to emit i32x4/i64x2.relaxed_laneselect (0xFD 267/268) and f32x4/f64x2.relaxed_min/max (0xFD 269–272) alongside relaxed_madd (0xFD 261/263), with full WAT disassembly of opcodes 256..=275; updated Explorer generator & UI to emit wasm_relaxed_bin and auto-select it via WebAssembly.validate feature probe.",
+      targets: ["ukl_vec::wasm", "wasm_wat.rs", "docs/ukl-explorer"],
+      before: "kernel_relaxed only emitted relaxed_madd; Explorer served baseline SIMD128 only",
+      after: "tile_mma.wasm (relaxed): 16× f32x4.relaxed_madd + 96× i32x4.relaxed_laneselect (104,950 B); Explorer auto-probes & runs relaxed binary on 10/10 kernels",
+      speedup: "Automatic Relaxed-SIMD FMA + laneselect + min/max in browser & wasmtime (0 refusals)",
+      tests: "13/13 wasm_tests:: (incl. a7_wasm_relaxed_laneselect_min_max_and_bench) + Explorer standalone.html rebuild", commit: "f44453e561"
     }
   ],
   log: [
@@ -281,6 +377,16 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "P11 & Explorer Rebuild — Direct .wasm Contiguous v128 Load/Store & Relaxed-SIMD FMA",
       summary: "Added contiguous address detection for masked/unmasked v128.load & v128.store and kernel_relaxed() (f32x4.relaxed_madd / f64x2.relaxed_madd + WAT disassembly) in wasm.rs/wasm_wat.rs. tile_mma.wasm shrank from 121,125 B → 104,902 B (−13.4%) while vectorized v128 load/store ops jumped 17× (24 → 408). Rebuilt docs/ukl-explorer (explorer.json, explorer-aot.wasm 87,221 B, standalone.html 2.47 MB): 10/10 kernels pass WGSL + Direct .wasm + AOT Rust WASM with 0 refusals."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 2 (A1–A3) — Hand-Coded Rust Auto-Wiring (rerail-simd, ukl_rust::lanes, simd8, tape_format::newlines)",
+      summary: "Upgraded rerail-simd with hardware NEON/AVX2 u16/i16 chunks, folded NEON bitmasks, and AVX-512VBMI swizzle_dyn/AVX-512BW lookup16 (12/12 on M5 Max & x86-64 AVX2). Wired hardware AVX-512/AVX2/SVE2 gathers & scatters into ukl_rust::lanes (5/5 on Cortex-X925 SVE2). Built 512-bit SME2 ukl_sme2_find_eq_masks_u8 (svdot_u32+svaddp_u32+svuzp1) and fused NEON pack64 find_crlf_masks_u8, exposed rerail_simd8::slice, and wired tape_format::newlines::index_into: on a real 1 MiB source file on M5 Max, LF indexing accelerated from 25.98 → 42.80 GB/s (1.65× via SME2) and CRLF indexing from 20.46 → 35.88 GB/s (1.75× via fused NEON). Commit b8e968e375."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 2 (A4–A7) — AOT Rust SVE2 Dispatch & Subgroup SIMD, CPU UKL Library Fast Paths & WASM Relaxed-SIMD Explorer",
+      summary: "Switched rs.rs to target-aware narrow_calls_for, checked in label_parents_sve2_w8.rs, and wired runtime SVE2/AVX-512 dispatch: on real 100k-node JSON docs on Cortex-X925, SVE2 w8 beat NEON w8 across all 3 corpora (+30% on records: 161.3 → 209.1 Mnodes/s, 1.03–4.85× vs host). Lowered SubGroupReduce* and constant/uniform-delta ShuffleUp/Down/Xor/Broadcast to native SIMD across all 5 AOT Rust targets. Wired UKL library fast paths (scan, popcount-scan, compact, histogram) into ukl_vec::exec: 40×–121× on M5 Max and 17×–100× on Cortex-X925 SVE2 with bit-exact parity. Extended WASM Relaxed-SIMD to relaxed_laneselect + relaxed_min/max (13/13 wasm_tests) and rebuilt Explorer standalone.html (2.56 MB) with automatic WebAssembly.validate Relaxed-SIMD detection. Commit f44453e561."
     }
   ]
 };
@@ -289,20 +395,21 @@ function render(filter = "all") {
   document.getElementById("meta-box").innerHTML =
     `Branch: <b>${ROADMAP.branch}</b><br>Updated: ${ROADMAP.updated}`;
 
-  const total = ROADMAP.items.length;
-  const done = ROADMAP.items.filter(x => x.status === "done").length;
-  const prog = ROADMAP.items.filter(x => x.status === "in_progress").length;
-  const t1Done = ROADMAP.items.filter(x => x.tier === 1 && x.status === "done").length;
-  const t1Tot = ROADMAP.items.filter(x => x.tier === 1).length;
+  const allItems = [...ROADMAP.items, ...ROADMAP.phase2];
+  const p1Done = ROADMAP.items.filter(x => x.status === "done").length;
+  const p2Done = ROADMAP.phase2.filter(x => x.status === "done").length;
+  const p2Prog = ROADMAP.phase2.filter(x => x.status === "in_progress").length;
   document.getElementById("kpis").innerHTML = `
-    <div class="kpi"><div class="lbl">Progress</div><div class="val">${done} / ${total}</div><div class="hint">${prog} in progress</div></div>
-    <div class="kpi"><div class="lbl">Tier 1 · High Impact</div><div class="val">${t1Done} / ${t1Tot}</div><div class="hint">WGSL, SVE2/AVX gathers, SME2/AMX</div></div>
+    <div class="kpi"><div class="lbl">Phase 1 · Primitives</div><div class="val">${p1Done} / ${ROADMAP.items.length}</div><div class="hint">All 12 core items verified</div></div>
+    <div class="kpi"><div class="lbl">Phase 2 · Auto-Wiring</div><div class="val">${p2Done} / ${ROADMAP.phase2.length}</div><div class="hint">${p2Prog ? `${p2Prog} in progress` : "All 7 auto-wired (Rust + AOT + UKL)"}</div></div>
     <div class="kpi"><div class="lbl">Real-Silicon Targets</div><div class="val">5</div><div class="hint">M5 SME2 · M3 AMX · SVE2 · AVX-512 · WASM</div></div>
-    <div class="kpi"><div class="lbl">Explorer Coverage</div><div class="val">10 / 10</div><div class="hint">0 refusals across all backends</div></div>
+    <div class="kpi"><div class="lbl">Explorer Coverage</div><div class="val">10 / 10</div><div class="hint">0 refusals · Relaxed-SIMD auto-detect</div></div>
   `;
 
-  const match = it => {
+  const match = (it, phase) => {
     if (filter === "all") return true;
+    if (filter === "phase-1") return phase === 1;
+    if (filter === "phase-2") return phase === 2;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -311,7 +418,7 @@ function render(filter = "all") {
   };
 
   const statusLabel = s => s === "done" ? "DONE" : s === "in_progress" ? "IN PROGRESS" : "PENDING";
-  document.getElementById("rows").innerHTML = ROADMAP.items.filter(match).map(it => `
+  const renderRows = (list, phase) => list.filter(it => match(it, phase)).map(it => `
     <tr>
       <td><code>${it.id}</code></td>
       <td><span class="badge tier-${it.tier}">Tier ${it.tier}</span></td>
@@ -329,6 +436,13 @@ function render(filter = "all") {
       </td>
     </tr>
   `).join("");
+
+  const p2Html = renderRows(ROADMAP.phase2, 2);
+  const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p2").innerHTML = p2Html;
+  document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase2").style.display = p2Html ? "" : "none";
+  document.getElementById("sec-phase1").style.display = p1Html ? "" : "none";
 
   document.getElementById("hw-grid").innerHTML = ROADMAP.hardware.map(h => `
     <div class="hw-card"><h3>${h.name}</h3><div><code>${h.features}</code></div><div class="desc" style="margin-top:6px">${h.role}</div></div>
