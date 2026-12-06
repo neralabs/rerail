@@ -59,6 +59,66 @@ pub(super) unsafe fn i002cd1be0b40ac93(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u6
 	return v34;
 }
 
+/// `chg_counted`, called.
+pub(super) unsafe fn i0042019939b27807(cx: Cx, k: R<2>, a0: u64, a1: u32) -> bool {
+	let mut v2: R<2>;
+	let mut v15: u64;
+	let mut v17: u32;
+	let mut v19: u32;
+	let mut v21: u32;
+	let mut v23: u32;
+	let mut v27: u32;
+	let mut v28: bool;
+	let mut v33: u32;
+	let mut v34: bool;
+	let mut v37: bool;
+	let mut v61: bool;
+	let mut v41: u32;
+	let mut v49: u32;
+	let mut v57: u32;
+	let mut v59: bool;
+	let mut v64: bool;
+	'b3: {
+		v2 = k;
+		v15 = (((a0 as u64)) as *const u64).read_unaligned();
+		v17 = (((a0.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+		v19 = (((a0.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+		v21 = (((a0.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+		v23 = 2784u32.wrapping_add(16u32.wrapping_mul(a1));
+		v27 = (((v15.wrapping_add(((v23.wrapping_add(12u32) as u64))) as u64)) as *const u32).read_unaligned();
+		v28 = (v27 == 0u32);
+		if v28 {
+			v33 = (((v15.wrapping_add(((v23.wrapping_add(4u32) as u64))) as u64)) as *const u32).read_unaligned();
+			v34 = (v33 > 0u32);
+			v37 = v34;
+			break 'b3;
+		} else {
+			v37 = v28;
+			break 'b3;
+		}
+	}
+	'b6: {
+		if ((!v37)) {
+			v61 = false;
+			break 'b6;
+		} else {
+			v41 = 2u32.wrapping_mul(v17);
+			v49 = (((v15.wrapping_add(((v21.wrapping_add(4u32.wrapping_mul(v41.wrapping_add(v19.wrapping_mul(0u32)).wrapping_add(a1))) as u64))) as u64)) as *const u32).read_unaligned();
+			v57 = (((v15.wrapping_add(((v21.wrapping_add(4u32.wrapping_mul(v41.wrapping_add(v19.wrapping_mul(6u32)).wrapping_add(v49))) as u64))) as u64)) as *const u32).read_unaligned();
+			v59 = (((v57 & 8u32)) == 0u32);
+			if v59 {
+				v64 = (((v57 & 16u32)) != 0u32);
+				v61 = v64;
+				break 'b6;
+			} else {
+				v61 = v59;
+				break 'b6;
+			}
+		}
+	}
+	return v61;
+}
+
 /// `merge_xpasses_again_inner`, called.
 pub(super) unsafe fn i00537d4882c42098(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64, a16: u64, a17: u64, a18: u64, a19: u64, a20: u64, a21: u64, a22: u64, a23: u64, a24: u64, a25: u64, a26: u64, a27: R<2>) {
 	let mut v5: R<2>;

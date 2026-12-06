@@ -8,6 +8,122 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use rerail_ukl_lanes::x86::avx2_w8::*;
 use super::shared::*;
 
+/// `runs_set`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn id012129b556a3d4e(cx: Cx, k: R<1>, a0: u64, a1: R<1>, a2: R<1>, a3: R<2>) {
+	let mut v0: R<1>;
+	let mut v11: R<1>;
+	let mut v14: R<2>;
+	let mut v15: R<1>;
+	let mut v18: R<1>;
+	let mut v21: R<1>;
+	let mut v22: R<1>;
+	let mut v23: R<1>;
+	let mut v24: bool;
+	let mut v34: bool;
+	let mut v40: R<2>;
+	'b3: {
+		v0 = k;
+		v11 = add_r(splat(472u32 as u32), mul_r(splat(8u32 as u32), a2));
+		v14 = ld_u64((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v0, v11), 1);
+		v15 = add_r(splat(376u32 as u32), a2);
+		v18 = ld_u8((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v0, v15), 1);
+		v21 = cne_r(v18, splat(0u32 as u32));
+		v22 = and_r(v0, v21);
+		v23 = bic_r(v0, v21);
+		v24 = any(&v22);
+		if v24 {
+			sta_u64(add64(splat64(a0 as u64), add64(v14, cat_w(mul_r(splat(8u32 as u32), a1), R([vdupq_n_u32(0); 1])))), v22, a3);
+			break 'b3;
+		} else {
+			break 'b3;
+		}
+	}
+	v34 = any(&v23);
+	if v34 {
+		v40 = add64(splat64(a0 as u64), add64(v14, cat_w(mul_r(splat(4u32 as u32), a1), R([vdupq_n_u32(0); 1]))));
+		sta_u32(v40, v23, (lo::<1, 2>(a3)));
+		return ;
+	} else {
+		return ;
+	}
+}
+
+/// `wv_end_rel`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn id019b37391c994cc(cx: Cx, k: R<1>, a0: R<2>, a1: R<2>, a2: R<2>, a3: R<1>, a4: u32) -> R<1> {
+	let mut v2: R<1>;
+	let mut v13: u64;
+	let mut v15: R<1>;
+	let mut v16: R<1>;
+	let mut v17: u64;
+	let mut v19: R<1>;
+	let mut v20: R<1>;
+	let mut v21: R<1>;
+	let mut v22: u64;
+	let mut v24: R<1>;
+	let mut v25: R<1>;
+	let mut v26: R<1>;
+	let mut v27: bool;
+	let mut v30: R<1>;
+	let mut v37: R<1>;
+	let mut v39: R<1>;
+	let mut v44: R<1>;
+	let mut v48: R<1>;
+	let mut v50: R<1>;
+	let mut v51: R<1>;
+	let mut v52: bool;
+	let mut v54: R<1>;
+	let mut v56: R<1>;
+	let mut v58: R<1>;
+	let mut v62: R<1>;
+	let mut v63: R<1>;
+	let mut v64: R<1>;
+	'b5: {
+		v2 = k;
+		v13 = (l64(a0)[first(&v2) & 7] as u64);
+		v15 = eq64(a0, splat64(v13 as u64));
+		v16 = bic_r(v2, v15);
+		v17 = (l64(a1)[first(&v2) & 7] as u64);
+		v19 = eq64(a1, splat64(v17 as u64));
+		v20 = bic_r(v2, v19);
+		v21 = orr_r(v16, v20);
+		v22 = (l64(a2)[first(&v2) & 7] as u64);
+		v24 = eq64(a2, splat64(v22 as u64));
+		v25 = bic_r(v2, v24);
+		v26 = orr_r(v21, v25);
+		v27 = any(&v26);
+		if v27 {
+			v30 = lda_u32(add64(a2, splat64(324u64 as u64)), v2);
+			v37 = lda_u32(add64(a2, cat_w(add_r(splat(384u32 as u32), mul_r(splat(4u32 as u32), add_r(mul_r(v30, a3), splat(0u32 as u32)))), R([vdupq_n_u32(0); 1]))), v2);
+			v39 = lda_u32(add64(a0, splat64(488u64 as u64)), v2);
+			v44 = lda_u32(add64(a0, cat_w(add_r(v39, mul_r(splat(4u32 as u32), v37)), R([vdupq_n_u32(0); 1]))), v2);
+			v48 = lda_u32(add64(a0, cat_w(add_r(v44, splat(20u32 as u32)), R([vdupq_n_u32(0); 1]))), v2);
+			v50 = ceq_r(v48, splat(0u32 as u32));
+			v51 = bic_r(v2, v50);
+			v52 = any(&v51);
+			if v52 {
+				v58 = i0f7e21ef9d62801b(Cx { fp: cx.fp.wrapping_add(2048), ..cx }, v51, a0, v37, splat(a4 as u32));
+				v62 = lda_u32(add64(a0, cat_w(add_r(v58, splat(4u32 as u32)), R([vdupq_n_u32(0); 1]))), v51);
+				v63 = i48f87df6c69c9240(Cx { fp: cx.fp.wrapping_add(2048), ..cx }, v51, a1, v62);
+				v64 = bsl_r(v51, v63, splat(4294967295u32 as u32));
+				v56 = v64;
+				break 'b5;
+			} else {
+				v56 = splat(4294967295u32 as u32);
+				break 'b5;
+			}
+		} else {
+			v54 = i947d719fa98979b9(Cx { fp: cx.fp.wrapping_add(0), ..cx }, v2, v13, v17, v22, a3, a4);
+			v56 = v54;
+			break 'b5;
+		}
+	}
+	return v56;
+}
+
 /// `wave_head_scan_inner`, called.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]

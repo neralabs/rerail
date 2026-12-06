@@ -816,6 +816,82 @@ pub(super) unsafe fn ic0a0efc954ffaab8(cx: Cx, k: R<1>, a0: u64, a1: u64, a2: u6
 	}
 }
 
+/// `chg_find`, called.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn ic114717939dbda28(cx: Cx, k: R<1>, a0: u64, a1: u32) -> u32 {
+	let mut v0: R<1>;
+	let mut v3: R<1>;
+	let mut v14: u32;
+	let mut v16: u32;
+	let mut v17: u64;
+	let mut v19: u32;
+	let mut v22: u32;
+	let mut v24: u32;
+	let mut v25: u32;
+	let mut v26: u32;
+	let mut v28: u32;
+	let mut v29: R<1>;
+	let mut v30: u32;
+	let mut v31: u32;
+	let mut v38: u32;
+	let mut v41: R<1>;
+	let mut v51: R<1>;
+	let mut v52: u32;
+	let mut v48: u32;
+	let mut v53: R<1>;
+	let mut v54: bool;
+	let mut v56: u32;
+	let mut v57: R<1>;
+	let mut v61: u32;
+	v0 = k;
+	v3 = R([vdupq_n_u32(0); 1]);
+	v14 = 0u32;
+	v16 = (((a0.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+	v17 = (((a0 as u64)) as *const u64).read_unaligned();
+	v19 = (((a0.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+	v22 = ((a1 ^ a1.wrapping_shr(16u32 as u32))).wrapping_mul(2146121005u32);
+	v24 = (v22 ^ v22.wrapping_shr(15u32 as u32));
+	v25 = v16.wrapping_sub(1u32);
+	v26 = (v24 & v25);
+	(v28, v29, v30) = (v26, v3, v14);
+	'l1: loop {
+		'b4: {
+			v31 = 2u32.wrapping_mul(v28);
+			v38 = (((v17.wrapping_add(((v19.wrapping_add(4u32.wrapping_mul(0u32.wrapping_add(v31.wrapping_add(1u32)))) as u64))) as u64)) as *const u32).read_unaligned();
+			if ((v38 == 0u32)) {
+				v41 = orr_r(v29, v0);
+				(v51, v52) = (v41, 4294967295u32);
+				break 'b4;
+			} else {
+				v48 = (((v17.wrapping_add(((v19.wrapping_add(4u32.wrapping_mul(0u32.wrapping_add(v31))) as u64))) as u64)) as *const u32).read_unaligned();
+				if ((v48 == a1)) {
+					v56 = v38.wrapping_sub(1u32);
+					v57 = orr_r(v29, v0);
+					(v51, v52) = (v57, v56);
+					break 'b4;
+				} else {
+					(v51, v52) = (v29, v30);
+					break 'b4;
+				}
+			}
+		}
+		v53 = bic_r(v0, v51);
+		v54 = any(&v53);
+		if v54 {
+			v61 = (v28.wrapping_add(1u32) & v25);
+			if v54 {
+				(v28, v29, v30) = (v61, v51, v52);
+				continue 'l1;
+			} else {
+				return v52;
+			}
+		} else {
+			return v52;
+		}
+	}
+}
+
 /// `chains_place_inner`, called.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
@@ -3407,30 +3483,5 @@ pub(super) unsafe fn ic571419cabafd6cf(cx: Cx) {
 	v65 = iota(cx.lid0);
 	i08a36c5994e05051(Cx { fp: cx.fp.wrapping_add(8192), ..cx }, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v64, v65);
 	return;
-}
-
-/// `runs_set`, called.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn ic5aab574a8154650(cx: Cx, k: R<1>, a0: u64, a1: R<1>, a2: u32, a3: R<2>) {
-	let mut v0: R<1>;
-	let mut v14: u64;
-	let mut v18: u8;
-	let mut v22: R<1>;
-	let mut v29: R<1>;
-	let mut v33: R<2>;
-	v0 = k;
-	v14 = (((a0.wrapping_add(((472u32.wrapping_add(8u32.wrapping_mul(a2)) as u64))) as u64)) as *const u64).read_unaligned();
-	v18 = (((a0.wrapping_add(((376u32.wrapping_add(a2) as u64))) as u64)) as *const u8).read_unaligned();
-	if ((((v18 as u32)) != 0u32)) {
-		v22 = mul_r(splat(8u32 as u32), a1);
-		{ let i = words1(v22); stj_u64(v0, a3, |j| ((0u64.wrapping_add((v14 as u64)).wrapping_add((a0 as u64))).wrapping_add(i[j] as u64 * 1)) as *mut u8); }
-		return ;
-	} else {
-		v29 = mul_r(splat(4u32 as u32), a1);
-		v33 = add64(splat64(a0 as u64), add64(splat64(v14 as u64), cat_w(v29, R([vdupq_n_u32(0); 1]))));
-		{ let i = words1(v29); stj_u32(v0, (lo::<1, 2>(a3)), |j| ((0u64.wrapping_add((v14 as u64)).wrapping_add((a0 as u64))).wrapping_add(i[j] as u64 * 1)) as *mut u8); }
-		return ;
-	}
 }
 

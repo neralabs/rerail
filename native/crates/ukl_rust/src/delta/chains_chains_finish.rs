@@ -21,12 +21,12 @@ pub unsafe fn chains_finish_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "chains_finish: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 127488);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 129024);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400), 8); 
+		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } core::ptr::copy(argv.wrapping_add(7).read_unaligned(), fp.add(2304), 8); core::ptr::copy(argv.wrapping_add(8).read_unaligned(), fp.add(2560), 8); core::ptr::copy(argv.wrapping_add(9).read_unaligned(), fp.add(2816), 8); core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072), 8); core::ptr::copy(argv.wrapping_add(11).read_unaligned(), fp.add(3328), 8); core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(14).read_unaligned(), fp.add(4096 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i1b3d81fe4f6590e4(cx);
+		if69d9cd11438071c(cx);
 	}
 }

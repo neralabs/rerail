@@ -847,8 +847,9 @@ DELTA_ONE(chains_scan)
     while (pcap < 2u * (probes + chains)) pcap *= 2u;
     uint32_t ptable = (CH_ITEMS_AT + CH_ITEM_BYTES * rules + 7u) & ~7u;
     uint32_t dir = ptable + 8u * pcap, slist = dir + 4u * chains, first = (slist + 4u * chains + 7u) & ~7u, end = first + 4u * words;
-    // Past the chains, unsealed: each rule's steps kept while `place` lowers its chains (`ch_keep`).
-    if (!REACH(CH_SLOT_BLOCK, ch_kept_at(end, rules))) return;
+    // Past the chains, unsealed: each rule's steps kept while `place` lowers its chains (`ch_keep`), then `finish`'s
+    // relations' graph (`chg_build`: 2p + 12 rules words, p under 4 rules or 16; the steps' room holds it but for 32).
+    if (!REACH(CH_SLOT_BLOCK, ch_kept_at(end, rules) + 128u)) return;
     uint32_t chain = 0u, place = first;
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, w = U32(ch, at), n = U32(ch, at + 4u);
@@ -933,69 +934,229 @@ UKL_INLINE bool ch_projects(CBlk ch, uint32_t o) {
 UKL_INLINE bool ch_item_live(CBlk ch, uint32_t j) { return U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 12u) == 0u && U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 4u) > 0u; }
 UKL_INLINE uint32_t ch_item_head(CBlk ch, uint32_t dir, uint32_t j) { return U32(ch, U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j)) + 8u); }
 UKL_INLINE uint32_t ch_item_flags(CBlk ch, uint32_t j) { return U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u); }
-UKL_INLINE bool ch_counted(CBlk ch, uint32_t rules, uint32_t dir, uint32_t i) {
-    if (!ch_item_live(ch, i)) return false;
-    bool projects = false;
-    for (uint32_t j = 0u; j < rules; j++) {
-        if (!ch_item_live(ch, j) || ch_item_head(ch, dir, j) != ch_item_head(ch, dir, i)) continue;
-        if ((ch_item_flags(ch, j) & CH_ITEM_RECURSIVE) != 0u) return false;
-        if ((ch_item_flags(ch, j) & CH_ITEM_PROJECTS) != 0u) projects = true;
-    }
-    return projects;
-}
 
-// Whether rule item `j`'s body reads relation `rel` (a trace step of its first chain).
-UKL_INLINE bool ch_item_reads(CBlk ch, uint32_t dir, uint32_t j, uint32_t rel) {
-    uint32_t o = U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j)), s = o + 4u * CH_CHAIN_WORDS;
-    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
-        if (U32(ch, s + 4u) == rel && (U32(ch, s + 12u) & 0xFFu) == CH_WHERE_TRACE) return true;
-        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
-    }
-    return false;
+// ---- The relations' graph (the twin's `reaches`, `recursive`, `negates_own`, `round_chain` and `counted`, in linear
+// time): a node a relation some rule item with chains has as its head (its first such item, `rep`), an edge from a
+// relation to each relation a live item of it reads at a trace step of its first chain. One pass of Tarjan's (its
+// strongly connected parts) answers whether a relation reaches another (where the second reads the first: the same
+// part) and whether one reaches itself (a cyclic part), each in O(1), not a fixpoint over the rules for each question
+// (O(rules^2 steps) a pass). Kept in words past the chains, where `place` kept its rules' steps (`ch_kept_at`).
+typedef struct ChG {
+    Blk ch;
+    uint32_t w, r, p, dir;
+} ChG;
+#define CHG_ONSTK 1u
+#define CHG_SELF 2u
+#define CHG_CYC 4u
+#define CHG_REC 8u
+#define CHG_PROJ 16u
+// Word `x` of array `a` (`CHG_*`) of the graph's.
+UKL_INLINE uint32_t chg_at(ChG g, uint32_t a, uint32_t x) {
+    uint32_t base = a == 0u ? 0u : 2u * g.p + g.r * (a - 1u);
+    return g.w + 4u * (base + x);
 }
+#define CHG_HT 0u
+#define CHG_REP 1u
+#define CHG_NXT 2u
+#define CHG_LIVE 3u
+#define CHG_IDX 4u
+#define CHG_LOW 5u
+#define CHG_SCC 6u
+#define CHG_FL 7u
+#define CHG_STK 8u
+#define CHG_FR 9u
+#define CG(g, a, x) U32((g).ch, chg_at((g), (a), (x)))
 
-// Whether relation `h` reaches relation `to`: `to` is read by `h`'s rules, by the rules of the relations they read, and
-// so on. The items whose heads are reached are marked (CH_ITEM_MARK), a pass over the rules at a time until none is
-// new (the program's size, no data's), and the marks cleared again.
-UKL_INLINE bool ch_reaches(Blk ch, uint32_t rules, uint32_t dir, uint32_t h, uint32_t to) {
-    for (uint32_t j = 0u; j < rules; j++) U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) & ~CH_ITEM_MARK;
-    for (bool fresh = true; fresh;) {
-        fresh = false;
-        for (uint32_t j = 0u; j < rules; j++) {
-            if (!ch_item_live(ch, j) || (ch_item_flags(ch, j) & CH_ITEM_MARK) != 0u) continue;
-            uint32_t hj = ch_item_head(ch, dir, j);
-            for (uint32_t k = 0u; k < rules; k++) {
-                if (!ch_item_live(ch, k) || (ch_item_head(ch, dir, k) != h && (ch_item_flags(ch, k) & CH_ITEM_MARK) == 0u) || !ch_item_reads(ch, dir, k, hj)) continue;
-                U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) | CH_ITEM_MARK;
-                fresh = true;
-                break;
+UKL_INLINE uint32_t chg_hash(uint32_t h) {
+    h ^= h >> 16u;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15u;
+    return h;
+}
+// The node of relation `rel` (NONE: no item with chains has it as its head).
+UKL_INLINE uint32_t chg_find(ChG g, uint32_t rel) {
+    for (uint32_t e = chg_hash(rel) & (g.p - 1u);; e = (e + 1u) & (g.p - 1u)) {
+        uint32_t it = CG(g, CHG_HT, 2u * e + 1u);
+        if (it == 0u) return NONE;
+        if (CG(g, CHG_HT, 2u * e) == rel) return it - 1u;
+    }
+}
+// The graph over `rules` items, its words from byte `w` of `ch`: each item's node, the items of a node listed.
+UKL_INLINE ChG chg_build(Blk ch, uint32_t rules, uint32_t dir, uint32_t w) {
+    ChG g;
+    g.ch = ch;
+    g.w = w;
+    g.r = rules;
+    g.dir = dir;
+    g.p = 16u;
+    while (g.p < 2u * rules) g.p *= 2u;
+    for (uint32_t e = 0u; e < 2u * g.p; e++) CG(g, CHG_HT, e) = 0u;
+    for (uint32_t i = 0u; i < rules; i++) {
+        CG(g, CHG_NXT, i) = NONE;
+        CG(g, CHG_REP, i) = NONE;
+        if (U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * i + 4u) == 0u) continue;
+        uint32_t h = ch_item_head(ch, dir, i), e = chg_hash(h) & (g.p - 1u);
+        while (CG(g, CHG_HT, 2u * e + 1u) != 0u && CG(g, CHG_HT, 2u * e) != h) e = (e + 1u) & (g.p - 1u);
+        uint32_t it = CG(g, CHG_HT, 2u * e + 1u);
+        if (it == 0u) {
+            CG(g, CHG_HT, 2u * e) = h;
+            CG(g, CHG_HT, 2u * e + 1u) = i + 1u;
+            CG(g, CHG_REP, i) = i;
+        } else {
+            uint32_t r = it - 1u;
+            CG(g, CHG_REP, i) = r;
+            CG(g, CHG_NXT, i) = CG(g, CHG_NXT, r);
+            CG(g, CHG_NXT, r) = i;
+        }
+    }
+    return g;
+}
+// A node's next edge's target, from the state `*k` (its item), `*s` (the step's word) and `*left` (its steps left;
+// NONE: the item's first chain not yet read); NONE: no more.
+UKL_INLINE uint32_t chg_next(ChG g, UKL_PRIVATE uint32_t* k, UKL_PRIVATE uint32_t* s, UKL_PRIVATE uint32_t* left) {
+    for (;;) {
+        if (*k == NONE) return NONE;
+        if (*left == NONE) {
+            if (!ch_item_live(g.ch, *k)) {
+                *k = CG(g, CHG_NXT, *k);
+                continue;
+            }
+            uint32_t o = U32(g.ch, g.dir + 4u * U32(g.ch, CH_ITEMS_AT + CH_ITEM_BYTES * *k));
+            *s = o + 4u * CH_CHAIN_WORDS;
+            *left = U32(g.ch, o + 24u);
+        }
+        if (*left == 0u) {
+            *k = CG(g, CHG_NXT, *k);
+            *left = NONE;
+            continue;
+        }
+        uint32_t s0 = *s;
+        *s = s0 + 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(g.ch, s0 + 8u));
+        *left = *left - 1u;
+        if ((U32(g.ch, s0 + 12u) & 0xFFu) != CH_WHERE_TRACE) continue;
+        uint32_t v = chg_find(g, U32(g.ch, s0 + 4u));
+        if (v != NONE && CG(g, CHG_LIVE, v) != 0u) return v;
+    }
+}
+// The graph's parts over the items live now (Tarjan's, a frame of four words a node on the walk: its node, then its
+// edges' state); each node's flags: a part reaching itself (`CHG_CYC`, on the part's root), and the items of its
+// relation that are recursive or project (`CHG_REC`, `CHG_PROJ`).
+UKL_LARGE void chg_parts(ChG g) {
+    for (uint32_t i = 0u; i < g.r; i++) {
+        CG(g, CHG_LIVE, i) = 0u;
+        CG(g, CHG_IDX, i) = NONE;
+        CG(g, CHG_FL, i) = 0u;
+    }
+    for (uint32_t i = 0u; i < g.r; i++)
+        if (ch_item_live(g.ch, i)) CG(g, CHG_LIVE, CG(g, CHG_REP, i)) = 1u;
+    for (uint32_t i = 0u; i < g.r; i++) {
+        if (!ch_item_live(g.ch, i)) continue;
+        uint32_t r = CG(g, CHG_REP, i), f = ch_item_flags(g.ch, i);
+        if ((f & CH_ITEM_RECURSIVE) != 0u) CG(g, CHG_FL, r) = CG(g, CHG_FL, r) | CHG_REC;
+        if ((f & CH_ITEM_PROJECTS) != 0u) CG(g, CHG_FL, r) = CG(g, CHG_FL, r) | CHG_PROJ;
+    }
+    uint32_t c = 0u, sp = 0u, depth = 0u;
+    for (uint32_t u0 = 0u; u0 < g.r; u0++) {
+        if (CG(g, CHG_REP, u0) != u0 || CG(g, CHG_LIVE, u0) == 0u || CG(g, CHG_IDX, u0) != NONE) continue;
+        CG(g, CHG_IDX, u0) = c;
+        CG(g, CHG_LOW, u0) = c;
+        c++;
+        CG(g, CHG_STK, sp++) = u0;
+        CG(g, CHG_FL, u0) = CG(g, CHG_FL, u0) | CHG_ONSTK;
+        CG(g, CHG_FR, 0u) = u0;
+        CG(g, CHG_FR, 1u) = u0;
+        CG(g, CHG_FR, 2u) = 0u;
+        CG(g, CHG_FR, 3u) = NONE;
+        depth = 1u;
+        while (depth > 0u) {
+            uint32_t f = 4u * (depth - 1u), u = CG(g, CHG_FR, f);
+            uint32_t k = CG(g, CHG_FR, f + 1u), s = CG(g, CHG_FR, f + 2u), left = CG(g, CHG_FR, f + 3u);
+            uint32_t v = chg_next(g, &k, &s, &left);
+            CG(g, CHG_FR, f + 1u) = k;
+            CG(g, CHG_FR, f + 2u) = s;
+            CG(g, CHG_FR, f + 3u) = left;
+            if (v != NONE) {
+                if (v == u) CG(g, CHG_FL, u) = CG(g, CHG_FL, u) | CHG_SELF;
+                if (CG(g, CHG_IDX, v) == NONE) {
+                    CG(g, CHG_IDX, v) = c;
+                    CG(g, CHG_LOW, v) = c;
+                    c++;
+                    CG(g, CHG_STK, sp++) = v;
+                    CG(g, CHG_FL, v) = CG(g, CHG_FL, v) | CHG_ONSTK;
+                    uint32_t nf = 4u * depth;
+                    CG(g, CHG_FR, nf) = v;
+                    CG(g, CHG_FR, nf + 1u) = v;
+                    CG(g, CHG_FR, nf + 2u) = 0u;
+                    CG(g, CHG_FR, nf + 3u) = NONE;
+                    depth++;
+                } else if ((CG(g, CHG_FL, v) & CHG_ONSTK) != 0u && CG(g, CHG_IDX, v) < CG(g, CHG_LOW, u)) {
+                    CG(g, CHG_LOW, u) = CG(g, CHG_IDX, v);
+                }
+                continue;
+            }
+            // Its edges done: a part's root takes its part off the stack.
+            if (CG(g, CHG_LOW, u) == CG(g, CHG_IDX, u)) {
+                uint32_t n = 0u, x;
+                do {
+                    x = CG(g, CHG_STK, --sp);
+                    CG(g, CHG_FL, x) = CG(g, CHG_FL, x) & ~CHG_ONSTK;
+                    CG(g, CHG_SCC, x) = u;
+                    n++;
+                } while (x != u);
+                if (n > 1u || (CG(g, CHG_FL, u) & CHG_SELF) != 0u) CG(g, CHG_FL, u) = CG(g, CHG_FL, u) | CHG_CYC;
+            }
+            depth--;
+            if (depth > 0u) {
+                uint32_t p = CG(g, CHG_FR, 4u * (depth - 1u));
+                if (CG(g, CHG_LOW, u) < CG(g, CHG_LOW, p)) CG(g, CHG_LOW, p) = CG(g, CHG_LOW, u);
             }
         }
     }
-    bool rec = false;
-    for (uint32_t j = 0u; j < rules; j++) {
-        if ((ch_item_flags(ch, j) & CH_ITEM_MARK) != 0u && ch_item_head(ch, dir, j) == to) rec = true;
-        U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) & ~CH_ITEM_MARK;
-    }
-    return rec;
 }
-
-// Whether rule item `i` negates a relation of its own recursive part: a negated trace step of its first chain whose
-// relation is its head or reaches it (the twin's `negates_own`).
-UKL_INLINE bool ch_negates_own(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
-    uint32_t h = ch_item_head(ch, dir, i), o = U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * i)), s = o + 4u * CH_CHAIN_WORDS;
-    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
-        uint32_t rel = U32(ch, s + 4u), wh = U32(ch, s + 12u);
-        if ((wh >> 16u & 1u) != 0u && (wh & 0xFFu) == CH_WHERE_TRACE && (rel == h || ch_reaches(ch, rules, dir, rel, h))) return true;
-        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
+// Whether relation `h` reaches relation `to` (the twin's `reaches`: `to` is read by `h`'s rules, by the rules of the
+// relations they read, and so on), where `to` reads `h` (`back`: a live item of `to` reads `h` at a trace step of its
+// first chain), or `h` is `to`. Else, a walk from `h`'s node (its stamps in `CHG_LOW`, past the parts' use of it).
+UKL_LARGE bool chg_reaches(ChG g, uint32_t h, uint32_t to, bool back) {
+    uint32_t a = chg_find(g, h), b = chg_find(g, to);
+    if (a == NONE || b == NONE || CG(g, CHG_LIVE, a) == 0u || CG(g, CHG_LIVE, b) == 0u) return false;
+    uint32_t pa = CG(g, CHG_SCC, a), pb = CG(g, CHG_SCC, b);
+    if (a == b) return (CG(g, CHG_FL, pa) & CHG_CYC) != 0u;
+    if (pa == pb) return true;
+    if (back) return false;
+    for (uint32_t i = 0u; i < g.r; i++) CG(g, CHG_LOW, i) = 0u;
+    uint32_t sp = 0u;
+    CG(g, CHG_STK, sp++) = a;
+    CG(g, CHG_LOW, a) = 1u;
+    while (sp > 0u) {
+        uint32_t u = CG(g, CHG_STK, --sp), k = u, s = 0u, left = NONE;
+        for (uint32_t v = chg_next(g, &k, &s, &left); v != NONE; v = chg_next(g, &k, &s, &left)) {
+            if (v == b) return true;
+            if (CG(g, CHG_LOW, v) != 0u) continue;
+            CG(g, CHG_LOW, v) = 1u;
+            CG(g, CHG_STK, sp++) = v;
+        }
     }
     return false;
 }
+// Whether rule item `i`'s head relation is counted: a rule not refused, of the same head, projects, and none of them is
+// recursive (marked in their items' third words: CH_ITEM_PROJECTS, CH_ITEM_RECURSIVE; gathered on its node by
+// `chg_parts`).
+UKL_INLINE bool chg_counted(ChG g, uint32_t i) {
+    if (!ch_item_live(g.ch, i)) return false;
+    uint32_t f = CG(g, CHG_FL, CG(g, CHG_REP, i));
+    return (f & CHG_REC) == 0u && (f & CHG_PROJ) != 0u;
+}
 
-// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it.
-UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
-    uint32_t h = ch_item_head(ch, dir, i);
-    return ch_reaches(ch, rules, dir, h, h);
+// Whether rule item `i` negates a relation of its own recursive part: a negated trace step of its first chain whose
+// relation is its head or reaches it (the twin's `negates_own`; it reads that relation: `back`).
+UKL_INLINE bool ch_negates_own(ChG g, uint32_t i) {
+    uint32_t h = ch_item_head(g.ch, g.dir, i), o = U32(g.ch, g.dir + 4u * U32(g.ch, CH_ITEMS_AT + CH_ITEM_BYTES * i)), s = o + 4u * CH_CHAIN_WORDS;
+    for (uint32_t q = 0u, steps = U32(g.ch, o + 24u); q < steps; q++) {
+        uint32_t rel = U32(g.ch, s + 4u), wh = U32(g.ch, s + 12u);
+        if ((wh >> 16u & 1u) != 0u && (wh & 0xFFu) == CH_WHERE_TRACE && (rel == h || chg_reaches(g, rel, h, true))) return true;
+        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(g.ch, s + 8u));
+    }
+    return false;
 }
 
 // The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
@@ -1007,11 +1168,13 @@ UKL_INLINE uint32_t ch_list_of(CBlk ch, uint32_t o) {
 }
 
 // Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads a relation of its head's
-// recursive part (one that reaches the head: the head itself, or another relation of a mutual recursion).
-UKL_INLINE bool ch_round_chain(Blk ch, uint32_t rules, uint32_t dir, uint32_t o) {
-    uint32_t source = U32(ch, o + 4u * CH_CHAIN_WORDS + 4u), head = U32(ch, o + 8u);
-    return source == head || ch_reaches(ch, rules, dir, source, head);
+// recursive part (one that reaches the head: the head itself, or another relation of a mutual recursion). Its rule
+// reads the source where the step reads the trace (`back`).
+UKL_INLINE bool ch_round_chain(ChG g, uint32_t o) {
+    uint32_t s = o + 4u * CH_CHAIN_WORDS, source = U32(g.ch, s + 4u), head = U32(g.ch, o + 8u);
+    return source == head || chg_reaches(g, source, head, (U32(g.ch, s + 12u) & 0xFFu) == CH_WHERE_TRACE);
 }
+
 
 // A pattern's place in the table: its two words mixed (the twin's `pattern_hash`).
 UKL_INLINE uint32_t ch_pattern_hash(uint32_t rel, uint32_t am) {
@@ -1087,12 +1250,20 @@ UKL_INLINE void ch_mark_groups(Blk ch, uint32_t o) {
     }
 }
 
+// Whether rule item `i` (not refused) is counted, as `finish` marked it on its first chain's head (`CH_COUNTED`; that
+// chain is never a recheck chain, so a counted rule's is marked; the plan's rewrite keeps the mark).
+UKL_INLINE bool ch_counted_mark(CBlk ch, uint32_t dir, uint32_t i) {
+    uint32_t o = U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * i)), s = o + 4u * CH_CHAIN_WORDS;
+    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
+    return (U32(ch, s + 12u) & CH_COUNTED) != 0u;
+}
+
 UKL_INLINE uint32_t ch_insert_patterns(Blk ch, uint32_t rules) {
     uint32_t ptable = U32(ch, CH_PTABLE_AT), pcap = U32(ch, CH_PCAP_AT), dir = U32(ch, CH_DIR_AT), patterns = 0u;
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
         if (U32(ch, at + 12u) != 0u) continue;
-        bool counted = ch_counted(ch, rules, dir, i);
+        bool counted = n > 0u && ch_counted_mark(ch, dir, i);
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), steps = U32(ch, o + 24u), s = o + 4u * CH_CHAIN_WORDS;
             if (counted && ch_list_of(ch, o) == 3u) continue;
@@ -1152,30 +1323,35 @@ DELTA_ONE(chains_finish)
         }
         U32(ch, at + 8u) = projects ? CH_ITEM_PROJECTS : 0u;
     }
+    // The relations' graph and its parts, over the rules as lowered.
+    ChG g = chg_build(ch, rules, dir, ch_kept_at(U32(ch, CH_END_AT), 0u));
+    chg_parts(g);
     // A projecting rule's head that is recursive is levelled, never counted (0364): marked in its item.
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
-        if ((U32(ch, at + 8u) & CH_ITEM_PROJECTS) != 0u && ch_recursive(ch, rules, dir, i)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_RECURSIVE;
+        if ((U32(ch, at + 8u) & CH_ITEM_PROJECTS) != 0u && chg_reaches(g, ch_item_head(ch, dir, i), ch_item_head(ch, dir, i), true)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_RECURSIVE;
     }
     // Each rule that negates its own recursive part, refused (not stratified): marked first, over the rules as
     // lowered, then each refusal written.
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
-        if (ch_item_live(ch, i) && ch_negates_own(ch, rules, dir, i)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_NEG;
+        if (ch_item_live(ch, i) && ch_negates_own(g, i)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_NEG;
     }
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
         if ((U32(ch, at + 8u) & CH_ITEM_NEG) != 0u) U32(ch, at + 12u) = CH_WHY_NEG_RECURSIVE;
     }
+    // Again over the rules left live, their recursive and projecting marks gathered.
+    chg_parts(g);
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
         if (U32(ch, at + 12u) != 0u) continue;
-        bool counted = ch_counted(ch, rules, dir, i);
+        bool counted = chg_counted(g, i);
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), l = ch_list_of(ch, o);
             if (counted && l == 3u) continue;
             if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else n3++;
-            if (l == 2u && ch_round_chain(ch, rules, dir, o)) rounds++;
+            if (l == 2u && ch_round_chain(g, o)) rounds++;
         }
     }
     uint32_t p0 = slist, p1 = p0 + 4u * n0, p2 = p1 + 4u * n1, p3 = p2 + 4u * n2;
@@ -1190,7 +1366,7 @@ DELTA_ONE(chains_finish)
             if (fwhy == 0u || m < fm || (m == fm && r < frule)) { fm = m; frule = r; fwhy = why; }
             continue;
         }
-        bool counted = ch_counted(ch, rules, dir, i);
+        bool counted = chg_counted(g, i);
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), steps = U32(ch, o + 24u), s = o + 4u * CH_CHAIN_WORDS;
             uint32_t l = ch_list_of(ch, o);
@@ -1205,7 +1381,7 @@ DELTA_ONE(chains_finish)
             maps += ch_maps_in(ch, o);
             if (l == 0u) U32(ch, p0 + 4u * f0++) = chain + x;
             else if (l == 1u) U32(ch, p1 + 4u * f1++) = chain + x;
-            else if (l == 2u && ch_round_chain(ch, rules, dir, o)) U32(ch, p2 + 4u * fr++) = chain + x;
+            else if (l == 2u && ch_round_chain(g, o)) U32(ch, p2 + 4u * fr++) = chain + x;
             else if (l == 2u) U32(ch, p2 + 4u * f2++) = chain + x;
             else U32(ch, p3 + 4u * f3++) = chain + x;
             for (uint32_t q = 0u; q < steps; q++) s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
