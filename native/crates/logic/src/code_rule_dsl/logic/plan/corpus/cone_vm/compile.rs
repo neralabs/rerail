@@ -17,6 +17,7 @@ pub fn is_tape_pred(name: &str) -> bool {
         "kind"
             | "field"
             | "child"
+            | "tape"
             | "node"
             | "node_order"
             | "text"
@@ -247,6 +248,16 @@ fn rule_supported(v: &Version, r: RuleRef<'_>, kind_sets: &FxHashMap<String, Vec
                 if name == "ann_host" || (name == "host_node" && !is_neg_guest_check(v, a)) {
                     return false;
                 }
+                if name == "tape" {
+                    let av: Vec<TermRef<'_>> = a.args().collect();
+                    if a.neg()
+                        || av.len() != 4
+                        || !matches!(av[2], TermRef::Wild)
+                        || !matches!(av[3], TermRef::Wild)
+                    {
+                        return false;
+                    }
+                }
                 if is_transduced_ks_pred(name) && resolve_transduced_ks(name, kind_sets).is_none() {
                     return false;
                 }
@@ -335,7 +346,7 @@ fn infer_doc_pin_cols(v: &Version) -> FxHashMap<String, Vec<usize>> {
     }
     add(&mut map, "field", 0);
     add(&mut map, "field", 2);
-    for name in ["child", "node", "docof", "within", "precedes"] {
+    for name in ["child", "tape", "node", "docof", "within", "precedes"] {
         add(&mut map, name, 0);
         add(&mut map, name, 1);
     }
@@ -1308,12 +1319,30 @@ pub fn discover_per_file_cones(
             && !(has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
     };
 
+    let mut rec_rels: FxHashSet<RelId> = FxHashSet::default();
+    for scc in &strata.sccs {
+        if scc.len() > 1 {
+            rec_rels.extend(scc.iter().copied());
+        } else if let Some(&r) = scc.first()
+            && rules_by_head
+                .get(&r)
+                .into_iter()
+                .flatten()
+                .any(|rule| rule.reads().any(|a| a.rel() == r))
+        {
+            rec_rels.insert(r);
+        }
+    }
+
     let mut out_cones: Vec<DiscoveredCone> = Vec::new();
     for comp in components {
         let exits: Vec<RelId> = exits_all.iter().copied().filter(|r| comp.contains(r)).collect();
         let keep_rules: BTreeSet<RelId> = keep_rules_all.iter().copied().filter(|r| comp.contains(r)).collect();
         let multi_tape_exits = exits.iter().filter(|r| touches_tape.contains(r)).count() >= 2;
-        if (comp.len().saturating_sub(exits.len()) < 6 && !(comp.len() >= 3 && multi_tape_exits)) || exits.is_empty() {
+        let has_rec_tape = comp.iter().any(|r| rec_rels.contains(r) && touches_tape.contains(r));
+        if (comp.len().saturating_sub(exits.len()) < 6 && !(comp.len() >= 3 && multi_tape_exits) && !has_rec_tape)
+            || exits.is_empty()
+        {
             continue;
         }
 
@@ -1955,7 +1984,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                                     _ => 95,
                                 },
                                 "node" => 95,
-                                "field" | "child" => 55,
+                                "field" | "child" | "tape" => 55,
                                 "docof" | "within" | "precedes" | "text" | "node_order" | "split_dot" => 95,
                                 _ if is_transduced_ks_pred(an) => 95,
                                 _ => rel_id_of.get(an).map_or(35, |&id| {
@@ -2206,13 +2235,15 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                         sparse_ok = false;
                     }
                 }
-                Op::WithinDescendants { .. } => {
+                Op::WithinDescendants { .. } | Op::TapeFromParent { .. } => {
                     needs_children = true;
                     sparse_ok = false;
                 }
                 Op::ScanKindVar { .. }
                 | Op::ScanField { .. }
                 | Op::ScanChild { .. }
+                | Op::ScanTape { .. }
+                | Op::TapeFromNode { .. }
                 | Op::ScanText { .. }
                 | Op::NearestFromAnc { .. }
                 | Op::ScanNearest { .. }
@@ -3389,6 +3420,12 @@ fn infer_slot_types(v: &Version, rule: RuleRef<'_>, rels: &[RelMeta], rel_id_of:
                 if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Node); }
                 if let Some(s) = args.get(2).and_then(|t| t.var()) { map.insert(s, ColType::Int); }
             }
+            "tape" => {
+                if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
+                if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Node); }
+                if let Some(s) = args.get(2).and_then(|t| t.var()) { map.insert(s, ColType::Int); }
+                if let Some(s) = args.get(3).and_then(|t| t.var()) { map.insert(s, ColType::Int); }
+            }
             "node" => {
                 for (i, ct) in [ColType::Int, ColType::Node, ColType::Sym, ColType::Int, ColType::Int].into_iter().enumerate() {
                     if let Some(s) = args.get(i).and_then(|t| t.var()) { map.insert(s, ct); }
@@ -4353,6 +4390,11 @@ fn lit_cost(
                     let c_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if c_b { Some(2) } else if p_b { Some(8) } else { Some(80 + cart_pen) }
                 }
+                "tape" => {
+                    let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                    let p_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                    if n_b { Some(2) } else if p_b { Some(8) } else { Some(80 + cart_pen) }
+                }
                 "within" => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
@@ -4949,6 +4991,20 @@ fn emit_lit(
                         let child_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
                         let idx_bind = make_bind(args[2], bound, intern_const, next_reg, ops)?;
                         ops.push(Op::ScanChild { parent_bind, child_bind, idx_bind });
+                    }
+                    Ok(())
+                }
+                "tape" => {
+                    if let Some(ns) = args[0].var() && bound.contains(&ns) {
+                        let parent_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                        ops.push(Op::TapeFromNode { node_reg: reg_of[&ns], parent_bind });
+                    } else if let Some(ps) = args[1].var() && bound.contains(&ps) {
+                        let node_bind = make_bind(args[0], bound, intern_const, next_reg, ops)?;
+                        ops.push(Op::TapeFromParent { parent_reg: reg_of[&ps], node_bind });
+                    } else {
+                        let node_bind = make_bind(args[0], bound, intern_const, next_reg, ops)?;
+                        let parent_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                        ops.push(Op::ScanTape { node_bind, parent_bind });
                     }
                     Ok(())
                 }

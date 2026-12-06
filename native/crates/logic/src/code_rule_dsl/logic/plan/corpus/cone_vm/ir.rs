@@ -212,6 +212,8 @@ pub enum Op {
     ScanField { field_id: Option<u16>, field_bind: ColBind, parent_bind: ColBind, child_bind: ColBind },
     /// Scan all nodes matching `child(p, c, idx)` when neither `p` nor `c` is bound yet.
     ScanChild { parent_bind: ColBind, child_bind: ColBind, idx_bind: ColBind },
+    /// Scan all nodes `0..tape.n` matching `tape(n, par, _, _)` when neither `n` nor `par` is bound yet.
+    ScanTape { node_bind: ColBind, parent_bind: ColBind },
     /// Scan all nodes matching `text(n, sym_src)` when `n` is unbound and `sym_src` is bound/const.
     ScanText { node_reg: u8, sym_src: RegOrConst },
     /// Scan subtree of bound ancestor `anc_reg` for nodes `n` whose `near_ks[ks][n] == anc_reg`.
@@ -293,6 +295,10 @@ pub enum Op {
     ChildFromChild { child_reg: u8, parent_bind: ColBind, idx_bind: ColBind },
     /// Negated `child(parent, child, idx)`.
     AntiChild { parent_reg: Option<u8>, child_reg: Option<u8>, idx_check: Option<RegOrConst> },
+    /// `tape(n, par, _, _)` when `n` is bound (O(1): `par = -1` for root else `tape.par[n]`).
+    TapeFromNode { node_reg: u8, parent_bind: ColBind },
+    /// `tape(n, par, _, _)` when `par` is bound (scans `tape.children(par)` or roots when `par == -1`).
+    TapeFromParent { parent_reg: u8, node_bind: ColBind },
     /// `nearest(n, a, ks)` when `n` is bound (O(1) load `tape.near_ks[ks][n]`).
     Nearest { node_reg: u8, ks: usize, anc_bind: ColBind, neg: bool },
     /// `rr_near_child_ks(n, a, c, f)` when `n` is bound (O(1) loads `near_ks[ks][n]`, `near_child_ks[ks][n]`, `field_id[c]`).
