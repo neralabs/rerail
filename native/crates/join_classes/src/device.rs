@@ -2980,6 +2980,110 @@ mod tests {
         assert!(lost.is_empty(), "launches that lost rows: {lost:?}");
     }
 
+    /// `Scan, Semi, Emit` with multi-column keys (`public_route`'s shape: 3 keys `(o, n, l)` over ~120k rows): every
+    /// launch on Metal must emit the exact matching rows with zero false positives (`only_g`) and zero false negatives
+    /// (`only_c`). Catches the M5 (macOS 26.4) last-step loop read drop in `cp_holds` and `cp_exists`.
+    #[test]
+    fn a_semi_join_each_launch_matches_only_holding_keys() {
+        if !gpu() {
+            return;
+        }
+        let mut seed = 0x517c_c1b7_2722_0a95u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut scan_rows = Vec::with_capacity(120_000 * 4);
+        let mut probe_rows = Vec::with_capacity(100_000 * 3);
+        let mut probe_set = std::collections::HashSet::with_capacity(100_000);
+        for i in 0..100_000i64 {
+            let o = 10_000 + (i / 3);
+            let n = 50_000 + (next() % 200_000) as i64;
+            let best_l = 1 + (next() % 6) as i64;
+            probe_rows.extend([o, n, best_l]);
+            probe_set.insert((o, n, best_l));
+            scan_rows.extend([o, n, best_l, 1_000_000 + i]);
+            if i % 5 == 0 {
+                scan_rows.extend([o, n, best_l + 1, 2_000_000 + i]);
+            }
+        }
+        let mut want: Vec<Vec<i64>> = scan_rows
+            .chunks_exact(4)
+            .filter(|r| probe_set.contains(&(r[0], r[1], r[2])))
+            .map(|r| vec![r[0], r[1], r[3]])
+            .collect();
+        want.sort();
+        want.dedup();
+        let sb = Block::anon(kind::FACTS, 32 << 20);
+        let srel = relation(&sb, 4, &scan_rows, false);
+        let pn = (probe_rows.len() / 3) as u32;
+        let mut bad = Vec::new();
+        for launch in 0..20 {
+            let pb = Block::anon(kind::FACTS, 32 << 20);
+            let prel = relation(&pb, 3, &probe_rows, false);
+            // SAFETY: single thread; rows are written.
+            let room = unsafe { prel.try_reserve_index_from(&pb, &[0, 1, 2], 0, pn) }.expect("room");
+            let builds = [IndexBuild {
+                block: 1,
+                rel: offset(&pb, prel) as u32,
+                first: 0,
+                n: pn,
+                key: vec![0, 1, 2],
+                mask: room.mask as u32,
+                offs: room.offs as u32,
+                rows: room.rows as u32,
+                marks: room.marks as u32,
+            }];
+            let tb = Block::anon(kind::FACTS, 32 << 20);
+            let t = head(&tb, 3);
+            let scan = RowProg {
+                binds: vec![
+                    (Bind::Read(Read { src: Src::Col(0), doc: false }), 0),
+                    (Bind::Read(Read { src: Src::Col(1), doc: false }), 1),
+                    (Bind::Read(Read { src: Src::Col(2), doc: false }), 2),
+                    (Bind::Read(Read { src: Src::Col(3), doc: false }), 3),
+                ],
+                ..RowProg::default()
+            };
+            let parts = [
+                ClassPart::scan(offset(&sb, srel), &[0, 1, 2, 3], &scan).unwrap(),
+                ClassPart::probe(
+                    offset(&pb, prel),
+                    room.index,
+                    &[(Val::Slot(0), 0), (Val::Slot(1), 1), (Val::Slot(2), 2)],
+                    &[],
+                    &RowProg::default(),
+                )
+                .unwrap(),
+                ClassPart::emit(offset(&tb, t), &[0, 1, 3]).unwrap(),
+            ];
+            let rule = RuleRun {
+                chain: &["Scan", "Semi"],
+                parts: &parts,
+                blocks: vec![&sb, &pb],
+                fars: vec![None, None],
+                head: 0,
+                guess: want.len(),
+                atoms: None,
+                automata: None,
+                kept: None,
+                indexes: &builds,
+                screens: Vec::new(),
+                views: None,
+            };
+            run_stratum(&[rule], &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let got = device_rows(t, 3);
+            if got != want {
+                let extra = got.iter().filter(|r| want.binary_search(r).is_err()).count();
+                let miss = want.iter().filter(|r| got.binary_search(r).is_err()).count();
+                bad.push(format!("launch {launch}: got={} want={} extra={extra} miss={miss}", got.len(), want.len()));
+            }
+        }
+        assert!(bad.is_empty(), "semi join mismatches on Metal: {bad:?}");
+    }
+
     fn probe_through_far_base(far_first: bool) {
         let (n, k) = (3_000i64, 1_800usize);
         let rows: Vec<i64> = (0..n).flat_map(|i| [i, i % 97]).collect();
