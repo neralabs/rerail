@@ -1460,6 +1460,9 @@ fn sample_machine_load() -> f64 {
 pub struct PlacementTracker {
     cpu_ns_x1000: AtomicU64,
     gpu_ns_x1000: AtomicU64,
+    gpu_dispatch_us_x1000: AtomicU64,
+    host_cpu_dispatch_us_x1000: AtomicU64,
+    seeded_version: AtomicU64,
     cpu_samples: AtomicU64,
     gpu_samples: AtomicU64,
     load_x1000: AtomicU64,
@@ -1473,6 +1476,9 @@ impl Default for PlacementTracker {
         Self {
             cpu_ns_x1000: AtomicU64::new((d.cpu_ns_per_unit * 1000.0) as u64),
             gpu_ns_x1000: AtomicU64::new((d.gpu_ns_per_unit * 1000.0) as u64),
+            gpu_dispatch_us_x1000: AtomicU64::new((d.gpu_dispatch_us * 1000.0) as u64),
+            host_cpu_dispatch_us_x1000: AtomicU64::new((d.host_cpu_dispatch_us * 1000.0) as u64),
+            seeded_version: AtomicU64::new(0),
             cpu_samples: AtomicU64::new(0),
             gpu_samples: AtomicU64::new(0),
             load_x1000: AtomicU64::new((sample_machine_load() * 1000.0).round() as u64),
@@ -1483,6 +1489,33 @@ impl Default for PlacementTracker {
 }
 
 impl PlacementTracker {
+    /// Seeds prior dispatch latencies and per-unit rates from a learned [`rerail_exec::pipeline::PlacementModel`]
+    /// (e.g. `PlacementModel::from_predictions` fed by `rerail_accel::cost_model::predict_batch`).
+    /// Deduplicated by non-zero `version`; existing live EWMA observations are preserved once recorded.
+    pub fn seed_from_model(&self, model: rerail_exec::pipeline::PlacementModel, version: u64) -> bool {
+        if version == 0 || self.seeded_version.swap(version, Ordering::Relaxed) == version {
+            return false;
+        }
+        let disp = (model.gpu_dispatch_us.clamp(8.0, 2000.0) * 1000.0).round() as u64;
+        let host = (model.host_cpu_dispatch_us.clamp(1.0, 2000.0) * 1000.0).round() as u64;
+        self.gpu_dispatch_us_x1000.store(disp, Ordering::Relaxed);
+        self.host_cpu_dispatch_us_x1000.store(host, Ordering::Relaxed);
+        if self.cpu_samples.load(Ordering::Relaxed) == 0 {
+            let c = (model.cpu_ns_per_unit.clamp(0.05, 500.0) * 1000.0).round() as u64;
+            self.cpu_ns_x1000.store(c.max(50), Ordering::Relaxed);
+        }
+        if self.gpu_samples.load(Ordering::Relaxed) == 0 {
+            let g = (model.gpu_ns_per_unit.clamp(0.01, 200.0) * 1000.0).round() as u64;
+            self.gpu_ns_x1000.store(g.max(10), Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Last `CostModel` version seeded into this tracker (`0` if unseeded).
+    pub fn seeded_version(&self) -> u64 {
+        self.seeded_version.load(Ordering::Relaxed)
+    }
+
     /// Updates the EWMA CPU nanoseconds per work unit (`alpha = 0.25`, clamped to `[0.05, 500.0]`).
     pub fn record_cpu(&self, work_units: u64, elapsed_ns: u64) {
         if work_units < 512 || elapsed_ns == 0 {
@@ -1503,7 +1536,7 @@ impl PlacementTracker {
         if work_units < 512 || elapsed_ns == 0 {
             return;
         }
-        let dispatch_ns = (rerail_exec::pipeline::PlacementModel::default().gpu_dispatch_us * 1e3) as u64;
+        let dispatch_ns = self.gpu_dispatch_us_x1000.load(Ordering::Relaxed);
         let work_ns = elapsed_ns.saturating_sub(dispatch_ns).max(1_000);
         let obs = (((work_ns as f64) / (work_units as f64)).clamp(0.01, 200.0) * 1000.0) as u64;
         let prev = self.gpu_ns_x1000.load(Ordering::Relaxed);
@@ -1535,6 +1568,8 @@ impl PlacementTracker {
     /// Returns a calibrated `PlacementModel` snapshot for `wave_batch_size`.
     pub fn snapshot(&self, wave_batch_size: u32) -> rerail_exec::pipeline::PlacementModel {
         let mut m = rerail_exec::pipeline::PlacementModel::default();
+        m.gpu_dispatch_us = (self.gpu_dispatch_us_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
+        m.host_cpu_dispatch_us = (self.host_cpu_dispatch_us_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
         m.cpu_ns_per_unit = (self.cpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
         m.gpu_ns_per_unit = (self.gpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
         m.machine_load = self.cached_machine_load();
@@ -1685,6 +1720,11 @@ impl UklConeCache {
     /// Snapshot of the live calibrated `PlacementModel` for `wave_batch_size`.
     pub fn placement_model(&self, wave_batch_size: u32) -> rerail_exec::pipeline::PlacementModel {
         self.placement.snapshot(wave_batch_size)
+    }
+
+    /// Seeds the [`PlacementTracker`] from learned `CostModel` predictions (`PlacementModel::from_predictions`).
+    pub fn seed_placement_model(&self, model: rerail_exec::pipeline::PlacementModel, version: u64) -> bool {
+        self.placement.seed_from_model(model, version)
     }
 
     /// Clears all cached programs and orders (and resets counters).

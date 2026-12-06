@@ -68,6 +68,80 @@ pub struct GpuExecutionReport {
     pub wall_ns: u64,
 }
 
+#[inline]
+fn trace_gpu() -> bool {
+    std::env::var_os("RERAIL_CONE_GPU_TRACE").is_some()
+}
+
+#[inline]
+fn check_gpu() -> bool {
+    std::env::var_os("RERAIL_CONE_GPU_CHECK").is_some()
+}
+
+fn verify_gpu_against_cpu<R: RunAt + ?Sized>(
+    path: &str,
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_locals: &LocalRels,
+) {
+    let Ok(cpu_locals) = runner::run_cone_windowed(plan, at, jit, ScanWindow::ALL) else {
+        return;
+    };
+    for (h, info) in plan.heads.iter().enumerate() {
+        if info.role != HeadRole::Exit {
+            continue;
+        }
+        let g = gpu_locals.get(h).map_or(0, |r| r.len());
+        let c = cpu_locals.get(h).map_or(0, |r| r.len());
+        if g != c {
+            let mut gset: std::collections::HashSet<Vec<i64>> = std::collections::HashSet::new();
+            let mut cset: std::collections::HashSet<Vec<i64>> = std::collections::HashSet::new();
+            if let Some(gr) = gpu_locals.get(h) {
+                for id in 0..gr.n {
+                    if !gr.is_dead(id) {
+                        gset.insert((0..gr.k).map(|col| gr.rows.get(id, col)).collect());
+                    }
+                }
+            }
+            if let Some(cr) = cpu_locals.get(h) {
+                for id in 0..cr.n {
+                    if !cr.is_dead(id) {
+                        cset.insert((0..cr.k).map(|col| cr.rows.get(id, col)).collect());
+                    }
+                }
+            }
+            let only_g: Vec<&Vec<i64>> = gset.difference(&cset).collect();
+            let only_c: Vec<&Vec<i64>> = cset.difference(&gset).collect();
+            eprintln!(
+                "[GPU-MISMATCH] path={path} name={} head={} gpu_n={g} (uniq={}) cpu_n={c} (uniq={}) only_g={} only_c={} roots={}",
+                plan.name,
+                info.name,
+                gset.len(),
+                cset.len(),
+                only_g.len(),
+                only_c.len(),
+                plan.pipelines.len()
+            );
+            for sample in only_g.iter().take(4) {
+                eprintln!("  only_g sample={sample:?}");
+            }
+            for sample in only_c.iter().take(4) {
+                eprintln!("  only_c sample={sample:?}");
+            }
+            for (pi, p) in plan.pipelines.iter().enumerate() {
+                eprintln!("  pipe[{pi}] head={} ops={:?}", p.head, p.ops);
+            }
+            for (ii, inp) in plan.inputs.iter().enumerate() {
+                if let Ok(r) = at.held(inp) {
+                    let far = r.rows.in_one_block().or_else(|| r.rows.in_block()).is_some_and(|ib| ib.far().is_some());
+                    eprintln!("  inp[{ii}]={inp:?} n={} ndead={} view={} far={}", r.n, r.ndead, r.view.is_some(), far);
+                }
+            }
+        }
+    }
+}
+
 /// Returns `true` if a non-CPU GPU device (Metal, CUDA, OpenCL) is available in this process.
 pub fn gpu_available() -> bool {
     #[cfg(feature = "device")]
@@ -352,13 +426,15 @@ fn resolve_held_rel(rel: &HeldRel) -> Option<BoundInput> {
         }
         return None;
     }
-    // Regular relation: supports dead rows (`in_block_dead` -> `ClassPart::killed`) AND multi-block linked relations!
+    // Regular relation: supports dead rows (`in_block_dead` -> `ClassPart::killed`).
+    // Restrict to single-segment relations (`far().is_none() && base_rows == 0`) because `parts.uglykl`'s
+    // `cp_scan` bounds-checks against `clif_rel_len(b, p->rel)` (the local segment's length, excluding `base_rows`).
     let ib = if rel.ndead > 0 {
         rel.rows.in_block_dead(&rel.dead)?
     } else {
-        rel.rows.in_one_block().or_else(|| rel.rows.in_block())?
+        rel.rows.in_one_block_unlinked()?
     };
-    if ib.rows as usize != rel.n {
+    if ib.rows as usize != rel.n || ib.far().is_some() || ib.relation().base_rows != 0 {
         return None;
     }
     Some(BoundInput::Block { ib, index: None, gpu_build: None, col_map: None, eqs: Vec::new() })
@@ -572,9 +648,11 @@ fn build_probe_prog(
     extra_col: Option<usize>,
     col_map: Option<&[usize]>,
     extra_eqs: &[(usize, i64)],
+    keys_pre_mapped: bool,
 ) -> (Vec<(Val, usize)>, Vec<usize>, RowProg, Option<usize>) {
-    let mut all_cols: Vec<usize> = keys.iter().map(|&(c, _)| remap_col(c, col_map)).collect();
-    let kv: Vec<(Val, usize)> = keys.iter().map(|&(c, k)| (to_val(k), remap_col(c, col_map))).collect();
+    let key_map = if keys_pre_mapped { None } else { col_map };
+    let mut all_cols: Vec<usize> = keys.iter().map(|&(c, _)| remap_col(c, key_map)).collect();
+    let kv: Vec<(Val, usize)> = keys.iter().map(|&(c, k)| (to_val(k), remap_col(c, key_map))).collect();
     let mut at = |rc: usize| -> usize {
         if let Some(i) = all_cols.iter().position(|&c| c == rc) {
             i
@@ -755,7 +833,8 @@ fn build_gpu_rule<'a>(
                         let Some((walk, table)) = choose_view_walk(*kind, *dir, &keyed, &[], *kind_table) else {
                             return Ok(None);
                         };
-                        let (kv, extra_cols, prog, _) = build_probe_prog(&vkeys, binds, tests, None, Some(col_map), &[]);
+                        let (kv, extra_cols, prog, _) =
+                            build_probe_prog(&vkeys, binds, tests, None, Some(col_map), &[], true);
                         let cp = ClassPart::probe(0, 0, &kv, &extra_cols, &prog)
                             .map_err(|e| anyhow::anyhow!("gpu view scan: {e}"))?
                             .viewed(*dir, *kind, *rows, walk, table, 0);
@@ -778,7 +857,7 @@ fn build_gpu_rule<'a>(
                         }
                         let rel_off = offset(&ib.facts.block, ib.relation());
                         let (kv, extra_cols, prog, _) =
-                            build_probe_prog(keys, use_binds, tests, None, col_map.as_deref(), eqs);
+                            build_probe_prog(keys, use_binds, tests, None, col_map.as_deref(), eqs, false);
                         let mut cp = ClassPart::probe(rel_off, idx, &kv, &extra_cols, &prog)
                             .map_err(|e| anyhow::anyhow!("gpu ClassPart::probe: {e}"))?;
                         if ib.dead != 0 {
@@ -797,7 +876,7 @@ fn build_gpu_rule<'a>(
                             return Ok(None);
                         };
                         let (kv, extra_cols, prog, _) =
-                            build_probe_prog(&vkeys, use_binds, tests, None, Some(col_map), &[]);
+                            build_probe_prog(&vkeys, use_binds, tests, None, Some(col_map), &[], true);
                         let cp = ClassPart::probe(0, 0, &kv, &extra_cols, &prog)
                             .map_err(|e| anyhow::anyhow!("gpu view probe: {e}"))?
                             .viewed(*dir, *kind, *rows, walk, table, 0);
@@ -827,7 +906,7 @@ fn build_gpu_rule<'a>(
                         }
                         let rel_off = offset(&ib.facts.block, ib.relation());
                         let (kv, extra_cols, prog, col_idx) =
-                            build_probe_prog(keys, &[], tests, extra, col_map.as_deref(), eqs);
+                            build_probe_prog(keys, &[], tests, extra, col_map.as_deref(), eqs, false);
                         let mut cp = ClassPart::agg(rel_off, idx, &kv, &extra_cols, &prog, kind_u32, col_idx, *bind, *out)
                             .map_err(|e| anyhow::anyhow!("gpu ClassPart::agg: {e}"))?;
                         if ib.dead != 0 {
@@ -846,7 +925,7 @@ fn build_gpu_rule<'a>(
                             return Ok(None);
                         };
                         let (kv, extra_cols, prog, col_idx) =
-                            build_probe_prog(&vkeys, &[], tests, extra, Some(col_map), &[]);
+                            build_probe_prog(&vkeys, &[], tests, extra, Some(col_map), &[], true);
                         let cp = ClassPart::agg(0, 0, &kv, &extra_cols, &prog, kind_u32, col_idx, *bind, *out)
                             .map_err(|e| anyhow::anyhow!("gpu view agg: {e}"))?
                             .viewed(*dir, *vkind, *rows, walk, table, 0);
@@ -942,9 +1021,22 @@ pub fn run_prepared_gpu(
         let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
         return Ok(Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 }));
     }
-    let Some(built) = build_gpu_rule(plan, pi, inputs, prep, window)? else {
+    let scan_n = match &plan.pipelines[pi].ops[0] {
+        OpPlan::Scan { src: ScanSrc::Input(scan_inp), .. } => match &prep.bound[0].1 {
+            BoundInput::View { rows, .. } => *rows,
+            BoundInput::Block { ib, .. } => ib.rows.min(inputs[*scan_inp].n as u32),
+        },
+        _ => return Ok(None),
+    };
+    let (scan_lo, scan_hi) = window.clamp(0, scan_n);
+    if scan_lo >= scan_hi {
         let part = FactsPart::for_writes_with_room(prep.head_k, 16, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
         return Ok(Some(GpuPipelineOut { part, rows: 0, launches: 0, seconds: 0.0 }));
+    }
+    // Any `Ok(None)` from `build_gpu_rule` (e.g. a sub-window over a device view, unsupported view walk, or exceeding
+    // `MAX_SAFE_GPU_BLOCKS`) means the GPU declined this rule and MUST return `Ok(None)` so callers fall back to CPU!
+    let Some(built) = build_gpu_rule(plan, pi, inputs, prep, window)? else {
+        return Ok(None);
     };
 
     let fars: Vec<Option<(&rerail_blocks::block::Block, u32)>> =
@@ -1071,6 +1163,10 @@ impl<'a> GpuConeWave<'a> {
             };
             active.push(Pending { idx, prep, built, launch: None });
         }
+
+        // Enter an evaluation launch scope (decision 0601): re-entrant if the caller is already inside one, and
+        // required when `GpuConeWave::run` executes on a `std::thread::scope` worker thread alongside CPU roots.
+        let _evaluation = rerail_accel_gpu::gpu::launch::LaunchScope::enter();
 
         // Loop until every pending cone in the wave finishes (normally 1 single shared `Pass`!).
         while !active.is_empty() {
@@ -1305,7 +1401,7 @@ pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
                             let c16: Vec<u16> = keys.iter().map(|&(c, _)| c as u16).collect();
                             let Some(idx) = ib.own_index(&c16) else { return Ok(None) };
                             let rel_off = offset(&ib.facts.block, ib.relation());
-                            let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None, None, &[]);
+                            let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None, None, &[], false);
                             let mut cp = ClassPart::probe(rel_off, idx, &kv, &extra_cols, &prog)
                                 .map_err(|e| anyhow::anyhow!("gpu rec probe: {e}"))?;
                             if ib.dead != 0 {
@@ -1325,7 +1421,7 @@ pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
                             let mid = maps_fn(src_lh, &cols_u32, is_delta);
                             let hp = &head_parts[src_lh];
                             let rel_off = offset(&hp.facts().block, hp.rel());
-                            let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None, None, &[]);
+                            let (kv, extra_cols, prog, _) = build_probe_prog(keys, use_binds, tests, None, None, &[], false);
                             let cp = ClassPart::probe(rel_off, 0, &kv, &extra_cols, &prog)
                                 .map_err(|e| anyhow::anyhow!("gpu rec head probe: {e}"))?
                                 .over_head(src_lh, is_delta, Some(mid));
@@ -1464,6 +1560,9 @@ pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
     }
     for tbl in merged.capped_heads() {
         at.on_width_cap(&tbl, cap, cut)?;
+    }
+    if check_gpu() {
+        verify_gpu_against_cpu("rec_built", plan, at, &rerail_exec::pipeline::NoJit, &merged);
     }
     let mut merged_rows = 0u32;
     for (h, info) in plan.heads.iter().enumerate() {
@@ -1744,6 +1843,9 @@ fn run_cone_wave_ukl_gated<R: RunAt + ?Sized>(
     }
     for tbl in merged.capped_heads() {
         at.on_width_cap(&tbl, cap, cut)?;
+    }
+    if check_gpu() {
+        verify_gpu_against_cpu("wave_ukl", plan, at, &rerail_exec::pipeline::NoJit, &merged);
     }
     let mut merged_rows = 0u32;
     for (h, info) in plan.heads.iter().enumerate() {
@@ -2166,6 +2268,9 @@ fn run_multi_root_wave<R: RunAt + ?Sized>(
         at.on_width_cap(&tbl, cap, cut)?;
     }
 
+    if check_gpu() {
+        verify_gpu_against_cpu("multi_wave", plan, at, jit, &merged);
+    }
     let mut merged_rows = 0u32;
     for (h, info) in plan.heads.iter().enumerate() {
         if info.role == HeadRole::Exit
@@ -2249,6 +2354,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if !force_general_ukl
                 && let Some(rep) = run_cone_recursive_gpu(plan, at)?
             {
+                if trace_gpu() {
+                    eprintln!("[cone_gpu] rec_built name={} rows={} launches={}", plan.name, rep.merged_rows, rep.gpu_launches);
+                }
                 return Ok(rep);
             }
             let all_compiled = seeds
@@ -2275,6 +2383,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
                 if has_dev
                     && let Some(rep) = run_cone_recursive_ukl_gated(plan, at, active_cache, wave_min, wave_cold)?
                 {
+                    if trace_gpu() {
+                        eprintln!("[cone_gpu] rec_ukl name={} rows={} launches={}", plan.name, rep.merged_rows, rep.gpu_launches);
+                    }
                     return Ok(rep);
                 }
             }
@@ -2309,6 +2420,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if has_dev
                 && let Some(rep) = run_cone_wave_ukl_gated(plan, roots, at, active_cache, wave_min, wave_cold)?
             {
+                if trace_gpu() {
+                    eprintln!("[cone_gpu] wave_ukl name={} roots={} rows={} launches={}", plan.name, roots.len(), rep.merged_rows, rep.gpu_launches);
+                }
                 return Ok(rep);
             }
         }
@@ -2336,6 +2450,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             t0,
         )?
     {
+        if trace_gpu() {
+            eprintln!("[cone_gpu] multi_wave name={} roots={} gpu={} cpu={} merged={}", plan.name, roots.len(), rep.gpu_rows, rep.cpu_rows, rep.merged_rows);
+        }
         return Ok(rep);
     }
 
@@ -2484,7 +2601,29 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     let mut merged = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
     merged.set_row_cap_all(cap);
 
-    let (gpu_out, cpu_locals_opt) = if decision.target == PLACEMENT_GPU {
+    // Device-resident syntax views (`BoundInput::View`) cannot be sub-windowed (`build_gpu_rule` requires the full
+    // `[0..rows)` range), so resolve a `PLACEMENT_HYBRID` decision on a view root cleanly into full GPU (when cheaper)
+    // or full CPU without launching a doomed sub-window split.
+    let view_root = matches!(
+        &backend,
+        GpuBackendPlan::Built(p) if matches!(p.bound.first(), Some((_, BoundInput::View { .. })))
+    );
+    let effective_target = if decision.target == PLACEMENT_HYBRID && view_root {
+        if decision.est_gpu_cost < decision.est_cpu_cost {
+            PLACEMENT_GPU
+        } else {
+            runner::run_cone(plan, at, jit)?;
+            return Ok(GpuExecutionReport {
+                decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, ..decision },
+                wall_ns: t0.elapsed().as_nanos() as u64,
+                ..Default::default()
+            });
+        }
+    } else {
+        decision.target
+    };
+
+    let (gpu_out, cpu_locals_opt) = if effective_target == PLACEMENT_GPU {
         let g = backend.run(plan, root_pi, &inputs, ScanWindow { lo: 0, hi: total_rows })?;
         if g.is_some() {
             if let GpuBackendPlan::Built(ref mut prep) = backend {
@@ -2493,7 +2632,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
         (g, None)
     } else {
-        debug_assert_eq!(decision.target, PLACEMENT_HYBRID);
+        debug_assert_eq!(effective_target, PLACEMENT_HYBRID);
         let split = decision.split;
         let gpu_win = ScanWindow { lo: 0, hi: split };
         let cpu_win = ScanWindow { lo: split, hi: total_rows };
@@ -2564,6 +2703,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         at.on_width_cap(&tbl, cap, cut)?;
     }
 
+    if check_gpu() {
+        verify_gpu_against_cpu(if used_general_ukl { "single_ukl" } else { "single_built" }, plan, at, jit, &merged);
+    }
     let mut merged_rows = 0u32;
     for (h, info) in plan.heads.iter().enumerate() {
         if info.role == HeadRole::Exit {
@@ -2574,6 +2716,19 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
     }
     let wall_ns = t0.elapsed().as_nanos() as u64;
+    if trace_gpu() {
+        eprintln!(
+            "[cone_gpu] single_{} name={} target={} split={}/{} gpu={} cpu={} merged={}",
+            if used_general_ukl { "ukl" } else { "built" },
+            plan.name,
+            effective_target,
+            decision.split,
+            total_rows,
+            gpu_rows,
+            cpu_rows,
+            merged_rows
+        );
+    }
     at.count().exec(&plan.name, plan.pipelines.len() as u64, 1, u64::from(merged_rows), wall_ns);
     Ok(GpuExecutionReport {
         decision,

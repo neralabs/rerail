@@ -5115,3 +5115,35 @@ fn multi_root_acyclic_cone_wave_matches_cpu_with_dedup_parity() {
     .expect("wave run");
     assert_eq!(wave_run.exit_rows("u"), expected, "GpuConeWave union must match CPU bit-for-bit (rep={rep:?})");
 }
+
+#[test]
+fn placement_tracker_seeds_from_cost_model_predictions_without_clobbering_ewma() {
+    let cache = crate::ukl_cone::UklConeCache::new();
+    let tr = cache.placement_tracker();
+    assert_eq!(tr.seeded_version(), 0);
+
+    // Seed from `PlacementModel::from_predictions` (simulating `rerail_accel::cost_model::predict_batch`):
+    // 65,536 units taking 1.31 ms CPU (20 ns/unit at load=1), 0.15 ms GPU wall (150 us dispatch), 42 us GPU host CPU.
+    let seeded = rerail_exec::pipeline::PlacementModel::from_predictions(0.00131072, 0.00025, 0.000042, 65_536.0, 1.0, 1);
+    assert!(cache.seed_placement_model(seeded, 1), "first non-zero version seeds tracker");
+    assert!(!cache.seed_placement_model(seeded, 1), "same version is a fast no-op");
+    assert_eq!(tr.seeded_version(), 1);
+
+    let snap = cache.placement_model(1);
+    assert!((snap.gpu_dispatch_us - seeded.gpu_dispatch_us).abs() < 0.01);
+    assert!((snap.host_cpu_dispatch_us - seeded.host_cpu_dispatch_us).abs() < 0.01);
+    assert!((snap.cpu_ns_per_unit - seeded.cpu_ns_per_unit).abs() < 0.01);
+    assert!((snap.gpu_ns_per_unit - seeded.gpu_ns_per_unit).abs() < 0.01);
+
+    // Once live EWMA samples arrive, a newer CostModel version updates dispatch latencies without erasing live rates.
+    tr.record_cpu(4_096, 4_096 * 30);
+    let after_ewma = cache.placement_model(1);
+    assert!((after_ewma.cpu_ns_per_unit - 30.0).abs() < 0.1);
+
+    let seeded_v2 = rerail_exec::pipeline::PlacementModel::from_predictions(0.00065536, 0.00012, 0.000025, 65_536.0, 1.0, 1);
+    assert!(cache.seed_placement_model(seeded_v2, 2), "newer version updates dispatch latencies");
+    let snap2 = cache.placement_model(1);
+    assert!((snap2.gpu_dispatch_us - seeded_v2.gpu_dispatch_us).abs() < 0.01);
+    assert!((snap2.host_cpu_dispatch_us - seeded_v2.host_cpu_dispatch_us).abs() < 0.01);
+    assert!((snap2.cpu_ns_per_unit - 30.0).abs() < 0.1, "live CPU EWMA sample must be preserved");
+}
