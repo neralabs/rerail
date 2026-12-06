@@ -7,6 +7,8 @@
 #[cfg(target_arch = "aarch64")]
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
+pub mod label_parents_sve2_w8;
+#[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
@@ -34,6 +36,8 @@ pub mod label_leaves_wasm_w8;
 /// 0747): NEON's names at AVX2's 8 lanes and AVX-512's 16, rerail-ukl-lanes' with the kernels' preludes there.
 #[cfg(target_arch = "x86_64")]
 pub use rerail_ukl_lanes::x86;
+#[cfg(target_arch = "aarch64")]
+pub use rerail_ukl_lanes::sve2;
 pub mod lanes;
 pub mod stage_prof;
 mod sources;
@@ -151,7 +155,19 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     let mut out: Vec<(&'static str, Kernel)> = Vec::new();
     #[cfg(target_arch = "aarch64")]
     if d == LABEL_PASSES_16 {
-        out.push(("label_parents", label_parents_w8::label_parents_w8));
+        if rerail_ukl_lanes::sve2::available() {
+            out.push(("label_parents", label_parents_sve2_w8::label_parents_w8));
+        } else {
+            out.push(("label_parents", label_parents_w8::label_parents_w8));
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if d == LABEL_PASSES_16 {
+        if x86::avx512() {
+            out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
+        } else if x86::avx2() {
+            out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
+        }
     }
     #[cfg(target_arch = "wasm32")]
     if d == LABEL_PASSES_16 {

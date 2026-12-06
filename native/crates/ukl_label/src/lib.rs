@@ -22,7 +22,11 @@ pub use rerail_ukl_rust::{Kernel, launch};
 pub fn kernels() -> Vec<(&'static str, Kernel)> {
     #[cfg(target_arch = "aarch64")]
     {
-        vec![("NEON w8", rerail_ukl_rust::label_parents_w8::label_parents_w8 as Kernel)]
+        let mut k: Vec<(&'static str, Kernel)> = vec![("NEON w8", rerail_ukl_rust::label_parents_w8::label_parents_w8)];
+        if rerail_ukl_rust::sve2::available() {
+            k.push(("SVE2 w8", rerail_ukl_rust::label_parents_sve2_w8::label_parents_w8));
+        }
+        k
     }
     #[cfg(target_arch = "x86_64")]
     {

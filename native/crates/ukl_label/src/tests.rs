@@ -33,6 +33,18 @@ fn the_label_passes_parents_take_no_more_instructions() {
             eprintln!("{kind}: {name} ...");
             let got = unsafe { crate::label::run_parents(k, &b) };
             assert!(got[0] == crate::parent::scalar(&d), "{kind}: {name}: not the host's parents");
+            let t0 = std::time::Instant::now();
+            let iters = 20usize;
+            for _ in 0..iters {
+                std::hint::black_box(unsafe { crate::label::run_parents(k, &b) });
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+            let t1 = std::time::Instant::now();
+            for _ in 0..iters {
+                std::hint::black_box(crate::parent::scalar(&d));
+            }
+            let host_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+            eprintln!("BENCH [ukl_label A4] {kind:8} {name:12}: {:.3} ms ({:.1} Mnodes/s) vs host {:.3} ms ({:.2}x)", ms, n / (ms * 1000.0), host_ms, host_ms / ms);
             let Some(rust) = crate::counts::fewest(5, || drop(std::hint::black_box(unsafe { crate::label::run_parents(k, &b) }))) else {
                 continue;
             };

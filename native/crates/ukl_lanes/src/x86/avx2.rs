@@ -320,3 +320,27 @@ pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
 pub unsafe fn vshuf_xor4_u32(a: Reg) -> Reg {
     unsafe { _mm256_permute2x128_si256::<0x01>(a, a) }
 }
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_alignr_epi8::<12>(cur, _mm256_permute2x128_si256::<0x21>(prev, cur)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permutevar8x32_epi32(cur, _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_alignr_epi8::<8>(cur, _mm256_permute2x128_si256::<0x21>(prev, cur)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permutevar8x32_epi32(cur, _mm256_setr_epi32(0, 1, 0, 1, 2, 3, 4, 5)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x21>(prev, cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x00>(cur, cur) }
+}

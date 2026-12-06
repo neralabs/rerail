@@ -373,3 +373,35 @@ pub unsafe fn vshuf_xor4_u32(a: Reg) -> Reg {
 pub unsafe fn vshuf_xor8_u32(a: Reg) -> Reg {
     unsafe { _mm512_shuffle_i32x4::<0x4E>(a, a) }
 }
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<15>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<14>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13), cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<12>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up8_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm512_alignr_epi32::<8>(cur, prev) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up8_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7), cur) }
+}

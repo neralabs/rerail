@@ -208,6 +208,22 @@ pub unsafe fn vshuf_xor2_u32(a: uint32x4_t) -> uint32x4_t {
 	vextq_u32::<2>(a, a)
 }
 #[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: uint32x4_t, cur: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<3>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<3>(vdupq_laneq_u32::<0>(cur), cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: uint32x4_t, cur: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<2>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: uint32x4_t) -> uint32x4_t {
+	vcombine_u32(vget_low_u32(cur), vget_low_u32(cur))
+}
+#[inline(always)]
 pub unsafe fn vadcq_u32(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
 	vsubq_u32(vaddq_u32(a, b), c)
 }

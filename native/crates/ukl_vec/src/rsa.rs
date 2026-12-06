@@ -2632,6 +2632,108 @@ impl<'m, 'a> Fp<'m, 'a> {
                 return Ok(());
             }
         }
+        // A5: Fast constant-lane broadcast (`SubGroupShuffle(x, const_idx)`): extract 1 lane & splat,
+        // avoiding full 32-lane array extraction & rebuild!
+        if bi == Builtin::SubGroupShuffle
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(idx) = self.konst(i.b).map(|c| (c as u32) % 32)
+            && idx < w
+        {
+            let r_idx = (idx / l) as usize;
+            let lane_idx = (idx % l) as usize;
+            self.def(x, format!("{{ let mut _a = [0u32; {l}]; vst1q_u32(_a.as_mut_ptr(), {xs}.0[{r_idx}]); splat(_a[{lane_idx}]) }}"));
+            return Ok(());
+        }
+        // A5: Fast constant-delta `SubGroupShuffleUp` (all 5 rounds of `ukl_sg_inclusive_sum`):
+        // zero-instruction register shifts for `d >= l` and single `vextq`/`vpalignr`/`i32x4.shuffle` for `d < l`!
+        if bi == Builtin::SubGroupShuffleUp
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(d) = self.konst(i.b).map(|c| c as u32)
+            && d > 0
+            && d < w
+        {
+            if d >= l && d % l == 0 {
+                let step = (d / l) as usize;
+                self.def(x, format!("R(core::array::from_fn(|r| if r >= {step} {{ {xs}.0[r - {step}] }} else {{ {xs}.0[r] }}))"));
+                return Ok(());
+            } else if let Some((sf, sf0)) = match d {
+                1 => Some(("vshuf_up1_u32", "vshuf_up1_first_u32")),
+                2 => Some(("vshuf_up2_u32", "vshuf_up2_first_u32")),
+                4 if l >= 8 => Some(("vshuf_up4_u32", "vshuf_up4_first_u32")),
+                8 if l >= 16 => Some(("vshuf_up8_u32", "vshuf_up8_first_u32")),
+                _ => None,
+            } {
+                self.def(x, format!("R(core::array::from_fn(|r| if r == 0 {{ {sf0}({xs}.0[0]) }} else {{ {sf}({xs}.0[r - 1], {xs}.0[r]) }}))"));
+                return Ok(());
+            }
+        }
+        // A5: Fast constant-delta `SubGroupShuffleDown` register shift when `d >= l` and `d % l == 0`.
+        if bi == Builtin::SubGroupShuffleDown
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(d) = self.konst(i.b).map(|c| c as u32)
+            && d >= l
+            && d < w
+            && d % l == 0
+        {
+            let step = (d / l) as usize;
+            self.def(x, format!("R(core::array::from_fn(|r| if r + {step} < {p} {{ {xs}.0[r + {step}] }} else {{ {xs}.0[r] }}))"));
+            return Ok(());
+        }
+        // A5: Fast uniform-delta `SubGroupShuffleUp` / `SubGroupShuffleXor` when `d` is a uniform loop
+        // induction variable (e.g. `for (d = 1; d < 32; d <<= 1)` inside `ukl_sg_inclusive_sum_ref` and
+        // `ukl_sg_sum_ref`): emits a `match d` over power-of-two SIMD shifts/swaps so LLVM unrolls all
+        // 5 scan/reduction rounds into pure register instructions with zero 32-lane stack round-trips!
+        if matches!(bi, Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleXor)
+            && !Self::wide(m)
+            && self.full(i.c)
+            && self.inst(i.b).shape == Shape::Uniform
+            && self.konst(i.b).is_none()
+        {
+            let du = self.n(i.b);
+            let mut arms = String::new();
+            let mut d = 1u32;
+            while d < w {
+                if bi == Builtin::SubGroupShuffleXor {
+                    if d >= l {
+                        let step = (d / l) as usize;
+                        arms.push_str(&format!("{d} => R(core::array::from_fn(|r| {xs}.0[r ^ {step}])), "));
+                    } else if let Some(sf) = match d {
+                        1 => Some("vshuf_xor1_u32"),
+                        2 => Some("vshuf_xor2_u32"),
+                        4 if l >= 8 => Some("vshuf_xor4_u32"),
+                        8 if l >= 16 => Some("vshuf_xor8_u32"),
+                        _ => None,
+                    } {
+                        arms.push_str(&format!("{d} => R(core::array::from_fn(|r| {sf}({xs}.0[r]))), "));
+                    }
+                } else if d >= l && d % l == 0 {
+                    let step = (d / l) as usize;
+                    arms.push_str(&format!("{d} => R(core::array::from_fn(|r| if r >= {step} {{ {xs}.0[r - {step}] }} else {{ {xs}.0[r] }})), "));
+                } else if let Some((sf, sf0)) = match d {
+                    1 => Some(("vshuf_up1_u32", "vshuf_up1_first_u32")),
+                    2 => Some(("vshuf_up2_u32", "vshuf_up2_first_u32")),
+                    4 if l >= 8 => Some(("vshuf_up4_u32", "vshuf_up4_first_u32")),
+                    8 if l >= 16 => Some(("vshuf_up8_u32", "vshuf_up8_first_u32")),
+                    _ => None,
+                } {
+                    arms.push_str(&format!("{d} => R(core::array::from_fn(|r| if r == 0 {{ {sf0}({xs}.0[0]) }} else {{ {sf}({xs}.0[r - 1], {xs}.0[r]) }})), "));
+                }
+                d <<= 1;
+            }
+            let fallback_src = if bi == Builtin::SubGroupShuffleXor { "((j as u32 ^ _d) as usize) % 32" } else { "((j as u32).wrapping_sub(_d) as usize) % 32" };
+            let fallback_ok = if bi == Builtin::SubGroupShuffleXor { "true" } else { "_d <= j as u32" };
+            let fallback_other = if bi == Builtin::SubGroupShuffleXor { "0" } else { "v[j]" };
+            self.def(
+                x,
+                format!(
+                    "{{ let _d = ({du}) as u32; match _d {{ {arms}_ => {{ let v = words{p}({xs}); regs{p}(core::array::from_fn(|j| {{ let s = {fallback_src}; if {fallback_ok} && s < {w} {{ v[s] }} else {{ {fallback_other} }} }})) }} }} }}"
+                ),
+            );
+            return Ok(());
+        }
         let ls = self.lanes(i.b, M::U32);
         let (src, ok, keep) = match bi {
             Builtin::SubGroupShuffle => ("(l[j] as usize) % 32", "true", false),
@@ -2653,6 +2755,23 @@ impl<'m, 'a> Fp<'m, 'a> {
         let (m, p, w) = (i.m, self.p, self.w);
         let k = self.mask(i.b);
         let xs = self.lanes(i.a, m);
+        // A5: Fast native SIMD vector reduction when all lanes are active (u32 / i32):
+        // folds `p` registers with vector add/min/max into 1 register + single horizontal reduce!
+        if self.full(i.b) && matches!(m, M::U32 | M::I32) {
+            let expr = match (bi, m) {
+                (Builtin::SubGroupReduceAdd, M::U32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vaddq_u32(_a, {xs}.0[_r]); }} vaddvq_u32(_a) }}"),
+                (Builtin::SubGroupReduceAdd, M::I32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vaddq_u32(_a, {xs}.0[_r]); }} vaddvq_u32(_a) as i32 }}"),
+                (Builtin::SubGroupReduceMin, M::U32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vminq_u32(_a, {xs}.0[_r]); }} vminvq_u32(_a) }}"),
+                (Builtin::SubGroupReduceMax, M::U32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vmaxq_u32(_a, {xs}.0[_r]); }} vmaxvq_u32(_a) }}"),
+                (Builtin::SubGroupReduceMin, M::I32) => format!("{{ let _s = vdupq_n_u32(0x8000_0000); let mut _a = veorq_u32({xs}.0[0], _s); for _r in 1..{p} {{ _a = vminq_u32(_a, veorq_u32({xs}.0[_r], _s)); }} (vminvq_u32(_a) ^ 0x8000_0000) as i32 }}"),
+                (Builtin::SubGroupReduceMax, M::I32) => format!("{{ let _s = vdupq_n_u32(0x8000_0000); let mut _a = veorq_u32({xs}.0[0], _s); for _r in 1..{p} {{ _a = vmaxq_u32(_a, veorq_u32({xs}.0[_r], _s)); }} (vmaxvq_u32(_a) ^ 0x8000_0000) as i32 }}"),
+                _ => String::new(),
+            };
+            if !expr.is_empty() {
+                self.def(x, expr);
+                return Ok(());
+            }
+        }
         let get = if Self::wide(m) { format!("l64({xs})") } else { format!("words{p}({xs})") };
         let lane = self.of_bits(m, "v[j]")?;
         let (init, f) = match bi {

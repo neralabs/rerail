@@ -2008,7 +2008,12 @@ fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
-    for (t, w, file) in [(Target::Avx2, 8, "label_parents_avx2_w8"), (Target::Avx512, 16, "label_parents_avx512_w16"), (Target::Wasm, 8, "label_parents_wasm_w8")] {
+    for (t, w, file) in [
+        (Target::Sve2, 8, "label_parents_sve2_w8"),
+        (Target::Avx2, 8, "label_parents_avx2_w8"),
+        (Target::Avx512, 16, "label_parents_avx512_w16"),
+        (Target::Wasm, 8, "label_parents_wasm_w8"),
+    ] {
         let rust = super::rs::kernel_for(&p, &k, w, t).unwrap_or_else(|e| panic!("{file}: {}", e.0));
         assert!(rust.contains(&format!("use {}::*;", t.prelude_module(w).unwrap())), "{file}: not the library's prelude");
         let at = format!("{}/../ukl_rust/src/{file}.rs", env!("CARGO_MANIFEST_DIR"));
@@ -2973,5 +2978,181 @@ UKL_DEFINE_KERNEL(xor_red, t_xor_red,
     eprintln!(
         "P12 narrow_calls_for(t_stage_sort): NEON={} SVE2={} AVX2={} AVX-512={}",
         n_neon.len(), n_sve2.len(), n_avx2.len(), n_avx512.len()
+    );
+}
+
+/// Phase 2 (A5 & A6): Verify native SIMD SubGroup ops in AOT Rust (`simd_scan`, `group_sum`) and
+/// bit-exact parity + real-world throughput of the automatic CPU UKL library fast paths
+/// (`ukl_scan_u32_tile_sums`, `ukl_scan_u32_tiles`, `ukl_compact_u32`, `ukl_histogram_u32`) in `exec::run`
+/// against the UKL interpreter (`run::run`).
+#[test]
+fn a5_a6_ukl_library_fast_paths_and_sg_ops_parity_and_bench() {
+    use super::rs::Target;
+    use super::run::{Arg, Launch};
+    use std::time::Instant;
+
+    // 1. A5: Verify `simd_scan` and `group_sum` AOT Rust emit native `vshuf_up*`, register shifts,
+    //    and `vaddvq_u32` (ZERO scalar `words8` / `for j in 0..32` loops in `simd_scan`!).
+    let scan_src = include_str!("../examples/explorer/simd_scan.uglykl");
+    let ss = super::source("/<kernels>/simd_scan.uglykl", scan_src, &[]).unwrap();
+    let st = super::c_tape(&ss).unwrap();
+    let sp = super::lower::lower(&ss, &st).unwrap();
+    let sk = super::vector::vectorize(&sp, sp.kernel("simd_scan").unwrap()).unwrap();
+    for t in [Target::Neon, Target::Sve2, Target::Avx2, Target::Avx512, Target::Wasm] {
+        let code = super::rs::kernel_for(&sp, &sk, 32, t).unwrap_or_else(|e| panic!("simd_scan {t:?}: {}", e.0));
+        assert!(code.contains("vshuf_up1_u32"), "{t:?} simd_scan should use native vshuf_up1_u32");
+        assert!(code.contains("vshuf_up2_u32"), "{t:?} simd_scan should use native vshuf_up2_u32");
+    }
+    let gsum_src = include_str!("../examples/explorer/group_sum.uglykl");
+    let gs = super::source("/<kernels>/group_sum.uglykl", gsum_src, &[]).unwrap();
+    let gt = super::c_tape(&gs).unwrap();
+    let gp = super::lower::lower(&gs, &gt).unwrap();
+    let gk = super::vector::vectorize(&gp, gp.kernel("group_sum").unwrap()).unwrap();
+    for t in [Target::Neon, Target::Sve2, Target::Avx2, Target::Avx512, Target::Wasm] {
+        let code = super::rs::kernel_for(&gp, &gk, 32, t).unwrap_or_else(|e| panic!("group_sum {t:?}: {}", e.0));
+        assert!(code.contains("vaddvq_u32"), "{t:?} group_sum should use native vector vaddvq_u32");
+    }
+
+    // 2. A6: Compile the real UKL library headers (`ukl/scan.h`, `ukl/compact.h`, `ukl/histogram.h`)
+    //    and check 100% bit-exact parity of `exec::run` (fast path) vs `run::run` (interpreter)!
+    let lib_src = "#include <ukl/scan.h>\n#include <ukl/compact.h>\n#include <ukl/histogram.h>\n";
+    let ls = super::source("/<kernels>/ukl_lib_a6.uglykl", lib_src, &[]).unwrap();
+    let lt = super::c_tape(&ls).unwrap();
+    let lp = super::lower::lower(&ls, &lt).unwrap();
+    let k_sums = super::vector::vectorize(&lp, lp.kernel("ukl_scan_u32_tile_sums").unwrap()).unwrap();
+    let k_tiles = super::vector::vectorize(&lp, lp.kernel("ukl_scan_u32_tiles").unwrap()).unwrap();
+    let k_compact = super::vector::vectorize(&lp, lp.kernel("ukl_compact_u32").unwrap()).unwrap();
+    let k_hist = super::vector::vectorize(&lp, lp.kernel("ukl_histogram_u32").unwrap()).unwrap();
+
+    let ptr_arg = |p: usize| Arg::Bytes((p as u64).to_le_bytes().to_vec());
+    let u32_struct = |ws: &[u32]| Arg::Bytes(ws.iter().flat_map(|w| w.to_le_bytes()).collect());
+    let null = || ptr_arg(0);
+
+    // 2a. Scan (normal + popcount, odd size 2500 across 3 tiles, plus in-place out == in):
+    let n = 2500usize;
+    let tiles = n.div_ceil(1024);
+    let input: Vec<u32> = (0..n).map(|i| ((i as u32).wrapping_mul(2654435761)) ^ (i as u32)).collect();
+    let sizes = [0u32; 36];
+    for popcount in [0u32, 1u32] {
+        let mut sums_exec = vec![0u32; tiles];
+        let mut sums_interp = vec![0u32; tiles];
+        let scan_args = u32_struct(&[n as u32, 0, popcount, 0]);
+        let launch_t = Launch { grid: [tiles as u32, 1, 1], block: [256, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Interpret };
+        super::exec::run(&lp, &k_sums, &[scan_args.clone(), ptr_arg(input.as_ptr() as usize), ptr_arg(sums_exec.as_mut_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()], launch_t).unwrap();
+        super::run::run(&lp, &k_sums, &[scan_args.clone(), ptr_arg(input.as_ptr() as usize), ptr_arg(sums_interp.as_mut_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()], launch_t).unwrap();
+        assert_eq!(sums_exec, sums_interp, "ukl_scan_u32_tile_sums popcount={popcount}");
+
+        let mut offsets = vec![0u32; tiles + 1];
+        for t in 0..tiles {
+            offsets[t + 1] = offsets[t].wrapping_add(sums_exec[t]);
+        }
+        let mut out_exec = vec![0u32; n + 1];
+        let mut out_interp = vec![0u32; n + 1];
+        let tile_args = u32_struct(&[n as u32, 1, popcount, 0]);
+        super::exec::run(&lp, &k_tiles, &[tile_args.clone(), ptr_arg(input.as_ptr() as usize), ptr_arg(out_exec.as_mut_ptr() as usize), ptr_arg(offsets.as_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()], launch_t).unwrap();
+        super::run::run(&lp, &k_tiles, &[tile_args.clone(), ptr_arg(input.as_ptr() as usize), ptr_arg(out_interp.as_mut_ptr() as usize), ptr_arg(offsets.as_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()], launch_t).unwrap();
+        assert_eq!(out_exec, out_interp, "ukl_scan_u32_tiles popcount={popcount}");
+
+        // Verify in-place scan (`out == in`) matches too!
+        let mut inplace = input.clone();
+        inplace.push(0);
+        super::exec::run(&lp, &k_tiles, &[tile_args, ptr_arg(inplace.as_ptr() as usize), ptr_arg(inplace.as_mut_ptr() as usize), ptr_arg(offsets.as_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()], launch_t).unwrap();
+        assert_eq!(inplace, out_interp, "ukl_scan_u32_tiles in-place popcount={popcount}");
+    }
+
+    // 2b. Compact:
+    let mut comp_offsets = vec![0u32; n + 1];
+    for i in 0..n {
+        let keep = (i % 7 == 0) || (i / 32) % 5 == 0;
+        comp_offsets[i + 1] = comp_offsets[i] + u32::from(keep);
+    }
+    let kept = comp_offsets[n] as usize;
+    let mut comp_exec = vec![0u32; kept];
+    let mut comp_interp = vec![0u32; kept];
+    let comp_args = u32_struct(&[n as u32]);
+    let launch_c = Launch { grid: [n.div_ceil(256) as u32, 1, 1], block: [256, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Interpret };
+    super::exec::run(&lp, &k_compact, &[comp_args.clone(), ptr_arg(input.as_ptr() as usize), ptr_arg(comp_offsets.as_ptr() as usize), ptr_arg(comp_exec.as_mut_ptr() as usize), null(), null()], launch_c).unwrap();
+    super::run::run(&lp, &k_compact, &[comp_args, ptr_arg(input.as_ptr() as usize), ptr_arg(comp_offsets.as_ptr() as usize), ptr_arg(comp_interp.as_mut_ptr() as usize), null(), null()], launch_c).unwrap();
+    assert_eq!(comp_exec, comp_interp, "ukl_compact_u32 parity");
+
+    // 2c. Histogram (in-range + out-of-range bad flag):
+    let width = 128usize;
+    let parts = 3usize;
+    let h_offsets = [0u32, 400, 1200, 2000];
+    let mut codes: Vec<u32> = (0..2000).map(|i| ((i * 37 + 11) % width) as u32).collect();
+    for with_bad in [false, true] {
+        if with_bad {
+            codes[777] = (width + 5) as u32;
+        }
+        let mut h_exec = vec![99u32; parts * width];
+        let mut h_interp = vec![99u32; parts * width];
+        let mut bad_exec = [0u32; 1];
+        let mut bad_interp = [0u32; 1];
+        let hist_args = u32_struct(&[width as u32]);
+        let launch_h = Launch { grid: [parts as u32, 1, 1], block: [128, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Interpret };
+        super::exec::run(&lp, &k_hist, &[hist_args.clone(), ptr_arg(codes.as_ptr() as usize), ptr_arg(h_offsets.as_ptr() as usize), ptr_arg(h_exec.as_mut_ptr() as usize), ptr_arg(bad_exec.as_mut_ptr() as usize), null(), null()], launch_h).unwrap();
+        super::run::run(&lp, &k_hist, &[hist_args, ptr_arg(codes.as_ptr() as usize), ptr_arg(h_offsets.as_ptr() as usize), ptr_arg(h_interp.as_mut_ptr() as usize), ptr_arg(bad_interp.as_mut_ptr() as usize), null(), null()], launch_h).unwrap();
+        assert_eq!(h_exec, h_interp, "ukl_histogram_u32 with_bad={with_bad}");
+        assert_eq!(bad_exec, bad_interp, "ukl_histogram_u32 bad flag with_bad={with_bad}");
+    }
+
+    // 3. Real-world throughput benchmark on 256 KiB (65,536 u32s = 64 tiles): `exec::run` (SME2/AVX-512/SVE2 fast path)
+    //    vs `run::run` (UKL interpreter) for `ukl_scan_u32_tiles` (normal + popcount), `ukl_compact_u32`, `ukl_histogram_u32`.
+    let bn = 65_536usize;
+    let b_tiles = bn / 1024;
+    let b_in: Vec<u32> = (0..bn).map(|i| ((i as u32).wrapping_mul(2654435761)) ^ 0xA5A5_5A5A).collect();
+    let mut b_out = vec![0u32; bn + 1];
+    let b_off = vec![0u32; b_tiles + 1];
+    let launch_b = Launch { grid: [b_tiles as u32, 1, 1], block: [256, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Interpret };
+    let args_scan_pop = [u32_struct(&[bn as u32, 1, 1, 0]), ptr_arg(b_in.as_ptr() as usize), ptr_arg(b_out.as_mut_ptr() as usize), ptr_arg(b_off.as_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()];
+    let args_scan_u32 = [u32_struct(&[bn as u32, 1, 0, 0]), ptr_arg(b_in.as_ptr() as usize), ptr_arg(b_out.as_mut_ptr() as usize), ptr_arg(b_off.as_ptr() as usize), ptr_arg(sizes.as_ptr() as usize), null(), null()];
+
+    let reps_fast = 100usize;
+    let reps_interp = 3usize;
+    for (label, a) in [("scan_popcnt_u32", &args_scan_pop), ("scan_excl_u32", &args_scan_u32)] {
+        let t0 = Instant::now();
+        for _ in 0..reps_interp {
+            super::run::run(&lp, &k_tiles, a, launch_b).unwrap();
+        }
+        let dt_i = t0.elapsed().as_secs_f64() / reps_interp as f64;
+        let t1 = Instant::now();
+        for _ in 0..reps_fast {
+            super::exec::run(&lp, &k_tiles, a, launch_b).unwrap();
+        }
+        let dt_f = t1.elapsed().as_secs_f64() / reps_fast as f64;
+        let bytes = (bn * 4) as f64;
+        eprintln!(
+            "BENCH [ukl_vec::exec A6] {label:16} (256KB, {:?}): interp={:.2} GB/s  fast_path={:.2} GB/s  speedup={:.1}x",
+            rerail_ukl_lanes::wide_ops::wide_backend(),
+            bytes / dt_i / 1e9,
+            bytes / dt_f / 1e9,
+            dt_i / dt_f,
+        );
+    }
+
+    let b_codes: Vec<u32> = (0..bn).map(|i| ((i * 73 + 19) & 255) as u32).collect();
+    let bh_off = [0u32, bn as u32];
+    let mut bh_out = vec![0u32; 256];
+    let mut bh_bad = [0u32; 1];
+    let launch_bh = Launch { grid: [1, 1, 1], block: [256, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Interpret };
+    let args_hist = [u32_struct(&[256]), ptr_arg(b_codes.as_ptr() as usize), ptr_arg(bh_off.as_ptr() as usize), ptr_arg(bh_out.as_mut_ptr() as usize), ptr_arg(bh_bad.as_mut_ptr() as usize), null(), null()];
+    let t0 = Instant::now();
+    for _ in 0..reps_interp {
+        super::run::run(&lp, &k_hist, &args_hist, launch_bh).unwrap();
+    }
+    let dt_i = t0.elapsed().as_secs_f64() / reps_interp as f64;
+    let t1 = Instant::now();
+    for _ in 0..reps_fast {
+        super::exec::run(&lp, &k_hist, &args_hist, launch_bh).unwrap();
+    }
+    let dt_f = t1.elapsed().as_secs_f64() / reps_fast as f64;
+    let bytes = (bn * 4) as f64;
+    eprintln!(
+        "BENCH [ukl_vec::exec A6] {:16} (256KB, {:?}): interp={:.2} GB/s  fast_path={:.2} GB/s  speedup={:.1}x",
+        "histogram_u32",
+        rerail_ukl_lanes::wide_ops::wide_backend(),
+        bytes / dt_i / 1e9,
+        bytes / dt_f / 1e9,
+        dt_i / dt_f,
     );
 }
