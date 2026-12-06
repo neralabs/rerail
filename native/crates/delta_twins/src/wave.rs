@@ -556,6 +556,14 @@ pub fn counted(st: &Step) -> bool {
     st.wh & ch::COUNTED != 0
 }
 
+/// Whether a head step is an aggregate's `group` (R14, S4): a `count` or `sum` body's head `G(X, w)` (`chains::
+/// HEAD_AGG_SHIFT`, its operator), whose rows are a group's value, `X` its key and `w` each binding's weight (1, or
+/// the summed value). Its derivations claim an entry by `X` and sum `sign · w`; a changed group writes `−(X, v0)` and
+/// `+(X, v1)`, each where it is not 0 (`G` holds no 0: the probe's empty cell reads it).
+pub fn grouped(st: &Step) -> bool {
+    st.op == ch::OP_HEAD && matches!((st.wh & ch::HEAD_AGG_MASK) >> ch::HEAD_AGG_SHIFT, ch::AGG_COUNT | ch::AGG_SUM)
+}
+
 /// Chain `x`'s wave (`chains::WAVE_*`).
 pub fn wave_of(chb: &[u8], x: u32) -> u32 {
     word::<u32>(chb, ch::chain_at(chb, x as usize) + 20)
@@ -2663,14 +2671,54 @@ struct Key {
     e: Option<usize>,
     counts: Option<(usize, u32)>,
     sign: i32,
+    /// A `group`'s (`grouped`): its key is `X`, the row's columns but the last (`arity` theirs), its weight
+    /// `sign · row[arity]`.
+    grouped: bool,
 }
 
 fn key_of(env: &Env<'_>, rels: &[u8], fin: &[u8], i: usize, p: u32, group: u32) -> Key {
     let t = tuple(fin, i);
     let Some(End::Head { st, out, e, counts }) = end_of(env.chb, rels, &t, p, group) else { unreachable!("a candidate ends its chain at a head") };
     let sign = t[T_SIGN] as i32;
-    let neg = if counts.is_none() { u32::from(sign < 0) << 31 } else { 0 };
-    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity, e, counts, sign }
+    let grouped = grouped(&st);
+    let neg = if counts.is_none() && !grouped { u32::from(sign < 0) << 31 } else { 0 };
+    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity - usize::from(grouped), e, counts, sign, grouped }
+}
+
+/// A `group`'s 64-bit sum at its entry `h`: words `SET_SUM` (low) and `SET_C0` (high), added to by its derivations
+/// (the device's two 32-bit atomic adds, a carry into the high word when the low wraps: `wv_add64`).
+fn group_sum(set: &[u8], h: usize) -> i64 {
+    (u64::from(word::<u32>(set, slot_at(h, SET_SUM))) | u64::from(word::<u32>(set, slot_at(h, SET_C0))) << 32) as i64
+}
+
+/// A `group`'s value before at its entry `h`, `settle`'s (0: no row of its key): its set row's last column, past `X`.
+fn group_v0(set: &[u8], h: usize, nx: usize) -> i64 {
+    let (cap, width) = (word::<u32>(set, SET_CAP_AT) as usize, word::<u32>(set, SET_WIDTH_AT) as usize);
+    word::<i64>(set, set_row_at(cap, width, h) + 8 * nx)
+}
+
+/// A `group`'s claimant's key, its entry and its value before and after, when tuple `i` is one.
+fn group_claim(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], i: usize, p: u32, group: u32) -> Option<(Key, usize, i64, i64)> {
+    if tag(fin, i) >> TAG_SHIFT != K_HEAD {
+        return None;
+    }
+    let t = tuple(fin, i);
+    let Some(End::Head { st, .. }) = end_of(env.chb, rels, &t, p, group) else { return None };
+    if !grouped(&st) {
+        return None;
+    }
+    let k = key_of(env, rels, fin, i, p, group);
+    let h = find(env, rels, fin, set, k.port, &k.row[..k.arity], p, group)?;
+    if word::<u32>(set, slot_at(h, SET_CLAIM)) != i as u32 + 1 {
+        return None;
+    }
+    let v0 = group_v0(set, h, k.arity);
+    Some((k, h, v0, v0.wrapping_add(group_sum(set, h))))
+}
+
+/// The rows a `group` writes: `−(X, v0)` where `v0` is not 0, `+(X, v1)` where `v1` is not 0, none when they are equal.
+const fn group_rows(v0: i64, v1: i64) -> u32 {
+    if v0 == v1 { 0 } else { (v0 != 0) as u32 + (v1 != 0) as u32 }
 }
 
 /// The set's entry holding key `port` and `row` (its every column), probed from its hash: `Some` its entry, or `None`
@@ -2729,7 +2777,13 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             h = (h + 1) & mask;
         };
-        let writes = if k.counts.is_some() {
+        let writes = if k.grouped {
+            // A `group`'s derivation: its weight into its entry's 64-bit sum.
+            let sum = group_sum(set, h).wrapping_add(i64::from(k.sign).wrapping_mul(k.row[k.arity]));
+            set_word::<u32>(set, slot_at(h, SET_SUM), sum as u32);
+            set_word::<u32>(set, slot_at(h, SET_C0), (sum >> 32) as u32);
+            claimed
+        } else if k.counts.is_some() {
             let at = slot_at(h, SET_SUM);
             set_word::<u32>(set, at, word::<u32>(set, at).wrapping_add(k.sign as u32));
             claimed
@@ -2795,6 +2849,21 @@ fn head_settle(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             let k = key_of(&env, rels, fin, i, w.p, w.group);
             let row = &k.row[..k.arity];
+            if k.grouped {
+                // A `group`: its value before, one probe of its relation's before state by `X` (0: none), into its set
+                // row's last column; no row written where its sum is 0.
+                let h = find(&env, rels, fin, set, k.port, row, w.p, w.group).expect("a claimant's entry");
+                let v0 = k.e.and_then(|e| {
+                    let s = env.state(e, rel(rels, e, RL_BEFORE))?;
+                    held_in(&s, row).map(|id| Read::get(&s, id, ColumnIndex::new(k.arity as u16)))
+                });
+                let (cap, width) = (word::<u32>(set, SET_CAP_AT) as usize, word::<u32>(set, SET_WIDTH_AT) as usize);
+                set_word::<i64>(set, set_row_at(cap, width, h) + 8 * k.arity, v0.unwrap_or(0));
+                if group_sum(set, h) == 0 {
+                    set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | NOROW);
+                }
+                continue;
+            }
             match k.counts {
                 Some((ce, _)) => {
                     let h = find(&env, rels, fin, set, k.port, row, w.p, w.group).expect("a claimant's entry");
@@ -2859,13 +2928,16 @@ fn counted_claim(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], i: usize, p
 fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     let table = c.table;
-    // A writer: its output, and whether it is a candidate (a set row lost).
+    // A writer: its output, and whether it is a candidate (a set row lost). A `group`'s claimant writes its rows
+    // apart (`group_claim`).
     let writer = |chb: &[u8], rels: &[u8], fin: &[u8], i: usize| {
-        (tag(fin, i) == K_HEAD << TAG_SHIFT | 1).then(|| {
-            let t = tuple(fin, i);
-            let Some(End::Head { out, counts, .. }) = end_of(chb, rels, &t, w.p, w.group) else { unreachable!("a writer ends its chain at a head") };
-            (out, counts.is_none() && (t[T_SIGN] as i32) < 0)
-        })
+        (tag(fin, i) == K_HEAD << TAG_SHIFT | 1)
+            .then(|| {
+                let t = tuple(fin, i);
+                let Some(End::Head { st, out, counts, .. }) = end_of(chb, rels, &t, w.p, w.group) else { unreachable!("a writer ends its chain at a head") };
+                (!grouped(&st)).then_some((out, counts.is_none() && (t[T_SIGN] as i32) < 0))
+            })
+            .flatten()
     };
     let (mut n, mut cn, mut lost) = ([0u32; OUTS], [0u32; OUTS], 0u32);
     {
@@ -2882,6 +2954,11 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 && c0 != c1
             {
                 cn[cout as usize] += u32::from(c0 > 0) + u32::from(c1 > 0);
+            }
+            if tag(fin, i) == K_HEAD << TAG_SHIFT | 1
+                && let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group)
+            {
+                n[(k.port & !(1 << 31)) as usize] += group_rows(v0, v1);
             }
         }
     }
@@ -2970,6 +3047,19 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 written += u64::from(rows);
             }
         }
+        // A `group`'s claimant: its rows' first place (`NOROW` kept: none).
+        if tag(fin, i) == K_HEAD << TAG_SHIFT | 1
+            && let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group)
+        {
+            let b = &mut base[(k.port & !(1 << 31)) as usize];
+            let place = *b;
+            if *b != UNPLACED {
+                *b += group_rows(v0, v1);
+                written += u64::from(group_rows(v0, v1));
+            }
+            set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | place);
+            continue;
+        }
         let place = match writer(chb, rels, fin, i) {
             Some((_, true)) => {
                 cbase += 1;
@@ -3013,6 +3103,24 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             let Some(End::Head { st, out, e, counts }) = end_of(chb, rels, &t, w.p, w.group) else { continue };
             let place = t[T_TAG] & TAG_MASK;
+            if grouped(&st) {
+                // A `group`'s claimant: `−(X, v0)` then `+(X, v1)`, each where it is not 0, from its place.
+                let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group) else { continue };
+                if place == UNPLACED || place == NOROW {
+                    continue;
+                }
+                let mut row = k.row;
+                let ([], [runs]) = c.views([], [H_RUNS + out as usize]);
+                let mut at = place;
+                for (v, diff) in [(v0, -1), (v1, 1)] {
+                    if v != 0 {
+                        row[k.arity] = v;
+                        runs_set_in(runs, at, &row[..=k.arity], diff);
+                        at += 1;
+                    }
+                }
+                continue;
+            }
             // A recursive relation's row carries its level, its last column (0364); and, in a run of rounds, is kept in
             // the component's map, so no later round writes it again.
             let level = levelled(rels, w.group * OUTS as u32 + out).then(|| {

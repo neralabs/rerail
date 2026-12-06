@@ -1860,6 +1860,70 @@ pub(super) unsafe fn i3d2399c3f172273a(l: &Launch, lid0: u32, k: R<2>, x0: R<4>,
 	return res;
 }
 
+/// `wv_find`.
+pub(super) unsafe fn i3d27cc067aac80e8(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, x1: *const u8, x2: *const u8, x3: *const u8, x4: *const u8, x5: *const u8, x6: *const u8, x7: *const u8, x8: R<2>, x9: R<2>, x10: R<2>, x11: u32, x12: u32) -> R<2> {
+	let mut x13: u32 = 0;
+	let mut x15: u32 = 0;
+	let [mut x14, mut x16] = [Z2; 2];
+	let mut live = k;
+	let mut res = Z2;
+	if !any(&live) { return res; }
+	x13 = (x7.wrapping_add(320usize) as *const u32).read_unaligned().wrapping_sub(1u32);
+	let t0 = i4b40d37aee642f66(l, lid0, live, arg0, x1, x2, x3, x4, x5, x6, x8, x9, x10);
+	let t1 = splat(x13);
+	x14 = t0 & t1;
+	x15 = 0u32;
+	let mut t2 = live;
+	loop {
+		let t3 = splat(if x15 <= x13 { u32::MAX } else { 0 });
+		t2 = t2 & t3;
+		if !any(&t2) { break; }
+		let t4 = splat(4u32);
+		let t5 = t4 * x14;
+		let t6 = Z2;
+		let t7 = t5 + t6;
+		let t8 = t4 * t7;
+		let t9 = splat(384u32);
+		let t10 = t9 + t8;
+		let t11 = ix_on(t2, t10);
+		x16 = ld_u32(x7 as *const u8, t11, 1);
+		let t12 = ceq_r(x16, t6);
+		let t13 = t2 & t12;
+		{
+			let t14 = splat(4294967295u32);
+			res = bsl_r(t13, t14, res);
+			live = live & !t13;
+		}
+		let t15 = t2 & live;
+		if any(&t15) {
+			let t16 = splat(1u32);
+			let t17 = x16 - t16;
+			let t18 = i29151afbe9bf074e(l, lid0, t15, arg0, x1, x2, x3, x4, x5, x6, x8, x9, x10, t17, x11, x12);
+			let t19 = t15 & t18;
+			{
+				res = bsl_r(t19, x14, res);
+				live = live & !t19;
+			}
+			let t20 = t15 & live;
+			if any(&t20) {
+				let t21 = x14 + t16;
+				let t22 = splat(x13);
+				x14 = t21 & t22;
+			}
+		}
+		let t23 = t2 & live;
+		let t24 = x15;
+		x15 = x15.wrapping_add(1u32);
+		t2 = t2 & live;
+	}
+	if any(&live) {
+		let t25 = splat(4294967295u32);
+		res = bsl_r(live, t25, res);
+		live = live & !live;
+	}
+	res
+}
+
 /// `k0_pass_docs_inner`.
 pub(super) unsafe fn i3d775659f50567f1(l: &Launch, lid0: u32, arg0: *const u8, mut arg1: *const u8, mut arg2: *const u8, x3: *const u8, mut arg4: *const u8, mut arg5: *const u8, arg8: *const u8, arg8_x7: *const u8, x8: u32, x9: u32, x10: u32) {
     let a0: u32 = (x3.wrapping_add(12usize) as *const u32).read_unaligned();

@@ -368,7 +368,7 @@ pub const PROGRAMS: [u64; 13] = [
     0x1fc9a259123fd982, // trace
     0xa3848c164fed91e9, // house
     0x0318722e2bca016c, // chains
-    0x490faee457b38c7a, // wave
+    0xf0fbf816697e3851, // wave
     0xbf70d5b9f39be92f, // program
     0x9bb81bfc476f15ea, // refs
     0x444106e3eee443ae, // square
@@ -605,7 +605,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("plan_lines_list_items", chains_plan_lines_list_items::plan_lines_list_items_w8 as Kernel),
             ("plan_lines_list", chains_plan_lines_list::plan_lines_list_w8 as Kernel),
         ],
-        0x490faee457b38c7a => vec![
+        0xf0fbf816697e3851 => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", wave_delta_guard::delta_guard_w8 as Kernel),

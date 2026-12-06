@@ -2028,3 +2028,34 @@ pub(super) unsafe fn i62e61afefc7990f2(l: &Launch, lid0: u32, k: R<2>, x0b: *con
 	res
 }
 
+/// `wv_add64s`.
+pub(super) unsafe fn i62f2dafeb9c2e57b(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: R<2>, x2: R<4>) {
+	let [mut x3, mut x4, mut x5] = [Z2; 3];
+	let mut live = k;
+	x3 = lo(x2);
+	let t0: R<2> = lo(x1);
+	let t1 = splat64(x0 as usize as u64) + cat_w(t0, Z2);
+	let t2 = cat_w(lo(t1), hi(t1));
+	x4 = i1e5b5188ef48fa5e(l, lid0, live, t2, x3);
+	let t3 = shr64(x2, 32u64 as u32);
+	let t4: R<2> = lo(t3);
+	let t5 = x4 + x3;
+	let t6 = clt_r(t5, x4);
+	let mut t7 = Z2;
+	let t8 = live & t6;
+	let t9 = live & !t6;
+	{
+		let t10 = splat(1u32);
+		t7 = bsl_r(t8, t10, t7);
+	}
+	{
+		let t11 = Z2;
+		t7 = bsl_r(t9, t11, t7);
+	}
+	x5 = t4 + t7;
+	let t12: R<2> = lo(x1);
+	let t13 = splat64(x0.wrapping_add(4u64 as usize) as usize as u64) + cat_w(t12, Z2);
+	let t14 = cat_w(lo(t13), hi(t13));
+	let t15 = i1e5b5188ef48fa5e(l, lid0, live, t14, x5);
+}
+

@@ -97,7 +97,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck], shape: None },
     Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls], shape: None },
-    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone, wave_head_agg], shape: None },
+    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone, wave_head_agg, wave_head_groups], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd, wave_retract_rise], shape: None },
     Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
     Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd, wave_gate_square2], shape: None },
@@ -2064,6 +2064,30 @@ cross_cases! {
     wave_head_agg, agg_own, crate::wave::HEAD;
     wave_source_contexts, agg_contexts, crate::wave::SOURCE;
     wave_source_bodies, agg_bodies, crate::wave::SOURCE;
+    wave_head_groups, group_rules, crate::wave::HEAD;
+}
+
+/// A `count` and a `sum` over `b`, their bodies' stage (R14, S4: `group`), both `G`s bound as outputs. `b`'s edit
+/// empties group 2, starts group 4, moves group 1, and empties group 3, whose `sum` was 0 with a row (no row of its
+/// `G`) and whose `count` was 1.
+fn group_rules(dir: &mut Directory) -> Cross {
+    let p = kform_of(dir, &[("group.rerail", "p(x, n) :- a(x), n = count : { b(x, y) }.\nq(x, t) :- a(x), t = sum y : { b(x, y) }.\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let b = two_states(dir, &pair_shape(), &[vec![1, 1], vec![1, 2], vec![2, 3], vec![3, 0]], &[(vec![2, 3], -1), (vec![4, 5], 1), (vec![1, 4], 1), (vec![3, 0], -1)]);
+    let (g0, _) = two_states(dir, &pair_shape(), &[vec![1, 2], vec![2, 1], vec![3, 1]], &[] as &[(Vec<i64>, i32)]);
+    let (g1, _) = two_states(dir, &pair_shape(), &[vec![1, 3], vec![2, 3]], &[] as &[(Vec<i64>, i32)]);
+    let agg = |item: usize| rerail_delta_twins::chains::agg_rel(item, 0, rerail_delta_twins::chains::AGG_G);
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "b"), arity: 2, before: b.0, after: b.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: agg(0), arity: 2, before: g0, after: None, out: Some(0), docs: None, counts: None },
+        crate::wave::Bind { sym: agg(1), arity: 2, before: g1, after: None, out: Some(1), docs: None, counts: None },
+    ];
+    let shapes = [pair_shape(), pair_shape()];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    let select = crate::wave::Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None, select }
 }
 
 /// `p(x, n) :- a(x), n = count : { b(x, y) }.`'s own stage (R14, S4): `a` and its `count`'s `G` bound, `p` out. `a`
