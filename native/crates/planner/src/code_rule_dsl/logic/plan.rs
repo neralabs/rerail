@@ -3190,7 +3190,7 @@ impl<'a> Strand<'a> {
     ) -> (usize, Option<Result<(Option<String>, Option<String>)>>) {
         let t0 = std::time::Instant::now();
         times.clear();
-        times.resize(members.len(), (t0, t0, [0.0; 3]));
+        times.resize(members.len(), (t0, t0, [0.0; 3 + PHASES]));
         struct End<'r>(Option<crate::content_store::atoms::Reservation>, &'r mut crate::content_store::atoms::Reserved);
         impl Drop for End<'_> {
             fn drop(&mut self) {
@@ -3201,7 +3201,7 @@ impl<'a> Strand<'a> {
         }
         let _end = End(Some(crate::content_store::atoms::reserving(&self.1)), reserved);
         let cone_label = cone.exits.first().map_or("cone", String::as_str);
-        let mut seg = [0.0f64; 3];
+        let mut seg = [0.0f64; 3 + PHASES];
         let res = {
             let _span = super::profile::span(|| format!("cone {cone_label} (in a job)"));
             segment(&mut seg, || self.0.try_run_fused_cone_members(members, cone))

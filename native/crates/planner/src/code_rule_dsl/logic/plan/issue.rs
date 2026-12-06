@@ -412,10 +412,6 @@ impl<'a> Board<'a> {
         }
     }
 
-    pub(super) fn is_issued(&self, at: usize) -> bool {
-        self.member_of[at].is_some()
-    }
-
     /// Each stratum's start and end, in seconds since the run's, and where it ran (0 the loop's thread, 1 a job, 2 a
     /// component run at its retire); `None` where it did not run.
     pub(super) fn timeline(&self) -> Vec<Option<(f64, f64, u8)>> {
