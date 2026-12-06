@@ -35,7 +35,9 @@
 // its push is seen only a dispatch later. There a take reaches only the positions below `*limit`, the tail as the
 // host wrote it before the launch (each launch's host loop writes it, every backend's: `limit` = `control[1]`), so a
 // taker reads only what earlier launches wrote; what this launch pushes is the next's, which the host launches as
-// for any item left. Elsewhere `limit` is never read.
+// for any item left. Elsewhere `limit` is never read. A queue whose items' data is handed over in messages
+// (`<ukl/msg.h>`, its reader waiting a bounded time for each) sets `limit` to its tail (`&control[1]`): a take reaches
+// every push of its launch, on every backend (the closure's walk, `cl_walk`).
 //
 // Two ways to take: a thread at a time (`ukl_wq_take`), or a SIMD group at a time (`ukl_wq_take_sg`, the group's lanes
 // ending together when none took any: `ukl_sg_count`), where one lane claims up to a group's worth of items with one compare-and-swap and hands them

@@ -3349,6 +3349,13 @@ impl Rows {
         }
     }
 
+    /// Its last part with rows: the one a reader's chain of its parts lies in (`links`, its home block), beside
+    /// which a writer other than its own makes a relation of its rows (`Part::for_writes_beside`), so a reader reads
+    /// them all as one. None for no rows.
+    pub fn last_part(&self) -> Option<&Part> {
+        self.tail.iter().chain(self.segs.iter().rev().map(|(_, p)| p)).find(|p| p.len() > 0)
+    }
+
     /// `tail_room`, when the tail's block has no room: the tail moved into a relation with room for them
     /// (`Part::moved_room`), which the claim makes the tail. `None` with no tail that has rows, or one lent already.
     pub fn tail_moved(&self, n: usize) -> Option<Lent> {

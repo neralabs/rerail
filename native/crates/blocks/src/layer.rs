@@ -349,6 +349,7 @@ impl<'a> RunsW<'a> {
             }
         }
         word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
+        word(rerail_delta_core::runs::INDEXED_AT).fetch_max(i + 1, Relaxed);
         // Its row's bounds, a row added: each word's min or max taken only when it moves it.
         if diff > 0 {
             for (c, &v) in row.iter().enumerate() {

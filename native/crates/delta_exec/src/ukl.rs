@@ -178,7 +178,20 @@ pub fn header_kernels(sig: &Signature) -> String {
     for (k, r) in sig.runs.iter().enumerate() {
         s += &format!("    if (w < {}) U32(SLOT({1}), U32(SLOT({1}), RUNS_KEYS_AT) + 4u * w) = 0u;\n", words(k, r.slot), r.slot);
     }
-    s + "}\n"
+    s += "}\n";
+    // The index phase (`<ukl/delta/runs.h>`'s `runs_index_take`): where groups do not share plain data within a
+    // dispatch, the device runs it after each of the operation's dispatches (`INDEX`), a place an item, over the places
+    // its runs blocks claimed since the last.
+    let index = crate::op::INDEX;
+    s += &format!("\n#if !UKL_SHARE\n// {name}'s index phase (generated from its RUNS rows: `ukl::header_kernels`).\nDELTA_COUNT({name}_{index}_items) {{\n    uint32_t n = 0u;\n");
+    for (k, r) in sig.runs.iter().enumerate() {
+        s += &format!("    uint32_t n{k} = runs_index_take(SLOT({}));\n    if (n{k} > n) n = n{k};\n", r.slot);
+    }
+    s += &format!("    return n;\n}}\nDELTA_LANES({name}_{index})\n{{\n    DELTA_ITEM(w);\n");
+    for r in sig.runs {
+        s += &format!("    runs_index_item(SLOT({}), w);\n", r.slot);
+    }
+    s + "}\n#endif\n"
 }
 
 /// Each module's name and source as a device runs it (`Impl::Ukl`'s): what a device's programs are compiled from, for
@@ -2678,6 +2691,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("RUNS_CHANGED_AT", BODY_AT + offset_of!(RunsHead, changed)),
         ("RUNS_KIX_AT", BODY_AT + offset_of!(RunsHead, kix_at)),
         ("RUNS_BOUNDS_AT", BODY_AT + offset_of!(RunsHead, bounds)),
+        ("RUNS_INDEXED_AT", BODY_AT + offset_of!(RunsHead, indexed)),
+        ("RUNS_INDEX_FROM_AT", BODY_AT + offset_of!(RunsHead, index_from)),
         ("SHAPE_INDEX_NCOLS_AT", offset_of!(rerail_blocks::layer::IndexW, ncols)),
         ("SHAPE_INDEX_COLS_AT", offset_of!(rerail_blocks::layer::IndexW, cols)),
         ("LAYER_ROWS_AT", BODY_AT + offset_of!(LayerHead, rows)),

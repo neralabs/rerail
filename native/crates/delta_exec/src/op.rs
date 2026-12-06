@@ -1903,6 +1903,15 @@ pub const HEADER: &str = "header";
 /// elsewhere. Counted as the header's (the twin clears in its header, `twin_header`).
 pub const CLEAR: &str = "clear";
 
+/// The index phase's name, of an operation that writes runs blocks: where groups of a dispatch do not share plain data
+/// (`<ukl/msg.h>`'s `UKL_SHARE` 0), its kernels `<name>_index_items` and `<name>_index` (`ukl::header_kernels`) index
+/// the places its blocks claimed since the last (`RunsHead::indexed`), run by the device after each of the operation's
+/// dispatches in the last phase slot (`INDEX_PHASE`); elsewhere a pair is indexed as it is written.
+pub const INDEX: &str = "index";
+
+/// The phase slot (`PhaseP::k`, the control words' and wide words' index) of the index phase: the device's last.
+pub const INDEX_PHASE: u32 = 31;
+
 /// The header phase charged as any phase's turn, and counted in the validation mode (one item; a launch on its first
 /// run, `first`).
 fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {

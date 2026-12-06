@@ -2,12 +2,15 @@
 // the diffs. A writer claims its places with one atomic add, then writes its cells. A claim past the capacity writes
 // nothing and counts what was needed, and the driver runs the step again at that size.
 //
-// Its value index (AD-004: a delta read in place): as each pair's diff is written (`runs_diff`, its cells before it),
-// its value's slot is claimed, its diff added to the slot's net and its digest's move to the block's, as
-// `runs_set_in` and `RunsW::push` do.
+// Its value index (AD-004: a delta read in place): each pair's value's slot is claimed, its diff added to the slot's
+// net and its digest's move to the block's, as `runs_set_in` and `RunsW::push` do. A claim compares the cells of the
+// place that holds the slot. Where groups of a dispatch share plain data (`<ukl/msg.h>`'s `UKL_SHARE`), that is as each
+// pair's diff is written (`runs_diff`, its cells before it, a fence between). Where they do not (WebGPU, OpenCL C
+// 1.2's devices), another group's cells written in this launch cannot be read: each operation's index phase (`<op>_index`,
+// `rerail_delta_exec::ukl::header_kernels`) indexes the places claimed since the last (`RUNS_INDEXED_AT`) in a launch
+// after each of its dispatches, every cell it compares written by a launch before.
 #pragma once
 #include <ukl/delta/op.h>
-// The fence between groups (`ukl_share_fence`): `<ukl/msg.h>`'s alone.
 #include <ukl/msg.h>
 #include <ukl/reads/relation.h>
 
@@ -71,7 +74,9 @@ UKL_INLINE bool runs_same(CBlk r, uint32_t a, uint32_t b) {
 // digest's move into the block's, the low word's carry into the high one (`RunsW::index`).
 UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     uint64_t h = runs_row_digest(r, k);
+#if UKL_SHARE
     ukl_share_fence();
+#endif
     UKL_GLOBAL uint32_t* keys = runs_keys(r);
     uint32_t mask = U32(r, RUNS_MASK_AT), s = (uint32_t)h & mask;
     bool first = false;
@@ -86,7 +91,9 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
             // A weak exchange that failed spuriously throughout (`~0`): the slot tried again.
             if (cur == 0xFFFFFFFFu) continue;
         }
+#if UKL_SHARE
         ukl_share_fence();
+#endif
         if (runs_same(r, cur - 1u, k)) break;
         s = (s + 1u) & mask;
     }
@@ -122,11 +129,34 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_DIGEST_HI_AT), (uint32_t)(g >> 32) + carry);
 }
 
-// Place `k`'s diff, the last of its pair written: its value indexed.
+// Place `k`'s diff, the last of its pair written: its value indexed, where groups share plain data (else by the
+// operation's index phase, a launch after).
 UKL_INLINE void runs_diff(Blk r, uint32_t k, int32_t d) {
     I32(r, U64(r, RUNS_DIFF_AT) + 4u * k) = d;
+#if UKL_SHARE
     runs_index(r, k, d);
+#endif
 }
+
+#if !UKL_SHARE
+// The index phase's places of runs block `r` (its count kernel's, one thread): those claimed since the last, from
+// `RUNS_INDEXED_AT`, which moves past them; where they start kept for the lanes (`RUNS_INDEX_FROM_AT`).
+UKL_INLINE uint32_t runs_index_take(Blk r) {
+    if (U32(r, RUNS_MAGIC_AT) != RUNS_MAGIC) return 0u;
+    uint32_t from = U32(r, RUNS_INDEXED_AT), to = runs_len(r);
+    if (to < from) to = from;
+    U32(r, RUNS_INDEX_FROM_AT) = from;
+    U32(r, RUNS_INDEXED_AT) = to;
+    return to - from;
+}
+// The index phase's item `w` of runs block `r`: its `w`th place taken, if it has one, indexed.
+UKL_INLINE void runs_index_item(Blk r, uint32_t w) {
+    if (U32(r, RUNS_MAGIC_AT) != RUNS_MAGIC) return;
+    uint32_t from = U32(r, RUNS_INDEX_FROM_AT);
+    if (w >= U32(r, RUNS_INDEXED_AT) - from) return;
+    runs_index(r, from + w, runs_sign(r, from + w));
+}
+#endif
 
 // Its pairs' move of the state digest.
 UKL_INLINE uint64_t runs_digest(CBlk r) { return (uint64_t)U32(r, RUNS_DIGEST_HI_AT) << 32 | (uint64_t)U32(r, RUNS_DIGEST_LO_AT); }

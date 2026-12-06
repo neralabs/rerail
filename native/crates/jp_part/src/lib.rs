@@ -12,7 +12,8 @@ use rerail_jp_text::{FuncSetup, MadeTextSetup, SubTextSetup, TextCmpSetup, TextI
 /// chunk's columns are written and read only where a part binds or carries them, so the slots unused cost nothing.
 pub const SLOTS: usize = 24;
 /// The slots a device's class record holds (`cp_*`'s `CP_SLOTS`, a queue item's `ITEM`): a device class reaches no
-/// slot past them.
+/// slot past them. The kernels' own count: the host sizes the queues' pool by it, so a count short of theirs puts
+/// their items past the pool's end (`rerail_join_classes`'s `the_device_slots_are_the_kernels`).
 pub const DEVICE_SLOTS: usize = 16;
 
 /// Every part's kind, as a chain line names it before its form (`Probe` of `Probe<Search<KeyLed>>`).
