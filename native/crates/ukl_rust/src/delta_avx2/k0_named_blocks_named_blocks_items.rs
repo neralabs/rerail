@@ -29,6 +29,6 @@ pub unsafe fn named_blocks_named_blocks_items_w8(argv: *const *const u8, l: &Lau
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i471dfb7aad1e4cfb(cx);
+		if403af8aad461d98(cx);
 	}
 }

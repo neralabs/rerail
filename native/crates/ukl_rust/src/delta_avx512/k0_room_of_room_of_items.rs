@@ -29,6 +29,6 @@ pub unsafe fn room_of_room_of_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i2ec79f8b1fcee5c0(cx);
+		i759e218386c6ed5c(cx);
 	}
 }

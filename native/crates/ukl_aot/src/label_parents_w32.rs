@@ -1399,11 +1399,9 @@ unsafe fn b0_label_parents_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 	(((v95.wrapping_add(56u64) as u64)) as *mut u64).write_unaligned(v23);
 	(((v95.wrapping_add(64u64) as u64)) as *mut u64).write_unaligned(v24);
 	v114 = (fp as u64).wrapping_add(17152);
-	core::ptr::copy((v95 as u64) as *const u8, (v114 as u64) as *mut u8, 72);
 	v116 = (fp as u64).wrapping_add(27136);
-	core::ptr::copy((v114 as u64) as *const u8, (v116 as u64) as *mut u8, 72);
 	v118 = (fp as u64).wrapping_add(29952);
-	core::ptr::copy((v116 as u64) as *const u8, (v118 as u64) as *mut u8, 72);
+	core::ptr::copy((v95 as u64) as *const u8, (v118 as u64) as *mut u8, 72);
 	v122 = (((v58 as u64)).wrapping_mul(136u64)).wrapping_add(63u64);
 	v126 = v13.wrapping_add(((((v122 & ((!63u64)))) as u64)));
 	v127 = (fp as u64).wrapping_add(32768);
@@ -1412,8 +1410,7 @@ unsafe fn b0_label_parents_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 	core::ptr::copy((v129 as u64) as *const u8, (v128 as u64) as *mut u8, 72);
 	(((v127.wrapping_add(72u64) as u64)) as *mut u64).write_unaligned(v126);
 	v133 = (fp as u64).wrapping_add(14592);
-	core::ptr::copy((v127 as u64) as *const u8, (v133 as u64) as *mut u8, 80);
-	core::ptr::copy((v133 as u64) as *const u8, (v94 as u64) as *mut u8, 80);
+	core::ptr::copy((v127 as u64) as *const u8, (v94 as u64) as *mut u8, 80);
 	if ((v58 == 0u32)) {
 		return 4294967295;
 	} else {
@@ -3632,11 +3629,9 @@ unsafe fn b0_label_parents_f0(cx: Cx, st: *mut u8) -> u32 {
 	(((v95.wrapping_add(56u64) as u64)) as *mut u64).write_unaligned(v23);
 	(((v95.wrapping_add(64u64) as u64)) as *mut u64).write_unaligned(v24);
 	v114 = (fp as u64).wrapping_add(17152);
-	core::ptr::copy((v95 as u64) as *const u8, (v114 as u64) as *mut u8, 72);
 	v116 = (fp as u64).wrapping_add(27136);
-	core::ptr::copy((v114 as u64) as *const u8, (v116 as u64) as *mut u8, 72);
 	v118 = (fp as u64).wrapping_add(29952);
-	core::ptr::copy((v116 as u64) as *const u8, (v118 as u64) as *mut u8, 72);
+	core::ptr::copy((v95 as u64) as *const u8, (v118 as u64) as *mut u8, 72);
 	v122 = (((v58 as u64)).wrapping_mul(136u64)).wrapping_add(63u64);
 	v126 = v13.wrapping_add(((((v122 & ((!63u64)))) as u64)));
 	v127 = (fp as u64).wrapping_add(32768);
@@ -3645,8 +3640,7 @@ unsafe fn b0_label_parents_f0(cx: Cx, st: *mut u8) -> u32 {
 	core::ptr::copy((v129 as u64) as *const u8, (v128 as u64) as *mut u8, 72);
 	(((v127.wrapping_add(72u64) as u64)) as *mut u64).write_unaligned(v126);
 	v133 = (fp as u64).wrapping_add(14592);
-	core::ptr::copy((v127 as u64) as *const u8, (v133 as u64) as *mut u8, 80);
-	core::ptr::copy((v133 as u64) as *const u8, (v94 as u64) as *mut u8, 80);
+	core::ptr::copy((v127 as u64) as *const u8, (v94 as u64) as *mut u8, 80);
 	if ((v58 == 0u32)) {
 		return 4294967295;
 	} else {

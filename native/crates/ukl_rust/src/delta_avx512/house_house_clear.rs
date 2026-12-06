@@ -29,6 +29,6 @@ pub unsafe fn house_clear_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		if10a700f0e521554(cx);
+		i8725248b4088fa97(cx);
 	}
 }

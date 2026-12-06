@@ -32,6 +32,6 @@ pub unsafe fn merge_open_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (1, 256, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (7, 2304, 8, false), (8, 2560, 8, true), (9, 2816, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i48382e56b014effd(cx);
+		ibfd4e2d8814e6ddb(cx);
 	}
 }

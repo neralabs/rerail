@@ -2533,3 +2533,30 @@ fn a_side_that_stores_keeps_its_guard() {
     let s = ssa_of(&p, &k);
     assert!(s.funcs[0].insts.iter().any(|i| i.op == super::ssa::O::Any), "a guard:\n{}", s.listing());
 }
+
+/// A call's structure result assigned to a variable is copied once, from the callee's slot into the variable: not
+/// into a temporary first and from it again (`copies`).
+#[test]
+fn a_structure_result_is_copied_once_into_its_variable() {
+    let pre = "typedef struct S { uint32_t w[8]; } S;\n\
+               UKL_SHARED S mk(UKL_GLOBAL uint32_t* out, uint32_t i) { S s; for (uint32_t k = 0u; k < 8u; k++) s.w[k] = out[k] + i; return s; }\n";
+    let body = "    S t = mk(out, 3u);\n    out[lid] = t.w[lid & 7u];";
+    let rust = group_rust_at(pre, "LID0,     uint32_t, lid, ", body, 8).unwrap();
+    for f in rust.split("\nunsafe fn b0_t_rule_").skip(1) {
+        let f = &f[..f.find("\n}\n").unwrap_or(f.len())];
+        let copies = f.lines().filter(|l| l.contains("core::ptr::copy((v") && l.ends_with(", 32);")).count();
+        assert!(f.contains("_mk(cx") && copies == 1, "{copies} copies of the result, not 1:\n{f}");
+    }
+}
+
+/// A call of a cold function (`UKL_COLD`: each running lane's in turn) of a structure result: its value the variable
+/// each lane's call copied it into, read after the lanes' loop (its address once made in the loop's block, which does
+/// not dominate the read: the SSA refused).
+#[test]
+fn a_cold_call_returns_a_structure() {
+    let pre = "typedef struct S { uint32_t w[8]; } S;\n\
+               UKL_COLD S mk(UKL_GLOBAL uint32_t* out, uint32_t i) { S s; for (uint32_t k = 0u; k < 8u; k++) s.w[k] = out[k] + i; return s; }\n";
+    for body in ["    S t = mk(out, 3u);\n    out[lid] = t.w[lid & 7u];", "    S t = mk(out, lid);\n    out[lid] = t.w[lid & 7u];"] {
+        group_rust_at(pre, "LID0,     uint32_t, lid, ", body, 8).unwrap_or_else(|e| panic!("{}", e.lines().next().unwrap_or("")));
+    }
+}

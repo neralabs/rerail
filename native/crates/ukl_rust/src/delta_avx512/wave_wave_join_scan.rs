@@ -29,6 +29,6 @@ pub unsafe fn wave_join_scan_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i8b4a9ec9859e5796(cx);
+		i9dab4086fc4adc0a(cx);
 	}
 }

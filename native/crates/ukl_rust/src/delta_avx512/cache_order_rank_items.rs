@@ -29,6 +29,6 @@ pub unsafe fn order_rank_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (22, 6144, 8, true), (25, 6912, 8, true), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		idf822fdf8446b9e3(cx);
+		ifa1efa4ae2b375f8(cx);
 	}
 }

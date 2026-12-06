@@ -29,6 +29,6 @@ pub unsafe fn wave_gate_gate_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ice8cb47f3cec515d(cx);
+		if51f73ceb5de7743(cx);
 	}
 }

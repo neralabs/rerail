@@ -29,6 +29,6 @@ pub unsafe fn change_rows_clear_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i641a15935255f396(cx);
+		i35cec32c9859bb67(cx);
 	}
 }

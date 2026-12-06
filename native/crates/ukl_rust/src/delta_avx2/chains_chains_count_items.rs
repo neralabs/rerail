@@ -29,6 +29,6 @@ pub unsafe fn chains_count_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (21, 5888, 8, true), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4e35eb204aff0d03(cx);
+		i55be8fec5f5a5464(cx);
 	}
 }

@@ -4436,6 +4436,9 @@ impl<'a, 't> Fb<'a, 't> {
         self.set_cur(s0);
         match res {
             Some(var) => Some(self.read(var)),
+            // A structure's: the variable each lane's call copied its result into (`call_with`'s `to`), its address
+            // made again here, where the loop's block of a lane's call does not dominate.
+            None if m.is_agg() && got.is_some() => Some(self.frame_var(self.base + self.v.p(n)[2], 0, m.bytes())),
             None => got,
         }
     }
