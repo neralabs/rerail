@@ -396,9 +396,9 @@ pub const PROGRAMS: [u64; 13] = [
     0x3be212c8489204e7, // semi
     0x49a42cd4e75ab30b, // k0
     0x07502a78fb682554, // intern
-    0x34a1cdf6674b69d5, // trace
+    0x3b73769e8914a696, // trace
     0xeda0a530bd830af1, // house
-    0xf5d52e7e942257a6, // chains
+    0xd70542a40e4b330a, // chains
     0x426b048a5150e080, // wave
     0xc133f7fac6b9bbcf, // program
     0x96e6408f56bef9ca, // refs
@@ -509,7 +509,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_made_scan_items", intern_intern_made_scan_items::intern_made_scan_items_w16 as Kernel),
             ("intern_made_scan", intern_intern_made_scan::intern_made_scan_w16 as Kernel),
         ],
-        0x34a1cdf6674b69d5 => vec![
+        0x3b73769e8914a696 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", trace_delta_guard::delta_guard_w16 as Kernel),
@@ -623,7 +623,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_clear_items", house_house_clear_items::house_clear_items_w16 as Kernel),
             ("house_clear", house_house_clear::house_clear_w16 as Kernel),
         ],
-        0xf5d52e7e942257a6 => vec![
+        0xd70542a40e4b330a => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w16 as Kernel),

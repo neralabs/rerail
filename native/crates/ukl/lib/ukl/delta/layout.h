@@ -418,7 +418,7 @@
 #define PO_SLOT_RELS 12u
 #define PO_SLOT_MEMO 13u
 #define PO_MEMO_AT 336u
-#define PO_MEMO_ENTRY 1704u
+#define PO_MEMO_ENTRY 1960u
 #define PO_ME_PRICE 0u
 #define PO_ME_KEY_PRICE 8u
 #define PO_ME_STATE 16u
@@ -440,6 +440,7 @@
 #define PO_ME_FOUND 680u
 #define PO_ME_OBS 936u
 #define PO_ME_OBS_MASK 1448u
+#define PO_ME_KEYS 1704u
 #define PO_MH_DUE_AT 320u
 #define PO_MH_FOLDS_AT 324u
 #define PO_MH_CHAINS_AT 328u

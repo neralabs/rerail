@@ -359,8 +359,8 @@ impl<'t> Kf<'t> {
     /// Step `id`'s entry `i`: its argument `i`, but a function's call's last entry its result (argument −1).
     fn step_arg(&self, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, i: usize) -> Option<i64> {
         let (k, j) = self.key(id);
-        let last = i + 1 == self.arity(m, rule, k, j);
-        self.arg_at(m, rule, k, j, if last && self.get(STEP, id, 4) == names[N_FN] { -1 } else { i as i64 })
+        let last = self.get(STEP, id, 4) == names[N_FN] && i + 1 == self.arity(m, rule, k, j);
+        self.arg_at(m, rule, k, j, if last { -1 } else { i as i64 })
     }
 
     fn arg_at(&self, m: i64, rule: i64, k: i64, j: i64, i: i64) -> Option<i64> {
@@ -613,6 +613,13 @@ fn key_steps(k: &Kf<'_>, m: i64, rule: i64) -> ([RowId; MAX_STEPS], usize) {
         n += 1;
     }
     (out, n)
+}
+
+/// A line's steps in key order into its memo entry `e` (`ME_KEYS`).
+fn set_keys(memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
+    for (q, id) in keys.iter().take(n.min(MAX_STEPS)).enumerate() {
+        set_word::<u32>(memo, e + ME_KEYS + 4 * q, id.get());
+    }
 }
 
 /// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain (its variables those
@@ -1721,7 +1728,10 @@ pub const ME_SEEN: usize = ME_FIRST + 4;
 pub const ME_FOUND: usize = ME_SEEN + 4 * MAX_STEPS;
 pub const ME_OBS: usize = ME_FOUND + 4 * MAX_STEPS;
 pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
-pub const MEMO_ENTRY: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+/// Then the line's steps in key order (`key_steps`), a row id a word: written where the line is planned or folded, so
+/// a kernel's lane reads a step by its key place, not by walking the rule's steps again (O(x·n) a read).
+pub const ME_KEYS: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+pub const MEMO_ENTRY: usize = ME_KEYS + 4 * MAX_STEPS;
 const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
 /// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
 /// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a
@@ -2292,6 +2302,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             continue;
         }
         let (keys, n) = key_steps(&k, m, rule);
+        set_keys(memo, e, &keys, n);
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
             let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
@@ -2442,6 +2453,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             continue;
         }
         let (keys, n) = key_steps(&k, m, rule);
+        set_keys(memo, e, &keys, n);
         // The counts, folded: each run step's key place found by its key.
         let (mut ran, mut s) = (0u64, o + 4 * CHAIN_WORDS);
         // A step's matches are the bindings of the next (its head's past the last); its first step's rows (a term's

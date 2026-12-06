@@ -318,7 +318,7 @@ impl Program {
         if let Some(f) = fns.get(name) {
             return Ok(f);
         }
-        let f = self.library.get_function(self.device, name).map_err(|e| format!("{}: {e}", self.name))?;
+        let f = self.library.get_function(self.device, name).map_err(|e| format!("{} {name}: {e}", self.name))?;
         let f: &'static ComputeFunction = Box::leak(Box::new(f));
         fns.insert(name.to_string(), f);
         Ok(f)

@@ -1582,7 +1582,13 @@ UKL_INLINE bool enc_sample_wraps(Enc e, uint32_t l, uint32_t n) {
 }
 
 // The encoding `choose` takes for a sequence's statistics (`Stats::choice`).
-UKL_INLINE Choice enc_choice(CBlk b, uint32_t tot) { return enc_pick(enc_sizes(enc_stats(b, tot), 0xFFFFFFFFu)); }
+// A statistics' smallest encoding (`enc_sizes`, then `enc_pick`).
+UKL_INLINE Choice enc_choice_of(EncStats s) {
+    Sizes z;
+    enc_sizes(s, 0xFFFFFFFFu, &z);
+    return enc_pick(z);
+}
+UKL_INLINE Choice enc_choice(CBlk b, uint32_t tot) { return enc_choice_of(enc_stats(b, tot)); }
 
 // What a planned column takes in a block (`ColPlan::cost`): each part's words, and the alignment a part may cost.
 UKL_INLINE uint64_t enc_cost(Choice a, Choice b, bool two) { return choice_bytes(a) + 128u + (two ? choice_bytes(b) + 128u : 0u); }
@@ -1625,12 +1631,12 @@ UKL_INLINE void phase_encplan(Enc e, Blk out, UKL_GLOBAL uint32_t* meter) {
         if (n > 16u && w.hi >= w.lo && (uint64_t)w.hi - (uint64_t)w.lo >= ((uint64_t)1u << ID_SPLIT)) {
             uint32_t pick = 3u;
             uint32_t from[3] = {1u, 3u, 4u}, to[3] = {3u, 4u, 6u};
-            uint64_t least = choice_bytes(enc_pick(enc_sizes(enc_sample(e, c, 0u, n, tot_a(e.x, c, 0u, 0u)), 0xFFFFFFFFu))) + 128u;
+            uint64_t least = choice_bytes(enc_choice_of(enc_sample(e, c, 0u, n, tot_a(e.x, c, 0u, 0u)))) + 128u;
             bool swraps = may != 0u && enc_sample_wraps(e, c, n);
             for (uint32_t j = 0u; j < 3u; j++) {
                 if ((j > 0u && may == 0u) || (j == 1u && may != 2u && swraps)) continue;
                 uint64_t est = 0u;
-                for (uint32_t f = from[j]; f < to[j]; f++) est += choice_bytes(enc_pick(enc_sizes(enc_sample(e, c, f, n, tot_a(e.x, c, 0u, f)), 0xFFFFFFFFu))) + 128u;
+                for (uint32_t f = from[j]; f < to[j]; f++) est += choice_bytes(enc_choice_of(enc_sample(e, c, f, n, tot_a(e.x, c, 0u, f)))) + 128u;
                 if (est < least) {
                     least = est;
                     pick = j;

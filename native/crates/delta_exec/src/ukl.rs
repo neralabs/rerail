@@ -3117,6 +3117,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PO_ME_FOUND", ch_twin::ME_FOUND),
         ("PO_ME_OBS", ch_twin::ME_OBS),
         ("PO_ME_OBS_MASK", ch_twin::ME_OBS_MASK),
+        ("PO_ME_KEYS", ch_twin::ME_KEYS),
         ("PO_MH_DUE_AT", ch_twin::MH_DUE_AT),
         ("PO_MH_FOLDS_AT", ch_twin::MH_FOLDS_AT),
         ("PO_MH_CHAINS_AT", ch_twin::MH_CHAINS_AT),
