@@ -217,21 +217,11 @@ pub enum Backend {
     Fallback = 2,
 }
 
-/// Cached runtime check for AVX-512F + AVX-512BW on x86-64.
+/// Runtime check for AVX-512F + AVX-512BW on x86-64 (cached internally by `std_detect`).
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub fn avx512_available() -> bool {
-    use core::sync::atomic::{AtomicU8, Ordering};
-    static CACHED: AtomicU8 = AtomicU8::new(0);
-    match CACHED.load(Ordering::Relaxed) {
-        1 => false,
-        2 => true,
-        _ => {
-            let ok = std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw");
-            CACHED.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
-            ok
-        }
-    }
+    std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw")
 }
 
 impl Backend {

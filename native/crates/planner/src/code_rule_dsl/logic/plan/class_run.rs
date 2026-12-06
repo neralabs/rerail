@@ -41,8 +41,8 @@ pub(super) fn cone_capture_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
 }
 
-pub(super) fn class_exec_on() -> bool {
-    !cone_capture_on() && switch_on("RERAIL_CLASS_EXEC")
+pub(super) fn class_exec_any_on() -> bool {
+    !cone_capture_on() && switch_default_on("RERAIL_CLASS_EXEC")
 }
 
 pub(super) fn cone_exec_on() -> bool {
@@ -101,16 +101,15 @@ pub(super) fn cone_gpu_fraction() -> f32 {
 }
 
 pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassExecutor {
-    if class_exec_on() {
-        let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
-        ce.allow_requests = allow_requests;
-        ce.gpu_fraction = cone_gpu_fraction();
-        ce.auto_hybrid = cone_hybrid_auto();
-        ce.honor_work_floor = !cone_gpu_force();
-        ce
-    } else {
-        rerail_class_exec::ClassExecutor::declining()
+    if cone_capture_on() {
+        return rerail_class_exec::ClassExecutor::declining();
     }
+    let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
+    ce.allow_requests = allow_requests;
+    ce.gpu_fraction = cone_gpu_fraction();
+    ce.auto_hybrid = cone_hybrid_auto();
+    ce.honor_work_floor = !cone_gpu_force();
+    ce
 }
 
 pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {
@@ -463,18 +462,37 @@ pub(super) fn plan_stratum_gpu(
                     id
                 } else {
                     let card = card_f as u64;
-                    let idx_mask = if args.is_empty() { 0u64 } else { (1u64 << args.len().min(63)) - 1 };
+                    let idx_mask = if let Some(pb) = model.stats.probed_by.get(rname) {
+                        let mut m = 0u64;
+                        for c in 0..args.len().min(63) {
+                            let cname = format!("c{c}");
+                            if pb.0.iter().any(|p| p.as_str() == cname) {
+                                m |= 1u64 << c;
+                            }
+                        }
+                        m
+                    } else if args.is_empty() {
+                        0u64
+                    } else {
+                        (1u64 << args.len().min(63)) - 1
+                    };
                     let id = batch.push_rel(PlanRelStat {
                         rel_id: 0,
                         arity: args.len() as u32,
                         card,
                         index_mask: idx_mask,
-                        solving: u32::from(first.is_some()),
+                        solving: u32::from(model.stats.solving.contains(rname)),
                         is_view: 0,
                     });
                     for c in 0..args.len().min(8) {
-                        let ndv_f = (card_f / model.unknown_constant_rows(rname, c).max(1.0)).max(1.0);
-                        let ndv = (ndv_f as u64).clamp(1, card);
+                        let uniform_ndv = (card_f / model.unknown_constant_rows(rname, c).max(1.0)).max(1.0);
+                        // Use posting-weighted fanout (`sq / rows`) when measured so skewed columns are not over-trusted.
+                        let eff_ndv = if let Some(&fan) = model.stats.fan.at(rname, c) {
+                            (card_f / fan.max(1.0)).min(uniform_ndv).max(1.0)
+                        } else {
+                            uniform_ndv
+                        };
+                        let ndv = (eff_ndv as u64).clamp(1, card);
                         batch.push_col(PlanColStat {
                             rel_id: id,
                             col: c as u32,
@@ -520,8 +538,16 @@ pub(super) fn plan_stratum_gpu(
                         TermRef::Wild | TermRef::Top => {}
                         TermRef::Int(_) | TermRef::Str(_) | TermRef::Branded(_) => {
                             desc.const_mask |= 1u64 << c;
-                            let est_rows = model.unknown_constant_rows(rname, c).max(1.0);
-                            sel_f *= (est_rows / card_f).clamp(1e-5, 1.0);
+                            let measured = b.constant(*t).and_then(|k| {
+                                if let Some(freq) = model.stats.dfreq.at(rname, c) {
+                                    Some(freq.get(&k).copied().unwrap_or(0) as f64)
+                                } else {
+                                    let col_name = format!("c{c}");
+                                    model.stats.memo.get(rname, &col_name).and_then(|m| m.get(&k)).map(|n| *n as f64)
+                                }
+                            });
+                            let est_rows = measured.unwrap_or_else(|| model.unknown_constant_rows(rname, c)).max(1.0);
+                            sel_f *= (est_rows / card_f).clamp(1e-6, 1.0);
                         }
                         TermRef::Call(..) => {
                             ok = false;
@@ -631,20 +657,28 @@ pub(super) fn plan_stratum_gpu(
     let planned = if use_gpu {
         rerail_class_exec::gpu_plan::plan_batch_gpu(&batch, &flat_nodes, flat_roots).unwrap_or_else(|_| {
             plan_batch_dp(&batch, None, |f| {
+                if flat_nodes.is_empty() {
+                    0.0
+                } else {
+                    let k = rerail_exec::gpu_plan::StepKey::from_features(
+                        f,
+                        rerail_exec::gpu_plan::StepSharedBuckets { seed: f.seed, steps: f.steps },
+                    );
+                    rerail_exec::gpu_plan::eval_flat_forest(&flat_nodes, flat_roots, &k.0)
+                }
+            })
+        })
+    } else {
+        plan_batch_dp(&batch, None, |f| {
+            if flat_nodes.is_empty() {
+                0.0
+            } else {
                 let k = rerail_exec::gpu_plan::StepKey::from_features(
                     f,
                     rerail_exec::gpu_plan::StepSharedBuckets { seed: f.seed, steps: f.steps },
                 );
                 rerail_exec::gpu_plan::eval_flat_forest(&flat_nodes, flat_roots, &k.0)
-            })
-        })
-    } else {
-        plan_batch_dp(&batch, None, |f| {
-            let k = rerail_exec::gpu_plan::StepKey::from_features(
-                f,
-                rerail_exec::gpu_plan::StepSharedBuckets { seed: f.seed, steps: f.steps },
-            );
-            rerail_exec::gpu_plan::eval_flat_forest(&flat_nodes, flat_roots, &k.0)
+            }
         })
     };
     for ((line_idx, lit_map), res) in encoded.into_iter().zip(planned) {

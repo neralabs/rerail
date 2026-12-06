@@ -86,17 +86,34 @@ impl ConeState {
     }
 
     /// Lazily resolves Tier 1 fused step-run JIT kernels only when executing the generic/AOT stage loop (never
-    /// compiled when Tier 2 `compiled_cone` handled the cone), gated by `jit.min_rows()` on cache misses.
-    pub fn ensure_step_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry, est_scan_rows: usize) {
+    /// compiled when Tier 2 `compiled_cone` handled the cone), gated per pipeline on `pipe_rows` vs `jit.min_rows()`
+    /// and a compile-cost break-even (`nops * 256`) on cache misses.
+    pub fn ensure_step_jit(
+        &mut self,
+        plan: &ConePlan,
+        jit: &dyn JitRegistry,
+        inputs: &[Arc<HeldRel>],
+        est_scan_rows: usize,
+    ) {
         if self.step_jit_checked {
             return;
         }
         self.step_jit_checked = true;
-        let allow_compile = est_scan_rows >= jit.min_rows();
+        let min_rows = jit.min_rows();
         let mut any_step = false;
         let mut all_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>> = Vec::with_capacity(plan.pipelines.len());
         for p in &plan.pipelines {
             let nops = p.ops.len();
+            let pipe_rows = match p.ops.first() {
+                Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => inputs[*i].n,
+                _ => est_scan_rows,
+            };
+            let thresh = if min_rows == 0 {
+                0
+            } else {
+                min_rows.max(nops.saturating_mul(256))
+            };
+            let allow_compile = pipe_rows >= thresh;
             let mut row = vec![None; nops];
             let mut i = 1usize;
             while i < nops {
@@ -163,6 +180,7 @@ type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
 /// index on any probe key column (e.g., cross-file export tables), or promoted 2-competitively when filtered index
 /// probes reject more candidates than a full view pass (`Counting` -> `One`/`Two`/`Many`/`Shared`).
 pub enum ViewHashMap {
+    /// Accumulating rejected candidate reads before promoting to a full hash index.
     Counting(usize),
     One(FastMap<i64, Vec<u32>>),
     Two(FastMap<[i64; 2], Vec<u32>>),
@@ -334,6 +352,17 @@ impl ViewHashIndex {
     }
 }
 
+/// Maximum single-key candidate fanout before a multi-key probe on a non-`made_on_lookup` `HeldView`
+/// switches from lead-index scan to `ViewHashIndex` / shared block index.
+/// Scales with `view_len` so large syntax views (~100K rows like `child` / `field` / `op_at`) do not materialize
+/// a multi-MB full-view hash index on the first AST node with >8 children, while genuine hub keys (high fraction
+/// of the view or >4096 rows) still promote immediately and repeated medium-fanout probes promote 2-competitively
+/// via `note_rejected_view`.
+#[inline]
+fn skew_max_cands(view_len: usize) -> usize {
+    (view_len / 16).clamp(8, 4096)
+}
+
 /// 2-competitive online switch: tracks rejected candidates from filtered index lookups and promotes to a
 /// `ViewHashIndex` once cumulative wasted reads exceed one pass over the view, eliminating O(N²) blowups.
 #[inline]
@@ -344,7 +373,7 @@ fn note_rejected_view(
     key_cols: &[usize],
     rejected: usize,
 ) {
-    if rejected < 64 {
+    if rejected < 8 {
         return;
     }
     let view_len = view.src.len();
@@ -567,7 +596,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         .iter()
         .map(|p| match p.ops.first() {
             Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => inputs[*i].n,
-            Some(OpPlan::Scan { src: ScanSrc::HeadFull(_), .. }) => usize::MAX / 2,
+            Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => state.locals.get(*h).map_or(0, |l| l.len() as usize),
             _ => 0,
         })
         .fold(0usize, usize::saturating_add);
@@ -710,7 +739,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     }
 
     // Falling through to the stage loop: lazily resolve Tier 1 fused step-run kernels only now (gated by `min_rows`).
-    state.ensure_step_jit(plan, jit, est_scan_rows);
+    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows);
     let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
     let mut ctx = ConeRuntimeCtx {
         plan,
@@ -1170,12 +1199,140 @@ fn scan_held_view<R: RunAt + ?Sized>(
         return Ok(());
     }
     let full_window = ctx.scan_window.lo == 0 && ctx.scan_window.hi == u32::MAX;
+    let direct_src = rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
     let direct_whole = rel.ndead == 0 && view.ids.is_none();
     let direct_unindexed_eq = full_window
         && rel.ndead == 0
         && !view.eqs.is_empty()
         && view.ids.as_ref().and_then(|c| c.get()).is_none()
         && !view.eqs.iter().any(|&(c, _)| view.src.indexed(c));
+
+    // Indexed scan fast path when `consts` constrains an indexed source column on a whole or `eqs`-filtered view
+    // (e.g. `kind(n, "function_definition")`, `name(l, "sys.version_info")`, `field(n, "name", c)`).
+    if full_window
+        && direct_src
+        && !consts.is_empty()
+        && let Some((lead_idx, &(vc, lead_val))) = consts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(c, _))| view.src.indexed(view.cols[c]))
+            .min_by_key(|&(_, &(c, _))| view.src.estimated_matches(view.cols[c], false))
+    {
+        let lead_col = view.cols[vc];
+        let mut need_src: Vec<usize> = Vec::with_capacity(consts.len() + tests.len() * 2 + binds.len() + view.eqs.len());
+        let mut add_src = |sc: usize| -> usize {
+            if let Some(p) = need_src.iter().position(|&c| c == sc) {
+                p
+            } else {
+                need_src.push(sc);
+                need_src.len() - 1
+            }
+        };
+        let eq_pos: Vec<(usize, i64)> = view.eqs.iter().map(|&(sc, v)| (add_src(sc), v)).collect();
+        let other_const_pos: Vec<(usize, i64)> = consts
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != lead_idx)
+            .map(|(_, &(c, v))| (add_src(view.cols[c]), v))
+            .collect();
+        let test_pos: Vec<(usize, usize)> = tests.iter().map(|&(a, b)| (add_src(view.cols[a]), add_src(view.cols[b]))).collect();
+        let range_pos: Option<(usize, RangePlan)> = range.map(|r| (add_src(view.cols[r.col]), r));
+        let bind_pos: Vec<(usize, usize)> = binds.iter().map(|&(c, slot)| (add_src(view.cols[c]), slot)).collect();
+
+        let mut row = vec![0i64; need_src.len()];
+        let mut memo = NO_MEMO;
+        let mut lane = 0usize;
+        buf.as_chunk_mut().clear();
+
+        let mut emit_src_row = |ctx: &mut ConeRuntimeCtx<'_, R>, src_row: usize, check_eqs: bool| -> anyhow::Result<()> {
+            if !need_src.is_empty() {
+                view.src.row_at_memo(src_row, &need_src, &mut row, &mut memo);
+            }
+            if check_eqs && !eq_pos.iter().all(|&(p, v)| row[p] == v) {
+                return Ok(());
+            }
+            if !other_const_pos.iter().all(|&(p, v)| row[p] == v) {
+                return Ok(());
+            }
+            if !test_pos.iter().all(|&(a, b)| row[a] == row[b]) {
+                return Ok(());
+            }
+            if let Some((rp, r)) = range_pos
+                && !range_match(row[rp], r, None)
+            {
+                return Ok(());
+            }
+            let chunk = buf.as_chunk_mut();
+            for &(p, slot) in &bind_pos {
+                chunk.set(slot, lane, row[p]);
+            }
+            chunk.set_live(lane);
+            lane += 1;
+            if lane == CHUNK {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+                buf.as_chunk_mut().clear();
+                lane = 0;
+            }
+            Ok(())
+        };
+
+        let check_eqs = !view.eqs.is_empty();
+        if check_eqs
+            && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, &view.eqs)
+        {
+            for r in cands {
+                emit_src_row(ctx, r, false)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(sr) = view.src.sorted_range(lead_col, lead_val) {
+            for r in sr {
+                emit_src_row(ctx, r as usize, check_eqs)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(srows) = view.src.sorted_rows(lead_col, lead_val) {
+            for &r in srows {
+                emit_src_row(ctx, r as usize, check_eqs)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        let mut cb_err: Option<anyhow::Error> = None;
+        let ran = view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
+            if cb_err.is_none()
+                && let Err(e) = emit_src_row(ctx, r, check_eqs)
+            {
+                cb_err = Some(e);
+            }
+        });
+        if ran {
+            if let Some(e) = cb_err {
+                return Err(e);
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(cands) = view.src.lookup(lead_col, &[lead_val]) {
+            for r in cands {
+                emit_src_row(ctx, r, check_eqs)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+    }
 
     // Compact deduplicated source-column list for only the columns actually needed by this scan.
     let mut need_src: Vec<usize> = Vec::with_capacity(consts.len() + tests.len() * 2 + binds.len() + view.eqs.len() + 1);
@@ -1871,7 +2028,7 @@ fn probe_source<R: RunAt + ?Sized>(
                     let ni = ib.relation().node_index(ix);
                     let mut hint = 0u32;
                     matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                    return false;
+                    return;
                 }
                 if can_block_hash
                     && let Some(ib) = &one_block
@@ -1885,11 +2042,11 @@ fn probe_source<R: RunAt + ?Sized>(
                                 matches.push(id);
                             }
                         });
-                        return false;
+                        return;
                     }
                 }
                 let Some(o) = rel.get_or_build_order(key_cols, None, hashed) else {
-                    return false;
+                    return;
                 };
                 orders.push(o);
                 orders.len() - 1
@@ -2023,7 +2180,7 @@ impl ViewProbePlan {
             && range.is_none()
             && key_src.len() == 2
             && view.src.holds_batch([key_src[0], key_src[1]], &[], &mut []);
-        let doc_in = if direct_src {
+        let doc_in = if direct_src && view.eqs.is_empty() {
             view.src.doc_column().and_then(|dc| {
                 let ki_doc = key_src.iter().position(|&sc| sc == dc)?;
                 let ki_col = key_src.iter().position(|&sc| view.src.kept_to_doc(sc))?;
@@ -2526,13 +2683,14 @@ fn exec_semi_or_anti_view(
                     && let Some(lead) = plan.lead
                     && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
                 {
-                    let max_cands = if skew_promote { 8 } else { usize::MAX };
+                    let max_cands = if skew_promote { skew_max_cands(view.src.len()) } else { usize::MAX };
                     let rbuf: &mut [i64] = if plan.read_src.len() <= 16 {
                         &mut row_stack[..plan.read_src.len()]
                     } else {
                         &mut row_dyn[..]
                     };
                     let mut hit = false;
+                    let mut rejected = 0usize;
                     let mut check_cand = |r: usize| -> bool {
                         if plan.direct_src {
                             if !plan.read_src.is_empty() {
@@ -2542,6 +2700,7 @@ fn exec_semi_or_anti_view(
                                 hit = true;
                                 return false;
                             }
+                            rejected += 1;
                         } else if let Some(ids) = view.ids() {
                             let Ok(idx) = ids.binary_search(&(r as u32)) else { return true };
                             if is_dead(rel, idx as u32) {
@@ -2569,7 +2728,12 @@ fn exec_semi_or_anti_view(
                         true
                     };
                     match for_sorted_lead_cands(&*view.src, plan.lead_src, key_vals[lead], max_cands, &mut check_cand) {
-                        SortedLead::Handled => decided = Some(hit),
+                        SortedLead::Handled => {
+                            if plan.direct_src {
+                                note_rejected_view(rel, view, view_indexes, key_cols, rejected);
+                            }
+                            decided = Some(hit);
+                        }
                         SortedLead::Skewed => {}
                         SortedLead::None => {
                             if let Some(cands) = view.src.lookup(plan.lead_src, &[key_vals[lead]])
@@ -2579,6 +2743,9 @@ fn exec_semi_or_anti_view(
                                     if !check_cand(r) {
                                         break;
                                     }
+                                }
+                                if plan.direct_src {
+                                    note_rejected_view(rel, view, view_indexes, key_cols, rejected);
                                 }
                                 decided = Some(hit);
                             }
@@ -2840,7 +3007,7 @@ fn view_probe_collect_lane(
     if let Some(lead) = plan.lead
         && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
-        let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let max_cands = if skew_promote { skew_max_cands(view.src.len()) } else { usize::MAX };
         let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if plan.direct_src {
@@ -3067,7 +3234,7 @@ fn probe_held_view(
     if let Some(lead) = plan.lead
         && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
-        let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let max_cands = if skew_promote { skew_max_cands(view.src.len()) } else { usize::MAX };
         let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if direct_src {
