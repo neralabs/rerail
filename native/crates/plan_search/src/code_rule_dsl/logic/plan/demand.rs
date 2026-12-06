@@ -110,40 +110,34 @@ pub fn split_negations(placed: &Placed, model: &super::Model) -> Option<(Vec<Str
     let grown: std::collections::HashSet<&str> = f.answers().iter().map(|&(_, p)| f.rel_name(p)).filter(|p| f.is_input(p)).collect();
     if !grown.is_empty() {
         let v = &placed.v;
-        let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
-        for r in v.rules() {
-            let head = v.rel_name(r.head().rel());
-            for a in r.reads() {
-                readers.entry(v.rel_name(a.rel())).or_default().push(head);
-            }
-        }
-        let mut above: std::collections::HashSet<&str> = grown;
-        let mut work: Vec<&str> = above.iter().copied().collect();
+        let mut above: std::collections::HashSet<super::super::program_image::RelId> = grown.iter().filter_map(|n| v.rel(n)).collect();
+        let mut work: Vec<super::super::program_image::RelId> = above.iter().copied().collect();
         while let Some(rel) = work.pop() {
-            if let Some(hs) = readers.get(rel) {
-                for &h in hs {
-                    if above.insert(h) {
-                        work.push(h);
-                    }
+            for (r, _) in v.readers(rel) {
+                let h = r.head().rel();
+                if above.insert(h) {
+                    work.push(h);
                 }
             }
         }
-        candidates.retain(|c| !above.contains(*c));
+        candidates.retain(|c| v.rel(c).is_none_or(|id| !above.contains(&id)));
     }
     // A relation a Rust form reads (its rule only orders it after them, `preparation::forms`) is read whole by it.
     {
         use super::super::program_image::fields::ProgramFields;
         let v = &placed.v;
         let forms: std::collections::HashSet<String> = ProgramFields::setting_values(&**v, "form").iter().filter_map(|t| t.split_whitespace().next().map(|w| w.trim_matches('"').to_owned())).collect();
-        let mut read: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for r in v.rules() {
-            if forms.contains(v.rel_name(r.head().rel())) {
-                for a in r.reads() {
-                    read.insert(v.rel_name(a.rel()));
+        let mut read: std::collections::HashSet<super::super::program_image::RelId> = std::collections::HashSet::new();
+        for name in &forms {
+            if let Some(id) = v.rel(name) {
+                for r in v.heads(id) {
+                    for a in r.reads() {
+                        read.insert(a.rel());
+                    }
                 }
             }
         }
-        candidates.retain(|c| !read.contains(*c));
+        candidates.retain(|c| v.rel(c).is_none_or(|id| !read.contains(&id)));
     }
     if candidates.is_empty() {
         return None;

@@ -267,16 +267,22 @@ impl ProgramPass for BoundProducts {
 fn publish(version: &Version, made: &Version, w: &mut ProgramW<'_>) -> Result<(), String> {
     use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
     let builder = w.on()?;
-    for rel in F::declared_names(made) {
-        let cols = F::columns_of(made, &rel).unwrap_or_default();
-        if F::columns_of(version, &rel).as_ref() != Some(&cols) {
-            let pairs: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-            builder.fields().declare(&rel, &pairs);
+    for d in made.decls() {
+        let rel = made.text(d.name());
+        let same = version.decl_of(rel).is_some_and(|old| {
+            old.cols()
+                .map(|(c, t)| (version.text(c), version.text(t)))
+                .eq(d.cols().map(|(c, t)| (made.text(c), made.text(t))))
+        });
+        if !same {
+            let pairs: Vec<(&str, &str)> = d.cols().map(|(c, t)| (made.text(c), made.text(t))).collect();
+            builder.fields().declare(rel, &pairs);
         }
     }
-    for rel in F::declared_names(version) {
-        if F::columns_of(made, &rel).is_none() {
-            builder.fields().undeclare(&rel);
+    for d in version.decls() {
+        let rel = version.text(d.name());
+        if made.decl_of(rel).is_none() {
+            builder.fields().undeclare(rel);
         }
     }
     let qualifiers = F::qualifiers(made);
