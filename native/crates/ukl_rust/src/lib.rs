@@ -67,10 +67,40 @@ pub type Kernel = unsafe fn(*const *const u8, &Launch);
 
 /// Kernel `k` over `groups` groups of `block` threads (1-D), `argv` its arguments (each the address of its bytes).
 ///
+/// Phase 5 (E12): large launches (`groups >= 256` on non-WASM hosts) fan workgroups across CPU cores via
+/// `std::thread::scope`, matching `compute_kernel_cpu`'s independent-workgroup execution model while keeping
+/// zero thread-spawn overhead for small grids.
+///
 /// # Safety
 ///
-/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes.
+/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes, and `k`'s workgroups are
+/// safe to run concurrently across threads (as UKL GPU workgroups are).
 pub unsafe fn launch(k: Kernel, argv: &[*const u8], groups: u32, block: u32) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if groups >= 256 {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min((groups / 128) as usize);
+        if threads > 1 {
+            let ptr = argv.as_ptr() as usize;
+            let chunk = groups.div_ceil(threads as u32);
+            std::thread::scope(|s| {
+                for t in 0..threads as u32 {
+                    let lo = t.saturating_mul(chunk);
+                    let hi = (lo.saturating_add(chunk)).min(groups);
+                    if lo >= hi {
+                        break;
+                    }
+                    s.spawn(move || {
+                        let ap = ptr as *const *const u8;
+                        for g in lo..hi {
+                            let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
+                            unsafe { k(ap, &l) };
+                        }
+                    });
+                }
+            });
+            return;
+        }
+    }
     for g in 0..groups {
         let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
         unsafe { k(argv.as_ptr(), &l) };
