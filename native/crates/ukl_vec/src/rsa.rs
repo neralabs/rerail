@@ -796,8 +796,12 @@ impl<'a> Mo<'a> {
         let fb = (self.frame.next_multiple_of(16) * SG).max(16);
         let st = self.state.next_multiple_of(16).max(16);
         let fstep = if regioned { fb } else { 0 };
-        let need = format!("{chunks} * {} + {fb}", if regioned { fb + st } else { 0 });
-        let _ = writeln!(o, "\tlet frames: *mut u8 = scratch({need});");
+        if regioned || self.uses_frame {
+            let need = format!("{chunks} * {} + {fb}", if regioned { fb + st } else { 0 });
+            let _ = writeln!(o, "\tlet frames: *mut u8 = scratch({need});");
+        } else {
+            o += "\tlet frames: *mut u8 = core::ptr::null_mut();\n";
+        }
         if regioned {
             let _ = writeln!(o, "\tlet states = frames.add({chunks} * {fb} + {fb});");
         }
