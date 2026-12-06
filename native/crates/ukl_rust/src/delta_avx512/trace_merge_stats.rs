@@ -26,12 +26,12 @@ pub unsafe fn merge_stats_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "merge_stats: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 546]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 181760);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 184320);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (12, 3584, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
+		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (12, 3584, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i033a10db7d240716(cx);
+		i29e63a64db1b5bf9(cx);
 	}
 }

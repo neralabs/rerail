@@ -30,8 +30,8 @@ pub unsafe fn k0_pass_keep_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false)]);
+		fill(fp, argv, &[(3, 768, 24, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id568ef2473f7a561(cx);
+		i549811af3030031a(cx);
 	}
 }

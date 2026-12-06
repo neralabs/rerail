@@ -2444,7 +2444,7 @@ fn the_libraries_write_structures_by_value_and_constant_memory() {
 #[test]
 fn the_preludes_are_the_checked_in_ones() {
     use super::rs::Target;
-    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
+    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2, Target::Scalar].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
         let text = super::rs::prelude(t, w);
         let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
@@ -2501,7 +2501,10 @@ fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
         assert!(n >= at_least, "{n} atomics `{op}` where the kernel makes {at_least} in each function:\n{rust}");
     }
     // The store where some lanes run: of those lanes alone.
-    assert!(own.lines().any(|l| l.contains(".swap(") && l.contains("if b >> j & 1 != 0")), "no store of some lanes:\n{rust}");
+    assert!(
+        own.lines().any(|l| l.contains(".swap(") && (l.contains("if b >> j & 1 != 0") || l.contains("while b != 0"))),
+        "no store of some lanes:\n{rust}"
+    );
     let blend: Vec<&str> = own.lines().filter(|l| l.contains("bsl_r(") && l.contains("vst1q_u32(")).collect();
     assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
 }
@@ -2856,8 +2859,9 @@ fn a_choice_of_two_structures_is_each_fields() {
         rust(format!("{arms}    P c = out[0] != 0u ? a : b;\n    out[lid] = (uint32_t)c.v + c.len;")).unwrap_or_else(|e| panic!("{w} lanes, one condition: {e}"));
         let passed = "    P z = mk(0u, 1u), y = mk(lid, 3u);\n    P c = (lid & 1u) != 0u ? y : z;\n    put(out, lid, c);";
         let whole = rust(passed.to_string()).unwrap_or_else(|e| panic!("{w} lanes, passed whole: {e}"));
-        // Its bytes a row a lane in the frame (16 bytes a lane, `iota(0), 16`), each lane's copied from its arm's.
-        assert!(own_code(&whole).contains("iota(0), 16)"), "{w} lanes: the choice passed whole not a row a lane:\n{whole}");
+        // Its bytes in the frame (woven `cpywg` word-by-word across lanes, or 16 bytes a lane `iota(0), 16`), each lane's copied from its arm's.
+        let code = own_code(&whole);
+        assert!(code.contains("iota(0), 16)") || (code.contains("cpywg(") && code.contains("bsl_w(")), "{w} lanes: the choice passed whole not copied per lane:\n{whole}");
     }
 }
 

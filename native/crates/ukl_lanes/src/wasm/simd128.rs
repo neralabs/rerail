@@ -271,6 +271,10 @@ pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
     f32x4_div(a, b)
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: Reg) -> Reg {
+    f32x4_sqrt(a)
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
     f32x4_add(f32x4_mul(a, b), c)
 }
@@ -281,6 +285,46 @@ pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
 #[inline(always)]
 pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
     f32x4_pmax(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfcmpeqq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_eq(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfcmpneq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_ne(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfcmpltq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_lt(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfcmpleq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_le(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfcmpgtq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_gt(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfcmpgeq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_ge(a, b)
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_s32_bits(a: Reg) -> Reg {
+    f32x4_convert_i32x4(a)
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_u32_bits(a: Reg) -> Reg {
+    f32x4_convert_u32x4(a)
+}
+#[inline(always)]
+pub unsafe fn vcvtq_s32_f32_bits(a: Reg) -> Reg {
+    i32x4_trunc_sat_f32x4(a)
+}
+#[inline(always)]
+pub unsafe fn vcvtq_u32_f32_bits(a: Reg) -> Reg {
+    u32x4_trunc_sat_f32x4(a)
 }
 /// Swap adjacent 32-bit lanes (`lane ^ 1`): single `i8x16.shuffle`.
 #[inline(always)]

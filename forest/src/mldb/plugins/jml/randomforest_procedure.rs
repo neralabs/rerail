@@ -337,12 +337,14 @@ pub fn train_regression_forest(fs: Arc<DatasetFeatureSpace>, targets: &[f32], wh
     Ok(forest)
 }
 
-/// Trains the forest over the training rows (`training_data`): the bags in parallel, up to 8 at once.
+/// Trains the forest over the training rows (`training_data`) via UglyCL/UglyKL (`train_forest_weighted`).
+/// Under `#[cfg(test)]`, non-partitioned schemes still dispatch to the legacy recursive host oracle for parity checks.
 pub fn train_forest(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<Forest, String> {
-    if config.training_scheme == TrainingScheme::Partitioned {
-        return train_forest_weighted(all_data, config);
+    #[cfg(test)]
+    if config.training_scheme != TrainingScheme::Partitioned {
+        return train_forest_compacted(all_data, config);
     }
-    train_forest_compacted(all_data, config)
+    train_forest_weighted(all_data, config)
 }
 
 /// Puts the calling thread at `qos` (macOS; `Inherit` leaves it as it is).
@@ -364,6 +366,7 @@ pub fn set_qos(qos: Qos) {
 }
 
 /// The most bags trained at once (threads, each with its device memory for a tree).
+#[cfg(test)]
 const MAX_BAGS_AT_ONCE: usize = 8;
 
 /// The forest from one device trainer over all the rows (`train_forest` on the device): each tree weighs the rows
@@ -383,6 +386,7 @@ pub fn train_forest_weighted(all_data: &PartitionData, config: &RandomForestProc
 /// `train_forest_weighted`, each tree built flat directly on the device (`buildFlatTreesBatchKernel`):
 /// zero host `Tree`, zero host `FlatBuilder`.
 pub fn train_flat_forest(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<FlatForest, String> {
+    #[cfg(test)]
     if config.training_scheme != TrainingScheme::Partitioned {
         return FlatForest::new(&train_forest(all_data, config)?);
     }
@@ -793,6 +797,8 @@ fn train_flat_weighted(all_data: &PartitionData, config: &RandomForestProcedureC
 }
 
 /// The forest bag by bag (upstream's): each bag's rows compacted (`bag`), and a trainer per bag.
+/// Retired from production; kept under `#[cfg(test)]` for parity checks against `train_forest_weighted`.
+#[cfg(test)]
 pub fn train_forest_compacted(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<Forest, String> {
     let total = config.feature_vector_samplings * config.feature_samplings;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(config.feature_vector_samplings.clamp(1, MAX_BAGS_AT_ONCE)).build().map_err(|e| e.to_string())?;

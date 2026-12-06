@@ -41,7 +41,7 @@
           num-bags bags-per-forest total-trees trees-per-forest batch-size num-batches levels tree-max-depth
           num-rows nf max-naf max-sub-naf max-nab width mask-words active-row-words init-len
           max-packed-splits max-packed-subsets build-flat
-          draw-bags has-subsets continues depth-continues use-dynamic-grid
+          draw-bags has-subsets continues depth-continues use-dynamic-grid simd-w assign-threads upn-threads upn-blocks clear-block clear-threads
           seed-base keep24 sample scale
           base-rows decoded-rows
           bucket-data bucket-data-offsets bucket-entry-bits feature-is-ordinal flat-cols-meta
@@ -136,6 +136,7 @@
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
           #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width #:maskWords mask-words
           #:maxPartitions (min (shl 1 (min d 16)) width)
+          #:ordinalThreads simd-w
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
           #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
           #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf))
@@ -163,6 +164,7 @@
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
           #:batchTreeOffset (* b batch-size) #:levels levels
           #:maxNaf max-naf #:maxSubNaf max-sub-naf #:width width #:doAssign 1 #:hasSubsets has-subsets
+          #:assignThreads assign-threads
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
           #:subsetFeatureFidx (slice all-subset-fidx (* b batch-size max-sub-naf))
           #:featureIsOrdinal feature-is-ordinal
@@ -183,6 +185,8 @@
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
             #:maxNab max-nab #:width width #:maskWords mask-words
             #:maxPartitions (max 1 (min (shl 1 (min d 16)) (quotient width 2)))
+            #:gridBlockSize clear-block
+            #:clearThreads clear-threads
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
             #:continuingParts continuing-parts #:treeNumContinuing tree-num-continuing
@@ -192,7 +196,8 @@
           (updatePartitionNumbersBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
             #:numRows num-rows #:nf nf #:width width #:activeRowWords active-row-words
-            #:blocksPerGrid (max 4 (min 96 (quotient (+ num-rows 1023) 1024)))
+            #:threadsPerBlock upn-threads
+            #:blocksPerGrid upn-blocks
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
             #:partitions partitions #:activeRowBlocks active-row-blocks
@@ -253,6 +258,7 @@
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
           #:nf nf #:maxNaf max-naf #:maxNab max-nab #:width width #:maskWords mask-words
           #:maxPartitions (min (shl 1 (min d 16)) width)
+          #:ordinalThreads simd-w
           #:over (part batch-state.maxActive)
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
           #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
@@ -267,6 +273,7 @@
           #:curBatch (min batch-size (- total-trees (* b batch-size)))
           #:batchTreeOffset (* b batch-size) #:levels levels
           #:maxNaf max-naf #:maxSubNaf max-sub-naf #:width width #:doAssign 1 #:hasSubsets has-subsets
+          #:assignThreads assign-threads
           #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
           #:subsetFeatureFidx (slice all-subset-fidx (* b batch-size max-sub-naf))
           #:featureIsOrdinal feature-is-ordinal
@@ -290,6 +297,8 @@
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
             #:maxNab max-nab #:width width #:maskWords mask-words
             #:maxPartitions (max 1 (min (shl 1 (min d 16)) (quotient width 2)))
+            #:gridBlockSize clear-block
+            #:clearThreads clear-threads
             #:over (part batch-state.maxContinuing)
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
@@ -300,7 +309,8 @@
           (updatePartitionNumbersBatchKernel
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
             #:numRows num-rows #:nf nf #:width width #:activeRowWords active-row-words
-            #:blocksPerGrid (max 4 (min 96 (quotient (+ num-rows 1023) 1024)))
+            #:threadsPerBlock upn-threads
+            #:blocksPerGrid upn-blocks
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:treeDepthInfo (slice all-tree-depth-info (* b batch-size))
             #:partitions partitions #:activeRowBlocks active-row-blocks

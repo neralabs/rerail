@@ -26,12 +26,12 @@ pub unsafe fn room_of_room_of_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "room_of_room_of: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 578]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 71680);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 72192);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (8, 2560, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		if433dbd63fe0d263(cx);
+		id95e3cd48c09a25e(cx);
 	}
 }
