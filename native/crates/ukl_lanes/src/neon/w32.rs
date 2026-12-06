@@ -1082,18 +1082,20 @@ unsafe extern "C" fn stgf_u64_c(b: *mut u8, ix0: uint32x4_t, ix1: uint32x4_t, ix
 /// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
 /// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
 pub static NO_LANE: [u8; 4096] = [0; 4096];
-/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
+/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.
 #[inline(always)]
 pub unsafe fn addrs(lo: R<8>, hi: R<8>, k: R<8>) -> [usize; 32] {
-	let (l, h, b) = (words8(lo), words8(hi), bits(&k));
-	if b == 0 {
-		return [NO_LANE.as_ptr() as usize; 32];
-	}
-	let f = b.trailing_zeros() as usize % 32;
+	let z = vdupq_n_u64(NO_LANE.as_ptr() as u64);
 	let mut a = [0usize; 32];
-	for j in 0..32 {
-		let i = if b >> j & 1 != 0 { j } else { f };
-		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	for r in 0..8 {
+		let (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));
+		let (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));
+		let v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);
+		let v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);
+		a[4 * r] = vgetq_lane_u64::<0>(v0) as usize;
+		a[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;
+		a[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;
+		a[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;
 	}
 	a
 }
@@ -1985,18 +1987,20 @@ unsafe extern "C" fn stgf_u64_c_n(b: *mut u8, ix0: uint32x4_t, ix1: uint32x4_t, 
 	let v = R([v0, v1, v2, v3]);
 	stgf_u64_n(b, ix, s, v)
 }
-/// Each lane's address of its halves `lo_n` and `hi_n`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
+/// Each lane's address of its halves `lo_n` and `hi_n`; a lane mask `k` has off, `NO_LANE`'s.
 #[inline(always)]
 pub unsafe fn addrs_n(lo_n: R<2>, hi_n: R<2>, k: R<2>) -> [usize; 8] {
-	let (l, h, b) = (words2(lo_n), words2(hi_n), bits_n(&k));
-	if b == 0 {
-		return [NO_LANE.as_ptr() as usize; 8];
-	}
-	let f = b.trailing_zeros() as usize % 8;
+	let z = vdupq_n_u64(NO_LANE.as_ptr() as u64);
 	let mut a = [0usize; 8];
-	for j in 0..8 {
-		let i = if b >> j & 1 != 0 { j } else { f };
-		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	for r in 0..2 {
+		let (v0, m0) = (vzip1q_u32(lo_n[r], hi_n[r]), vzip1q_u32(k[r], k[r]));
+		let (v1, m1) = (vzip2q_u32(lo_n[r], hi_n[r]), vzip2q_u32(k[r], k[r]));
+		let v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);
+		let v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);
+		a[4 * r] = vgetq_lane_u64::<0>(v0) as usize;
+		a[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;
+		a[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;
+		a[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;
 	}
 	a
 }
