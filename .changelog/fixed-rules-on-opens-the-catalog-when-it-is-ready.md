@@ -1,0 +1,1 @@
+Overview waits for the first read before showing tile counts or accepting clicks, so Rules on no longer opens the pack catalog before it knows where your rules are. Redrawing the dashboard no longer cancels a History link before it opens.

@@ -23,6 +23,18 @@ test("one repository seen: the page shows it, without asking, keeping the view",
   await expect(page.locator("#content .history")).toBeVisible();
 });
 
+test("one repository seen: a session link without a hash still opens that session", async ({ page, rerail }) => {
+  const { origin, manifest } = await rerail.scenario("mature");
+  const sessionId = manifest.sessionIds[0];
+  if (sessionId === undefined) throw new Error("Expected a seeded session");
+  const url = new URL(origin);
+  url.searchParams.set("sessionId", sessionId);
+
+  await page.goto(url.href);
+  await expect(page).toHaveURL(current => current.searchParams.get("sessionId") === sessionId && current.hash === "#sessions");
+  await expect(page.locator("#content .shead")).toHaveAttribute("data-session", sessionId);
+});
+
 test("several repositories seen: the page lists them, and the pill switches between them", async ({ page, rerail }) => {
   const { origin, manifest } = await rerail.scenario("multi-repo");
   // The list and the menu are by name.

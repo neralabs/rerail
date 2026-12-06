@@ -10,7 +10,8 @@
 
 /* Each tile lands on the list that produced its number: By rule (steered), By session (with violations), By rule, the rule packs. */
 .tile{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-xl);box-shadow:var(--card-shadow);padding:14px 16px;min-width:0;text-align:left;font:inherit;color:inherit;cursor:pointer;transition:border-color .12s,box-shadow .12s}
-.tile:hover{border-color:var(--brand-border)}
+.tile:disabled{cursor:default}
+.tile:not(:disabled):hover{border-color:var(--brand-border)}
 .tile:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .tile .k{font-size:13px;font-weight:500;color:var(--brand-foreground)}
 .tile .v{font-size:30px;font-weight:400;line-height:1.15;margin-top:6px;color:var(--brand-foreground);letter-spacing:-.01em;font-variant-numeric:proportional-nums}

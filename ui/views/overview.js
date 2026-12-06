@@ -178,10 +178,19 @@ const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key
 
 /** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
 function setTile(el, hash, big, of, line) {
+  el.disabled = false;
   setAttr(el, "data-i", hash);
   setText(el.querySelector(".big"), fmt(big));
   setText(el.querySelector("small"), of > 0 ? ` of ${fmt(of)}` : "");
   setText(el.querySelector(".s"), line);
+}
+
+/** Until the dashboard has data, a zero would look like a result and Rules on would send people to the catalog. */
+function waitingTile(el) {
+  el.disabled = true;
+  setText(el.querySelector(".big"), "");
+  setText(el.querySelector("small"), "");
+  setText(el.querySelector(".s"), "Loading…");
 }
 
 /** Rules on opens the sidebar's first rule source: Custom rules, else the first pack, else the catalog. */
@@ -370,7 +379,8 @@ export function render(root) {
   renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);
-  renderTiles(page.tiles, sources, ruleCount, sessionsEver);
+  if (data.loaded) renderTiles(page.tiles, sources, ruleCount, sessionsEver);
+  else page.tiles.forEach(waitingTile);
   renderBody({ ruleCount, sessionsEver }, sources, repo);
 }
 

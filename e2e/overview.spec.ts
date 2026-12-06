@@ -149,14 +149,17 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
     await on.click({ force: true });
     await expect(page).toHaveURL(/#overview$/u);
     for (const key of ["steered", "sessions", "fired", "on"]) {
-      await expect(content(page).locator(`[data-tile="${key}"]`)).toBeDisabled();
+      const tile = content(page).locator(`[data-tile="${key}"]`);
+      await expect(tile).toBeDisabled();
       await expect(tileValue(page, key)).toBeEmpty();
+      await expect(tile.locator(".s")).toHaveText("Loading…");
     }
   } finally {
     release();
   }
 
   await expect(tileValue(page, "on")).toHaveText(/^\d+ of \d+$/u);
+  await expect(on).toBeEnabled();
   await on.click();
   await expect(page).toHaveURL(/#created$/u);
   await expect(content(page).getByRole("heading", { name: "Custom rules" })).toBeVisible();
@@ -176,6 +179,13 @@ test("redrawing Overview does not undo a History link", async ({ page, rerail })
   await expect(page).toHaveURL(/#history$/u);
   await expect(content(page)).toHaveAttribute("data-view", "history");
   await expect(rangeButton(page, 9999)).toHaveAttribute("aria-pressed", "true");
+
+  await page.goBack();
+  await expect(content(page)).toHaveAttribute("data-view", "overview");
+  await page.goForward();
+  await expect(content(page)).toHaveAttribute("data-view", "history");
+  await content(page).getByRole("button", { name: "Steered", exact: true }).click();
+  await expect(page).toHaveURL(/#history\?outcome=steered$/u);
 });
 
 test("packs-no-session: the welcome banner, dismissed for good, and rules waiting for a session", async ({ page, rerail }) => {
@@ -255,4 +265,7 @@ test("multi-repo: without a repo the page lists every repo Rerail has seen, and 
   await expect(content(page).locator(".rollup")).toBeVisible();
   // Set up with packs, no session yet: the welcome banner.
   await expect(content(page).locator(".welcome")).toHaveCount(1);
+
+  await page.locator('#sidenav [data-i="history"]').click();
+  await expect(page).toHaveURL(/#history$/u);
 });

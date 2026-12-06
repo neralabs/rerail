@@ -239,15 +239,19 @@ let pendingSession = null;
 /** A `#rule/<id>` link, checked once the first rules list is in. */
 let pendingRule = null;
 
-/** Mirror the page into the URL (`replaceState`): the view, its pack, rule or chip, the open rule sheet and the selected session. */
+/** The hash the page last read as a route or wrote itself. A different hash still has a `hashchange` to deliver. */
+let appliedHash = null;
+
+/** Mirror the page into the URL (`replaceState`), without overwriting a link the page has yet to apply. */
 export function syncUrl() {
-  if (pendingSession !== null) return; // the deep link is still to be applied; a render must not overwrite it
+  if (pendingSession !== null || location.hash !== appliedHash) return;
   const route = {
     view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, attribution: ui.histAttribution ?? undefined,
     sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined,
   };
   const href = urlFor(location.href, route, ui.view === "sessions" ? ui.selectedSession : null);
   if (href !== location.href) history.replaceState(null, "", href);
+  appliedHash = location.hash;
 }
 
 /** What belongs to one repository's page: its banners, History filters and open sheet. */
@@ -263,6 +267,7 @@ function resetRepositoryView() {
 /** Show repository `key`'s Overview, or with `null` the page that asks for a repository, as a new history entry. */
 export function showRepository(key) {
   history.pushState(null, "", repositoryUrl(location.href, key));
+  appliedHash = location.hash;
   pendingSession = null;
   resetRepositoryView();
   ui.view = "overview";
@@ -294,6 +299,11 @@ function applyRoute(route) {
   applyRule(route);
 }
 
+function onHashChange() {
+  appliedHash = location.hash;
+  applyRoute(parseRoute(appliedHash));
+}
+
 /** Back and forward between repositories: the URL's scope, when it differs from the page's, with its view and rule link. */
 function onPopState() {
   const scope = readScope(location.search);
@@ -317,7 +327,8 @@ function onPopState() {
 function adoptOnlyRepository() {
   if (ui.scope !== null || !data.loaded || data.repositories.length !== 1) return false;
   const url = new URL(repositoryUrl(location.href, data.repositories[0].repositoryKey));
-  if (location.hash !== "") url.hash = location.hash;
+  // Adoption changes the scope only. A hash awaiting hashchange still belongs to the browser.
+  url.hash = location.hash;
   history.replaceState(null, "", url.href);
   const route = parseRoute(location.hash);
   changeScope(readScope(location.search));
@@ -345,13 +356,14 @@ export function afterPoll() {
 /** Fix the scope and view from the URL before the first render, so a deep link never flashes Overview; then follow it. */
 export function startRouting() {
   setScope(readScope(location.search));
-  const route = bootRoute(location.search, location.hash);
+  appliedHash = location.hash;
+  const route = bootRoute(location.search, appliedHash);
   ui.view = route.view;
   ui.pack = route.pack ?? null;
   if (route.rule !== undefined && ui.scope !== null) { ui.panel = { kind: "rule", id: route.rule }; pendingRule = route.rule; }
   // A session link is entered once the first sessions list is in, so a missing session can fall back.
   if (route.session !== undefined) pendingSession = route.session; else hooks.enter(route);
   window.addEventListener("popstate", onPopState);
-  window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
+  window.addEventListener("hashchange", onHashChange);
   invalidate();
 }
