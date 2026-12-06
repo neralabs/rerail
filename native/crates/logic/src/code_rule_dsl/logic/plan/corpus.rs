@@ -10193,6 +10193,8 @@ fn run_observed_within(
                 let _ = memo_layer::persist_snapshot(store, persist_args);
             }
         }
+        // Chunks are done; drop the materialized per-key stage digest index before `cross` and `write`.
+        stage_digests.release_index();
         // A base relation's statistics (decision 0458): kept beside its documents' table, of the rows its digest
         // names. Kept of these rows, they stand; kept of the table's documents, the changed documents' old rows are
         // counted out and their new ones in (0096 §3's patch, of the documents rather than memo entries); else counted
@@ -12295,6 +12297,9 @@ fn run_observed_within(
     crate::code_rule_dsl::logic::profile::decision("the corpus batch's documents (Q332)", || format!("{corpus_docs:?}"));
     let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, stage_shared: shared_taken.len(), cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, outputs_image, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
+    // Release idle `cone_vm` worker pools and dead `global_cache` entries before returning so a finished phase
+    // (such as `py_names`) does not keep its peak per-worker buffers resident alongside the reading program.
+    cone_vm::release_caches();
     Ok(report)
 }
 

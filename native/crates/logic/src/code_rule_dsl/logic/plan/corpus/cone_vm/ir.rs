@@ -67,6 +67,10 @@ pub struct ExternalRead {
     /// First `ColType::Node` column index (if any) so node-keyed external inputs (e.g. `proven_type`, `str`)
     /// can be partitioned in O(rows) via `Batch::cell_at` into `ByDocIdx`!
     pub node_col: Option<usize>,
+    /// `ColType::Sym` column index proven to equal `doc(_, p, _)` on every read of this external in the cone
+    /// (e.g. `py_names__reads_at(p, m)` / `py_names__asked_at(p, k)`), enabling O(1)-memory path filtering on
+    /// small incremental edit chunks instead of materializing a full-corpus `SharedGlobalRel`.
+    pub path_col: Option<usize>,
 }
 
 /// Operand referencing either a register slot or a compile-time constant (`Int` or pre-interned `Sym` ID).
@@ -379,4 +383,18 @@ pub struct CompiledCone {
     pub(super) global_cache: std::sync::Mutex<Vec<super::exec::GlobalCacheSlot>>,
     /// Reusable pool of `WorkerState`s avoiding per-chunk `RelStore` / `DocTapeBuf` / `KeyIndex` churn.
     pub(super) worker_pool: std::sync::Mutex<Vec<super::exec::WorkerState>>,
+}
+
+impl CompiledCone {
+    /// Releases idle pooled `WorkerState` buffers and prunes `global_cache` entries whose backing `VtabSource`
+    /// has been dropped (called between phases/runs so prior phases do not pin peak worker/global memory).
+    pub fn release_caches(&self) {
+        if let Ok(mut pool) = self.worker_pool.lock() {
+            pool.clear();
+            pool.shrink_to_fit();
+        }
+        if let Ok(mut cache) = self.global_cache.lock() {
+            cache.retain(|slot| slot.is_source_alive());
+        }
+    }
 }

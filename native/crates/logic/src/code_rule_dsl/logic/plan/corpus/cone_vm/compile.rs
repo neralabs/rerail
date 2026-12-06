@@ -1274,7 +1274,84 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             exit_idx: None,
         });
         rel_id_of.insert(ext_name.clone(), rid);
-        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col });
+        // Prove whether a global external (no `doc_col` / `node_col`) is ALWAYS read with a `Sym` column bound to
+        // `doc(_, p, _)` in the same rule (e.g. `py_names__reads_at(p, m)`, `py_names__asked_at(p, k)`).
+        let path_col: Option<usize> = if doc_col.is_none() && node_col.is_none() {
+            let mut cands: Vec<usize> = cols
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &ct)| (ct == ColType::Sym).then_some(i))
+                .collect();
+            let mut seen_read = false;
+            'rules: for &r in &disc.relations {
+                let rs = rules_by_head.get(&r).map(Vec::as_slice).unwrap_or(&[]);
+                for rule in rs {
+                    if rule_reads_pos_host_node(v, *rule) && rs.iter().any(|o| !rule_reads_pos_host_node(v, *o)) {
+                        continue;
+                    }
+                    let mut reads_ext = false;
+                    for l in rule.body() {
+                        match l.view() {
+                            Lit::Atom(a) if v.rel_name(a.rel()) == ext_name => reads_ext = true,
+                            Lit::Agg { atom, .. } if v.rel_name(atom.rel()) == ext_name => {
+                                cands.clear();
+                                break 'rules;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !reads_ext {
+                        continue;
+                    }
+                    seen_read = true;
+                    let mut path_vars: FxHashSet<Slot> = FxHashSet::default();
+                    let mut eqs: Vec<(Slot, Slot)> = Vec::new();
+                    for l in rule.body() {
+                        match l.view() {
+                            Lit::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "doc" => {
+                                if let Some(TermRef::Var(s)) = a.args().nth(1) {
+                                    path_vars.insert(s);
+                                }
+                            }
+                            Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                                if let (Some(a), Some(b)) = (l.var(), r.var()) {
+                                    eqs.push((a, b));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    loop {
+                        let mut grew = false;
+                        for &(a, b) in &eqs {
+                            if path_vars.contains(&a) && path_vars.insert(b) {
+                                grew = true;
+                            } else if path_vars.contains(&b) && path_vars.insert(a) {
+                                grew = true;
+                            }
+                        }
+                        if !grew {
+                            break;
+                        }
+                    }
+                    for l in rule.body() {
+                        if let Lit::Atom(a) = l.view()
+                            && v.rel_name(a.rel()) == ext_name
+                        {
+                            let args: Vec<TermRef<'_>> = a.args().collect();
+                            cands.retain(|&ci| matches!(args.get(ci), Some(TermRef::Var(s)) if path_vars.contains(s)));
+                            if cands.is_empty() {
+                                break 'rules;
+                            }
+                        }
+                    }
+                }
+            }
+            if seen_read { cands.into_iter().next() } else { None }
+        } else {
+            None
+        };
+        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col, path_col });
     }
 
     // Register static fact tables referenced by cone rules.

@@ -363,6 +363,51 @@ impl RelStore {
         }
     }
 
+    /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
+    /// of a shard (never called per document, so normal-size documents keep zero-alloc reuse).
+    pub fn shrink_if_huge(&mut self) {
+        const MAX_VEC_CAP: usize = 32_768;
+        const MAX_MAP_CAP: usize = 8_192;
+        if self.rows.capacity() > MAX_VEC_CAP {
+            self.rows = Vec::new();
+        }
+        if self.node_bits.capacity() > MAX_VEC_CAP / 8 {
+            self.node_bits = Vec::new();
+        }
+        if self.node_list.capacity() > MAX_VEC_CAP {
+            self.node_list = Vec::new();
+        }
+        if self.head_by_node.capacity() > MAX_VEC_CAP {
+            self.head_by_node = Vec::new();
+        }
+        if self.next_row.capacity() > MAX_VEC_CAP {
+            self.next_row = Vec::new();
+        }
+        if self.touched_nodes.capacity() > MAX_VEC_CAP {
+            self.touched_nodes = Vec::new();
+        }
+        if self.dedup_rows.capacity() > MAX_MAP_CAP {
+            self.dedup_rows = hashbrown::HashTable::new();
+        }
+        if self.dedup_1.capacity() > MAX_MAP_CAP {
+            self.dedup_1 = FxHashSet::default();
+        }
+        if self.dedup_2.capacity() > MAX_MAP_CAP {
+            self.dedup_2 = FxHashSet::default();
+        }
+        if self.dedup_3.capacity() > MAX_MAP_CAP {
+            self.dedup_3 = FxHashSet::default();
+        }
+        for ix in &mut self.indexes {
+            if ix.map.capacity() > MAX_MAP_CAP {
+                ix.map = FxHashMap::default();
+            }
+        }
+        if self.agg_indexes.capacity() > 64 {
+            self.agg_indexes = FxHashMap::default();
+        }
+    }
+
     #[inline]
     pub fn is_node_overflow(&self) -> bool {
         self.node_overflow
