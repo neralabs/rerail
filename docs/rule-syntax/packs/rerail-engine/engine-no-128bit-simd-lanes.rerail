@@ -3,7 +3,7 @@
 .language rust
 .mode steer
 .scope include "native/crates/*/src/**/*.rs", "native/src/**/*.rs"
-.scope exclude "native/crates/simd/**", "native/crates/simd8/src/lib.rs", "native/crates/ukl_lanes/**", "native/crates/ukl_rust/**", "native/crates/ukl_vec/**", "native/crates/ukl_aot/**"
+.scope exclude "native/crates/simd/**", "native/crates/simd8/src/lib.rs", "native/crates/ukl_lanes/**", "native/crates/ukl_rust/**", "native/crates/ukl_vec/**", "native/crates/ukl_aot/src/*_w8.rs", "native/crates/ukl_aot/src/*_w32.rs"
 #include "rust/rerail-engine.rerail"
 // Hardcoding 128-bit SIMD types (`Simd<u8, 16>`, `Simd<i8, 16>`, `Simd<u32, 4>`, `Simd<i64, 2>`, `u8x16`, `u32x4`,
 // `i64x2`, `uint8x16_t`, `__m128i`, `v128`) outside the SIMD backend crates locks algorithms to NEON/SSE2 register

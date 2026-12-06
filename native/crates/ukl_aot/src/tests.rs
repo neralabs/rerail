@@ -28,7 +28,6 @@ fn the_scalar_nearest_is_each_cells_nearest_ancestor_in_its_set() {
 }
 
 /// The hand-vectorized kernel's answers are the scalar one's.
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_hand_vectorized_nearest_is_the_scalar_one() {
     for f in forests() {
@@ -41,7 +40,6 @@ fn the_hand_vectorized_nearest_is_the_scalar_one() {
 
 /// The hand-vectorized kernel with its threads in strided order: the scalar answers, at groups that leave cells
 /// past the last whole one.
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_strided_nearest_is_the_scalar_one() {
     for f in forests() {
@@ -182,9 +180,8 @@ fn a_chain_past_seven_links_is_a_corrupt_tape() {
     }
 }
 
-/// The hand-vectorized NEON reads (`hand::parent_all`, the kernel's walks; `hand::parent_all_scan`, from the answers
-/// before) on every node of every document: the host's parents.
-#[cfg(target_arch = "aarch64")]
+/// The hand-vectorized portable SIMD reads (`hand::parent_all`, the kernel's walks; `hand::parent_all_scan`,
+/// from the answers before) on every node of every document: the host's parents.
 #[test]
 fn the_hand_vectorized_parent_is_the_hosts() {
     let lang = crate::parent::json_lang();
@@ -202,7 +199,6 @@ fn the_hand_vectorized_parent_is_the_hosts() {
 
 /// The 8-lane slot reader (`hand::slots_all`: its runs, gathers, and side lists' count search) on every node of every
 /// document: the host's slots, every escaped one among them.
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_hand_vectorized_slot_read_is_the_hosts() {
     let lang = crate::parent::json_lang();
