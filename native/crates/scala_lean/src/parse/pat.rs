@@ -189,15 +189,15 @@ impl P<'_> {
         let class = matches!(self.kind_at(k + 1), T::LParen | T::LBracket) && self.adjacent(k);
         if !class {
             if names == 1 {
-                return self.ident_as(K::Identifier, f::NONE);
+                return self.identifier(f::NONE);
             }
             let m = self.mark();
-            self.ident_as(K::Identifier, f::NONE)?;
+            self.identifier(f::NONE)?;
             let mut n = 0;
             for _ in 1..names {
                 let s = self.t.wrap(m, K::StableIdentifier, f::NONE);
                 self.tk(K::TDot)?;
-                self.ident_as(K::Identifier, f::NONE)?;
+                self.identifier(f::NONE)?;
                 n = self.close(s);
             }
             self.t.unmark(m);

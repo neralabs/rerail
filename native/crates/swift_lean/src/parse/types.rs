@@ -206,6 +206,11 @@ impl<'a> P<'a> {
                         // `??`: two `?`s (the scanner's `_double_optional` is not read here).
                         return self.refuse();
                     }
+                    T::Custom if !matches!(self.src.get(self.tok().start as usize + 1), Some(b'>' | b'.')) => {
+                        // Multi-char operator starting with `?` (`?=`, `???`, `?????=?????`, ...):
+                        // tree-sitter-swift lexes this as `custom_operator` / `_double_optional`, not `?`.
+                        return self.refuse();
+                    }
                     _ => self.split_at(0, T::Question, 1),
                 }
                 self.wrap_tok(K::TQuestion, f::NONE, K::TQuestion)?;
