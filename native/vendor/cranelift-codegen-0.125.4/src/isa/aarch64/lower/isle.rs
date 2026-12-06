@@ -180,6 +180,18 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         self.backend.isa_flags.has_pmull()
     }
 
+    fn use_sme2(&mut self) -> bool {
+        self.backend.isa_flags.has_sme2()
+    }
+
+    fn use_amx(&mut self) -> bool {
+        self.backend.isa_flags.has_amx()
+    }
+
+    fn u64_as_u8(&mut self, x: u64) -> u8 {
+        x as u8
+    }
+
     fn use_fp16(&mut self) -> bool {
         self.backend.isa_flags.has_fp16()
     }

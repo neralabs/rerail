@@ -432,3 +432,5 @@ mod tape_reads_tests;
 mod wasm_tests;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod wide_tests;
+#[cfg(all(test, target_arch = "aarch64"))]
+mod accel_jit_tests;
