@@ -216,3 +216,7 @@
 {"id":"python-lean-await-unary-operand","dialect":"python","issue":"python_lean parsed 'x &await + 2\\n' as binary_operator instead of await(unary_operator(+, 2))","text":"x &await + 2\n"}
 {"id":"kotlin-lean-cr-before-minus-eq","dialect":"kotlin","issue":"kotlin_lean assignment_ahead() treated '-=' after bare CR as continuing line instead of ASI boundary on 'k\\r-=2'","text":"k\r-=2"}
 {"id":"markdown-inline-lean-image-leading-rbracket","dialect":"markdown-inline","issue":"markdown_inline_lean did not allow leading ']' inside image_description on '![]0[x`]'","text":"![]0[x`]"}
+{"id":"scala-lean-stacked-prefix-op","dialect":"scala","issue":"scala_lean prefix() allowed another prefix operator '~' as simple operand on '- ~h'","text":"- ~h"}
+{"id":"scala-lean-prefix-op-before-colon","dialect":"scala","issue":"scala_lean prefix() fell through to simple() before ':' on '- :c', parsing ascription_expression instead of refusing","text":"- :c"}
+{"id":"scala-lean-chained-method-value","dialect":"scala","issue":"scala_lean suffixes() broke after first MethodValue on 'I _  _', parsing second '_' as postfix_expression instead of method_value","text":"I _  _"}
+{"id":"scala-lean-leading-ws-shebang","dialect":"scala","issue":"scala_lean only refused '#!' at byte 0 instead of after leading whitespace on ' \\n\\r\\n#!#f'","text":" \n\r\n#!#f"}

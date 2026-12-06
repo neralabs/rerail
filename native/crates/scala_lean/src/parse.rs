@@ -80,8 +80,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     if std::str::from_utf8(src).is_err() {
         return Err(Refusal::Lex(0));
     }
-    if src.starts_with(b"#!") || src.starts_with("\u{feff}".as_bytes()) {
-        return Err(Refusal::Lex(0));
+    let first = src.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(src.len());
+    if src[first..].starts_with(b"#!") || src.starts_with("\u{feff}".as_bytes()) {
+        return Err(Refusal::Lex(first as u32));
     }
     let mut widths = Widths::guess(src.len());
     loop {

@@ -383,7 +383,7 @@ impl P<'_> {
             if t.code == op::MINUS && matches!(nx.kind, T::Int | T::Float) && nx.start == t.end {
                 return self.simple();
             }
-            if nx.kind == T::Op && nx.code == op::EQ {
+            if nx.kind == T::Op && matches!(nx.code, op::EQ | op::COLON | op::MINUS | op::PLUS | op::BANG | op::TILDE) {
                 return self.refuse();
             }
             if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
@@ -483,7 +483,6 @@ impl P<'_> {
                     self.tk(K::TUnderscore)?;
                     self.close(y);
                     n = self.close(x);
-                    break;
                 }
                 T::Op if t.code == op::COLON && !t.nl && !self.right_operand => {
                     let Some(eol) = self.colon_argument_ahead()? else { break };
