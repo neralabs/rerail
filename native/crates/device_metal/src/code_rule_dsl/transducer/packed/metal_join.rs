@@ -2746,6 +2746,12 @@ impl Batch {
         self.submit_open()
     }
 
+    /// Its last committed submission's work, for a taker of what it builds to wait on (`InFlight::done`): a join class
+    /// stratum's index builds encoded into it (`setfix::device`'s `ClassIndexes::tell`).
+    pub(in crate::code_rule_dsl) fn last_committed(&self) -> Option<std::sync::Arc<rerail_accel::gpu::shared::Flushed>> {
+        self.committed.last().map(Submitted::flushed)
+    }
+
     /// Its programs launched so far, their work waited for, marked stopped where a size script's claim passed their
     /// arena (decision 0603 step 5), as the device marks one: a test's stop at a level the test does not place.
     #[cfg(test)]
