@@ -833,6 +833,19 @@ def top():
         // python/imports', made by python.scopes.
         ("impmod", &["node", "symbol"]),
         ("import_alias", &["node", "node", "symbol", "symbol", "symbol"]),
+        // Additional python/scopes & python/imports exits read by packs (django, python-317).
+        ("aug_target", &["node"]),
+        ("bound_in", &["node", "symbol"]),
+        ("decl", &["node", "symbol", "node"]),
+        ("first_for", &["node", "node"]),
+        ("ibind", &["node", "symbol", "symbol"]),
+        ("modnode", &["doc", "node"]),
+        ("module_text", &["node", "symbol"]),
+        ("otgt", &["node", "symbol"]),
+        ("rasg", &["node", "symbol", "node", "node"]),
+        ("tgt", &["node"]),
+        ("tscope", &["node", "node"]),
+        ("walk", &["node", "symbol", "node"]),
         ("reference_def", &["node", "symbol"]),
         // python.refs' (P3).
         ("rf_ref_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),
@@ -890,10 +903,6 @@ def top():
     let before = runs();
     let refs_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::REFS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let refs_before = refs_runs();
-    let aliases_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::ALIASES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
-    let aliases_before = aliases_runs();
-    let links_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_links::LINKS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
-    let links_before = links_runs();
     let by_executor = {
         let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
         run(&dir.path().join("out-exec"))
@@ -905,8 +914,6 @@ def top():
     assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
     assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
     assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
-    assert!(aliases_runs() > aliases_before, "python.aliases did not run: the swap did not take its cone");
-    assert!(links_runs() > links_before, "python.links did not run: the swap did not take the cross part's cone");
     let by_rules = {
         let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
         run(&dir.path().join("out-rules"))

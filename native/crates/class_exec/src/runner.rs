@@ -3651,6 +3651,7 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
     }
 
     let mut matches = Vec::new();
+    let mut memo = NO_MEMO;
     let mut child = ChunkBuf::new(child_slots);
     let mut out_lane = 0usize;
     let mut probes = 0u64;

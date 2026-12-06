@@ -2832,6 +2832,19 @@ impl Model {
                     .fold(1.0f64, f64::max);
                 return (1.0 / ndv).clamp(1e-6, 1.0);
             }
+            // Equality of a bound node-text call against a constant literal (`@rr_node_text_any($n) == "doc"`):
+            // a constant string matches a small share of nodes, not `filter_pass`'s 0.4 (which inflated expected
+            // witnesses in `witnessed()` 15x and caused `p0_declares_doc` to scan every node of every doc).
+            let const_text_call = match (x, y) {
+                (call @ TermRef::Call(f, _), k) | (k, call @ TermRef::Call(f, _))
+                    if b.constant(k).is_some()
+                        && matches!(b.v.text(f), "rr_node_text_any" | "rr_node_text")
+                        && all_bound(call, is_bound) => true,
+                _ => false,
+            };
+            if const_text_call {
+                return 0.08;
+            }
         }
         b.filter_pass(l)
     }
@@ -4934,24 +4947,17 @@ impl Model {
                         && (0..b.len()).any(|j| {
                             if j == i { return false; }
                             let Some(d) = b.plain_atom(j) else { return false };
-                            let drel = b.rel(d);
-                            if d.neg() || !drel.ends_with("_rr_dk") { return false; }
+                            if d.neg() { return false; }
+                            let Some((nc, dc)) = self.docof.get(b.rel(d)).map(|&rerail_section::Tuple2(nc, dc)| (nc as usize, dc as usize))
+                                .or_else(|| (b.rel(d) == "docof").then_some((0, 1))) else { return false };
                             let dargs = b.args(j);
-                            matches!(dargs.first(), Some(TermRef::Var(y)) if *y == vd)
-                                && dargs.iter().enumerate().skip(1).any(|(k, t)| matches!(t, TermRef::Var(x) if *x == vn) && is_node_col_of(drel, k))
+                            matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
+                                && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
                         })
                     {
                         return true;
                     }
-                    (0..b.len()).any(|j| {
-                        if j == i { return false; }
-                        let Some(d) = b.plain_atom(j) else { return false };
-                        if d.neg() { return false; }
-                        let Some((nc, dc)) = docof_cols(b.rel(d)) else { return false };
-                        let dargs = b.args(j);
-                        matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
-                            && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
-                    })
+                    false
                 })
             };
             let free_cols: Vec<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc && !fd_determined(c)).collect();

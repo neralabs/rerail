@@ -17,65 +17,63 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// Python's executors.
-pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs, &Aliases, &super::python_links::Links];
+pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs];
 
 /// The relations of python/scopes' cone `python.scopes` makes, each with its rules' digest (`cones::Graph::digest`):
 /// python/scopes' layers 1 to 4, with the imports' `impmod` and `import_alias` and the string annotations' `ann_host`
 /// read as rows. Pinned from a run's report (`RERAIL_CONES_REPORT`'s `pin` lines).
 pub const SCOPES_RELATIONS: &[(&str, u64)] = &[
-    ("ann_start", 0x20b74a6b6a31a460),
-    ("asg", 0x7490635b3fce62d4),
+    ("ann_start", 0x41aaadeae9e91148),
+    ("asg", 0xaf35a9cee4c1b905),
     ("aug_target", 0x28b2cc807bea793c),
     ("bind_only", 0x67a2927cbd16e7b6),
-    ("binding", 0x3f918df5f45fbc5c),
-    ("bound_in", 0x6c42532ae0f3a61c),
+    ("binding", 0xa424513d5b2a8ece),
+    ("bound_in", 0x6d5737c2c9053d36),
     ("capture_parent", 0x19bf533889085ffe),
-    ("cls_early", 0x10f23d5aa8926f90),
-    ("cls_late", 0x2193cdb34dc83fef),
-    ("cls_read", 0x7dce2f7836619fdb),
-    ("decl", 0xaca82cd3b93706cc),
-    ("def_outside", 0x55094355c9af6a73),
-    ("defn", 0xd38921b025402d27),
-    ("del_conditional", 0x1bc62833739dd74a),
-    ("del_site", 0xc5a64183ff971e42),
+    ("cls_early", 0x4921fbacfcd72eb2),
+    ("cls_late", 0xcbfb4e91f11deacb),
+    ("cls_read", 0x0c397034104ca671),
+    ("decl", 0x5f5df0293dde48a2),
+    ("def_outside", 0xa5b7504e4ce6321b),
+    ("defn", 0xa15462905daa2ebc),
+    ("del_conditional", 0xe7686a5759bdf91d),
+    ("del_site", 0x7510472f1933d2a2),
     ("del_unbinds", 0xddfaf1839cf3ff8f),
     ("dotted", 0x256256a761445710),
-    ("first_for", 0x63d4b17f1531b52a),
-    ("gbefore", 0x3e5f08e558633dd8),
-    ("gbind", 0x5ddd7685c86ce23e),
-    ("home", 0x4073d868005cdfea),
-    ("ibind", 0xa6b322e5aae100f4),
+    ("first_for", 0x41a4cecc6e52aca0),
+    ("gbefore", 0x97a60625f62390df),
+    ("gbind", 0xb6d12328247e23c4),
+    ("home", 0xe657c57dcf392d4f),
+    ("ibind", 0x057f57a145f11332),
     ("impmod", 0xb7e8fc59fb6b2c82),
     ("import_alias", 0x6eb94a0a08be102b),
     ("import_site", 0x250d626226719d30),
-    ("in_first_iter", 0x818a3c3d9fd36551),
+    ("in_first_iter", 0xcee0b7d50dd24e64),
     ("irel_open", 0x8bee7f04037a68c2),
     ("kwpat_key", 0x109af99a2f3ffd97),
-    ("look", 0xe217fe26d6fb1e31),
+    ("look", 0xeb6b73a24dd6f43a),
     ("lscope", 0xf540040694e43f43),
     ("modnode", 0x6c0ad42ce8117b9f),
     ("module_text", 0x74142e9fa18596a9),
     ("nameref", 0xad153b158ebaac96),
-    ("nl_owns", 0xd2bb0b1c13101bb5),
-    ("nl_try", 0xbfc6f28fa743a37a),
-    ("otgt", 0xa7eee04ce954dd6e),
+    ("nl_owns", 0xaa0915d63c7be292),
+    ("nl_try", 0x007a6b32609b8cdb),
+    ("otgt", 0xe8ffe4e4e1b0a4e8),
     ("param", 0x932ea0c575304f4f),
     ("param_list", 0x8c1b26b68d795ba1),
     ("pat_tail", 0xd4866daa1f89ce0a),
-    ("rasg", 0xc98a45d70752e2dc),
-    ("rbound", 0x2dd95a2accd25930),
-    ("rdefn", 0xae5ebb69e701eeca),
+    ("rasg", 0x0be19d3cb85546df),
+    ("rbound", 0x5e512a18ee4684ce),
+    ("rdefn", 0x0e0472d5b1e30bed),
     ("rel_base", 0x25982ea5632cecd9),
-    ("ribind", 0x8ba94bf3f6056dc5),
-    ("rifrom", 0xa99f650a6f5a3dd5),
-    ("rnl", 0xe958eae9cb26754c),
-    ("rotgt", 0xb89689840d7e3549),
-    ("rr_h_agg_708067816498553b74f8bb07ce5ddbfd", 0x11cbdfd645a2391e),
-    ("rr_h_agg_76d22989a15e4509dda055f22c750476", 0x6dc23753a164a953),
-    ("rr_h_ctx_2ec10180b9575d600b3ae0c2c86dd52b", 0x4f26676d27ec642a),
-    ("rr_h_ctx_4baf9b211c0731f4846c276c1ec42ea1", 0x4905f167dc8e34c9),
-    ("scope_up", 0x7b724d02a45e1dd8),
-    ("target_form", 0x451a939157ad34e0),
+    ("ribind", 0x3df7618f1e1699ca),
+    ("rifrom", 0x55463118a6925939),
+    ("rnl", 0x8dcd6b8d24178aca),
+    ("rotgt", 0x48b61cda169dae0a),
+    ("rr_h_agg_708067816498553b74f8bb07ce5ddbfd", 0xf391c82fa426c3dc),
+    ("rr_h_agg_76d22989a15e4509dda055f22c750476", 0xaa4fd9483892d7f2),
+    ("scope_up", 0x883f6bd4e61c8167),
+    ("target_form", 0x62d3b15c0394a0e0),
     ("tgt", 0x23d1bf71e875a863),
     ("tp_alias_read", 0xcd160b84c3618901),
     ("tp_decl", 0x514529e56765ba5a),
@@ -87,11 +85,11 @@ pub const SCOPES_RELATIONS: &[(&str, u64)] = &[
     ("tp_owner", 0x984fc360ea16eee0),
     ("tp_ref", 0xf4d9862bd7e2ee33),
     ("tp_site", 0x4550c4674ae99956),
-    ("tscope", 0xfe1acc62380990c6),
-    ("walk", 0xe3946559b01beda7),
+    ("tscope", 0x110a5e0e7e0370f3),
+    ("walk", 0xf60b03070f00d236),
     ("walrus_tgt", 0x404dca984dc75141),
-    ("wstart", 0xa573c0061bc92bd0),
-    ("wstart_tape", 0x4e6f42b007fc9ccf),
+    ("wstart", 0xf7d5bd743ff9735d),
+    ("wstart_tape", 0x7aef74cc1a0463a0),
 ];
 
 /// `python.scopes`: python/scopes' layers 1 to 4 and its binding interface, per document, off the tape.
@@ -101,10 +99,9 @@ pub struct Scopes;
 pub static SCOPES_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// How many times `python.refs` has run (its tests' check that the swap took it).
 pub static REFS_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// How many times python.aliases has made a value (its tests read it).
-pub static ALIASES_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-const READS: &[&str] = &["ann_host", "pkg"];
+const READS: &[&str] = &["pkg"];
+const BOUNDARY: &[&str] = &["ann_host"];
 
 /// The exits, in `Value`'s order, with their columns.
 const EXITS: &[(&str, &[&str])] = &[
@@ -121,6 +118,18 @@ const EXITS: &[(&str, &[&str])] = &[
     ("del_unbinds", &["node", "node"]),
     ("impmod", &["node", "sym"]),
     ("import_alias", &["node", "node", "sym", "sym", "sym"]),
+    ("aug_target", &["node"]),
+    ("bound_in", &["node", "sym"]),
+    ("decl", &["node", "sym", "node"]),
+    ("first_for", &["node", "node"]),
+    ("ibind", &["node", "sym", "sym"]),
+    ("modnode", &["int", "node"]),
+    ("module_text", &["node", "sym"]),
+    ("otgt", &["node", "sym"]),
+    ("rasg", &["node", "sym", "node", "node"]),
+    ("tgt", &["node"]),
+    ("tscope", &["node", "node"]),
+    ("walk", &["node", "sym", "node"]),
 ];
 
 /// The kinds the rules name, by bit.
@@ -306,6 +315,18 @@ pub struct DocScopes {
     pub impmod: Vec<(u32, Sym)>,
     /// python/imports' `import_alias(i, a, m, x, local)`.
     pub import_alias: Vec<(u32, u32, Sym, Sym, Sym)>,
+    pub aug_target: Vec<u32>,
+    pub bound_in: Vec<(u32, Sym)>,
+    pub decl: Vec<(u32, Sym, u32)>,
+    pub first_for: Vec<(u32, u32)>,
+    pub ibind: Vec<(u32, Sym, Sym)>,
+    pub modnode: Vec<u32>,
+    pub module_text: Vec<(u32, Sym)>,
+    pub otgt: Vec<(u32, Sym)>,
+    pub rasg: Vec<(u32, Sym, u32, u32)>,
+    pub tgt: Vec<u32>,
+    pub tscope: Vec<(u32, u32)>,
+    pub walk: Vec<(u32, Sym, u32)>,
 }
 
 /// `binding`'s forms, by `DocScopes::binding`'s index.
@@ -330,6 +351,18 @@ impl DocScopes {
         tidy(&mut self.del_unbinds);
         tidy(&mut self.impmod);
         tidy(&mut self.import_alias);
+        tidy(&mut self.aug_target);
+        tidy(&mut self.bound_in);
+        tidy(&mut self.decl);
+        tidy(&mut self.first_for);
+        tidy(&mut self.ibind);
+        tidy(&mut self.modnode);
+        tidy(&mut self.module_text);
+        tidy(&mut self.otgt);
+        tidy(&mut self.rasg);
+        tidy(&mut self.tgt);
+        tidy(&mut self.tscope);
+        tidy(&mut self.walk);
     }
     fn remap_syms(&mut self, map: &[Sym]) {
         for r in &mut self.nameref { r.1 = map[r.1 as usize]; }
@@ -345,6 +378,16 @@ impl DocScopes {
             r.3 = map[r.3 as usize];
             r.4 = map[r.4 as usize];
         }
+        for r in &mut self.bound_in { r.1 = map[r.1 as usize]; }
+        for r in &mut self.decl { r.1 = map[r.1 as usize]; }
+        for r in &mut self.ibind {
+            r.1 = map[r.1 as usize];
+            r.2 = map[r.2 as usize];
+        }
+        for r in &mut self.module_text { r.1 = map[r.1 as usize]; }
+        for r in &mut self.otgt { r.1 = map[r.1 as usize]; }
+        for r in &mut self.rasg { r.1 = map[r.1 as usize]; }
+        for r in &mut self.walk { r.1 = map[r.1 as usize]; }
     }
 }
 
@@ -805,6 +848,9 @@ impl Executor for Scopes {
     fn tape(&self) -> &'static [&'static str] {
         &["kind"]
     }
+    fn boundary(&self) -> &'static [&'static str] {
+        BOUNDARY
+    }
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
         SCOPES_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let batch = call.batch();
@@ -855,12 +901,15 @@ impl Executor for Scopes {
                             let d = Doc::over(p, &st);
                             let mut out = DocScopes { doc: di, ..DocScopes::default() };
                             imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut local, &mut out);
-                            let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
+                            let mut impmods_of: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+                            for &(i, m) in &out.impmod {
+                                impmods_of.entry(i).or_default().push(m);
+                            }
                             let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
                             for &(_, a, _, _, l) in &out.import_alias {
                                 site_of.entry(d.cell(a)).or_default().push(l);
                             }
-                            document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
+                            document(&d, &mut local, &impmods_of, &site_of, local_magic, &mut out);
                             out.finish();
                             drop(d);
                             acc.push((pos, out, for_refs.then_some(st)));
@@ -910,12 +959,15 @@ impl Executor for Scopes {
                 let mut out = DocScopes { doc: di, ..DocScopes::default() };
                 // python/imports first: scopes reads what the imports bind (`impmod`'s statements, `import_site`'s names).
                 imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut syms, &mut out);
-                let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
+                let mut impmods_of: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+                for &(i, m) in &out.impmod {
+                    impmods_of.entry(i).or_default().push(m);
+                }
                 let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
                 for &(_, a, _, _, l) in &out.import_alias {
                     site_of.entry(d.cell(a)).or_default().push(l);
                 }
-                document(&d, &mut syms, &with_module, &site_of, magic, &mut out);
+                document(&d, &mut syms, &impmods_of, &site_of, magic, &mut out);
                 out.finish();
                 drop(d);
                 v.docs.push(out);
@@ -978,6 +1030,42 @@ impl Executor for Scopes {
                     let (m, x, l) = (s(m, out), s(x, out), s(l, out));
                     out.push(&[c(i), c(a), m, x, l]);
                 }),
+                Some("aug_target") => d.aug_target.iter().for_each(|&n| out.push(&[c(n)])),
+                Some("bound_in") => d.bound_in.iter().for_each(|&(sc, x)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x]);
+                }),
+                Some("decl") => d.decl.iter().for_each(|&(sc, x, t)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(t)]);
+                }),
+                Some("first_for") => d.first_for.iter().for_each(|&(co, fc)| out.push(&[c(co), c(fc)])),
+                Some("ibind") => d.ibind.iter().for_each(|&(sc, x, q)| {
+                    let (x, q) = (s(x, out), s(q, out));
+                    out.push(&[c(sc), x, q]);
+                }),
+                Some("modnode") => {
+                    let doc_key = i64::from(batch.file(d.doc));
+                    d.modnode.iter().for_each(|&m| out.push(&[doc_key, c(m)]));
+                }
+                Some("module_text") => d.module_text.iter().for_each(|&(i, m)| {
+                    let m = s(m, out);
+                    out.push(&[c(i), m]);
+                }),
+                Some("otgt") => d.otgt.iter().for_each(|&(sc, x)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x]);
+                }),
+                Some("rasg") => d.rasg.iter().for_each(|&(sc, x, r, a)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(r), c(a)]);
+                }),
+                Some("tgt") => d.tgt.iter().for_each(|&t| out.push(&[c(t)])),
+                Some("tscope") => d.tscope.iter().for_each(|&(t, sc)| out.push(&[c(t), c(sc)])),
+                Some("walk") => d.walk.iter().for_each(|&(n, x, sc)| {
+                    let x = s(x, out);
+                    out.push(&[c(n), x, c(sc)]);
+                }),
                 _ => return Err(format!("python.scopes: no exit {exit}")),
             }
         }
@@ -988,8 +1076,6 @@ impl Executor for Scopes {
 /// python/imports' statements of one document (`pkg`: its packages, `pkg(d, p)`): `impmod` and `import_alias` into
 /// `v`, with `rel_base`, `module_text` and `dotted` as their rules state them.
 fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
-    // `module_text`'s fourth rule (`import a.b`'s `dotted`) is read by no rule here: `import_alias` takes an import
-    // statement's names from its items.
     let text = |l: u32| d.text(l);
     for i in 0..d.len() as u32 {
         if d.is(i, IMPORT) {
@@ -999,11 +1085,14 @@ fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
                     let m = text(n);
                     let local = m.split('.').next().unwrap_or("");
                     let (m, e, local) = (syms.sym(m), syms.sym(""), syms.sym(local));
+                    v.module_text.push((i, m));
                     v.import_alias.push((i, n, m, e, local));
                 } else if d.is(n, ALIASED) {
                     for dn in d.child_by(n, F_NAME) {
+                        let m = syms.sym(text(dn));
+                        v.module_text.push((i, m));
                         for al in d.child_by(n, F_ALIAS) {
-                            let (m, e, l) = (syms.sym(text(dn)), syms.sym(""), syms.sym(text(al)));
+                            let (e, l) = (syms.sym(""), syms.sym(text(al)));
                             v.import_alias.push((i, n, m, e, l));
                         }
                     }
@@ -1052,6 +1141,10 @@ fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
             let m = syms.sym(m);
             v.impmod.push((i, m));
         }
+        for m in &module_text {
+            let m = syms.sym(m);
+            v.module_text.push((i, m));
+        }
         for n in d.child_by(i, F_NAME) {
             for m in &module_text {
                 if d.is(n, DOTTED) {
@@ -1071,10 +1164,11 @@ fn imports(d: &Doc, pkg: &[&str], syms: &mut Interner, v: &mut DocScopes) {
 }
 
 /// One document's layers (python/scopes' numbering), its exits' rows into `v`.
-fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of: &FxHashMap<i64, Vec<Sym>>, (qualname, module): (Sym, Sym), v: &mut DocScopes) {
+fn document(d: &Doc, syms: &mut Interner, impmods_of: &FxHashMap<u32, Vec<Sym>>, site_of: &FxHashMap<i64, Vec<Sym>>, (qualname, module): (Sym, Sym), v: &mut DocScopes) {
     let n = d.len();
     let all = || 0..n as u32;
     let root_modules: Vec<u32> = all().filter(|&l| d.is(l, MODULE)).collect();
+    v.modnode.extend(root_modules.iter().copied());
     // ---- layer 1: names read, raw bindings, targets. One pass in tape order: a parent before its children.
     let mut nameref: Vec<(u32, Sym)> = Vec::new();
     let mut rdefn: Vec<(u32, Sym, u32)> = Vec::new();
@@ -1175,8 +1269,9 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             }
         }
     }
-    // The imports' raw bindings (python/imports): ribind's (by name: no exit reads its qualified name) and irel_open's
+    // The imports' raw bindings (python/imports): ribind's (with qualified name for `ibind`) and irel_open's
     // untracked targets.
+    let mut ribind_q: Vec<(u32, Sym, Sym)> = Vec::new();
     let mut ribind: FxHashSet<(u32, Sym)> = FxHashSet::default();
     for i in all() {
         let im = d.mask[i as usize];
@@ -1189,23 +1284,37 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         }
         if im & IMPORT_FROM != 0 {
             // rifrom needs impmod; irel_open is a relative import without one.
-            let has_mod = with_module.contains(&d.cell(i));
+            let mods: &[Sym] = impmods_of.get(&i).map_or(&[][..], Vec::as_slice);
+            let has_mod = !mods.is_empty();
             let rel_open = !has_mod && d.child_by(i, F_MODULE_NAME).any(|mn| d.is(mn, RELATIVE));
             for nm in d.child_by(i, F_NAME) {
                 if d.is(nm, DOTTED) {
-                    let x = syms.sym(d.text(nm));
+                    let y = d.text(nm);
+                    let x = syms.sym(y);
                     if has_mod {
                         ribind.insert((s, x));
+                        for &m in mods {
+                            let ms = syms.syms[m as usize].clone();
+                            let q = syms.sym(&dot(&ms, y));
+                            ribind_q.push((s, x, q));
+                        }
                     }
                     if rel_open {
                         rotgt.insert((s, x));
                     }
                 } else if d.is(nm, ALIASED) {
-                    let named = d.child_by(nm, F_NAME).next().is_some();
+                    let names: Vec<&str> = d.child_by(nm, F_NAME).map(|n| d.text(n)).collect();
                     for al in d.child_by(nm, F_ALIAS) {
                         let x = syms.sym(d.text(al));
-                        if has_mod && named {
+                        if has_mod && !names.is_empty() {
                             ribind.insert((s, x));
+                            for &m in mods {
+                                let ms = syms.syms[m as usize].clone();
+                                for &y in &names {
+                                    let q = syms.sym(&dot(&ms, y));
+                                    ribind_q.push((s, x, q));
+                                }
+                            }
                         }
                         if rel_open {
                             rotgt.insert((s, x));
@@ -1217,11 +1326,20 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             for nm in d.child_by(i, F_NAME) {
                 if d.is(nm, DOTTED) {
                     for c in d.child_at(nm, 0) {
-                        ribind.insert((s, syms.sym(d.text(c))));
+                        let t = syms.sym(d.text(c));
+                        ribind.insert((s, t));
+                        ribind_q.push((s, t, t));
                     }
-                } else if d.is(nm, ALIASED) && d.child_by(nm, F_NAME).next().is_some() {
-                    for al in d.child_by(nm, F_ALIAS) {
-                        ribind.insert((s, syms.sym(d.text(al))));
+                } else if d.is(nm, ALIASED) {
+                    let names: Vec<Sym> = d.child_by(nm, F_NAME).map(|n| syms.sym(d.text(n))).collect();
+                    if !names.is_empty() {
+                        for al in d.child_by(nm, F_ALIAS) {
+                            let a = syms.sym(d.text(al));
+                            ribind.insert((s, a));
+                            for &m in &names {
+                                ribind_q.push((s, a, m));
+                            }
+                        }
                     }
                 }
             }
@@ -1480,6 +1598,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         while at < walk.len() {
             let s = walk[at];
             at += 1;
+            v.walk.push((nn, x, s));
             let bound = bound_in(s, x);
             let gbefore = gbind.get(&(s, x)).is_some_and(|bs| bs.iter().any(|&b| cell(b) < ncell && !d.within(nn, b)));
             let cls_late = bound
@@ -1615,162 +1734,182 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
     }
     v.tp_ref.extend(tp_ref.iter().copied());
     v.bind_only.extend(all().filter(|&l| bind_only[l as usize]));
+    v.aug_target.extend(all().filter(|&l| aug_target[l as usize]));
+    for &(s, x) in defn.keys().chain(asg.keys()).chain(params.iter()).chain(otgt.iter()).chain(ibind.iter()) {
+        v.bound_in.push((s, x));
+    }
+    for c in all() {
+        if d.is(c, CLASS) {
+            v.bound_in.push((c, qualname));
+            v.bound_in.push((c, module));
+        }
+        if d.is(c, COMP) {
+            if let Some(fc) = first_for(c) {
+                let min_idx = d.idx[fc as usize];
+                for &g in d.children(c) {
+                    if d.is(g, FOR_IN) && d.idx[g as usize] == min_idx {
+                        v.first_for.push((c, g));
+                    }
+                }
+            }
+        }
+    }
+    for (&(s, x), ts) in &decl {
+        v.decl.extend(ts.iter().map(|&t| (s, x, t)));
+    }
+    for &(s, x, q) in &ribind_q {
+        for t in home(s, x) {
+            v.ibind.push((t, x, q));
+        }
+    }
+    v.otgt.extend(otgt.iter().copied());
+    v.rasg.extend(rasg.iter().copied());
+    v.tgt.extend(all().filter(|&l| tgt[l as usize]));
+    v.tscope.extend(tscope.iter().copied());
 }
 
 /// The relations of python/references' per-file cone `python.refs` makes (P3: references-defs and references.rerail's
 /// per-file relations), python.scopes' exits read by its value, with their digests (as `SCOPES_RELATIONS`).
 pub const REFS_RELATIONS: &[(&str, u64)] = &[
-    ("reference_def", 0xccc07fa70748f777),
+    ("reference_def", 0x258e000f6ef8943c),
     ("rf_annot", 0xb91b8708902b5fab),
-    ("rf_annot_head", 0x46924495d2ce9339),
-    ("rf_any_named", 0x4d0ac2f3faea1e3c),
-    ("rf_attr", 0xe88cb40b8ce5e33b),
-    ("rf_bare_declared", 0xd6db42d80851cbc8),
-    ("rf_base", 0xe49ab04ad41b6e64),
-    ("rf_bind", 0x032c5d7db8cd6044),
-    ("rf_bound_at", 0xafb5e41a0a8775d3),
+    ("rf_annot_head", 0x64985f6e5390fdbd),
+    ("rf_any_named", 0xdde8b8a8ecff6bd8),
+    ("rf_attr", 0x486bf8cbd3771ce7),
+    ("rf_bare_declared", 0xe2925358e997060b),
+    ("rf_base", 0xddbf73f51801f8ce),
+    ("rf_bind", 0xea102eabc3a0d3a4),
+    ("rf_bound_at", 0xfcd10d6e323ccdea),
     ("rf_bscope", 0x7ea970ef98df7fa4),
-    ("rf_builtin", 0xe7ed76beefa4b94b),
-    ("rf_class_name", 0x525596318b7bf560),
-    ("rf_class_named", 0xb5dd1a572558d35c),
-    ("rf_class_own", 0xf4de0ea84650f5b5),
+    ("rf_builtin", 0x51a60168d9da87c6),
+    ("rf_class_name", 0x90058bcf2e7a980d),
+    ("rf_class_named", 0xc5d9a211c437f752),
+    ("rf_class_own", 0xf6e59d3bd0b2806b),
     ("rf_cls_at", 0xaa9e983d124e978d),
-    ("rf_cond", 0x0fac17c49cb43fc4),
-    ("rf_crossing", 0xebb40d9713c6bd1d),
-    ("rf_dcond", 0x4172fcb6ac8e2311),
+    ("rf_cond", 0x474d0d87c585cfc2),
+    ("rf_crossing", 0x41d8b1aac57c99de),
+    ("rf_dcond", 0x75aa89ee6196ef3e),
     ("rf_dead_import", 0xed00bf28d7158882),
     ("rf_dec_callee", 0xfcac61df1ca7d52a),
     ("rf_dec_child", 0xb6962154282b1e2e),
     ("rf_dec_code", 0x83272ed486cb76f1),
     ("rf_dec_fn", 0xbf1ac20044aee7b8),
     ("rf_dec_last", 0x560bf365930e9fe0),
-    ("rf_dec_name", 0xc30782002841b23d),
-    ("rf_decl_cls", 0xd34ccbba5015821b),
-    ("rf_decl_def", 0xbc4d34f20aecdf3c),
-    ("rf_decl_fn", 0x8e2f45e31f2f8f34),
-    ("rf_declared", 0x931b117e7546f2bc),
+    ("rf_dec_name", 0x1e523aea94878c06),
+    ("rf_decl_cls", 0xba918e3e378784aa),
+    ("rf_decl_def", 0xf27a23cdfcf5b396),
+    ("rf_decl_fn", 0x66460a8dfb3c5f2c),
+    ("rf_declared", 0x9eae0f0c0b13ab58),
     ("rf_def", 0xe8c56521e2570aba),
     ("rf_deleted", 0x5a584dfd20b2a49c),
     ("rf_doc_name", 0x5554da4e57108669),
-    ("rf_expr", 0x39a530fb63884f37),
-    ("rf_fcond", 0x5a46a835d67c5f00),
-    ("rf_field_decl", 0x9837f531e89f75f9),
-    ("rf_field_key", 0x8299825e1f5e9c02),
+    ("rf_expr", 0xcce7e783ae7cd14f),
+    ("rf_fcond", 0x59a4f5b1461640db),
+    ("rf_field_decl", 0x71eb69854a39c25c),
+    ("rf_field_key", 0x304e4528fc2588a8),
     ("rf_file_open", 0x778a57b5187c27bb),
-    ("rf_fn_at", 0x1b384aca8cd0d984),
-    ("rf_fn_body", 0x18d4eae2d59529d8),
-    ("rf_fn_follows", 0x1598434ee0aff974),
-    ("rf_fn_in", 0xa2c0394b411ed7bf),
-    ("rf_fn_last", 0x6d03e4d178c84922),
-    ("rf_fn_last_at", 0x42a2cacbed880103),
-    ("rf_fn_n", 0xf57f1c989c07cd39),
-    ("rf_fn_read", 0x1954d2f249cab505),
-    ("rf_fn_seen", 0x7d0227289b4cef32),
-    ("rf_fn_seen_at", 0x1d8b3877d5230910),
-    ("rf_forward", 0x13c31bedfd25ea3c),
+    ("rf_fn_at", 0x9aafbfa0f0644bf8),
+    ("rf_fn_body", 0x6b1859ecb4b7e106),
+    ("rf_fn_follows", 0x53213ed2bbfde101),
+    ("rf_fn_in", 0xbf05295953d43e30),
+    ("rf_fn_last", 0xb2e5acf03400b1c7),
+    ("rf_fn_last_at", 0x62aa25c040e56704),
+    ("rf_fn_n", 0x6892a5456cdf58f4),
+    ("rf_fn_read", 0xb44f92f9ece64b25),
+    ("rf_fn_seen", 0xd9c560df642e9d5c),
+    ("rf_fn_seen_at", 0xb187dbce208b0a16),
+    ("rf_forward", 0x3f0f52d3030fc3b1),
     ("rf_from_at", 0x32463c09b472be91),
-    ("rf_from_function", 0x8184ca8b089c7c04),
+    ("rf_from_function", 0x7d65a624a2ac2eec),
     ("rf_future", 0x0393cb12a0133d62),
-    ("rf_has_resolved", 0x0a305275de253b36),
-    ("rf_head", 0x5fcd90406b2f346d),
-    ("rf_head_open", 0xf500f3cda2f4f2fe),
+    ("rf_has_resolved", 0xd9dcdc162de0da5d),
+    ("rf_head", 0xa810890c7562f0a2),
+    ("rf_head_open", 0x979c6642f5577429),
     ("rf_import_target", 0xa861a3c2be2a84b9),
     ("rf_imported", 0x14d96728e61871d5),
-    ("rf_in", 0x58dd32ba87b7fd94),
+    ("rf_in", 0xc197d66d2bc709c2),
     ("rf_in_annot", 0x37f497ec487ac94b),
-    ("rf_in_body", 0xd63943a3e4fabadd),
-    ("rf_in_loop", 0x3c3e4b4b2d94099f),
-    ("rf_init", 0x6cab4d70b577e3fd),
-    ("rf_init_arg", 0x816a1b000ecb7e39),
-    ("rf_init_def", 0xdf26992eb7f61a78),
-    ("rf_init_later", 0xd8f76dae7cc1f09b),
-    ("rf_init_named", 0x4e4850fa71b468e6),
-    ("rf_init_param", 0x9b94e45a1741fd06),
+    ("rf_in_body", 0x7b158aac8a957110),
+    ("rf_in_loop", 0xd9834cc92a263925),
+    ("rf_init", 0xef7631c5fa362ee7),
+    ("rf_init_arg", 0x92d58bed374dadf3),
+    ("rf_init_def", 0x16972ddc63385e91),
+    ("rf_init_later", 0x271717d9446e2a4a),
+    ("rf_init_named", 0xb6858ba4c49d9320),
+    ("rf_init_param", 0xdfb7510596fa1bab),
     ("rf_is_class", 0xe6ed88428aeaede3),
     ("rf_is_function", 0x497c1d7161fa8a44),
-    ("rf_is_param_head", 0x059e911c5d7a7909),
-    ("rf_keyword_only", 0x931cd0197a8cdd6e),
-    ("rf_local", 0xdb16e6ab15784431),
-    ("rf_mbind", 0xc8c2487b5bf6bf6c),
-    ("rf_member_import", 0x1a66f6dce7fe42c3),
-    ("rf_member_key", 0x69c5ddb24ee48361),
-    ("rf_member_scope", 0x8cbb066fb03feac7),
-    ("rf_mlast", 0x792dbf3314631eaa),
-    ("rf_mlatest", 0x129405236940e27c),
-    ("rf_mlatest_at", 0x76708d4e7fa0bc83),
-    ("rf_mlive", 0x7f4c303a2a507b42),
-    ("rf_mlive_n", 0xeb0c077ec1df155a),
-    ("rf_mlive_other", 0x6fb60d8eb5cd79b5),
+    ("rf_is_param_head", 0x80f029fa9455bd1a),
+    ("rf_keyword_only", 0x3cbbf0366f778e18),
+    ("rf_local", 0x8cde83f1ab169c6e),
+    ("rf_mbind", 0xdab7e42016518db7),
+    ("rf_member_import", 0x751ffdf3fcd02d7b),
+    ("rf_member_key", 0xd2d5e8ba9c3adf29),
+    ("rf_member_scope", 0xb21e277a8302e8c6),
+    ("rf_mlast", 0x0681a32ee19302da),
+    ("rf_mlatest", 0x819cc534536ba68f),
+    ("rf_mlatest_at", 0x69a9c31ebae8f407),
+    ("rf_mlive", 0xda5842eebb6de054),
+    ("rf_mlive_n", 0x88cb39e84145e289),
+    ("rf_mlive_other", 0x4165300d20bbbde4),
     ("rf_module", 0xbe2ae2875e451581),
     ("rf_module_name", 0x611b6bd667937244),
-    ("rf_mreset", 0xaa39de946fb6f91a),
-    ("rf_muncond", 0x33176ec4e7f84707),
-    ("rf_named", 0x39ec44fc59aecc54),
-    ("rf_named_class", 0x527b0757bdce7aa0),
-    ("rf_named_def", 0xad50d5116137bdca),
-    ("rf_named_fn", 0xc2476ad601b14b62),
-    ("rf_named_sym", 0x27f401f87a3d02ac),
-    ("rf_names", 0xac49ff3271be269a),
-    ("rf_nested", 0x877012d4e569e123),
-    ("rf_nonclass_name", 0x499d9f6f09924603),
+    ("rf_mreset", 0x542d5c0fedc72661),
+    ("rf_muncond", 0x3bdc8bd0442c7854),
+    ("rf_named", 0xc0228546966fcb9d),
+    ("rf_named_class", 0x19ff6225ab5a3be7),
+    ("rf_named_def", 0x9cb209b96900c725),
+    ("rf_named_fn", 0xd00249a1cd37900e),
+    ("rf_named_sym", 0x93bdb1ba27f73c5e),
+    ("rf_names", 0x3761d9a0e86d4a1b),
+    ("rf_nested", 0xc75139ec558d59ea),
+    ("rf_nonclass_name", 0x20605d8a9d84f3e6),
     ("rf_object", 0x5e8cd2a161095cce),
-    ("rf_opaque", 0x35e02d5b253cd433),
-    ("rf_opaque_site", 0x7c0291f01f3983d4),
-    ("rf_owner", 0xe7d5c6a822ac8e3d),
-    ("rf_owner_class", 0xdf84858952226f99),
-    ("rf_param_of", 0x4ea4c178f234eda7),
-    ("rf_param_site", 0x445df68d2d3ceffc),
+    ("rf_opaque", 0x22bd78db2c997a43),
+    ("rf_opaque_site", 0x569f3203c348e577),
+    ("rf_owner", 0x4abd8bebb8f8a7b7),
+    ("rf_owner_class", 0xd43ddd7d2572788d),
+    ("rf_param_of", 0x583dfeed911ce5cc),
+    ("rf_param_site", 0xde2228b36945908f),
     ("rf_param_splat", 0x47167db0428bd1d4),
     ("rf_path_module", 0x3b377b2962ef11fa),
-    ("rf_plain_attr", 0x0f2aede409f194ed),
-    ("rf_positional_only", 0x707985bf29a36be2),
+    ("rf_plain_attr", 0x8816f4c879defb3d),
+    ("rf_positional_only", 0x66c2a41fc3c0edf9),
     ("rf_pydoc", 0xcfbffc311bf08b22),
-    ("rf_qn", 0xcc19569c5ff04c74),
+    ("rf_qn", 0xac1db6370833ded1),
     ("rf_read", 0xc7b4653501819fe6),
-    ("rf_rebound", 0x3c409217b0f1e044),
-    ("rf_receiver_name", 0x342ca43f0f2e00db),
-    ("rf_redefines", 0xa1aada6f341ea4bc),
-    ("rf_ref", 0x0cc4155225092154),
-    ("rf_ref_sym", 0x73743df9357d5e50),
-    ("rf_resolved", 0x59a1f1bfc630566e),
-    ("rf_same_qn", 0x804f632b14260fb5),
+    ("rf_rebound", 0xd1f31cea34130968),
+    ("rf_receiver_name", 0x9bc62c692fca22ca),
+    ("rf_redefines", 0xd738b8bac5ecbdfa),
+    ("rf_ref", 0x13fb3703b5c8fddd),
+    ("rf_ref_sym", 0xe8ba189a828062e8),
+    ("rf_resolved", 0x02da7ab81e1e3b25),
+    ("rf_same_qn", 0x483eb1760a02e193),
     ("rf_scope_out", 0x6fbf46a94019af3d),
-    ("rf_seen_at", 0x66f1cea5fd348595),
-    ("rf_seen_bind", 0xeb1192728cec36ba),
+    ("rf_seen_at", 0x1c06f74cf1985cdb),
+    ("rf_seen_bind", 0x766f31412c3099f6),
     ("rf_selfish", 0x4cd432f871858245),
-    ("rf_shadowed", 0xad4bec1e2e6ce74e),
-    ("rf_sib_earlier", 0x01ca1819da398a5c),
-    ("rf_sib_match", 0xdb33b9dd87ccf8c6),
-    ("rf_sib_sym", 0x3e97fb47ecd3ad08),
-    ("rf_sibling", 0xea928eeaac83d61b),
+    ("rf_shadowed", 0xd01e72b80d56b198),
+    ("rf_sib_earlier", 0x2f15ca129d63cbbe),
+    ("rf_sib_match", 0x845c9cc4ab81ab1d),
+    ("rf_sib_sym", 0xc9269467baad6bb6),
+    ("rf_sibling", 0x9364d52a1af17344),
     ("rf_site", 0xb6b7caacb15723e2),
-    ("rf_spelled", 0x2134486992b66047),
+    ("rf_spelled", 0x3710b6f0699a21da),
     ("rf_start", 0xb444e6ccbd113ce8),
-    ("rf_sym", 0x794bc0281e8de4fe),
-    ("rf_sym_open", 0x9ac46d4367cf1b39),
-    ("rf_top", 0x0907eb59557aecac),
+    ("rf_sym", 0xf34a3470bafd8a53),
+    ("rf_sym_open", 0xd5ace2f2534d9346),
+    ("rf_top", 0x8788bb6d5ffcf92c),
     ("rf_unparen", 0xe109d66fa1e41eb1),
     ("rf_unparen_in", 0xe93d726ab5aaeea8),
-    ("rf_unq_bare", 0x75e4713ba3e6ee75),
-    ("rf_unq_sym", 0x94393324f7709e79),
-    ("rf_value_head", 0x4beaea99428cb9da),
-    ("rf_value_last", 0x3de5abb007734322),
-    ("rr_demand_agg_rr_h_agg_0548ce070cc82c1910f379d3af8cfa0f", 0x65400849d40cab4c),
-    ("rr_demand_agg_rr_h_agg_93d80139c80f125520a1c7551d6c2de5", 0x8b3cd6b384df0e04),
-    ("rr_demand_agg_rr_h_agg_e5df44ec480c3798c0460bd8c32cac1a", 0xd8cbe374e8bc2001),
-    ("rr_h_agg_0548ce070cc82c1910f379d3af8cfa0f", 0x1f52a4074fb5dee7),
-    ("rr_h_agg_93d80139c80f125520a1c7551d6c2de5", 0xf6d0755ffc886c63),
-    ("rr_h_agg_e5df44ec480c3798c0460bd8c32cac1a", 0x58ecd829f547868b),
-    ("rr_h_cover_a1d62f46a361a5836710c487fbd0401b", 0x5007be7c8533ed70),
-    ("rr_h_ctx_6d61002a0a250dbb1e9668c4615a5537", 0xf9bcf060ee272ced),
+    ("rf_unq_bare", 0xff5af8647484b223),
+    ("rf_unq_sym", 0x2cf06c515fd3d855),
+    ("rf_value_head", 0x2cf40b1c29230506),
+    ("rf_value_last", 0xb42969d621891ccf),
+    ("rr_h_agg_0548ce070cc82c1910f379d3af8cfa0f", 0xfb7cf7fee52b3c18),
+    ("rr_h_agg_31a69a48d3698c7a757dfebb43523d5f", 0xf6e6c0cd69be2a74),
+    ("rr_h_agg_93d80139c80f125520a1c7551d6c2de5", 0xc691f0bd27c18d82),
     ("start", 0xb444e6ccbd113ce8),
-];
-
-/// python.aliases' relations (`Executor::relations`).
-pub const ALIASES_RELATIONS: &[(&str, u64)] = &[
-    ("rf_alias_target", 0x4c239d37c2a18e45),
-    ("rf_aliased", 0x1260a700cff8f136),
-    ("rf_binder", 0x8009819e33e66f49),
 ];
 
 /// `python.refs`: the reference graph's per-file part, each document's definitions, references and what it binds for
@@ -1797,9 +1936,6 @@ const REFS_EXITS: &[(&str, &[&str])] = &[
     ("rf_any_named", &["int", "sym"]),
     ("rf_member_import", &["int", "sym", "sym"]),
     ("rf_member_key", &["int", "sym"]),
-    ("rf_alias_target", &["int", "sym", "sym"]),
-    ("rf_aliased", &["int", "sym"]),
-    ("rf_binder", &["int", "sym"]),
     ("rf_module_name", &["int", "sym"]),
     ("rf_field_key", &["int", "sym"]),
     ("rf_field_decl", &["int", "sym", "sym", "sym"]),
@@ -1812,9 +1948,6 @@ const REFS_EXITS: &[(&str, &[&str])] = &[
     ("rf_sym_open", &["int", "sym"]),
     ("rf_file_open", &["int"]),
 ];
-/// python.refs' exits: `REFS_EXITS` but those python.aliases makes (`ALIASES_EXITS`), whose rows here are the parts
-/// that do not read `rf_module_alias` (`rf_aliased`'s and `rf_binder`'s) or none (`rf_alias_target`).
-static REFS_OUT: std::sync::LazyLock<Vec<(&'static str, &'static [&'static str])>> = std::sync::LazyLock::new(|| REFS_EXITS.iter().copied().filter(|(n, _)| !ALIASES_EXITS.iter().any(|(a, _)| a == n)).collect());
 
 const X_REFERENCE_DEF: usize = 0;
 const X_REF_SYM: usize = 1;
@@ -1832,20 +1965,17 @@ const X_BASE: usize = 12;
 const X_ANY_NAMED: usize = 13;
 const X_MEMBER_IMPORT: usize = 14;
 const X_MEMBER_KEY: usize = 15;
-const X_ALIAS_TARGET: usize = 16;
-const X_ALIASED: usize = 17;
-const X_BINDER: usize = 18;
-const X_MODULE_NAME: usize = 19;
-const X_FIELD_KEY: usize = 20;
-const X_FIELD_DECL: usize = 21;
-const X_INIT_PARAM: usize = 22;
-const X_INIT_NAMED: usize = 23;
-const X_DECLARED: usize = 24;
-const X_BARE_DECLARED: usize = 25;
-const X_DOC_NAME: usize = 26;
-const X_OPAQUE: usize = 27;
-const X_SYM_OPEN: usize = 28;
-const X_FILE_OPEN: usize = 29;
+const X_MODULE_NAME: usize = 16;
+const X_FIELD_KEY: usize = 17;
+const X_FIELD_DECL: usize = 18;
+const X_INIT_PARAM: usize = 19;
+const X_INIT_NAMED: usize = 20;
+const X_DECLARED: usize = 21;
+const X_BARE_DECLARED: usize = 22;
+const X_DOC_NAME: usize = 23;
+const X_OPAQUE: usize = 24;
+const X_SYM_OPEN: usize = 25;
+const X_FILE_OPEN: usize = 26;
 
 /// The kinds python/references' per-file rules name, by bit.
 const R_KINDS: &[&str] = &[
@@ -2223,13 +2353,16 @@ impl Executor for Refs {
         REFS_RELATIONS
     }
     fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
-        &REFS_OUT
+        REFS_EXITS
     }
     fn reads(&self) -> &'static [&'static str] {
         &["doc", "guest_of", "builtin", "unpackaged", "tape_error", "references_given", "references_include", "references_exclude", "references_sibling", "references_field"]
     }
     fn tape(&self) -> &'static [&'static str] {
         &["kind"]
+    }
+    fn boundary(&self) -> &'static [&'static str] {
+        BOUNDARY
     }
     fn calls(&self) -> &'static [&'static str] {
         &["python.scopes"]
@@ -2404,15 +2537,16 @@ impl Executor for Refs {
     }
     fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
         let v = value.downcast_ref::<RefsValue>().ok_or("python.refs: a value of another executor")?;
-        let name = REFS_OUT.get(exit).ok_or_else(|| format!("python.refs: no exit {exit}"))?.0;
-        let x = REFS_EXITS.iter().position(|(n, _)| *n == name).ok_or_else(|| format!("python.refs: no exit {name}"))?;
-        if x == X_FILE_OPEN {
+        if exit >= REFS_EXITS.len() {
+            return Err(format!("python.refs: no exit {exit}"));
+        }
+        if exit == X_FILE_OPEN {
             for d in v.docs.iter().filter(|d| d.file_open) {
                 out.push(&[d.key]);
             }
             return Ok(());
         }
-        refs_rows(batch, &v.syms, v.docs.iter().map(|d| (d, d.rows[x].as_slice())), x, out);
+        refs_rows(batch, &v.syms, v.docs.iter().map(|d| (d, d.rows[exit].as_slice())), exit, out);
         Ok(())
     }
 }
@@ -2443,82 +2577,6 @@ fn refs_rows<'a>(batch: &Batch, syms: &[String], docs: impl Iterator<Item = (&'a
             }
             out.push(&row);
         }
-    }
-}
-
-/// `python.aliases`: python/references' `rf_alias_target`, `rf_aliased` and `rf_binder`, the part of the reference
-/// graph's per-file relations that reads `rf_module_alias`, made across files from python.refs' `rf_member_import`
-/// (decision 0766). A stage makes python.refs' value before `rf_module_alias` exists; this executor reads that value
-/// (`calls`) and `rf_module_alias`, so python.refs' value is one, read alike by every stage.
-pub struct Aliases;
-
-const ALIASES_EXITS: &[(&str, &[&str])] = &[("rf_alias_target", &["int", "sym", "sym"]), ("rf_aliased", &["int", "sym"]), ("rf_binder", &["int", "sym"])];
-const ALIAS_X: [usize; 3] = [X_ALIAS_TARGET, X_ALIASED, X_BINDER];
-
-/// python.aliases' value: python.refs' (its symbols), and each of its documents' rows of the three exits, flat.
-pub struct AliasesValue {
-    refs: Arc<RefsValue>,
-    rows: Vec<[Vec<u32>; 3]>,
-}
-
-impl Executor for Aliases {
-    fn name(&self) -> &'static str {
-        "python.aliases"
-    }
-    fn version(&self) -> u32 {
-        1
-    }
-    fn relations(&self) -> &'static [(&'static str, u64)] {
-        ALIASES_RELATIONS
-    }
-    fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
-        ALIASES_EXITS
-    }
-    fn reads(&self) -> &'static [&'static str] {
-        &["rf_module_alias"]
-    }
-    fn calls(&self) -> &'static [&'static str] {
-        &["python.refs"]
-    }
-    fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
-        ALIASES_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let _span = crate::code_rule_dsl::logic::profile::span(|| "python.aliases".to_owned());
-        let refs = call.value::<RefsValue>("python.refs")?.ok_or("python.aliases: python.refs' value is of another type")?;
-        let module_alias: Vec<i64> = call.read_opt("rf_module_alias").map_or_else(Vec::new, |r| (0..r.len()).map(|i| r.value(i, 1)).collect());
-        let texts = (call.call.texts)(&module_alias)?;
-        let aliased: FxHashSet<&str> = texts.iter().map(String::as_str).collect();
-        // rf_alias_target(d, p, t) :- rf_member_import(d, p, t), t != p, !rf_module_alias(_, t); rf_aliased(d, p) :-
-        // rf_alias_target(d, p, _), and python.refs' part (rf_field_key); rf_binder(d, p) :- rf_aliased(d, p), and
-        // python.refs' part.
-        let rows = refs
-            .docs
-            .iter()
-            .map(|d| {
-                let mut target = Vec::new();
-                let mut keys = Vec::new();
-                for r in d.rows[X_MEMBER_IMPORT].chunks(2) {
-                    let (k, q) = (r[0], r[1]);
-                    if k != q && !aliased.contains(refs.syms[q as usize].as_str()) {
-                        target.extend_from_slice(&[k, q]);
-                        keys.push(k);
-                    }
-                }
-                let sorted = |mut v: Vec<u32>, w: usize| {
-                    sort_dedup_flat(&mut v, w);
-                    v
-                };
-                let a: Vec<u32> = keys.iter().copied().chain(d.rows[X_ALIASED].iter().copied()).collect();
-                let b: Vec<u32> = keys.iter().copied().chain(d.rows[X_BINDER].iter().copied()).collect();
-                [sorted(target, 2), sorted(a, 1), sorted(b, 1)]
-            })
-            .collect();
-        Ok(Arc::new(AliasesValue { refs, rows }))
-    }
-    fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
-        let v = value.downcast_ref::<AliasesValue>().ok_or("python.aliases: a value of another executor")?;
-        let x = *ALIAS_X.get(exit).ok_or_else(|| format!("python.aliases: no exit {exit}"))?;
-        refs_rows(batch, &v.refs.syms, v.refs.docs.iter().zip(&v.rows).map(|(d, r)| (d, r[exit].as_slice())), x, out);
-        Ok(())
     }
 }
 
@@ -3208,7 +3266,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     for &(k, q) in &member_import {
         out.put(X_MEMBER_IMPORT, &[k, q]);
         out.put(X_MEMBER_KEY, &[k]);
-        // rf_alias_target, and its part of rf_aliased and rf_binder, read rf_module_alias: python.aliases' (`Aliases`).
     }
     // rf_field_decl, rf_field_key.
     for a in all() {
@@ -3233,8 +3290,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 let key = format!("{}.{}", syms.get(c), syms.get(x));
                 let key = syms.sym(&key);
                 out.put(X_FIELD_KEY, &[key]);
-                out.put(X_ALIASED, &[key]);
-                out.put(X_BINDER, &[key]);
             }
         }
     }
@@ -3269,7 +3324,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             }
             for &name in &spellings {
                 out.put(X_ANY_NAMED, &[name]);
-                out.put(X_BINDER, &[name]);
                 if let Some(s) = sym[f as usize] {
                     out.put(X_NAMED_SYM, &[name, s]);
                     if is_function(f) {
@@ -3291,9 +3345,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         if let (Some(b), Some(s)) = (qn[f as usize], sym[f as usize]) {
             out.put(X_NAMED_CLASS, &[def_name[f as usize].unwrap_or_default(), b, s]);
         }
-    }
-    for &d in &member_names {
-        out.put(X_BINDER, &[d]);
     }
     // ---- rf_init_param, rf_init_named: the constructor's parameters, with the setting's fields.
     if ctx.fields {
@@ -3492,7 +3543,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     }
     for q in opaque {
         out.put(X_OPAQUE, &[q]);
-        out.put(X_BINDER, &[q]);
     }
     let _ = builtin;
 }
