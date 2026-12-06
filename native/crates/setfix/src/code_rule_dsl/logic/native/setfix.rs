@@ -832,6 +832,7 @@ fn held_record(rel: &InRel) -> Arc<rerail_exec::plan_at::held::HeldRel> {
             },
             kills: rel.start_kills().map(|k| k.iter().copied().collect()).unwrap_or_default(),
         }),
+        shared_orders: Arc::default(),
     })
 }
 
