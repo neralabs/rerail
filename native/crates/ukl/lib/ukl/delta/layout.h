@@ -352,6 +352,8 @@
 #define CH_AGG_G 0u
 #define CH_AGG_M 1u
 #define CH_AGG_C 2u
+#define CH_AGG_S 3u
+#define CH_AGG_PARTS 4u
 #define CH_MAX_AGGS 32u
 #define CH_AGG_BYTES 168u
 #define CH_AR_K 0u
@@ -369,6 +371,8 @@
 #define CH_ITEM_AGG_REC 16u
 #define CH_AGGS_AT 576u
 #define CH_ALIST_AT 580u
+#define CH_SAGGS_AT 592u
+#define CH_SALIST_AT 596u
 #define CH_ADESC_AT 584u
 #define CH_NAGGS_AT 588u
 #define CH_PART_RULE 0u
@@ -376,6 +380,8 @@
 #define CH_PART_BODY 2u
 #define CH_WAVE_CONTEXT 3u
 #define CH_WAVE_BODY 4u
+#define CH_WAVE_SINGLE_CONTEXT 5u
+#define CH_WAVE_SINGLE_BODY 6u
 #define CH_HEAD_AGG_SHIFT 25u
 #define CH_HEAD_AGG_MASK 234881024u
 #define CH_WH_EMPTY 536870912u
@@ -433,10 +439,9 @@
 #define CH_WHY_BAD_OP 7u
 #define CH_WHY_BAD_TERM 8u
 #define CH_WHY_NEG_RECURSIVE 9u
-#define CH_WHY_AGG_SINGLE 12u
-#define CH_WHY_AGG_RECURSIVE 13u
-#define CH_WHY_AGG_FORM 14u
-#define CH_WHY_AGG_UNBOUND 15u
+#define CH_WHY_AGG_RECURSIVE 12u
+#define CH_WHY_AGG_FORM 13u
+#define CH_WHY_AGG_UNBOUND 14u
 #define CH_WHY_FN_UNKNOWN 10u
 #define CH_WHY_FN_UNBOUND 11u
 #define CH_WIDEST_AT 528u
@@ -546,6 +551,8 @@
 #define PX_BUCKETS 3u
 #define PX_NEXT 4u
 #define RUN_ROW 2147483648u
+#define EMPTY_ROW 1073741824u
+#define EMPTY_NONE 2147483647u
 #define WHY_FIX_PATTERNS 5u
 #define S_CHAIN 0u
 #define S_DOCS 1u
@@ -611,6 +618,7 @@
 #define RL_N_AT 320u
 #define RL_SHAPES_AT 324u
 #define RL_STRATUM_AT 328u
+#define RL_PART_AT 332u
 #define RL_AT 384u
 #define RL_WORDS 8u
 #define RL_SYM 0u

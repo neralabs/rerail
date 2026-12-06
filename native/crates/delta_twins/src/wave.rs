@@ -104,6 +104,13 @@ pub const MAX_STRIDE: usize = T_COLS + ch::MAX_STEPS;
 
 /// A tuple, read: its words.
 pub type Tuple = [u32; MAX_STRIDE];
+/// An aggregate's probe of its `G` that reads an empty group as one row of 0 (R14, S4; `chains::WH_EMPTY`): the frame
+/// column of the empty cell. `EMPTY_NONE` where no row holds the key (its key read where the probe bound it, its value
+/// 0); `id | EMPTY_ROW` for the empty cell's change beside row `id` of the change, whose key it shares (its value 0, its
+/// key `id`'s, read in the state that holds `id`). A trace's row ids stay below `EMPTY_ROW`; `RUN_ROW` is the bit above.
+pub const EMPTY_ROW: u32 = 1 << 30;
+pub const EMPTY_NONE: u32 = EMPTY_ROW | (EMPTY_ROW - 1);
+
 /// A head's row, read: its columns (its arity the head step's).
 pub type Row = [i64; ch::MAX_ARITY];
 
@@ -160,6 +167,10 @@ pub const RL_SHAPES_AT: usize = BODY_AT + 4;
 /// The run's stratum (a chain's, `k_order`'s): the run's frame operators own its chains' tuples alone, so the seed's
 /// tuples of any other stratum end at its first step (Δphase: a stratum a wave). `NONE32`: every chain's.
 pub const RL_STRATUM_AT: usize = BODY_AT + 8;
+/// The run's part of its stratum (R14, S4: the *Incremental Primitives* page, §11 "S4, in detail"): its rules' own
+/// chains (`chains::PART_RULE`), its aggregates' contexts' (`PART_CONTEXT`) or their bodies' (`PART_BODY`). An
+/// aggregate's parts are stages of their own before their rule's, each reading folded traces.
+pub const RL_PART_AT: usize = BODY_AT + 12;
 pub const SHAPE_BYTES: usize = core::mem::size_of::<ShapeW>();
 
 /// The shapes' table's place in a relations block of `n` entries, and the block's bytes with `outs` shapes.
@@ -511,10 +522,22 @@ pub fn step_of(chb: &[u8], x: u32, p: u32) -> Option<Step> {
     Some(Step::at(chb, s))
 }
 
-/// Whether chain `x` is of the run's stratum (`RL_STRATUM_AT`; every chain is when it names none).
-pub fn of_stratum(chb: &[u8], rels: &[u8], x: u32) -> bool {
-    let s = word::<u32>(rels, RL_STRATUM_AT);
-    s == ch::NONE32 || word::<u32>(chb, ch::chain_at(chb, x as usize) + 12) == s
+/// Whether chain `x` is of the run's: of its stratum (`RL_STRATUM_AT`; every chain is when it names none) and its part
+/// (`RL_PART_AT`, R14 S4), and an aggregate's part's chain a cold one in a cold pass (`mode`), a term in a terms pass
+/// (its list holds both, its rules' own chains lists of their own).
+pub fn of_run(chb: &[u8], rels: &[u8], x: u32, mode: u32) -> bool {
+    let (s, at) = (word::<u32>(rels, RL_STRATUM_AT), ch::chain_at(chb, x as usize));
+    let part = chain_part(chb, x);
+    (s == ch::NONE32 || word::<u32>(chb, at + 12) == s) && part == word::<u32>(rels, RL_PART_AT) && (part == ch::PART_RULE || (word::<u32>(chb, at + 16) == ch::NONE32) == (mode == MODE_COLD))
+}
+
+/// Chain `x`'s part of its stratum (R14, S4): an aggregate's context's, its body's, or its rule's own.
+pub fn chain_part(chb: &[u8], x: u32) -> u32 {
+    match wave_of(chb, x) {
+        ch::WAVE_CONTEXT => ch::PART_CONTEXT,
+        ch::WAVE_BODY => ch::PART_BODY,
+        _ => ch::PART_RULE,
+    }
 }
 
 /// Whether step `st` ends its chain (a head, or a recheck's check).
@@ -531,6 +554,14 @@ pub fn owner(st: &Step) -> u32 {
 /// Whether a head step's relation is counted (`chains::COUNTED`).
 pub fn counted(st: &Step) -> bool {
     st.wh & ch::COUNTED != 0
+}
+
+/// Whether a head step is an aggregate's `group` (R14, S4): a `count` or `sum` body's head `G(X, w)` (`chains::
+/// HEAD_AGG_SHIFT`, its operator), whose rows are a group's value, `X` its key and `w` each binding's weight (1, or
+/// the summed value). Its derivations claim an entry by `X` and sum `sign · w`; a changed group writes `−(X, v0)` and
+/// `+(X, v1)`, each where it is not 0 (`G` holds no 0: the probe's empty cell reads it).
+pub fn grouped(st: &Step) -> bool {
+    st.op == ch::OP_HEAD && matches!((st.wh & ch::HEAD_AGG_MASK) >> ch::HEAD_AGG_SHIFT, ch::AGG_COUNT | ch::AGG_SUM)
 }
 
 /// Chain `x`'s wave (`chains::WAVE_*`).
@@ -868,6 +899,16 @@ pub fn xvalue_at(env: &Env<'_>, t: &[u32], l: u32) -> i64 {
         return env.fix.runs(k as usize).expect("a run's rows, written").get((id & !RUN_ROW) as usize, c);
     }
     let sign = if st.side() == ch::SIDE_CHANGE && st.neg() { -(t[T_SIGN] as i32) } else { t[T_SIGN] as i32 };
+    // The empty cell (R14, S4): its value 0; its key, its change's row's, in the state that holds that row (the cell's
+    // change has the row's opposite sign). A key the probe bound is read where it was bound, never here.
+    if st.wh & ch::WH_EMPTY != 0 && id & EMPTY_ROW != 0 {
+        if c == st.arity - 1 {
+            return 0;
+        }
+        assert_ne!(id, EMPTY_NONE, "an empty cell's key read where its probe bound it");
+        let s = env.state(e, env.head(e, st.side(), -sign)).expect("a change row's state");
+        return env.cell(e, &s, RowId::new(id & !EMPTY_ROW), c);
+    }
     let s = env.state(e, env.head(e, st.side(), sign)).expect("a row's state");
     env.cell(e, &s, RowId::new(id), c)
 }
@@ -1002,8 +1043,71 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
     each_xmatch_kv(env, t, st, side, kv_of(env, t, st, NONE32), f);
 }
 
-/// `each_xmatch_on` with its known columns `kv` (`kv_of`, or a group's: §5a).
+/// `each_xmatch_on` with its known columns `kv` (`kv_of`, or a group's: §5a); an aggregate's probe of its `G` with its
+/// empty cell (`each_ematch`).
 fn each_xmatch_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY], f: &mut dyn FnMut(u32, i32) -> bool) {
+    if st.wh & ch::WH_EMPTY != 0 {
+        each_ematch(env, t, st, side, kv, f);
+    } else {
+        each_row_match(env, t, st, side, kv, f);
+    }
+}
+
+/// Whether relation `e`'s state at `head` holds a row whose first `n` columns are `key`: one probe by them.
+fn holds_key(env: &Env<'_>, e: usize, head: u32, key: &[i64]) -> bool {
+    let Some(s) = env.state(e, head) else { return false };
+    let cols: [ColumnIndex; ch::MAX_ARITY] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
+    Read::matching(&s, &cols[..key.len()], key).next().is_some()
+}
+
+/// `each_xmatch_kv` for an aggregate's probe of its `G` (R14, S4: `WH_EMPTY`, a `count` or `sum` probed by every
+/// shared variable), whose group with no row reads as one row of 0. On a side: the rows that fit, then the empty cell
+/// (`EMPTY_NONE`) when the state holds no row of the key (the kept side: neither state) and 0 fits the value. On the
+/// change: each row added or gone whose key fits, itself where its value fits, and the empty cell's change beside it
+/// where the other state holds no row of its key and 0 fits (`id | EMPTY_ROW`, the opposite sign). So `G` stores no
+/// row of 0, and a term sees the probe's answer change as it does. One probe of the other state a change row.
+fn each_ematch(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY], f: &mut dyn FnMut(u32, i32) -> bool) {
+    let Some(e) = rel_find(env.rels, st.rel) else { return };
+    let vc = st.arity - 1;
+    let zero = kv[vc].is_none_or(|v| v == 0);
+    if side != ch::SIDE_CHANGE {
+        let mut go = true;
+        each_row_match(env, t, st, side, kv, &mut |id, sign| {
+            go = f(id, sign);
+            go
+        });
+        if !go || !zero {
+            return;
+        }
+        let key: [i64; ch::MAX_ARITY] = core::array::from_fn(|c| kv[c].unwrap_or(0));
+        let empty = if side == ch::SIDE_KEPT {
+            !holds_key(env, e, env.head(e, ch::SIDE_BEFORE, 1), &key[..vc]) && !holds_key(env, e, env.head(e, ch::SIDE_AFTER, 1), &key[..vc])
+        } else {
+            !holds_key(env, e, env.head(e, side, t[T_SIGN] as i32), &key[..vc])
+        };
+        if empty {
+            f(EMPTY_NONE, 1);
+        }
+        return;
+    }
+    let mut kx = kv;
+    kx[vc] = None;
+    each_row_match(env, t, st, side, kx, &mut |id, sign| {
+        let s = env.state(e, env.head(e, side, sign)).expect("a change row's state");
+        let key: [i64; ch::MAX_ARITY] = core::array::from_fn(|c| if c < vc { env.cell(e, &s, RowId::new(id), c) } else { 0 });
+        if kv[vc].is_none_or(|v| v == env.cell(e, &s, RowId::new(id), vc)) && !f(id, sign) {
+            return false;
+        }
+        if zero && !holds_key(env, e, env.head(e, side, -sign), &key[..vc]) {
+            assert_eq!(id & (EMPTY_ROW | RUN_ROW), 0, "a trace's row id below the empty cell's bit");
+            return f(id | EMPTY_ROW, -sign);
+        }
+        true
+    });
+}
+
+/// `each_xmatch_kv`'s rows: no empty cell.
+fn each_row_match(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY], f: &mut dyn FnMut(u32, i32) -> bool) {
     let Some(e) = rel_find(env.rels, st.rel) else { return };
     let XKey { kv, pc, pv, n } = xkey(env, st, e, kv);
     let fits = |s: &View<'_>, id: RowId| {
@@ -1215,8 +1319,19 @@ fn xmatch_bound(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> u32 {
     xmatch_bound_kv(env, t, st, side, kv_of(env, t, st, NONE32))
 }
 
-/// `xmatch_bound` with its known columns `kv`.
+/// `xmatch_bound` with its known columns `kv`; an aggregate's probe of its `G` (R14, S4: `WH_EMPTY`) one more on a side
+/// (its empty cell), twice on the change (each row's empty cell beside it).
 fn xmatch_bound_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY]) -> u32 {
+    let n = row_bound(env, t, st, side, kv);
+    match (st.wh & ch::WH_EMPTY != 0, side == ch::SIDE_CHANGE) {
+        (false, _) => n,
+        (true, false) => n + 1,
+        (true, true) => 2 * n,
+    }
+}
+
+/// `xmatch_bound_kv`'s rows: no empty cell.
+fn row_bound(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY]) -> u32 {
     let Some(e) = rel_find(env.rels, st.rel) else { return 0 };
     let XKey { kv, pc, pv, n } = xkey(env, st, e, kv);
     if side == ch::SIDE_CHANGE {
@@ -1274,7 +1389,8 @@ fn xmatch_bound_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i
 /// not a member's before the group.
 fn proposer(env: &Env<'_>, t: &[u32], st: &Step, p: u32) -> (Option<Step>, u32, u32) {
     let mine = xmatch_bound(env, t, st, st.side());
-    let own = |s: &Step| s.side() == ch::SIDE_CHANGE || rel_find(env.rels, s.rel).is_none_or(|e| env.own(e).is_some());
+    // An aggregate's probe of its `G` (its empty cell no row a member gives) neither proposes nor is proposed for.
+    let own = |s: &Step| s.side() == ch::SIDE_CHANGE || s.wh & ch::WH_EMPTY != 0 || rel_find(env.rels, s.rel).is_none_or(|e| env.own(e).is_some());
     if st.op != ch::OP_JOIN || st.group() == 0 || own(st) {
         return (None, mine, 0);
     }
@@ -1492,12 +1608,14 @@ fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], pick: &[u8], mode: u32) -> usiz
     }
     match mode {
         MODE_SINGLE => w(ch::CH_SINGLE_AT) * docs_len(docs),
-        MODE_COLD => w(ch::CH_COLD_AT),
+        // A cold run's chains, then the aggregates' parts' (R14, S4: `of_run` keeps the run's part's cold ones).
+        MODE_COLD => w(ch::CH_COLD_AT) + w(ch::CH_AGGS_AT),
         // A round past the first that reads no input's change: its round chains alone (the terms' first), none when
         // their source holds no row.
         MODE_TERMS if word::<u32>(cands, CD_ROUND_AT) >= 2 && word::<u32>(cands, CD_PHASE_AT) != PH_READD => w(ch::CH_ROUNDS_AT) - terms_from(chb, cands),
         // The first round's terms: the round chains' source (the run's rows) is still empty, so past them.
-        MODE_TERMS => w(ch::CH_TERMS_AT) - terms_from(chb, cands),
+        // The first round's terms, then the aggregates' parts' (`of_run` keeps the run's part's terms).
+        MODE_TERMS => w(ch::CH_TERMS_AT) - terms_from(chb, cands) + w(ch::CH_AGGS_AT),
         MODE_LEVEL if word::<u32>(cands, CD_PHASE_AT) == PH_ADDS => 0,
         // A run of rounds checks its pick list's candidates; a run of none, 0328's every candidate.
         _ if word::<u32>(cands, CD_ROUND_AT) != 0 => w(ch::CH_RECHECKS_AT) * word::<u32>(pick, PK_N_AT) as usize,
@@ -1576,8 +1694,15 @@ fn seed(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 let single = word::<u32>(chb, ch::CH_SINGLE_AT) as usize;
                 (list(ch::CH_SINGLE_AT, i % single), (i / single) as u32, 0)
             }
-            MODE_COLD => (list(ch::CH_COLD_AT, i), 0, 0),
-            MODE_TERMS => (list(ch::CH_TERMS_AT, terms_from(chb, cands) + i), 0, 0),
+            MODE_COLD => {
+                let n = word::<u32>(chb, ch::CH_COLD_AT) as usize;
+                (if i < n { list(ch::CH_COLD_AT, i) } else { list(ch::CH_AGGS_AT, i - n) }, 0, 0)
+            }
+            MODE_TERMS => {
+                // A round past the first seeds its round chains alone (`seed_n`), all below the terms' count.
+                let n = word::<u32>(chb, ch::CH_TERMS_AT) as usize - terms_from(chb, cands);
+                (if i < n { list(ch::CH_TERMS_AT, terms_from(chb, cands) + i) } else { list(ch::CH_AGGS_AT, i - n) }, 0, 0)
+            }
             _ => {
                 let r = word::<u32>(chb, ch::CH_RECHECKS_AT) as usize;
                 // A run of rounds' candidate from its pick list; a run of none's, every candidate.
@@ -1625,7 +1750,7 @@ pub const fn probes(k: u32) -> bool {
 fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn FnMut(&[u32], i32) -> bool) {
     let chb = env.chb;
     let Some(st) = step_of(chb, t[T_CHAIN], p) else { return };
-    if owner(&st) != k || k == K_HEAD || !of_stratum(chb, env.rels, t[T_CHAIN]) {
+    if owner(&st) != k || k == K_HEAD || !of_run(chb, env.rels, t[T_CHAIN], env.fix.pass) {
         return;
     }
     let cols = &t[T_COLS..T_COLS + word::<u32>(chb, ch::CH_WIDEST_AT) as usize];
@@ -1684,7 +1809,7 @@ pub const HOLE: u32 = NONE32;
 fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
     let chb = env.chb;
     let Some(st) = step_of(chb, t[T_CHAIN], p) else { return 0 };
-    if owner(&st) != k || k == K_HEAD || !of_stratum(chb, env.rels, t[T_CHAIN]) {
+    if owner(&st) != k || k == K_HEAD || !of_run(chb, env.rels, t[T_CHAIN], env.fix.pass) {
         return 0;
     }
     let exact = || {
@@ -1816,7 +1941,7 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals);
     for i in tile.items() {
         let t = tuple(fin, i);
-        let Some(_) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
+        let Some(_) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD && of_run(chb, rels, t[T_CHAIN], w.mode)) else { continue };
         set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | bound(&env, cands, &t, p, K));
     }
 }
@@ -2118,7 +2243,7 @@ fn map_count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals) };
     for i in tile.items() {
         let t = tuple(fin, i);
-        let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K_MAP && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
+        let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K_MAP && of_run(chb, rels, t[T_CHAIN], w.mode)) else { continue };
         let held = fn_holds(&env, &t, &st);
         set_tuple_word(fin, i, T_TAG, K_MAP << TAG_SHIFT | u32::from(held.is_some()));
         if let (Some(len), true) = (held, st.adds != NONE32) {
@@ -2546,14 +2671,54 @@ struct Key {
     e: Option<usize>,
     counts: Option<(usize, u32)>,
     sign: i32,
+    /// A `group`'s (`grouped`): its key is `X`, the row's columns but the last (`arity` theirs), its weight
+    /// `sign · row[arity]`.
+    grouped: bool,
 }
 
 fn key_of(env: &Env<'_>, rels: &[u8], fin: &[u8], i: usize, p: u32, group: u32) -> Key {
     let t = tuple(fin, i);
     let Some(End::Head { st, out, e, counts }) = end_of(env.chb, rels, &t, p, group) else { unreachable!("a candidate ends its chain at a head") };
     let sign = t[T_SIGN] as i32;
-    let neg = if counts.is_none() { u32::from(sign < 0) << 31 } else { 0 };
-    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity, e, counts, sign }
+    let grouped = grouped(&st);
+    let neg = if counts.is_none() && !grouped { u32::from(sign < 0) << 31 } else { 0 };
+    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity - usize::from(grouped), e, counts, sign, grouped }
+}
+
+/// A `group`'s 64-bit sum at its entry `h`: words `SET_SUM` (low) and `SET_C0` (high), added to by its derivations
+/// (the device's two 32-bit atomic adds, a carry into the high word when the low wraps: `wv_add64`).
+fn group_sum(set: &[u8], h: usize) -> i64 {
+    (u64::from(word::<u32>(set, slot_at(h, SET_SUM))) | u64::from(word::<u32>(set, slot_at(h, SET_C0))) << 32) as i64
+}
+
+/// A `group`'s value before at its entry `h`, `settle`'s (0: no row of its key): its set row's last column, past `X`.
+fn group_v0(set: &[u8], h: usize, nx: usize) -> i64 {
+    let (cap, width) = (word::<u32>(set, SET_CAP_AT) as usize, word::<u32>(set, SET_WIDTH_AT) as usize);
+    word::<i64>(set, set_row_at(cap, width, h) + 8 * nx)
+}
+
+/// A `group`'s claimant's key, its entry and its value before and after, when tuple `i` is one.
+fn group_claim(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], i: usize, p: u32, group: u32) -> Option<(Key, usize, i64, i64)> {
+    if tag(fin, i) >> TAG_SHIFT != K_HEAD {
+        return None;
+    }
+    let t = tuple(fin, i);
+    let Some(End::Head { st, .. }) = end_of(env.chb, rels, &t, p, group) else { return None };
+    if !grouped(&st) {
+        return None;
+    }
+    let k = key_of(env, rels, fin, i, p, group);
+    let h = find(env, rels, fin, set, k.port, &k.row[..k.arity], p, group)?;
+    if word::<u32>(set, slot_at(h, SET_CLAIM)) != i as u32 + 1 {
+        return None;
+    }
+    let v0 = group_v0(set, h, k.arity);
+    Some((k, h, v0, v0.wrapping_add(group_sum(set, h))))
+}
+
+/// The rows a `group` writes: `−(X, v0)` where `v0` is not 0, `+(X, v1)` where `v1` is not 0, none when they are equal.
+const fn group_rows(v0: i64, v1: i64) -> u32 {
+    if v0 == v1 { 0 } else { (v0 != 0) as u32 + (v1 != 0) as u32 }
 }
 
 /// The set's entry holding key `port` and `row` (its every column), probed from its hash: `Some` its entry, or `None`
@@ -2612,7 +2777,13 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             h = (h + 1) & mask;
         };
-        let writes = if k.counts.is_some() {
+        let writes = if k.grouped {
+            // A `group`'s derivation: its weight into its entry's 64-bit sum.
+            let sum = group_sum(set, h).wrapping_add(i64::from(k.sign).wrapping_mul(k.row[k.arity]));
+            set_word::<u32>(set, slot_at(h, SET_SUM), sum as u32);
+            set_word::<u32>(set, slot_at(h, SET_C0), (sum >> 32) as u32);
+            claimed
+        } else if k.counts.is_some() {
             let at = slot_at(h, SET_SUM);
             set_word::<u32>(set, at, word::<u32>(set, at).wrapping_add(k.sign as u32));
             claimed
@@ -2678,6 +2849,21 @@ fn head_settle(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             let k = key_of(&env, rels, fin, i, w.p, w.group);
             let row = &k.row[..k.arity];
+            if k.grouped {
+                // A `group`: its value before, one probe of its relation's before state by `X` (0: none), into its set
+                // row's last column; no row written where its sum is 0.
+                let h = find(&env, rels, fin, set, k.port, row, w.p, w.group).expect("a claimant's entry");
+                let v0 = k.e.and_then(|e| {
+                    let s = env.state(e, rel(rels, e, RL_BEFORE))?;
+                    held_in(&s, row).map(|id| Read::get(&s, id, ColumnIndex::new(k.arity as u16)))
+                });
+                let (cap, width) = (word::<u32>(set, SET_CAP_AT) as usize, word::<u32>(set, SET_WIDTH_AT) as usize);
+                set_word::<i64>(set, set_row_at(cap, width, h) + 8 * k.arity, v0.unwrap_or(0));
+                if group_sum(set, h) == 0 {
+                    set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | NOROW);
+                }
+                continue;
+            }
             match k.counts {
                 Some((ce, _)) => {
                     let h = find(&env, rels, fin, set, k.port, row, w.p, w.group).expect("a claimant's entry");
@@ -2742,13 +2928,16 @@ fn counted_claim(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], i: usize, p
 fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     let table = c.table;
-    // A writer: its output, and whether it is a candidate (a set row lost).
+    // A writer: its output, and whether it is a candidate (a set row lost). A `group`'s claimant writes its rows
+    // apart (`group_claim`).
     let writer = |chb: &[u8], rels: &[u8], fin: &[u8], i: usize| {
-        (tag(fin, i) == K_HEAD << TAG_SHIFT | 1).then(|| {
-            let t = tuple(fin, i);
-            let Some(End::Head { out, counts, .. }) = end_of(chb, rels, &t, w.p, w.group) else { unreachable!("a writer ends its chain at a head") };
-            (out, counts.is_none() && (t[T_SIGN] as i32) < 0)
-        })
+        (tag(fin, i) == K_HEAD << TAG_SHIFT | 1)
+            .then(|| {
+                let t = tuple(fin, i);
+                let Some(End::Head { st, out, counts, .. }) = end_of(chb, rels, &t, w.p, w.group) else { unreachable!("a writer ends its chain at a head") };
+                (!grouped(&st)).then_some((out, counts.is_none() && (t[T_SIGN] as i32) < 0))
+            })
+            .flatten()
     };
     let (mut n, mut cn, mut lost) = ([0u32; OUTS], [0u32; OUTS], 0u32);
     {
@@ -2765,6 +2954,11 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 && c0 != c1
             {
                 cn[cout as usize] += u32::from(c0 > 0) + u32::from(c1 > 0);
+            }
+            if tag(fin, i) == K_HEAD << TAG_SHIFT | 1
+                && let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group)
+            {
+                n[(k.port & !(1 << 31)) as usize] += group_rows(v0, v1);
             }
         }
     }
@@ -2853,6 +3047,19 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 written += u64::from(rows);
             }
         }
+        // A `group`'s claimant: its rows' first place (`NOROW` kept: none).
+        if tag(fin, i) == K_HEAD << TAG_SHIFT | 1
+            && let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group)
+        {
+            let b = &mut base[(k.port & !(1 << 31)) as usize];
+            let place = *b;
+            if *b != UNPLACED {
+                *b += group_rows(v0, v1);
+                written += u64::from(group_rows(v0, v1));
+            }
+            set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | place);
+            continue;
+        }
         let place = match writer(chb, rels, fin, i) {
             Some((_, true)) => {
                 cbase += 1;
@@ -2896,6 +3103,24 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             let Some(End::Head { st, out, e, counts }) = end_of(chb, rels, &t, w.p, w.group) else { continue };
             let place = t[T_TAG] & TAG_MASK;
+            if grouped(&st) {
+                // A `group`'s claimant: `−(X, v0)` then `+(X, v1)`, each where it is not 0, from its place.
+                let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group) else { continue };
+                if place == UNPLACED || place == NOROW {
+                    continue;
+                }
+                let mut row = k.row;
+                let ([], [runs]) = c.views([], [H_RUNS + out as usize]);
+                let mut at = place;
+                for (v, diff) in [(v0, -1), (v1, 1)] {
+                    if v != 0 {
+                        row[k.arity] = v;
+                        runs_set_in(runs, at, &row[..=k.arity], diff);
+                        at += 1;
+                    }
+                }
+                continue;
+            }
             // A recursive relation's row carries its level, its last column (0364); and, in a run of rounds, is kept in
             // the component's map, so no later round writes it again.
             let level = levelled(rels, w.group * OUTS as u32 + out).then(|| {

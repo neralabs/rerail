@@ -47,20 +47,20 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
 /// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
 /// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
-/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M` and `C`, by their rule's
+/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M`, `C` and `S`, by their rule's
 /// item and the aggregate's place (`G3.0`); a probe that reads an empty group as 0 is `empty`; a body's head names its
 /// operator.
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
     let name = |s: u32| {
         if s & AGG_REL != 0 {
-            format!("{}{}.{}", ["G", "M", "C"][(s & 0xFF) as usize % 3], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 3)
+            format!("{}{}.{}", ["G", "M", "C", "S"][(s & 0xFF) as usize % 4], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 4)
         } else {
             fx.atoms.name(&fx.dir, i64::from(s))
         }
     };
-    let cross = w[5] != 0;
-    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body"][w[5] as usize]);
+    let cross = !single_wave(w[5]);
+    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body", "single context", "single body"][w[5] as usize]);
     if w[4] != NONE32 {
         out += &format!(" term {}", w[4]);
     }
@@ -309,7 +309,7 @@ fn aggregates_lower_in_parts() {
         "M2.0 body term 0: source q(x@0.0, y@0.1) change +0 -> M2.0(x, y) min counted",
         "M2.0 body: source q(x@0.0, y@0.1) after +0 -> M2.0(x, y) min counted",
         "c cross term 0: source p(x@0.0) change +0; join G0.0(x, n@1.1) signed empty +1 -> c(x, n)",
-        "c cross term 1: source G0.0(x@0.0, n@0.1) change +0; semi p(x) kept -> c(x, n)",
+        "c cross term 1: source G0.0(x@0.0, n@0.1) change empty +0; semi p(x) kept -> c(x, n)",
         "c cross: source p(x@0.0) after +0; join G0.0(x, n@1.1) after empty +1 -> c(x, n)",
         "c recheck: given c(x@0.0, n@0.1) before +0; semi p(x) after; semi G0.0(x, n) after empty -> check",
         "m cross term 0: source p(x@0.0) change +0; join G2.0(x, v@1.1) signed +1 -> m(x, v)",
@@ -317,11 +317,11 @@ fn aggregates_lower_in_parts() {
         "m cross: source p(x@0.0) after +0; join G2.0(x, v@1.1) after +1 -> m(x, v)",
         "m recheck: given m(x@0.0, v@0.1) before +0; semi p(x) after; semi G2.0(x, v) after -> check",
         "r cross term 0: source k(g@0.0, j@0.1) change +0; join G3.0(g, j, n@1.2) signed empty +1 -> r(g, j, n)",
-        "r cross term 1: source G3.0(g@0.0, j@0.1, n@0.2) change +0; semi k(g, j) kept -> r(g, j, n)",
+        "r cross term 1: source G3.0(g@0.0, j@0.1, n@0.2) change empty +0; semi k(g, j) kept -> r(g, j, n)",
         "r cross: source k(g@0.0, j@0.1) after +0; join G3.0(g, j, n@1.2) after empty +1 -> r(g, j, n)",
         "r recheck: given r(g@0.0, j@0.1, n@0.2) before +0; semi k(g, j) after; semi G3.0(g, j, n) after empty -> check",
         "s cross term 0: source p(x@0.0) change +0; join G1.0(x, t@1.1) signed empty +1 -> s(x, t)",
-        "s cross term 1: source G1.0(x@0.0, t@0.1) change +0; semi p(x) kept -> s(x, t)",
+        "s cross term 1: source G1.0(x@0.0, t@0.1) change empty +0; semi p(x) kept -> s(x, t)",
         "s cross: source p(x@0.0) after +0; join G1.0(x, t@1.1) after empty +1 -> s(x, t)",
         "s recheck: given s(x@0.0, t@0.1) before +0; semi p(x) after; semi G1.0(x, t) after empty -> check",
     ];
@@ -340,7 +340,7 @@ fn aggregates_lower_in_parts() {
 }
 
 /// An aggregate refused (R14): an operator R14 does not maintain, a variable its body tests that nothing outside binds,
-/// a body over its rule's own head, and a single-file rule's.
+/// and a body over its rule's own head.
 #[test]
 fn aggregates_refuse_by_name() {
     let mut fx = Fx::new();
@@ -349,7 +349,6 @@ fn aggregates_refuse_by_name() {
         "f(x, n) :- p(x), n = product y : { q(x, y) }.",
         "u(z, n) :- n = count : { q(x, _), x < z }.",
         "w(x, n) :- p(x), n = count : { w(x, _) }.",
-        "a(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.",
     ]
     .join("\n");
     let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
@@ -357,7 +356,40 @@ fn aggregates_refuse_by_name() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let whys: Vec<u32> = (0..word::<u32>(b, CH_RULES_AT) as usize).map(|i| item(b, i).2).collect();
-    assert_eq!(whys, vec![0, WHY_AGG_FORM, WHY_AGG_UNBOUND, WHY_AGG_RECURSIVE, WHY_AGG_SINGLE]);
+    assert_eq!(whys, vec![0, WHY_AGG_FORM, WHY_AGG_UNBOUND, WHY_AGG_RECURSIVE]);
+}
+
+/// A single-file rule's aggregates (R14): its parts are single-file chains, one each, run a document at a time (S4):
+/// the document's variable is shared, so a group is the document's. A clause's children counted: its body binds `d` and
+/// `n`, and the rule probes `G` by both once `kind` binds them. A child's rank among its siblings: its body only tests
+/// `i`, so its context, the rule's `child(d, p, i, n)`, binds `d`, `p` and `i` into `C`, counted, which the body reads
+/// first.
+#[test]
+fn single_file_aggregates_lower_per_document() {
+    let mut fx = Fx::new();
+    let src = [
+        "a(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.",
+        "r(d, n, c) :- child(d, p, i, n), c = count : { child(d, p, j, _), j < i }.",
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let want = [
+        r#"C1.0 single context: source child(d@doc, p@0.1, i@0.2, n@0.3) +0 -> C1.0(d, p, i) counted"#,
+        r#"G0.0 single body: source child(d@doc, n@0.1, _, k@0.3) +0 -> G0.0(d, n, 1) count"#,
+        r#"G1.0 single body: source C1.0(d@0.0, p@0.1, i@0.2) +0; join child(d, p, j@1.2, _) +1; filter <(j, i) -> G1.0(d, p, i, 1) count"#,
+        r#"a single: source kind(d@doc, n@0.1, "clause") +0; join G0.0(d, n, c@1.2) empty +1 -> a(d, n, c)"#,
+        r#"r single: source child(d@doc, p@0.1, i@0.2, n@0.3) +0; join G1.0(d, p, i, c@1.3) empty +1 -> r(d, n, c)"#,
+    ];
+    assert_eq!(rendered(&fx, ch), want);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let a = answer(b);
+    assert_eq!((a.refused, a.chains), (0, 5));
+    // The single-file aggregates' list: the context's chain, then the bodies'; none in the cross-file one.
+    let aggs: Vec<u32> = list(b, CH_SAGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
+    assert_eq!(aggs, vec![WAVE_SINGLE_CONTEXT, WAVE_SINGLE_BODY, WAVE_SINGLE_BODY]);
+    assert_eq!(list(b, CH_AGGS_AT).count(), 0);
 }
 
 /// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0
