@@ -221,7 +221,7 @@ pub const fn op_char(c: u8) -> bool {
 
 /// The operator symbols a fixed operator may not be followed by (`OPERATOR_SYMBOLS`).
 #[inline(always)]
-fn op_symbol(c: u8) -> bool {
+pub(crate) fn op_symbol(c: u8) -> bool {
     matches!(c, b'/' | b'=' | b'-' | b'+' | b'!' | b'*' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'?' | b'~')
 }
 

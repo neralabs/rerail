@@ -496,6 +496,11 @@ impl<'a> P<'a> {
                 Ok(true)
             }
             Semi::Explicit(at) => {
+                // `tree-sitter-swift`'s `eat_whitespace()` marks token end on leading whitespace
+                // and advances past `;` without calling `mark_end()`, leaving `;` unconsumed.
+                if at > self.t.last_end {
+                    return self.refuse();
+                }
                 let t = self.tok();
                 if t.kind != T::Semi || t.start != at {
                     return self.refuse();
