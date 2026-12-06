@@ -17,7 +17,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// Python's executors.
-pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs];
+pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs, &super::python_links::Links];
 
 /// The relations of python/scopes' cone `python.scopes` makes, each with its rules' digest (`cones::Graph::digest`):
 /// python/scopes' layers 1 to 4, with the imports' `impmod` and `import_alias` and the string annotations' `ann_host`

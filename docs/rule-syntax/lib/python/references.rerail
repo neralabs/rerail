@@ -392,8 +392,8 @@ rf_class_named(d, m, x, q) :- rf_cls_at(d, x, _), s = min u : { rf_cls_at(d, x, 
 rf_from_at(d, x, s, q) :- import_alias(i, a, m, y, x), kind(i, "import_from_statement"), !rf_dead_import(i), y != "",
     docof(a, d), rf_start(a, s),
     q = @dot(m, y).
-// Cross-file: by module name, read where another file names that module (decision 0652).
-.decl rf_imported(d: doc, m: symbol, x: symbol, q: symbol) cross_file staged
+// Per-file, read across files by module name (decision 0652).
+.decl rf_imported(d: doc, m: symbol, x: symbol, q: symbol)
 rf_imported(d, m, x, q) :- rf_from_at(d, x, _, _), s = max u : { rf_from_at(d, x, u, _) }, rf_from_at(d, x, s, q),
     rf_doc_name(d, m), m != "".
 // The module's and its classes' imports: member `k.x` for the name x a module or class scope binds by import.
@@ -423,7 +423,7 @@ rf_named_def(a, f) :- rf_qn(f, q), !rf_shadowed(f), docof(f, d), rf_spelled(d, q
 // (rf_named_sym), its functions (rf_named_fn), and each class's own qualified name (rf_class_own).
 .decl rf_named_sym(d: doc, q: symbol, s: symbol)
 rf_named_sym(d, q, s) :- rf_named_def(q, f), rf_sym(f, s), docof(f, d).
-.decl rf_named_fn(d: doc, q: symbol, s: symbol) staged
+.decl rf_named_fn(d: doc, q: symbol, s: symbol)
 rf_named_fn(d, q, s) :- rf_named_def(q, f), rf_is_function(f), rf_sym(f, s), docof(f, d).
 .decl rf_class_own(d: doc, c: symbol, k: symbol)
 rf_class_own(d, c, k) :- rf_named_def(c, f), rf_is_class(f), rf_qn(f, k), docof(f, d).
@@ -466,9 +466,9 @@ rf_module_name(d, a) :- rf_path_module(d, a).
 // class of that name, else the one class of that name anywhere.
 .decl rf_by_import(m: symbol, x: symbol, b: symbol) cross_file
 rf_by_import(m, x, b) :- rf_imported(_, m, x, b), rf_class_name(_, b), !rf_nonclass_name(_, b).
-.decl rf_by_class(d: doc, m: symbol, x: symbol, b: symbol) cross_file staged
+.decl rf_by_class(d: doc, m: symbol, x: symbol, b: symbol) cross_file
 rf_by_class(d, m, x, b) :- rf_class_named(d, m, x, b), rf_class_name(_, b), !rf_nonclass_name(_, b).
-.decl rf_global_class(d: doc, x: symbol, b: symbol) cross_file staged
+.decl rf_global_class(d: doc, x: symbol, b: symbol) cross_file
 rf_global_class(d, x, b) :- rf_named_class(d, x, b, _), k = count : { rf_named_class(_, x, _, _) }, k = 1.
 // rf_named_class(x, b, s): a class of the graph's files, named x, qualified name b, symbol s.
 .decl rf_named_class(d: doc, x: symbol, b: symbol, s: symbol)
@@ -551,15 +551,15 @@ rf_walk(q, p2, h) :- rf_walk(q, p, h), !rf_binder(_, p), split_dot(p, p2, _).
 rf_hit(q, p, r, h) :- rf_walk(q, p, h), rf_binder(_, p), r = substr(q, strlen(p) + 1, strlen(q) - strlen(p) - 1).
 // rf_binder(p): something binds p: an alias (a member's import of another name, not of a module only; a field's
 // declaration), a definition, or a module.
-.decl rf_alias_target(d: doc, p: symbol, t: symbol)
+.decl rf_alias_target(d: doc, p: symbol, t: symbol) cross_file
 rf_alias_target(d, p, t) :- rf_member_import(d, p, t), t != p, !rf_module_alias(_, t).
-// A member import of a module some file names: two files' rows (decision 0729, RR303), every file's, staged.
-.decl rf_module_alias(d: doc, t: symbol) cross_file staged
+// A member import of a module some file names: two files' rows (decision 0729, RR303), every file's, cross-file.
+.decl rf_module_alias(d: doc, t: symbol) cross_file
 rf_module_alias(d, t) :- rf_member_import(d, _, t), rf_module_name(_, t), !rf_any_named(_, t).
-.decl rf_aliased(d: doc, p: symbol)
+.decl rf_aliased(d: doc, p: symbol) cross_file
 rf_aliased(d, p) :- rf_alias_target(d, p, _).
 rf_aliased(d, p) :- rf_field_key(d, p).
-.decl rf_binder(d: doc, p: symbol)
+.decl rf_binder(d: doc, p: symbol) cross_file
 rf_binder(d, p) :- rf_aliased(d, p).
 rf_binder(d, p) :- rf_any_named(d, p).
 rf_binder(d, p) :- rf_opaque(d, p).
@@ -571,7 +571,7 @@ rf_field_key(d, k) :- rf_field_decl(d, c, x, _), k = @concat(c, ".", x).
 .decl rf_renamed(q: symbol, t: symbol, h: number) cross_file
 rf_renamed(q, @dot(t, r), h) :- rf_hit(q, p, r, h), rf_alias_target(_, p, t).
 // A class: its attribute r, or its field's type's member.
-.decl rf_only_classes(d: doc, c: symbol) cross_file staged
+.decl rf_only_classes(d: doc, c: symbol) cross_file
 rf_only_classes(d, c) :- rf_class_name(d, c), !rf_nonclass_name(_, c).
 // The class's order is keyed by its own name (rf_base_class): a name spelling it by its file's path reads that one's.
 rf_link(q, d) :- rf_hit(q, c, f, _), !rf_aliased(_, c), rf_only_classes(_, c), @instr(f, ".") = 0, rf_class_own(_, c, k),
@@ -603,7 +603,7 @@ rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, _), !rf_bare_declared(
 rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, q), q != "", !rf_bare_declared(_, m, x), !rf_bare_imported(m, x), rf_link(q, d).
 // unqualified: the class's own function of that name, else the module's bare name.
 // Cross-file: a class's own function, by qualified name, wherever the class is defined (decision 0652).
-.decl rf_own_fn(d: doc, c: symbol, x: symbol) cross_file staged
+.decl rf_own_fn(d: doc, c: symbol, x: symbol) cross_file
 rf_own_fn(d, c, x) :- rf_ref_sym(d, _, "unq", c, x, _), rf_named_fn(_, q, _), q = @concat(c, ".", x).
 rf_target(t, d, "unqualified") :- rf_ref_sym(_, t, "unq", c, x, _), rf_own_fn(_, c, x), rf_named_sym(_, q, d), q = @concat(c, ".", x).
 rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(_, c, x), rf_declared(_, m, x, q), rf_link(q, d).

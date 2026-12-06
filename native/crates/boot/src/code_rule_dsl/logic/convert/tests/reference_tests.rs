@@ -889,7 +889,8 @@ def top():
     for &(n, types) in exits {
         let vars: Vec<String> = (0..types.len()).map(|i| format!("v{i}")).collect();
         let cols: Vec<String> = types.iter().enumerate().map(|(i, t)| format!("v{i}: {t}")).collect();
-        program.push_str(&format!(".decl o_{n}({})\no_{n}({}) :- {n}({}).\n.output o_{n}\n", cols.join(", "), vars.join(", "), vars.join(", ")));
+        let qual = if matches!(n, "rf_alias_target" | "rf_aliased" | "rf_binder" | "rf_module_alias") { " cross_file" } else { "" };
+        program.push_str(&format!(".decl o_{n}({}){qual}\no_{n}({}) :- {n}({}).\n.output o_{n}\n", cols.join(", "), vars.join(", "), vars.join(", ")));
     }
     let run = |out: &std::path::Path| -> BTreeMap<&str, BTreeSet<Vec<String>>> {
         let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
@@ -903,6 +904,8 @@ def top():
     let before = runs();
     let refs_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::REFS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let refs_before = refs_runs();
+    let links_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_links::LINKS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let links_before = links_runs();
     let by_executor = {
         let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
         run(&dir.path().join("out-exec"))
@@ -914,6 +917,7 @@ def top():
     assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
     assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
     assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
+    assert!(links_runs() > links_before, "python.links did not run: the swap did not take its cone");
     let by_rules = {
         let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
         run(&dir.path().join("out-rules"))
