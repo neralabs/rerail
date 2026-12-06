@@ -694,11 +694,8 @@ pub fn discover_per_file_cones(
                 || is_qual(name, "read_located")
                 || is_qual(name, "staged")
                 || name.contains("__")
-<<<<<<< HEAD
                 || crate::code_rule_dsl::logic::plan::phased::declared_key(name).is_some()
-=======
                 || crate::code_rule_dsl::typing::file_local::setting_input(name)
->>>>>>> jeremybarnes/sync-integration-hub-tape
                 || name.starts_with("staged_")
                 || name.starts_with("rr_embed_")
                 || name.contains("ann_host")

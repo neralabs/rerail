@@ -598,6 +598,8 @@ pub(crate) fn run_cone_roots<R: RunAt + ?Sized>(
         in_recursive: false,
         step_runs: &state.step_runs,
         scan_window: ScanWindow::ALL,
+        u32_pool: Vec::new(),
+        i64_pool: Vec::new(),
     };
     for &pi in roots {
         run_root_pipeline(&mut ctx, pi, jit)?;

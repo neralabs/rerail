@@ -2334,7 +2334,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     } else {
         (0, 0, 0)
     };
-    let trace_gpu = |kind: &str, rep: &GpuExecutionReport| {
+    let log_gpu_trace = |kind: &str, rep: &GpuExecutionReport| {
         if rep.gpu_launches > 0
             && std::env::var_os("RERAIL_CONE_GPU_TRACE").is_some_and(|v| !v.is_empty() && v != "0")
         {
@@ -2757,6 +2757,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         gpu_seconds: gout.seconds,
         wall_ns,
     };
-    trace_gpu(if used_general_ukl { "single-ukl" } else { "single-built" }, &rep);
+    log_gpu_trace(if used_general_ukl { "single-ukl" } else { "single-built" }, &rep);
     Ok(rep)
 }
