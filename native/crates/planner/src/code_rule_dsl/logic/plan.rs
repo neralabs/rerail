@@ -790,13 +790,15 @@ fn table_exists(db: &Connection, rel: &str) -> Result<bool> {
 fn request_asked(run: &mut Run<'_, '_>, db: &Connection, f0: Fields<'_>, req: &str) -> Result<super::native::component::Asked> {
     let width = f0.width(req);
     // Where the engine holds it: made by this run, or kept from the last and adopted (a maintained run asks a stratum
-    // of answers again whose request did not move: its request is the kept one, bound by `Maintain::need`).
-    let native = super::native::component::kept_rel(db, req).filter(|_| run.native_rels.contains(req) || !run.pending.contains_key(req));
+    // of answers again whose request did not move: its request is the kept one, bound by `Maintain::need`). A kept
+    // relation bound in place from its frame (decision 0401 F3, 0456 step 6) is a view over its block (`held`, not
+    // `kept_rel`, which drops views), and `Asked::of_rel` reads both where they lie.
+    let native = super::native::component::held(db, req).filter(|_| run.native_rels.contains(req) || !run.pending.contains_key(req));
     Ok(if let Some(rel) = native.filter(|_| width > 0) {
         super::native::component::Asked::of_rel(&rel)
     } else if run.pending.contains_key(req) && !run.native_rels.contains(req) {
         super::native::component::Asked::default()
-    } else if !(run.native_rels.contains(req) && super::native::component::kept_rel(db, req).is_some()) && !table_exists(db, req)? {
+    } else if !(run.native_rels.contains(req) && super::native::component::held(db, req).is_some()) && !table_exists(db, req)? {
         // Held by no one and in no table: made with no rows (the engine holds no empty relation), or kept by nothing
         // (a request with no rows the last run, which keeps no frame of it): no rows, as the engine reads a relation
         // it does not hold.
@@ -4440,7 +4442,7 @@ impl<'a> Run<'a, '_> {
         }
         // The stratum's spec, made before its executors are asked (the Class Executor plan, S4a): a stratum that
         // ended there (held empty, a view, a text test; declined) asks none.
-        let mut out = match self.setfix_spec(scc, rules) {
+        let out = match self.setfix_spec(scc, rules) {
             Err(e) => Err(e),
             Ok(Specced::Ended(true)) => Ok(Native::Ran),
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
@@ -4657,23 +4659,23 @@ impl<'a> Run<'a, '_> {
                 if matches!(res, Native::Asking(..)) {
                     this.class_asked.insert(component_name(scc));
                 }
-                if matches!(res, Native::Ran) {
-                    if let Some(specd) = this.specd.take() {
-                        for key in specd.keys.into_iter().flatten() {
-                            Model::ran(key, 1.0);
-                        }
-                        for key in specd.whole_lines.keys.into_values() {
-                            Model::ran(key, 1.0);
-                        }
+                if matches!(res, Native::Ran)
+                    && let Some(specd) = this.specd.take()
+                {
+                    for key in specd.keys.into_iter().flatten() {
+                        Model::ran(key, 1.0);
+                    }
+                    for key in specd.whole_lines.keys.into_values() {
+                        Model::ran(key, 1.0);
                     }
                 }
             }
             Ok((!matches!(res, Native::Declined)).then_some(res))
         };
-        if let Some(ref ce) = class_exec {
-            if let Some(res) = try_exec(self, ce)? {
-                return Ok(res);
-            }
+        if let Some(ref ce) = class_exec
+            && let Some(res) = try_exec(self, ce)?
+        {
+            return Ok(res);
         }
         if let Some(res) = try_exec(self, &setfix)? {
             out = Ok(res);
@@ -4950,7 +4952,7 @@ impl<'a> Run<'a, '_> {
             && written == 1
             && gates.is_empty() && !asks && !facts
             && let Some((base, src, cols)) = self.input_view(*r)
-            && f.lattice_decl(rel).is_none_or(|l| cols.iter().take(l.keys as usize).any(|&k| src.keys_rows(k)))
+            && f.lattice_decl(rel).is_none_or(|l| cols.iter().take(l.keys).any(|&k| src.keys_rows(k)))
         {
             // Held in place (decisions 0329, 0353): no row read, none copied. Its statistics are counted when a plan
             // first reads them (`InPlaceView`, `SourceView`), unless its base's are held.
@@ -5477,7 +5479,7 @@ impl<'a> Run<'a, '_> {
 
     /// Setfix's open of a stratum whose spec `native_spec` made, and its drive: the rest of T's `native_stratum_`.
     fn setfix_open(&mut self, s: Box<Specd>, native_rels: &BTreeSet<String>) -> Result<Driven> {
-        let Specd { scc, name, spec, joins: _, rels, ri, views, mut sql_probe, orders, mut probes, mut order_rules, nseeds, seeds, ngates, mut explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling, planned } = *s;
+        let Specd { scc, name, spec, joins: _, rels, ri, views, sql_probe, orders, probes, mut order_rules, nseeds, seeds, ngates, explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling, planned } = *s;
         let scc = &scc;
         let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
         let vs = Arc::clone(&self.versions);
@@ -9393,7 +9395,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     let scc = &sccs[j];
                     let rules: Vec<RuleKey> = scc.iter().flat_map(|rel| rules_by.get(rel).into_iter().flatten().copied()).collect();
                     let reads = stratum_reads(f0, &run_vs, scc, &rules);
-                    let moved: BTreeSet<String> = reads.iter().filter(|r| !scc.contains(*r) && moved_rels.contains(r.as_str())).cloned().collect();
+                    let moved: BTreeSet<String> = reads.iter().filter(|r| !scc.contains(r) && moved_rels.contains(r.as_str())).cloned().collect();
                     // A stratum of produced relations above their requests (decision 0065 §2a): its rows are the
                     // answers, which have no maintained form. Reached when its request moved, or when the driver says
                     // its answers may have (`Maintain::answers_moved`), it is asked again whole (an answerer keeps what
@@ -9405,6 +9407,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     {
                         waved[j] = true;
                         need.extend(reads.iter().cloned());
+                        need.extend(scc.iter().filter_map(|r| f0.request_of(r).map(str::to_owned)));
                         need.extend(scc.iter().map(str::to_owned));
                         produced_strata.push(j);
                         continue;
@@ -9940,7 +9943,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         if let Some(rel) = scc.iter().find(|r| matches!(f0.native(r).map(|n| &n.spec), Some(ArchivedNativeSpec::Form { .. })))
             && (scc.len() > 1 || !atoms)
         {
-            let mut names: Vec<&str> = scc.iter().map(|r| r.as_ref()).collect();
+            let mut names: Vec<&str> = scc.iter().collect();
             names.sort_unstable();
             return Err(Error::Plan(format!("{rel}: a Rust form in a recursive stratum ({} relations: {}) or a run without atoms", scc.len(), names.join(", "))));
         }
@@ -10236,6 +10239,9 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
             }
         }
+        if scc.contains("source_language_classification") && strata_kept.is_none() {
+            crate::code_rule_dsl::prof::count("source_language.evaluations", 1);
+        }
         if native.contains("program") && !scc.iter().all(|r| run.views.contains(r)) {
             let native_span = super::profile::span(|| "native".into());
             let t0 = level_trace().map(|_| thread_cpu());
@@ -10267,7 +10273,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                             }
                             let own: Vec<&str> = scc.iter().filter(|r| !run.views.contains(*r)).collect();
                             let runs = own.iter().any(|r| !ks.has_rows(r))
-                                || reads.iter().filter(|r| !scc.contains(*r) || input_set.contains(r.as_str())).any(|r| {
+                                || reads.iter().filter(|r| !scc.contains(r) || input_set.contains(r.as_str())).any(|r| {
                                     let now = if let Some(&d) = fresh.get(r) {
                                         d
                                     } else if input_set.contains(r.as_str()) {
@@ -11355,14 +11361,13 @@ fn decoded_outputs_within(
             })
             .collect();
         let nodes: Vector<usize> = domains.iter().enumerate().filter(|(_, d)| **d == lower::Domain::Node).map(|(i, _)| i).collect();
-        if native.contains(rel) && !findings_form {
-            if let Some(held) = super::native::component::held(db, rel)
-                && (col_types.is_empty() && held.k == 0 || col_types.len() == held.k)
-            {
-                native_total_rows += held.rows();
-                native_specs.push(NativeOutSpec { rel: rel.to_owned(), name, held, types: col_types, text_cols, domains, nodes });
-                continue;
-            }
+        if native.contains(rel) && !findings_form
+            && let Some(held) = super::native::component::held(db, rel)
+            && (col_types.is_empty() && held.k == 0 || col_types.len() == held.k)
+        {
+            native_total_rows += held.rows();
+            native_specs.push(NativeOutSpec { rel: rel.to_owned(), name, held, types: col_types, text_cols, domains, nodes });
+            continue;
         }
         let sql = if findings_form {
             format!(

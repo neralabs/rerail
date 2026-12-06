@@ -198,8 +198,15 @@ impl<'t> InFile<'t> {
 /// `echo`, the `;` Vue's programs start with). A node's span may run past them: a root's holds the white space after
 /// its last statement, which stands for nothing of the node's. Read off the tape from each end until a token stands,
 /// never stored. `None` past the tape's nodes.
-fn extent(doc: &TapeDoc, segments: &crate::code_rule_dsl::embed::segments::SegmentMap, id: usize, range: Range<usize>) -> Option<Range<usize>> {
-    let id = u32::try_from(id).ok().filter(|&id| (id as usize) < doc.transducer_len())?;
+fn extent(
+    doc: &TapeDoc,
+    segments: &crate::code_rule_dsl::embed::segments::SegmentMap,
+    id: usize,
+    range: Range<usize>,
+) -> Option<Range<usize>> {
+    let id = u32::try_from(id)
+        .ok()
+        .filter(|&id| (id as usize) < doc.transducer_len())?;
     let text = doc.get_source().as_bytes();
     let end = doc.transducer_descendants(id).end;
     let leaf = |i: u32| doc.transducer_descendants(i).end == i + 1;
@@ -210,23 +217,36 @@ fn extent(doc: &TapeDoc, segments: &crate::code_rule_dsl::embed::segments::Segme
     let mut at = range.start;
     let mut take = |token: Range<usize>, first_any: &mut Option<Range<usize>>| -> bool {
         first_any.get_or_insert(token.clone());
-        segments.stands_for(token.clone()).then(|| front = Some(token)).is_some()
+        segments
+            .stands_for(token.clone())
+            .then(|| front = Some(token))
+            .is_some()
     };
     'front: for i in (id..end).filter(|&i| leaf(i)).map(Some).chain([None]) {
         let (gap_end, token) = match i {
-            Some(i) => { let span = doc.transducer_span(i); (span.start.max(at), Some(span)) }
+            Some(i) => {
+                let span = doc.transducer_span(i);
+                (span.start.max(at), Some(span))
+            }
             None => (range.end, None),
         };
         let mut from = at;
         while from < gap_end {
-            if white(from) { from += 1; continue; }
+            if white(from) {
+                from += 1;
+                continue;
+            }
             let to = (from..gap_end).find(|&b| white(b)).unwrap_or(gap_end);
-            if take(from..to, &mut first_any) { break 'front; }
+            if take(from..to, &mut first_any) {
+                break 'front;
+            }
             from = to;
         }
         if let Some(span) = token {
             at = at.max(span.end);
-            if span.start < span.end && take(span, &mut first_any) { break; }
+            if span.start < span.end && take(span, &mut first_any) {
+                break;
+            }
         }
     }
     // Its tokens from the back: each leaf, before the runs in the gap after it.
@@ -235,23 +255,39 @@ fn extent(doc: &TapeDoc, segments: &crate::code_rule_dsl::embed::segments::Segme
     let mut at = range.end;
     let mut take = |token: Range<usize>, last_any: &mut Option<Range<usize>>| -> bool {
         last_any.get_or_insert(token.clone());
-        segments.stands_for(token.clone()).then(|| back = Some(token)).is_some()
+        segments
+            .stands_for(token.clone())
+            .then(|| back = Some(token))
+            .is_some()
     };
     'back: for i in (id..end).rev().filter(|&i| leaf(i)).map(Some).chain([None]) {
         let (gap_start, token) = match i {
-            Some(i) => { let span = doc.transducer_span(i); (span.end.min(at), Some(span)) }
+            Some(i) => {
+                let span = doc.transducer_span(i);
+                (span.end.min(at), Some(span))
+            }
             None => (range.start, None),
         };
         let mut to = at;
         while to > gap_start {
-            if white(to - 1) { to -= 1; continue; }
-            let from = (gap_start..to).rev().find(|&b| white(b)).map_or(gap_start, |b| b + 1);
-            if take(from..to, &mut last_any) { break 'back; }
+            if white(to - 1) {
+                to -= 1;
+                continue;
+            }
+            let from = (gap_start..to)
+                .rev()
+                .find(|&b| white(b))
+                .map_or(gap_start, |b| b + 1);
+            if take(from..to, &mut last_any) {
+                break 'back;
+            }
             to = from;
         }
         if let Some(span) = token {
             at = at.min(span.start);
-            if span.start < span.end && take(span, &mut last_any) { break; }
+            if span.start < span.end && take(span, &mut last_any) {
+                break;
+            }
         }
     }
     let (start, stop) = match (front, back, first_any, last_any) {
@@ -272,9 +308,7 @@ impl Origin for TapeDoc {
             None => FileRanges::one(range),
             Some(link) => {
                 let extent = extent(self, &link.segments, id, range)?;
-                link.segments
-                    .file_ranges(extent)
-                    .bridged(&link.host.source)
+                link.segments.file_ranges(extent).bridged(&link.host.source)
             }
         })
     }

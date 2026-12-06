@@ -36,7 +36,8 @@ pub fn terminators_of(language: Option<GrammarDialect>) -> Terminators {
 /// The line (from 1) of byte `byte` of the file at `path` (its language by its path, `terminators_of`): an oracle's
 /// line of a violation.
 pub fn line_at_path(path: &str, source: &str, byte: usize) -> usize {
-    let language = crate::code_rule_dsl::language::label_of_path(path).and_then(crate::code_rule_dsl::language::dialect_by_label);
+    let language = crate::code_rule_dsl::language::label_of_path(path)
+        .and_then(crate::code_rule_dsl::language::dialect_by_label);
     LineTable::new(source, terminators_of(language)).line(byte) + 1
 }
 
@@ -127,20 +128,36 @@ impl LineTable {
             fill(&mut v).expect("an index");
             rerail_tape_format::home::Home::from(v)
         };
-        Self { home: Index::Own(home), at: 0, len }
+        Self {
+            home: Index::Own(home),
+            at: 0,
+            len,
+        }
     }
 
     /// The lines of a document whose format 16 (or 16z) tape holds them, made with its language's terminators: the
     /// tape's index, read where it lies in the tape (`Tape16::lines_at`), the tape held.
     pub fn of_f16(t: &std::sync::Arc<rerail_tape_format::f16::Tape16>) -> Self {
-        Self { at: t.lines_at() as u32, len: t.source_len() as u32, home: Index::F16(t.clone()) }
+        Self {
+            at: t.lines_at() as u32,
+            len: t.source_len() as u32,
+            home: Index::F16(t.clone()),
+        }
     }
     pub fn of_f16z(t: &std::sync::Arc<rerail_tape_format::f16::Tape16Z>) -> Self {
-        Self { at: t.lines_at() as u32, len: t.source_len() as u32, home: Index::F16Z(t.clone()) }
+        Self {
+            at: t.lines_at() as u32,
+            len: t.source_len() as u32,
+            home: Index::F16Z(t.clone()),
+        }
     }
     /// A format 17 tape's line index, format 16's as it is, in its home.
     pub fn of_f17(t: &std::sync::Arc<rerail_tape_format::f16::g17::Tape17>) -> Self {
-        Self { at: t.lines_at() as u32, len: t.source_len() as u32, home: Index::F17(t.clone()) }
+        Self {
+            at: t.lines_at() as u32,
+            len: t.source_len() as u32,
+            home: Index::F17(t.clone()),
+        }
     }
 
     /// The index's bytes.
@@ -156,12 +173,20 @@ impl LineTable {
 
     /// The view the tape's reads of the index take: its start, in its home's bytes.
     fn view(&self) -> rerail_clif::view::TapeView {
-        rerail_clif::view::TapeView { lines: self.at, source_len: self.len, ..Default::default() }
+        rerail_clif::view::TapeView {
+            lines: self.at,
+            source_len: self.len,
+            ..Default::default()
+        }
     }
 
     /// The 0-based line holding `byte`; a terminator's bytes belong to the line they end.
     pub fn line(&self, byte: usize) -> usize {
-        rerail_tape_format::reads::f16::line(&self.home[..], &self.view(), byte.min(self.len as usize) as u32) as usize
+        rerail_tape_format::reads::f16::line(
+            &self.home[..],
+            &self.view(),
+            byte.min(self.len as usize) as u32,
+        ) as usize
     }
 
     /// The 0-based line and byte column holding `byte`.
@@ -186,12 +211,18 @@ impl LineTable {
 
     #[cfg(feature = "code-rule-profile")]
     pub fn estimated_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + if let Index::Own(h) = &self.home { h.len() } else { 0 }
+        std::mem::size_of::<Self>()
+            + if let Index::Own(h) = &self.home {
+                h.len()
+            } else {
+                0
+            }
     }
 
     /// The first byte of `line`.
     pub fn start(&self, line: usize) -> usize {
-        rerail_tape_format::reads::f16::line_start(&self.home[..], &self.view(), line as u32) as usize
+        rerail_tape_format::reads::f16::line_start(&self.home[..], &self.view(), line as u32)
+            as usize
     }
 
     /// Each line's first byte, in order.
@@ -210,7 +241,11 @@ impl LineTable {
 
     /// Where the line after `line` starts, or the file's end on the last line (Ruff's `full_line_end`).
     pub fn full_end(&self, line: usize) -> usize {
-        if line + 1 < self.count() { self.start(line + 1) } else { self.len as usize }
+        if line + 1 < self.count() {
+            self.start(line + 1)
+        } else {
+            self.len as usize
+        }
     }
 
     /// The number of lines: one more than the terminators.
@@ -243,7 +278,11 @@ impl LineTable {
     pub fn place(&self, [start, end]: [u32; 2]) -> (u32, u32, u32) {
         let line = self.line(start as usize);
         let last = self.line(end as usize);
-        (line as u32 + 1, last as u32 + 1, start - self.start(line) as u32)
+        (
+            line as u32 + 1,
+            last as u32 + 1,
+            start - self.start(line) as u32,
+        )
     }
 }
 
@@ -322,13 +361,31 @@ pub mod tests {
         let source = "a\r\nb\rc\n\rd\u{85}e\u{2028}f\x0cg\n";
         let texts = |terminators: Terminators| {
             let table = LineTable::new(source, terminators);
-            (1..=table.count()).map(|l| table.text_of(l, source.as_bytes())).map(|[a, b]| &source[a as usize..b as usize]).collect::<Vec<_>>()
+            (1..=table.count())
+                .map(|l| table.text_of(l, source.as_bytes()))
+                .map(|[a, b]| &source[a as usize..b as usize])
+                .collect::<Vec<_>>()
         };
-        assert_eq!(texts(Terminators::Lf), ["a", "b\rc", "\rd\u{85}e\u{2028}f\x0cg", ""]);
-        assert_eq!(texts(Terminators::Newlines), ["a", "b", "c", "", "d\u{85}e\u{2028}f\x0cg", ""]);
-        assert_eq!(texts(Terminators::Eslint), ["a", "b", "c", "", "d\u{85}e", "f\x0cg", ""]);
-        assert_eq!(texts(Terminators::Roslyn), ["a", "b", "c", "", "d", "e", "f\x0cg", ""]);
-        assert_eq!(texts(Terminators::Css), ["a", "b", "c", "", "d\u{85}e\u{2028}f", "g", ""]);
+        assert_eq!(
+            texts(Terminators::Lf),
+            ["a", "b\rc", "\rd\u{85}e\u{2028}f\x0cg", ""]
+        );
+        assert_eq!(
+            texts(Terminators::Newlines),
+            ["a", "b", "c", "", "d\u{85}e\u{2028}f\x0cg", ""]
+        );
+        assert_eq!(
+            texts(Terminators::Eslint),
+            ["a", "b", "c", "", "d\u{85}e", "f\x0cg", ""]
+        );
+        assert_eq!(
+            texts(Terminators::Roslyn),
+            ["a", "b", "c", "", "d", "e", "f\x0cg", ""]
+        );
+        assert_eq!(
+            texts(Terminators::Css),
+            ["a", "b", "c", "", "d\u{85}e\u{2028}f", "g", ""]
+        );
     }
 
     /// A place, as `line`, `end_line` and `col` give it: the line of a span's start, the line holding its end offset
@@ -343,7 +400,13 @@ pub mod tests {
         assert_eq!(t.place([0, 7]), (1, 3, 0));
         assert_eq!(t.place([7, 7]), (3, 3, 0));
         assert_eq!((t.count(), t.counted()), (3, 2));
-        assert_eq!((LineTable::new("", Terminators::Lf).count(), LineTable::new("", Terminators::Lf).counted()), (1, 0));
+        assert_eq!(
+            (
+                LineTable::new("", Terminators::Lf).count(),
+                LineTable::new("", Terminators::Lf).counted()
+            ),
+            (1, 0)
+        );
         assert_eq!(LineTable::new("x", Terminators::Lf).counted(), 1);
     }
 }

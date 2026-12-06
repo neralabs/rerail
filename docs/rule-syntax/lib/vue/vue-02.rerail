@@ -88,18 +88,18 @@ vv_declares(n) :- vv_pattern_scope(n, _).
 // `(a: T)` too, whose required_parameter tsx/names tests through `k = …`), a catch parameter's pattern in its
 // clause, a `for (const … of)` loop's in the loop.
 .decl vv_pattern_scope(n: node, s: node)
-vv_pattern_scope(n, s) :- vv_pattern_name(n), nearest(n, d, "variable_declarator"), field(d, "name", l), within(n, l),
+vv_pattern_scope(n, s) :- vv_pattern_name(n), nearest_in_field(n, d, "variable_declarator", "name"),
     nearest(n, f, fn_scope), nearest(d, f, fn_scope), child(v, d, _),
     (kind(v, "lexical_declaration"), nearest(d, s, block_scope) ; kind(v, "variable_declaration"), s = f).
-vv_pattern_scope(n, f) :- vv_binding(n), nearest(n, f, fn_scope), field(f, "parameters", ps), within(n, ps).
-vv_pattern_scope(n, c) :- vv_pattern_name(n), nearest(n, c, "catch_clause"), field(c, "parameter", p), within(n, p),
+vv_pattern_scope(n, f) :- vv_binding(n), nearest_in_field(n, f, fn_scope, "parameters").
+vv_pattern_scope(n, c) :- vv_pattern_name(n), nearest_in_field(n, c, "catch_clause", "parameter"),
     nearest(n, f, fn_scope), nearest(c, f, fn_scope).
-vv_pattern_scope(n, l) :- vv_pattern_name(n), nearest(n, l, "for_in_statement"), field(l, "left", p), within(n, p),
+vv_pattern_scope(n, l) :- vv_pattern_name(n), nearest_in_field(n, l, "for_in_statement", "left"),
     nearest(n, f, fn_scope), nearest(l, f, fn_scope), (op(l, "let") ; op(l, "const")).
 
 .decl vv_module_name(k: node)
 vv_module_name(k) :- bind_name(k, s), (site_scope(s, "module") ; site_scope(s, "global")).
-vv_module_name(k) :- vv_pattern_name(k), nearest(k, d, "variable_declarator"), field(d, "name", l), within(k, l),
+vv_module_name(k) :- vv_pattern_name(k), nearest_in_field(k, d, "variable_declarator", "name"),
     child(v, d, _), (kind(v, "lexical_declaration") ; kind(v, "variable_declaration")), child(p, v, _),
     kind(p, "program"), nearest(k, p, fn_scope).
 vv_module_name(k) :- kind(k, "type_identifier"), field(t, "name", k),
@@ -111,7 +111,7 @@ vv_module_name(k) :- kind(k, "identifier"), field(t, "name", k), kind(t, "enum_d
 
 .decl vv_marked(o: node)
 vv_marked(o) :- kind(o, "object"), inside(o, p, "program"), has(p, c, "comment"), text(c, t),
-    contains("@vue/component", t), end_line(c, l), line(o, lo), lo = l + 1.
+    contains("@vue/component", t), node_end_line_number(c, l), node_line_number(o, lo), lo = l + 1.
 
 .decl vv_setup_stmt(s: node)
 vv_setup_stmt(s) :- precedes(m, s), vv_marker(m, "setup"), !vv_reopened(s).

@@ -1935,7 +1935,7 @@ pub fn layout_sizes(home: &[u8], lang: &Lang, encode: &dyn Fn(&[u8]) -> Vec<u8>)
                     raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
                 }
                 4 => {}
-                5 | 6 | 7 => {
+                5..=7 => {
                     raw.clear();
                     let vals = [&slot[s..e], &gap[s..e], &len[s..e]][o - 5];
                     column(&mut raw, vals, best(vals));

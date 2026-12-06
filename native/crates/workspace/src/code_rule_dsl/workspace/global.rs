@@ -646,7 +646,7 @@ pub(super) fn evaluate_batched_relations(
                 }
                 for file in &job.inputs.snapshot.files {
                     if source_seen.insert(std::sync::Arc::as_ptr(&file.source) as usize) {
-                        source_bytes += file.source.capacity();
+                        source_bytes += file.source.len();
                     }
                 }
                 let counts = by_clause.entry((&job.code_rule.id, &job.clause.id)).or_default();

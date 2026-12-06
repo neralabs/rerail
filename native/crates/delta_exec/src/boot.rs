@@ -397,7 +397,7 @@ fn answered(dir: &Directory, parts: &Parts) -> Result<Vec<i64>, String> {
         return Ok(Vec::new());
     }
     let r = dir.read_range("a parts block's answer", parts.id(), PARTS_AT, 8 * n as usize)?;
-    Ok(r.bytes().chunks_exact(8).map(|w| i64::from_le_bytes(w.try_into().expect("a word"))).collect())
+    Ok(r.bytes().as_chunks::<8>().0.iter().map(|&w| i64::from_le_bytes(w)).collect())
 }
 
 /// Where a run left each trace it read or wrote (B§8's `Pins`): the document set's head, L1's outputs' heads, its

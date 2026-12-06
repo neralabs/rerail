@@ -1310,6 +1310,7 @@ pub fn derive(seeds: &[Seed]) -> Result<Graph> {
         crate::code_rule_dsl::logic::rr::hold_planned_modules(&keys);
     }
     let mut image = Vec::new();
+    let _apart = super::phases::Ahead::apart();
     let phase_0 = in_phase_0();
     let run = super::run_handed(&[&text], None, None, &lib, None, std::path::Path::new(""), "program",
         crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18, &super::Typing::default(), &options, Some(&mut image), Default::default());

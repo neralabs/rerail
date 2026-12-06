@@ -126,7 +126,7 @@ pub fn parse(text: &str) -> BTreeMap<String, Entry> {
 /// `[[a, b], [c, d]]`'s pairs.
 fn pairs(v: &str) -> Vec<[u64; 2]> {
     let nums: Vec<u64> = v.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
-    nums.chunks_exact(2).map(|p| [p[0], p[1]]).collect()
+    nums.as_chunks::<2>().0.iter().map(|&[a, b]| [a, b]).collect()
 }
 
 /// A flow map's field `name` (`{span: "…", head: "rule 1f", runs: 64}`), its quotes taken off.

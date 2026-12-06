@@ -379,7 +379,7 @@ static PY_PARSES: rerail_registry::Slot<fn(&str) -> bool> = rerail_registry::Slo
 
 /// Registers `@py_parses`'s parser (once, at load).
 pub fn install_py_parses(parses: fn(&str) -> bool) {
-    let _ = PY_PARSES.register("cpython", parses);
+    PY_PARSES.register("cpython", parses);
 }
 
 /// Ruff's token-level prose test (`@py_consecutive_names`), installed by the language owner.
@@ -387,7 +387,7 @@ static PY_CONSECUTIVE_NAMES: rerail_registry::Slot<fn(&str) -> bool> = rerail_re
 
 /// Registers `@py_consecutive_names`'s tokenizer predicate (once, at load).
 pub fn install_py_consecutive_names(consecutive: fn(&str) -> bool) {
-    let _ = PY_CONSECUTIVE_NAMES.register("cpython", consecutive);
+    PY_CONSECUTIVE_NAMES.register("cpython", consecutive);
 }
 
 /// A cased character exists and none has the opposite case, using Rust's Unicode character properties.

@@ -55,7 +55,10 @@ fn keeps_text(path: &str, bytes: usize) -> bool {
 /// What a resolution reads of the file at `path` (workspace-relative) on disk below `root`, as
 /// `HeldFiles` would hold it: `None` where there is no regular file, else its text where kept
 /// (`keeps_text`).
-fn on_disk(path: &str, root: Option<&Path>) -> Option<Option<Arc<crate::code_rule_dsl::tape::Text>>> {
+fn on_disk(
+    path: &str,
+    root: Option<&Path>,
+) -> Option<Option<Arc<crate::code_rule_dsl::tape::Text>>> {
     let absolute = root?.join(path);
     let metadata = std::fs::metadata(&absolute)
         .ok()
@@ -78,7 +81,12 @@ pub(crate) struct HeldFiles {
 impl HeldFiles {
     /// Holds the file at `path` with `source`; whether that changes what a resolution reads,
     /// where disk below `root` stands for a path not held before (`on_disk`).
-    pub(crate) fn hold(&mut self, path: &str, source: &Arc<crate::code_rule_dsl::tape::Text>, root: Option<&Path>) -> bool {
+    pub(crate) fn hold(
+        &mut self,
+        path: &str,
+        source: &Arc<crate::code_rule_dsl::tape::Text>,
+        root: Option<&Path>,
+    ) -> bool {
         let text = keeps_text(path, source.len()).then(|| Arc::clone(source));
         let before = self.files.insert(path.to_owned(), text.clone());
         before.or_else(|| on_disk(path, root)) != Some(text)
@@ -184,7 +192,9 @@ impl View {
             None => (VIRTUAL_BASE.to_owned(), None),
         };
         Self {
-            canonical_root: root.as_ref().and_then(|root| crate::git_workspace::snapshot::canonicalize(root).ok()),
+            canonical_root: root
+                .as_ref()
+                .and_then(|root| crate::git_workspace::snapshot::canonicalize(root).ok()),
             held,
             root,
             base,
@@ -323,7 +333,8 @@ impl View {
             .on_disk(relative)
             .and_then(|path| {
                 if crate::git_workspace::snapshot::contains(&path) {
-                    return crate::git_workspace::snapshot::read_bounded(&path, MAX_TEXT_BYTES).ok();
+                    return crate::git_workspace::snapshot::read_bounded(&path, MAX_TEXT_BYTES)
+                        .ok();
                 }
                 std::fs::metadata(&path)
                     .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_TEXT_BYTES)
@@ -368,7 +379,11 @@ impl View {
                     names.extend(entries.into_iter().map(|(name, _)| name));
                 }
             } else if let Ok(entries) = std::fs::read_dir(&path) {
-                names.extend(entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()));
+                names.extend(
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().into_string().ok()),
+                );
             }
         }
         let names = Arc::new(names.into_iter().collect::<Vec<_>>());
@@ -398,7 +413,8 @@ impl View {
             .as_ref()
             .zip(self.canonical_root.as_ref())
             .and_then(|(root, canonical_root)| {
-                let canonical = crate::git_workspace::snapshot::canonicalize(root.join(relative)).ok()?;
+                let canonical =
+                    crate::git_workspace::snapshot::canonicalize(root.join(relative)).ok()?;
                 // Its names joined by `/`, as every path here is: Windows separates the ones
                 // disk gives by `\`.
                 let inside = canonical

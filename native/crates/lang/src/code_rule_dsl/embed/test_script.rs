@@ -24,8 +24,10 @@ pub fn html(source: &str) -> AstGrep<TapeDoc> {
         .round_trip(&grammar)
         .expect("persists and reads back");
     AstGrep::doc(
-        TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false)
-            .expect("restores"),
+        TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .expect("restores"),
     )
 }
 

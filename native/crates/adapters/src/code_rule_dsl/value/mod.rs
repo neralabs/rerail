@@ -16,6 +16,7 @@ pub mod types;
 // cratify: `python_structure` is rerail-lang-python's (it mounts it)
 pub use rerail_lang::code_rule_dsl::value::text_regex;
 
+use crate::code_rule_dsl::language::adapter::pack as language_pack;
 use crate::code_rule_dsl::language::{Family, GrammarDialect};
 use crate::code_rule_dsl::tape::TapeDoc;
 use ast_grep_core::tree_sitter::StrDoc;
@@ -24,7 +25,6 @@ pub use num_bigint::BigInt;
 use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::ops::Range;
-use crate::code_rule_dsl::language::adapter::pack as language_pack;
 
 /// Nesting a decode follows before it gives up (`Unknown`).
 pub const MAX_DEPTH: usize = 256;
@@ -73,19 +73,27 @@ impl NodeRef {
     /// `find` over any reader of the tree (`Syntax`: ast-grep's nodes, or a tape's read directly, whose preorder is
     /// by start byte and is searched by bisection). An empty range is only ever the root's, as `find`'s descent
     /// enters only children of nonempty range.
-    pub fn locate<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(&self, root: &S) -> Option<S> {
+    pub fn locate<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(
+        &self,
+        root: &S,
+    ) -> Option<S> {
         let (start, end) = (self.start as usize, self.end as usize);
         if start >= end {
             let range = root.range();
-            return (range.start == start && range.end == end && root.kind_id() == self.kind).then(|| root.clone());
+            return (range.start == start && range.end == end && root.kind_id() == self.kind)
+                .then(|| root.clone());
         }
-        self.by_number(root).or_else(|| root.locate(start, end, self.kind))
+        self.by_number(root)
+            .or_else(|| root.locate(start, end, self.kind))
     }
 
     /// The node by its number, where it names the node `Syntax::locate` finds for a nonempty range: of this range
     /// and kind, in `root`'s subtree, and the outermost such (two nodes of one nonempty range nest). `None` where the
     /// document's numbers address no nodes, or the number does not check.
-    pub fn by_number<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(&self, root: &S) -> Option<S> {
+    pub fn by_number<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(
+        &self,
+        root: &S,
+    ) -> Option<S> {
         let node = root.node_at(self.id as usize)?;
         let range = node.range();
         (self.start < self.end
@@ -93,8 +101,10 @@ impl NodeRef {
             && range.end == self.end as usize
             && node.kind_id() == self.kind
             && (node.node_id() == root.node_id()
-                || !node.parent().is_some_and(|parent| parent.range() == range && parent.kind_id() == self.kind)))
-            .then_some(node)
+                || !node.parent().is_some_and(|parent| {
+                    parent.range() == range && parent.kind_id() == self.kind
+                })))
+        .then_some(node)
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -114,10 +124,12 @@ impl NodeRef {
     /// time (0465, Q334).
     pub fn find<'r, D: Doc>(&self, root: Node<'r, D>) -> Option<Node<'r, D>> {
         let (start, end) = (self.start as usize, self.end as usize);
-        if start < end && root.parent().is_none()
-            && let Some(found) = self.find_in_tape(&root) {
-                return found;
-            }
+        if start < end
+            && root.parent().is_none()
+            && let Some(found) = self.find_in_tape(&root)
+        {
+            return found;
+        }
         let covers = |child: &Node<'r, D>| {
             let range = child.range();
             range.start <= start && end <= range.end && range.start < range.end
@@ -340,9 +352,7 @@ impl<'a> Context<'a> {
     }
 
     /// The file's scope table, where the decode follows names through it.
-    pub fn table(
-        &mut self,
-    ) -> Option<std::sync::Arc<crate::code_rule_dsl::scope::ScopeTable>> {
+    pub fn table(&mut self) -> Option<std::sync::Arc<crate::code_rule_dsl::scope::ScopeTable>> {
         self.table.as_mut()?()
     }
 
@@ -511,7 +521,10 @@ impl Value {
     /// Truthiness in the value family `lang`'s sense (its `ValueRules::truthy`): Python's
     /// `bool(v)`, JavaScript's ToBoolean, PHP's `(bool)`. `None` when it is not known.
     pub fn truthy(&self, lang: Family) -> Option<bool> {
-        { let pack = language_pack::pack(lang); pack.value_truthy(self) }
+        {
+            let pack = language_pack::pack(lang);
+            pack.value_truthy(self)
+        }
     }
 
     /// Truthiness as Python's `bool(v)` and JavaScript's ToBoolean agree (objects and arrays are
@@ -551,7 +564,10 @@ impl Value {
     /// Python's `type(v).__name__`, for JavaScript `typeof` refined with `null`, `array` and
     /// `regexp`, PHP's `get_debug_type`.
     pub fn type_name(&self, lang: Family) -> Option<&'static str> {
-        { let pack = language_pack::pack(lang); pack.value_type_name(self) }
+        {
+            let pack = language_pack::pack(lang);
+            pack.value_type_name(self)
+        }
     }
 
     /// The type's name, Python's and JavaScript's alike but for the names in `names`.
@@ -599,14 +615,20 @@ impl Value {
     /// Equality in the value family `lang`'s sense (its `ValueRules::equals`): Python `==`,
     /// JavaScript `Object.is`, PHP `===`. `None` when it depends on elements that are not known.
     pub fn equals(&self, other: &Self, lang: Family) -> Option<bool> {
-        { let pack = language_pack::pack(lang); pack.value_equals(self, other) }
+        {
+            let pack = language_pack::pack(lang);
+            pack.value_equals(self, other)
+        }
     }
 
     /// Order in the value family `lang`'s sense (its `ValueRules::order`). `Some(None)` when the
     /// two do not order (different types, NaN, PHP arrays neither of which PHP finds smaller);
     /// `None` when it is not known.
     pub fn order(&self, other: &Self, lang: Family) -> Option<Option<Ordering>> {
-        { let pack = language_pack::pack(lang); pack.value_order(self, other) }
+        {
+            let pack = language_pack::pack(lang);
+            pack.value_order(self, other)
+        }
     }
 
     /// Order as Python and JavaScript agree, under `rules`: numbers numerically, Python strings

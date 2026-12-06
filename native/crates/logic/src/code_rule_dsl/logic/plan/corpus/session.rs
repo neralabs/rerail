@@ -80,7 +80,7 @@ pub struct Bound {
     _phase_exports: crate::code_rule_dsl::logic::profile::Bound,
 }
 
-pub use super::phases::{Check, check};
+pub use super::phases::{Check, batch_begins, check, session_phase_exports as phase_exports};
 
 /// The session this caller's runs are runs of, in the run's context: a job's nested runs are runs of its caller's
 /// session (decision 0192), as they were when the session was the process's.
@@ -128,8 +128,9 @@ pub fn full<T>(run: impl FnOnce() -> T) -> T {
 
 /// The session a run here is a run of: none where `current` holds none.
 fn handle() -> Option<Handle> {
-    // Phase 0's runs (`phase0`) are never a session's, and may run inside one of the session's runs.
-    if super::phase0::active() || crate::code_rule_dsl::logic::profile::bound::<Full>().0 {
+    // Phase 0's runs (`phase0`) and preparations ahead (`phases::Ahead::in_thread`) are never a session's, and may run
+    // inside (or beside) one of the session's runs while the phase holds the session lock waiting in `Ahead::take`.
+    if super::phase0::active() || super::phases::Ahead::in_thread() || crate::code_rule_dsl::logic::profile::bound::<Full>().0 {
         return None;
     }
     crate::code_rule_dsl::logic::profile::bound::<InSession>().0

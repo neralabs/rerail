@@ -867,7 +867,7 @@ fn an_identity_read_as_the_store_is_made_is_read_again() {
     let made: std::rc::Rc<std::cell::RefCell<Option<ContentStore>>> = Default::default();
     let early = rusqlite::Connection::open(&path).unwrap();
     let (store_path, slot) = (path.to_path_buf(), std::rc::Rc::clone(&made));
-    super::AFTER_IDENTITY_READ.with(|s| *s.borrow_mut() = Some(Box::new(move || *slot.borrow_mut() = Some(ContentStore::open(&store_path).unwrap()))));
+    atoms::AFTER_IDENTITY_READ.with(|s| *s.borrow_mut() = Some(Box::new(move || *slot.borrow_mut() = Some(ContentStore::open(&store_path).unwrap()))));
     let early_atoms = super::Atoms::attach(&early).unwrap();
     let store = made.borrow_mut().take().expect("the store made between the read and its keeping");
     assert!(std::sync::Arc::ptr_eq(&early_atoms, &store.atoms), "the read from before the store is made again");
@@ -876,6 +876,6 @@ fn an_identity_read_as_the_store_is_made_is_read_again() {
     // A write on it with the store's atoms pending appends them, and its commit is not refused.
     store.intern_atoms(&["pending as the later connection writes"]).unwrap();
     later.execute_batch("BEGIN IMMEDIATE; CREATE TABLE written(x INTEGER); INSERT INTO written VALUES (1);").unwrap();
-    super::commit(&later).unwrap();
+    atoms::commit(&later).unwrap();
     assert!(!store.atoms.pending());
 }

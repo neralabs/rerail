@@ -122,7 +122,6 @@ native/crates/lang_ecma/src/code_rule_dsl/import_target/entrypoints.rs
 native/crates/lang_ecma/src/code_rule_dsl/import_target/fs.rs
 native/crates/lang_ecma/src/code_rule_dsl/import_target/json.rs
 native/crates/lang_ecma/src/code_rule_dsl/import_target/mod.rs
-native/crates/lang_ecma/src/code_rule_dsl/import_target/path.rs
 native/crates/lang_ecma/src/code_rule_dsl/import_target/resolver.rs
 native/crates/lang_ecma/src/code_rule_dsl/import_target/term.rs
 native/crates/lang_ecma/src/code_rule_dsl/import_target/tests.rs
@@ -383,11 +382,11 @@ native/fuzz/fuzz_targets/tsx.rs
 native/fuzz/fuzz_targets/typescript.rs
 native/fuzz/fuzz_targets/vue.rs
 native/fuzz/src/lib.rs
-native/src/code_rule_dsl/module_graph/listing.rs
+native/crates/lang_ecma/src/code_rule_dsl/module_graph/listing.rs
 native/src/git_start.rs
 native/src/git_start/run.rs
 native/src/git_start/spawn.rs
-native/src/git_workspace/worktree_stat.rs
+native/crates/observe/src/git_workspace/worktree_stat.rs
 native/src/path_owner.rs
 native/src/pipe_server.rs
 scripts/profiling/preparation/src/code_rule_dsl.rs

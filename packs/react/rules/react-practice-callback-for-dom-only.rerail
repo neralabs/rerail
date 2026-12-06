@@ -1,5 +1,4 @@
 .policy "react-practice-callback-for-dom-only" revision 2
-.guests off
 .description "Don't wrap a function in useCallback when it is only called or passed to built-in elements' event props; nothing reads its identity, so the memo is wasted work."
 .language typescript
 .mode steer

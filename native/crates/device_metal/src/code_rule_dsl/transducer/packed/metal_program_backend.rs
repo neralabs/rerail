@@ -762,8 +762,10 @@ pub(super) fn compile_jit(programs: &[Program], format: u32) -> Result<Engine, E
 }
 
 pub(super) fn jit_cache_key(programs: &[Program], format: u32) -> Result<String, Error> {
+    // Include `format`: formats that share a `VIEW_PIECES` source (e.g. 16 and 17, or 0 and 16z)
+    // still specialize `tape_format` differently via function constant 0.
     Ok(format!(
-        "metal-jit:{FORMAT_VERSION}:{}:{}",
+        "metal-jit:{FORMAT_VERSION}:{}:{format}:{}",
         std::env::consts::ARCH,
         jit_kernel_source(programs, format)?
     ))
@@ -1219,5 +1221,19 @@ mod build_tests {
         assert_eq!(d.builds.iter().map(|b| (b.name.as_str(), b.prefix())).collect::<Vec<_>>(), [("sweep", "#define RERAIL_SWEEP 1\n".to_owned())]);
         let sweep = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap();
         assert_eq!(sweep, format!("#define RERAIL_SWEEP 1\n{base}"));
+    }
+
+    /// Formats that share a `VIEW_PIECES` source (15, 16, 17; or 0 and 16z) compile with different
+    /// `tape_format` specialization constants and must not collide in `MetalPrograms`.
+    #[test]
+    fn jit_cache_key_distinguishes_tape_formats_sharing_a_source() {
+        let program = super::Program::compile_universe().unwrap();
+        let programs = std::slice::from_ref(&program);
+        let formats = [0, 15, 16, rerail_clif::view::F17_FORMAT, rerail_clif::view::F16Z_FORMAT];
+        let keys: std::collections::BTreeSet<String> = formats
+            .iter()
+            .map(|&format| super::jit_cache_key(programs, format).unwrap())
+            .collect();
+        assert_eq!(keys.len(), formats.len());
     }
 }

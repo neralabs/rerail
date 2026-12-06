@@ -1,5 +1,6 @@
 import { execFileSync, fork } from "node:child_process";
 import type * as ChildProcess from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { existsSync, opendirSync, type Dir, type Dirent } from "node:fs";
 import * as fsPromises from "node:fs/promises";
@@ -316,7 +317,11 @@ function listingInOrder(directory: Dir, names: readonly string[]): Dir {
 
 /** Clean directories the shared content store records as complete, read in another process (`queryContentStore`). */
 function completedDirectories(): number {
-  const [row] = queryContentStore(process.env.RERAIL_CONTENT_STORE_PATH!, "SELECT count(*) AS n FROM completed_directory_reuse");
+  const space = createHash("sha256").update("rerail.workspace-directories/v1").digest("hex");
+  const [row] = queryContentStore(
+    process.env.RERAIL_CONTENT_STORE_PATH!,
+    `SELECT count(*) AS n FROM memo_entries WHERE space = x'${space}' AND framed = 1`,
+  );
   return typeof row?.n === "number" ? row.n : Number.NaN;
 }
 

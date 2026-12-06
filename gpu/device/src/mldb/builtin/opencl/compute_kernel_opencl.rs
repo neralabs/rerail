@@ -1623,7 +1623,7 @@ impl ClComputeQueue {
                         let (s, h) = (&started[k], &ended[k]);
                         let now = unsafe { std::slice::from_raw_parts(at as *const u8, n) };
                         let declared = |i: usize| back.iter().any(|&(bm, o, l)| bm == m && o <= i && i < o + l);
-                        let mut report = |what: &str, bad: &dyn Fn(usize) -> bool| {
+                        let report = |what: &str, bad: &dyn Fn(usize) -> bool| {
                             let mut i = 0;
                             while i < n {
                                 if bad(i) {

@@ -229,6 +229,48 @@ export class CheckoutOwners {
   }
 
   /**
+   * Drops the answers kept at and below each folder on the way up from `path` (and from its real path when that differs)
+   * that changed since a lookup asked (`#outgrown`), and each submodule answer along that chain whose enclosing
+   * `.gitmodules` or Git folder changed. Returns whether it dropped any.
+   */
+  lookAgainAt(path: string): boolean {
+    this.#revalidate();
+    const lexical = resolve(path);
+    const real = this.#places.physical(lexical);
+    const starts = real === lexical ? [lexical] : [lexical, real];
+    const outgrown = starts
+      .map(start => this.#outgrownAbove(start))
+      .filter((folder): folder is string => folder !== undefined);
+    for (const folder of outgrown) this.#forgetWithin(folder);
+    let dropped = outgrown.length > 0;
+    for (const start of starts) {
+      for (let folder = start; ; folder = dirname(folder)) {
+        const kept = this.#submodules.get(folder);
+        if (kept !== undefined && submoduleStamp(kept.enclosing) !== kept.stamp) {
+          this.#submodules.delete(folder);
+          dropped = true;
+        }
+        if (dirname(folder) === folder) break;
+      }
+    }
+    return dropped;
+  }
+
+  /**
+   * Drops the answers kept at and below `folder` when a walk's listing found a `.git` entry there and this resolver
+   * still holds it as plain or unconfirmed: costs no file-system call when the folder is already confirmed or unseen.
+   */
+  noticeGitEntry(folder: string, knownReal = false): void {
+    this.#revalidate();
+    const lexical = resolve(folder);
+    if (this.#confirmed.has(lexical) && this.#confirmed.get(lexical) === undefined) this.#forgetWithin(lexical);
+    if (!knownReal) {
+      const physical = this.#places.physical(lexical);
+      if (physical !== lexical && this.#confirmed.has(physical) && this.#confirmed.get(physical) === undefined) this.#forgetWithin(physical);
+    }
+  }
+
+  /**
    * Whether a recorded checkout outside Git (`addPlainRoot`) has its top level at `real`, a physical folder: such a
    * folder owns its files though it holds no `.git` entry.
    */
@@ -383,6 +425,15 @@ export class CheckoutOwners {
     if (gitEntry !== undefined && root !== undefined) this.#confirmedGitEntries.set(directory, gitEntryIdentity(directory, gitEntry.gitFolder));
     else this.#confirmedGitEntries.delete(directory);
     return root;
+  }
+
+  /** The highest folder from `path` up that Git may answer for differently than when a lookup asked (`#outgrown`). */
+  #outgrownAbove(path: string): string | undefined {
+    let outgrown: string | undefined;
+    for (let folder = path; ; folder = dirname(folder)) {
+      if (this.#outgrown(folder)) outgrown = folder;
+      if (dirname(folder) === folder) return outgrown;
+    }
   }
 
   /**

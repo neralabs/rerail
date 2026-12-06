@@ -78,8 +78,13 @@ fn scala_contextual_aliases_preserve_native_node_identity() {
     let (native, _, image, grammar) = fixture(source, GrammarDialect::Scala);
     assert!(image.aliased_nodes() > 0);
     let persisted = TapeImage::from_bytes(&image.to_bytes().unwrap(), &grammar).unwrap();
-    let tape =
-        TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &persisted, &|| false).unwrap();
+    let tape = TapeDoc::restore(
+        Arc::new(source.to_owned().into()),
+        grammar,
+        &persisted,
+        &|| false,
+    )
+    .unwrap();
 
     fn native_nodes<'a>(node: TsNode<'a>, output: &mut Vec<TsNode<'a>>) {
         output.push(node);
@@ -155,19 +160,30 @@ fn kept(native: &AstGrep<StrDoc<GrammarDialect>>) -> std::collections::HashSet<u
 /// `image`'s nodes as format 16's writer takes them (`f16::write`), each passed through `edit` (its index and its
 /// cells), written again: a tree no parser writes, for the admission tests. `Err` where the writer refuses the cells
 /// itself.
-fn rewritten(image: &TapeImage, source: &str, edit: impl Fn(usize, &mut rerail_tape_format::f16::Node)) -> Result<TapeImage, String> {
+fn rewritten(
+    image: &TapeImage,
+    source: &str,
+    edit: impl Fn(usize, &mut rerail_tape_format::f16::Node),
+) -> Result<TapeImage, String> {
     use rerail_tape_format::tape::Tape;
     let lang = image.lang().ok_or("a tape without its language's table")?;
-    let tag = crate::code_rule_dsl::language::tape_tag(image.language).ok_or("a language without a tag")?;
-    let nodes: Vec<rerail_tape_format::f16::Node> = rerail_tape_format::with_tape!(image.tape(), |t| {
-        let mut s = 0;
-        (0..t.len())
-            .map(|i| {
-                s = t.start_next(i, s);
-                rerail_tape_format::f16::Node { number: t.code(i), start: s, end: t.end_with_start(i, s), subtree_end: t.subtree_end(i) }
-            })
-            .collect()
-    });
+    let tag = crate::code_rule_dsl::language::tape_tag(image.language)
+        .ok_or("a language without a tag")?;
+    let nodes: Vec<rerail_tape_format::f16::Node> =
+        rerail_tape_format::with_tape!(image.tape(), |t| {
+            let mut s = 0;
+            (0..t.len())
+                .map(|i| {
+                    s = t.start_next(i, s);
+                    rerail_tape_format::f16::Node {
+                        number: t.code(i),
+                        start: s,
+                        end: t.end_with_start(i, s),
+                        subtree_end: t.subtree_end(i),
+                    }
+                })
+                .collect()
+        });
     let terminators = crate::code_rule_dsl::lines::terminators(image.language);
     let edited: Vec<rerail_tape_format::f16::Node> = (0..nodes.len())
         .map(|i| {
@@ -176,17 +192,39 @@ fn rewritten(image: &TapeImage, source: &str, edit: impl Fn(usize, &mut rerail_t
             x
         })
         .collect();
-    let tape = rerail_tape_format::f16::write(lang, edited.len(), source.as_bytes(), terminators, tag, false, |i| edited[i])?;
+    let tape = rerail_tape_format::f16::write(
+        lang,
+        edited.len(),
+        source.as_bytes(),
+        terminators,
+        tag,
+        false,
+        |i| edited[i],
+    )?;
     // The record of the nodes as written, which the auxiliary index is laid from.
     let mut record = rerail_tape_format::aux_index::Nodes::default();
     for x in &edited {
         record.push(x.number, x.subtree_end as u32, x.start as u32, x.end as u32);
     }
-    TapeImage::written_16(rerail_tape_format::f16::Finished { tape, nodes: Some(record), digest: None }, image.language, source, None, &|| false)
+    TapeImage::written_16(
+        rerail_tape_format::f16::Finished {
+            tape,
+            nodes: Some(record),
+            digest: None,
+        },
+        image.language,
+        source,
+        None,
+        &|| false,
+    )
 }
 
 /// `image`'s stored bytes edited, then read back: `Err` where the format's reading refuses them.
-fn bytes_edited(image: &TapeImage, grammar: &Arc<Grammar>, edit: impl FnOnce(&mut Vec<u8>)) -> Result<TapeImage, String> {
+fn bytes_edited(
+    image: &TapeImage,
+    grammar: &Arc<Grammar>,
+    edit: impl FnOnce(&mut Vec<u8>),
+) -> Result<TapeImage, String> {
     let mut bytes = image.to_bytes().map_err(|e| format!("{e:?}"))?;
     edit(&mut bytes);
     TapeImage::from_bytes(&bytes, grammar).map_err(|e| format!("{e:?}"))
@@ -194,7 +232,15 @@ fn bytes_edited(image: &TapeImage, grammar: &Arc<Grammar>, edit: impl FnOnce(&mu
 
 /// Whether `candidate` (a tape, or the reason none was made) never restores a document of `source`.
 fn refused(candidate: Result<TapeImage, String>, grammar: &Arc<Grammar>, source: &str) -> bool {
-    !candidate.is_ok_and(|c| TapeDoc::restore(Arc::new(source.to_owned().into()), Arc::clone(grammar), &c, &|| false).is_ok())
+    !candidate.is_ok_and(|c| {
+        TapeDoc::restore(
+            Arc::new(source.to_owned().into()),
+            Arc::clone(grammar),
+            &c,
+            &|| false,
+        )
+        .is_ok()
+    })
 }
 
 /// The last node of `image` in preorder whose second child ends before it does, and its first child's subtree end:
@@ -207,7 +253,8 @@ fn two_children(image: &TapeImage) -> (usize, usize) {
             .rev()
             .find_map(|i| {
                 let second = t.subtree_end(i + 1);
-                (i + 1 < t.subtree_end(i) && second < t.subtree_end(i) && t.end(second) < t.end(i)).then_some((i, second))
+                (i + 1 < t.subtree_end(i) && second < t.subtree_end(i) && t.end(second) < t.end(i))
+                    .then_some((i, second))
             })
             .expect("a node of two children, the second ending before it")
     })
@@ -217,7 +264,9 @@ fn two_children(image: &TapeImage) -> (usize, usize) {
 fn leaf_at(image: &TapeImage, start: u64, end: u64) -> usize {
     use rerail_tape_format::tape::Tape;
     rerail_tape_format::with_tape!(image.tape(), |t| {
-        (0..t.len()).find(|&i| t.subtree_end(i) == i + 1 && t.start(i) == start && t.end(i) == end).expect("the leaf")
+        (0..t.len())
+            .find(|&i| t.subtree_end(i) == i + 1 && t.start(i) == start && t.end(i) == end)
+            .expect("the leaf")
     })
 }
 
@@ -321,8 +370,13 @@ fn persisted_image_round_trips_without_parsing() {
     let bytes = image.to_bytes().unwrap();
     let decoded = TapeImage::from_bytes(&bytes, &grammar).unwrap();
     assert_eq!(decoded.to_bytes().unwrap(), bytes);
-    let restored =
-        TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &decoded, &|| false).unwrap();
+    let restored = TapeDoc::restore(
+        Arc::new(source.to_owned().into()),
+        grammar,
+        &decoded,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(
         matches(native, "call($A)", GrammarDialect::TypeScript),
         matches(restored, "call($A)", GrammarDialect::TypeScript)
@@ -339,10 +393,11 @@ fn persisted_image_round_trips_without_parsing() {
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
     // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
     // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
-    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
+    // of format 17's (AD-004 to AD-008, AD-024 E-list, AD-028 granule list, relocated past the auxiliary index),
+    // the run's default (17p, AD-010), made from format 16's home.
     assert_eq!(
         digest,
-        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
+        "9d3125e369fa26ffc09e9b84c31492154cea2144dbdb8aab62c9b8a7df28c4a2"
     );
 }
 
@@ -370,7 +425,12 @@ fn file_documents_persist_apart_and_are_checked() {
     // past a tape is refused).
     let primary = image.primary.to_bytes().unwrap();
     assert!(super::resident::stored(&primary).is_ok(), "a stored tape");
-    assert_eq!(TapeImage::from_bytes(&primary, &grammar).unwrap().node_count(), image.primary.node_count());
+    assert_eq!(
+        TapeImage::from_bytes(&primary, &grammar)
+            .unwrap()
+            .node_count(),
+        image.primary.node_count()
+    );
     let read = image.round_trip(&grammar).unwrap();
     assert_eq!(read.primary.to_bytes().unwrap(), primary);
     let tape = document.tape.to_bytes().unwrap();
@@ -593,8 +653,10 @@ fn positions_count_only_line_feeds_in_every_dialect() {
         let image = TapeImage::parse(&grammar, source, &|| false)
             .unwrap()
             .unwrap();
-        let tape =
-            TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+        let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .unwrap();
         let tree_sitter_point = |byte: usize| {
             let before = &source.as_bytes()[..byte];
             let row = before.iter().filter(|&&b| b == b'\n').count();
@@ -929,17 +991,60 @@ fn malformed_and_mismatched_images_are_not_negative_matches() {
     let source = "a = foo(1)\n";
     let (_, _, image, grammar) = fixture(source, GrammarDialect::Python);
     // The tree written again as it is restores: each case below breaks one thing.
-    assert!(!refused(rewritten(&image, source, |_, _| {}), &grammar, source));
+    assert!(!refused(
+        rewritten(&image, source, |_, _| {}),
+        &grammar,
+        source
+    ));
     let n = image.node_count();
     let len = source.len() as u64;
     for (label, candidate) in [
-        ("a byte short", bytes_edited(&image, &grammar, |b| { b.pop(); })),
-        ("a byte past the tape", bytes_edited(&image, &grammar, |b| b.push(0))),
-        ("another magic", bytes_edited(&image, &grammar, |b| b[0] ^= 0x20)),
-        ("the root's subtree short of the tape", rewritten(&image, source, |i, x| if i == 0 { x.subtree_end = 1 })),
-        ("the last node past the source", rewritten(&image, source, |i, x| if i == n - 1 { (x.start, x.end) = (len + 2, len + 3) })),
-        ("the last node ending before it starts", rewritten(&image, source, |i, x| if i == n - 1 { x.start = x.end + 1 })),
-        ("the root ending past the source", rewritten(&image, source, |i, x| if i == 0 { x.end = len + 1 })),
+        (
+            "a byte short",
+            bytes_edited(&image, &grammar, |b| {
+                b.pop();
+            }),
+        ),
+        (
+            "a byte past the tape",
+            bytes_edited(&image, &grammar, |b| b.push(0)),
+        ),
+        (
+            "another magic",
+            bytes_edited(&image, &grammar, |b| b[0] ^= 0x20),
+        ),
+        (
+            "the root's subtree short of the tape",
+            rewritten(&image, source, |i, x| {
+                if i == 0 {
+                    x.subtree_end = 1
+                }
+            }),
+        ),
+        (
+            "the last node past the source",
+            rewritten(&image, source, |i, x| {
+                if i == n - 1 {
+                    (x.start, x.end) = (len + 2, len + 3)
+                }
+            }),
+        ),
+        (
+            "the last node ending before it starts",
+            rewritten(&image, source, |i, x| {
+                if i == n - 1 {
+                    x.start = x.end + 1
+                }
+            }),
+        ),
+        (
+            "the root ending past the source",
+            rewritten(&image, source, |i, x| {
+                if i == 0 {
+                    x.end = len + 1
+                }
+            }),
+        ),
     ] {
         assert!(refused(candidate, &grammar, source), "{label}");
     }
@@ -947,10 +1052,23 @@ fn malformed_and_mismatched_images_are_not_negative_matches() {
     broken.source_len += 1;
     assert!(refused(Ok(broken), &grammar, source), "the source's length");
     let mut broken = image.clone();
-    broken.source_digest.as_mut().expect("the image holds its source's digest")[0] ^= 1;
+    broken
+        .source_digest
+        .as_mut()
+        .expect("the image holds its source's digest")[0] ^= 1;
     assert!(refused(Ok(broken), &grammar, source), "the source's digest");
-    assert!(refused(Ok(image.clone()), &Grammar::new(GrammarDialect::TypeScript).unwrap(), source), "another grammar");
-    assert!(refused(Ok(image), &grammar, "a = foo(2)\n"), "another source");
+    assert!(
+        refused(
+            Ok(image.clone()),
+            &Grammar::new(GrammarDialect::TypeScript).unwrap(),
+            source
+        ),
+        "another grammar"
+    );
+    assert!(
+        refused(Ok(image), &grammar, "a = foo(2)\n"),
+        "another source"
+    );
 }
 
 #[test]
@@ -959,7 +1077,13 @@ fn restore_rejects_child_subtree_escaping_parent() {
     let (_, _, image, grammar) = fixture(source, GrammarDialect::Python);
     // A node whose subtree ends after its first child: its other children, inside its span, are its parent's.
     let (node, end) = two_children(&image);
-    assert!(refused(rewritten(&image, source, |i, x| if i == node { x.subtree_end = end }), &grammar, source));
+    assert!(refused(
+        rewritten(&image, source, |i, x| if i == node {
+            x.subtree_end = end
+        }),
+        &grammar,
+        source
+    ));
 }
 
 #[test]
@@ -1190,10 +1314,12 @@ fn span_varint_width_boundaries_preserve_utf8_ranges_and_captures() {
         assert_eq!(comment.range(), 0..length, "comment length {length}");
         assert_eq!(source.find("foo"), Some(length + 1));
         let _ = expected_width;
-        let span = |i: usize| rerail_tape_format::with_tape!(image.tape(), |t| {
-            use rerail_tape_format::tape::Tape;
-            (t.start(i) as usize, t.end(i) as usize)
-        });
+        let span = |i: usize| {
+            rerail_tape_format::with_tape!(image.tape(), |t| {
+                use rerail_tape_format::tape::Tape;
+                (t.start(i) as usize, t.end(i) as usize)
+            })
+        };
         let mut saw_comment = false;
         for (index, (a, b)) in native_nodes.iter().zip(tape_nodes.iter()).enumerate() {
             assert_eq!(
@@ -1240,7 +1366,13 @@ fn large_file_roundtrips_parent_and_subtree_overflow() {
         matches(native, "foo($A)", GrammarDialect::Python)
     );
     let len = source.len() as u64;
-    assert!(refused(rewritten(&image, &source, |i, x| if i == 0 { x.end = len + 1 }), &grammar, &source));
+    assert!(refused(
+        rewritten(&image, &source, |i, x| if i == 0 {
+            x.end = len + 1
+        }),
+        &grammar,
+        &source
+    ));
 }
 
 #[test]
@@ -1257,7 +1389,9 @@ fn sentinel_edges_preserve_native_root_children_and_last_parent() {
         );
         // The root's subtree is the node count.
         assert_eq!(
-            rerail_tape_format::with_tape!(image.tape(), |t| rerail_tape_format::tape::Tape::subtree_end(&t, 0)),
+            rerail_tape_format::with_tape!(image.tape(), |t| {
+                rerail_tape_format::tape::Tape::subtree_end(&t, 0)
+            }),
             expected_count,
             "root size at {expected_count}"
         );
@@ -1283,7 +1417,13 @@ fn sentinel_edges_preserve_native_root_children_and_last_parent() {
         );
         if expected_count == 65_536 {
             assert!(
-                refused(rewritten(&image, &source, |i, x| if i == 0 { x.subtree_end = expected_count - 1 }), &grammar, &source),
+                refused(
+                    rewritten(&image, &source, |i, x| if i == 0 {
+                        x.subtree_end = expected_count - 1
+                    }),
+                    &grammar,
+                    &source
+                ),
                 "root size short of the node count"
             );
         }
@@ -1301,9 +1441,30 @@ fn restore_rejects_nodes_out_of_place_past_a_block_boundary() {
     assert!(comment >= 16, "the comment is in the second block");
     let len = source.len() as u64;
     for (label, candidate) in [
-        ("before its predecessor", rewritten(&image, &source, |i, x| if i == comment { x.start = 0 })),
-        ("past the source", rewritten(&image, &source, |i, x| if i == comment { x.end = len + 1 })),
-        ("ending inside a codepoint", rewritten(&image, &source, |i, x| if i == comment { x.end = 18 })),
+        (
+            "before its predecessor",
+            rewritten(&image, &source, |i, x| {
+                if i == comment {
+                    x.start = 0
+                }
+            }),
+        ),
+        (
+            "past the source",
+            rewritten(&image, &source, |i, x| {
+                if i == comment {
+                    x.end = len + 1
+                }
+            }),
+        ),
+        (
+            "ending inside a codepoint",
+            rewritten(&image, &source, |i, x| {
+                if i == comment {
+                    x.end = 18
+                }
+            }),
+        ),
     ] {
         assert!(refused(candidate, &grammar, &source), "{label}");
     }
@@ -1316,11 +1477,36 @@ fn restore_rejects_overwide_spans_and_non_utf8_or_parent_ranges() {
     let len = source.len() as u64;
     // A two-byte leaf at 0 (`é`) whose end moves inside the codepoint while the root and its parent stay valid.
     let leaf = leaf_at(&image, 0, 2);
-    assert!(!refused(rewritten(&image, source, |_, _| {}), &grammar, source));
+    assert!(!refused(
+        rewritten(&image, source, |_, _| {}),
+        &grammar,
+        source
+    ));
     for (label, candidate) in [
-        ("start beyond the source", rewritten(&image, source, |i, x| if i == leaf { (x.start, x.end) = (len + 10, len + 10) })),
-        ("root ends beyond the source", rewritten(&image, source, |i, x| if i == 0 { x.end = len + 100 })),
-        ("leaf ends inside UTF-8 codepoint with valid enclosing spans", rewritten(&image, source, |i, x| if i == leaf { x.end = 1 })),
+        (
+            "start beyond the source",
+            rewritten(&image, source, |i, x| {
+                if i == leaf {
+                    (x.start, x.end) = (len + 10, len + 10)
+                }
+            }),
+        ),
+        (
+            "root ends beyond the source",
+            rewritten(&image, source, |i, x| {
+                if i == 0 {
+                    x.end = len + 100
+                }
+            }),
+        ),
+        (
+            "leaf ends inside UTF-8 codepoint with valid enclosing spans",
+            rewritten(&image, source, |i, x| {
+                if i == leaf {
+                    x.end = 1
+                }
+            }),
+        ),
     ] {
         assert!(refused(candidate, &grammar, source), "{label}");
     }
@@ -1328,7 +1514,13 @@ fn restore_rejects_overwide_spans_and_non_utf8_or_parent_ranges() {
     let (_, _, image, grammar) = fixture(source, GrammarDialect::Python);
     // The root ends at 2, inside its last child's span, which stays within the source.
     assert!(
-        refused(rewritten(&image, source, |i, x| if i == 0 { x.end = 2 }), &grammar, source),
+        refused(
+            rewritten(&image, source, |i, x| if i == 0 {
+                x.end = 2
+            }),
+            &grammar,
+            source
+        ),
         "child span escapes shortened parent but remains within source"
     );
 }
@@ -1436,8 +1628,10 @@ fn a_php_template_tapes_its_php_view() {
         let image = TapeImage::parse(&grammar, source, &|| false)
             .unwrap()
             .unwrap();
-        let tape =
-            TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+        let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .unwrap();
         assert_eq!(
             tape.syntax_error_ranges(),
             Vec::<Range<usize>>::new(),
@@ -1547,8 +1741,10 @@ fn a_blade_tapes_errors_are_blades_reading() {
         let image = TapeImage::parse(&grammar, source, &|| false)
             .expect("parses")
             .expect("encodes");
-        let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false)
-            .expect("restores");
+        let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .expect("restores");
         assert_eq!(
             tape.syntax_error_ranges(),
             Vec::<Range<usize>>::new(),
@@ -1587,7 +1783,12 @@ fn stored_memberships_are_the_cursors_on_a_corpus() {
                 ) {
                     stack.push(path);
                 }
-            } else if path.to_str().and_then(crate::code_rule_dsl::language::label_of_path).is_some_and(|label| (if label == "tsx" { "typescript" } else { label }) == lang) && !path.to_string_lossy().ends_with(".blade.php") {
+            } else if path
+                .to_str()
+                .and_then(crate::code_rule_dsl::language::label_of_path)
+                .is_some_and(|label| (if label == "tsx" { "typescript" } else { label }) == lang)
+                && !path.to_string_lossy().ends_with(".blade.php")
+            {
                 files.push(path);
             }
         }
@@ -1737,8 +1938,7 @@ fn json_tapes(source: &str) -> Option<(Vec<u8>, Vec<u8>)> {
 
 /// The repository's `.rerail` files (outside `.git`, `target` and `node_modules`), with their text.
 fn rr_files() -> Vec<(String, String)> {
-    let root = crate::source_tree::native()
-    .join("..");
+    let root = crate::source_tree::native().join("..");
     let (mut files, mut work) = (Vec::new(), vec![root]);
     while let Some(dir) = work.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1776,8 +1976,20 @@ pub(super) fn packed_rr_tape(grammar: &Grammar, source: &str) -> Vec<u8> {
                 out.close();
             }
             let error = n.is_error();
-            let kf = if error { ERROR_CODE } else { n.kind | (n.field << 10) };
-            let visit = Visit { kf, start: n.start, end: n.end, extra: n.extra, error, missing: false, kind_alias: None };
+            let kf = if error {
+                ERROR_CODE
+            } else {
+                n.kind | (n.field << 10)
+            };
+            let visit = Visit {
+                kf,
+                start: n.start,
+                end: n.end,
+                extra: n.extra,
+                error,
+                missing: false,
+                kind_alias: None,
+            };
             open.push(out.open(visit, n.parent, &[])?);
         }
         for _ in open {
@@ -1826,12 +2038,18 @@ fn rr_parse_costs() {
     let all = files.len();
     files.retain(|f| rr_parser::compiled_tape(f).is_some());
     let bytes: usize = files.iter().map(String::len).sum();
-    let nodes: usize = files.iter().map(|f| rerail_rr_syntax::tape(f).map_or(0, |t| t.len())).sum();
+    let nodes: usize = files
+        .iter()
+        .map(|f| rerail_rr_syntax::tape(f).map_or(0, |t| t.len()))
+        .sum();
     let retired = rerail_compiler::native_cpu_codegen::retired;
     let cpu = || rerail_prof::thread_cpu().as_secs_f64();
     #[allow(clippy::type_complexity)]
     let steps: Vec<CostStep<'_>> = vec![
-        ("lean: rows", Box::new(|f| rerail_rr_syntax::tape(f).map_or(0, |t| t.len()))),
+        (
+            "lean: rows",
+            Box::new(|f| rerail_rr_syntax::tape(f).map_or(0, |t| t.len())),
+        ),
         (
             "lean: the tape (the engine's path)",
             Box::new(|f| {
@@ -1897,7 +2115,10 @@ fn rr_parse_costs() {
 /// simdjson refuses for a number past a double's range; a comment is simdjson's JSONC read's, so the parser refuses it.
 #[test]
 fn json_tapes_from_the_bitlex_parser_are_tree_sitters() {
-    assert_eq!(crate::code_rule_dsl::transducer::packed::json_parser::compile_error(), None);
+    assert_eq!(
+        crate::code_rule_dsl::transducer::packed::json_parser::compile_error(),
+        None
+    );
     for source in [
         "{}",
         "[]",
@@ -1946,9 +2167,15 @@ fn simdjson_tapes(source: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     // A trailing comma is passed over (JSONC, as TypeScript reads it): tree-sitter-json's tape of the text
     // without it, which is as long.
     let text =
-        crate::code_rule_dsl::transducer::packed::json_parser::fallback::without_trailing_commas(source);
+        crate::code_rule_dsl::transducer::packed::json_parser::fallback::without_trailing_commas(
+            source,
+        );
     let tree = parser.parse(&text, None).unwrap();
-    let theirs = keyless(&TapeImage::encode(tree.root_node(), &grammar, &text, &|| false).unwrap().primary);
+    let theirs = keyless(
+        &TapeImage::encode(tree.root_node(), &grammar, &text, &|| false)
+            .unwrap()
+            .primary,
+    );
     Ok((ours, theirs))
 }
 
@@ -1958,7 +2185,8 @@ fn simdjson_tapes(source: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
 fn keyless(image: &TapeImage) -> Vec<u8> {
     let mut b = image.to_bytes().unwrap();
     if let Some(aux) = image.aux_bytes() {
-        let at = b.len() - aux.len();
+        let extent = image.stored_extent();
+        let at = aux.as_ptr() as usize - extent.as_ptr() as usize;
         b[at + 24..at + 32].fill(0);
     }
     b
@@ -2022,18 +2250,30 @@ fn the_lean_parsers_are_their_languages_top_tier() {
         (GrammarDialect::Html, "lean HTML parser"),
         (GrammarDialect::Css, "lean CSS parser"),
         (GrammarDialect::Markdown, "lean Markdown parser"),
-        (GrammarDialect::MarkdownInline, "lean Markdown inline parser"),
+        (
+            GrammarDialect::MarkdownInline,
+            "lean Markdown inline parser",
+        ),
         (GrammarDialect::Sql, "lean SQL parser"),
         (GrammarDialect::Vue, "lean Vue parser"),
     ];
     let routes = parser_routes();
     for (dialect, name) in lean {
-        let mine: Vec<_> = routes.iter().filter(|(r, _)| r.dialect == dialect).collect();
+        let mine: Vec<_> = routes
+            .iter()
+            .filter(|(r, _)| r.dialect == dialect)
+            .collect();
         let taken: Vec<_> = mine.iter().filter(|(_, taken)| *taken).collect();
         assert_eq!(taken.len(), 1, "{dialect:?}: one implementation taken");
-        assert_eq!(taken[0].0.name, name, "{dialect:?}: the lean parser is taken");
+        assert_eq!(
+            taken[0].0.name, name,
+            "{dialect:?}: the lean parser is taken"
+        );
         assert_eq!(taken[0].0.rank, 0, "{dialect:?}: at the top rank");
-        assert!(mine.iter().all(|(r, t)| *t || !r.runs || r.rank > 0), "{dialect:?}: another implementation ranks with the lean parser");
+        assert!(
+            mine.iter().all(|(r, t)| *t || !r.runs || r.rank > 0),
+            "{dialect:?}: another implementation ranks with the lean parser"
+        );
         assert!(tree_parser(dialect).is_some(), "{dialect:?}: routed");
     }
 }
@@ -2169,8 +2409,7 @@ fn json_tapes_from_simdjson_are_tree_sitters() {
             "refused {source:?}"
         );
     }
-    let root = crate::source_tree::native()
-    .join("..");
+    let root = crate::source_tree::native().join("..");
     let (mut files, mut work) = (Vec::new(), vec![root]);
     while let Some(dir) = work.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -2340,25 +2579,83 @@ fn direct_facts_reject_corruption_through_the_shared_admission_contract() {
     let text = "é = foo(1)\n";
     let source = Arc::new(text.to_owned());
     let (_, _, image, grammar) = fixture(&source, GrammarDialect::Python);
-    let lines = |text: &str| Arc::new(LineTable::new(text, crate::code_rule_dsl::lines::terminators(GrammarDialect::Python)));
+    let lines = |text: &str| {
+        Arc::new(LineTable::new(
+            text,
+            crate::code_rule_dsl::lines::terminators(GrammarDialect::Python),
+        ))
+    };
     // Refused by restore and by the facts read off the tape alike.
     let reject = |label: &str, candidate: Result<TapeImage, String>, text: &str| {
-        assert!(refused(candidate.clone(), &grammar, text), "{label}: restored");
-        assert!(candidate.map_or(true, |image| core::from_image(Arc::new(text.into()), &grammar, image, lines(text)).is_err()), "{label}: facts");
+        assert!(
+            refused(candidate.clone(), &grammar, text),
+            "{label}: restored"
+        );
+        assert!(
+            candidate.map_or(true, |image| core::from_image(
+                Arc::new(text.into()),
+                &grammar,
+                image,
+                lines(text)
+            )
+            .is_err()),
+            "{label}: facts"
+        );
     };
     let mut corrupt = image.clone();
-    corrupt.source_digest.as_mut().expect("the image holds its source's digest")[0] ^= 1;
+    corrupt
+        .source_digest
+        .as_mut()
+        .expect("the image holds its source's digest")[0] ^= 1;
     reject("the source's digest", Ok(corrupt), text);
-    reject("a byte short", bytes_edited(&image, &grammar, |b| { b.pop(); }), text);
-    reject("the root's subtree short of the tape", rewritten(&image, text, |i, x| if i == 0 { x.subtree_end = 1 }), text);
-    reject("the root ending past the source", rewritten(&image, text, |i, x| if i == 0 { x.end = text.len() as u64 + 5 }), text);
+    reject(
+        "a byte short",
+        bytes_edited(&image, &grammar, |b| {
+            b.pop();
+        }),
+        text,
+    );
+    reject(
+        "the root's subtree short of the tape",
+        rewritten(&image, text, |i, x| {
+            if i == 0 {
+                x.subtree_end = 1
+            }
+        }),
+        text,
+    );
+    reject(
+        "the root ending past the source",
+        rewritten(&image, text, |i, x| {
+            if i == 0 {
+                x.end = text.len() as u64 + 5
+            }
+        }),
+        text,
+    );
     let leaf = leaf_at(&image, 0, 2);
-    reject("a leaf ending inside a codepoint", rewritten(&image, text, |i, x| if i == leaf { x.end = 1 }), text);
+    reject(
+        "a leaf ending inside a codepoint",
+        rewritten(&image, text, |i, x| {
+            if i == leaf {
+                x.end = 1
+            }
+        }),
+        text,
+    );
     // A nested subtree ended early, whose byte span still fits, cannot leave its children to its parent.
     let nested = "f(g(x), y)\n";
     let (_, _, image, _) = fixture(nested, GrammarDialect::Python);
     let (node, end) = two_children(&image);
-    reject("a nested subtree ended early", rewritten(&image, nested, |i, x| if i == node { x.subtree_end = end }), nested);
+    reject(
+        "a nested subtree ended early",
+        rewritten(&image, nested, |i, x| {
+            if i == node {
+                x.subtree_end = end
+            }
+        }),
+        nested,
+    );
 }
 
 /// What reading the repository's JSON costs, in instructions retired and thread CPU time, over the files
@@ -2368,8 +2665,7 @@ fn direct_facts_reject_corruption_through_the_shared_admission_contract() {
 #[ignore = "a measurement: run by name with --nocapture"]
 fn json_parse_costs() {
     use crate::code_rule_dsl::transducer::packed::json_parser as jp;
-    let root = crate::source_tree::native()
-    .join("..");
+    let root = crate::source_tree::native().join("..");
     let (mut files, mut work) = (Vec::new(), vec![root]);
     while let Some(dir) = work.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -2550,8 +2846,7 @@ fn lean_rr_tape_is_the_engines_image() {
         Some(rerail_tape_format::RR_TAG)
     );
     let grammar = Grammar::new(GrammarDialect::Rr).expect("grammar");
-    let root = crate::source_tree::native()
-    .join("..");
+    let root = crate::source_tree::native().join("..");
     let (mut files, mut work) = (Vec::new(), vec![root]);
     while let Some(dir) = work.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -2589,7 +2884,10 @@ fn lean_rr_tape_is_the_engines_image() {
         }
         for src in [text.as_str(), &text[..half]] {
             let engine = packed_rr_tape(&grammar, src);
-            let lean = TapeImage::encode_rr(&grammar, src, &|| false).unwrap().to_bytes().unwrap();
+            let lean = TapeImage::encode_rr(&grammar, src, &|| false)
+                .unwrap()
+                .to_bytes()
+                .unwrap();
             if lean != engine {
                 let k = lean
                     .iter()
@@ -2654,11 +2952,10 @@ fn python_tape_census() {
         let cells = cells(&image);
         nodes += n;
         let mut open: Vec<(usize, String)> = Vec::new();
-        for i in 0..n {
+        for (i, code) in cells.iter().enumerate().take(n) {
             while open.last().is_some_and(|&(end, _)| end <= i) {
                 open.pop();
             }
-            let code = &cells[i];
             let kind = code.kind;
             let classes: Vec<String> = code.classes.iter().map(|&c| name(c)).collect();
             let text = format!(
@@ -2747,7 +3044,15 @@ fn cells(image: &TapeImage) -> Vec<Cells> {
         (0..t.len())
             .map(|i| {
                 let e = t.table().entry(t.code(i));
-                Cells { kind: e.kind, field: e.field, flags: e.flags, classes: e.classes.to_vec(), start: t.start(i), end: t.end(i), subtree_end: t.subtree_end(i) }
+                Cells {
+                    kind: e.kind,
+                    field: e.field,
+                    flags: e.flags,
+                    classes: e.classes.to_vec(),
+                    start: t.start(i),
+                    end: t.end(i),
+                    subtree_end: t.subtree_end(i),
+                }
             })
             .collect()
     })
@@ -2758,11 +3063,10 @@ pub(crate) fn python_tape_text(image: &TapeImage, grammar: &Grammar, source: &st
     let cells = cells(image);
     let mut out = String::new();
     let mut open: Vec<usize> = Vec::new();
-    for i in 0..image.node_count() {
+    for (i, code) in cells.iter().enumerate().take(image.node_count()) {
         while open.last().is_some_and(|&end| end <= i) {
             open.pop();
         }
-        let code = &cells[i];
         let kind = code.kind;
         let f = code.field;
         let classes: Vec<&str> = code
@@ -3064,11 +3368,10 @@ pub(crate) fn python_tape_plain(image: &TapeImage, grammar: &Grammar) -> String 
     let cells = cells(image);
     let mut out = String::new();
     let mut open: Vec<usize> = Vec::new();
-    for i in 0..image.node_count() {
+    for (i, code) in cells.iter().enumerate().take(image.node_count()) {
         while open.last().is_some_and(|&end| end <= i) {
             open.pop();
         }
-        let code = &cells[i];
         let kind = code.kind;
         let f = code.field;
         let classes: Vec<&str> = code
@@ -3107,7 +3410,9 @@ pub(crate) fn python_tape_plain(image: &TapeImage, grammar: &Grammar) -> String 
 /// commits (a lean parser commits at its statements, the conversion at each node; decision 0434 §2).
 fn same_tape(ours: &TapeImage, theirs: &TapeImage) -> bool {
     use rerail_tape_format::tape::Tape as _;
-    if ours.format() != super::formats::Format::F16Z || theirs.format() != super::formats::Format::F16Z {
+    if ours.format() != super::formats::Format::F16Z
+        || theirs.format() != super::formats::Format::F16Z
+    {
         return ours.to_bytes().unwrap() == theirs.to_bytes().unwrap();
     }
     let (ca, cb) = (ours.own_cache(), theirs.own_cache());
@@ -3116,7 +3421,8 @@ fn same_tape(ours: &TapeImage, theirs: &TapeImage) -> bool {
         a.len() == b.len()
             && (0..a.len()).all(|i| {
                 a.table().entry(a.code(i)) == b.table().entry(b.code(i))
-                    && (a.start(i), a.end(i), a.subtree_end(i), a.parent(i)) == (b.start(i), b.end(i), b.subtree_end(i), b.parent(i))
+                    && (a.start(i), a.end(i), a.subtree_end(i), a.parent(i))
+                        == (b.start(i), b.end(i), b.subtree_end(i), b.parent(i))
             })
     }))
 }
@@ -4788,7 +5094,10 @@ fn c_tapes_from_the_lean_parser_are_tree_sitters() {
 /// a step walk, a struct, a switch.
 #[test]
 fn uglykl_tapes_from_the_lean_parser_are_tree_sitters() {
-    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::UglyklExpanded), Some(35));
+    assert_eq!(
+        crate::code_rule_dsl::language::tape_tag(GrammarDialect::UglyklExpanded),
+        Some(35)
+    );
     let sources = [
         "",
         "typedef struct { uint32_t lo; uint32_t hi; uint32_t ncols; uint32_t arith[8][4]; } StageP;\n",
@@ -4805,19 +5114,40 @@ fn uglykl_tapes_from_the_lean_parser_are_tree_sitters() {
 /// its call, a header's text for its `#include`.
 #[test]
 fn an_uglykl_kernel_embeds_its_expansion_at_its_own_lines() {
-    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::Uglykl), Some(36));
+    assert_eq!(
+        crate::code_rule_dsl::language::tape_tag(GrammarDialect::Uglykl),
+        Some(36)
+    );
     let source = "#include <ukl/backend.h>\n#define TWICE(x) ((x) + (x))\n\nUKL_INLINE uint32_t twice(uint32_t a) {\n    return TWICE(a);\n}\n";
     let grammar = Grammar::new(GrammarDialect::Uglykl).unwrap();
-    let image = TapeImage::parse(&grammar, source, &|| false).unwrap().unwrap();
+    let image = TapeImage::parse(&grammar, source, &|| false)
+        .unwrap()
+        .unwrap();
     assert_eq!(image.primary.language, GrammarDialect::Uglykl);
-    assert!(image.primary.node_count() > 20, "the directives, lines and tokens: {}", image.primary.node_count());
-    let [program] = &image.derived[..] else { panic!("one program: {}", image.derived.len()) };
+    assert!(
+        image.primary.node_count() > 20,
+        "the directives, lines and tokens: {}",
+        image.primary.node_count()
+    );
+    let [program] = &image.derived[..] else {
+        panic!("one program: {}", image.derived.len())
+    };
     assert_eq!(program.dialect(), GrammarDialect::UglyklExpanded);
-    assert!(program.tape.node_count() > 100, "the library's header and the kernel: {}", program.tape.node_count());
+    assert!(
+        program.tape.node_count() > 100,
+        "the library's header and the kernel: {}",
+        program.tape.node_count()
+    );
     let text: &str = &program.text;
     let host = |needle: &str| {
-        let at = text.find(needle).unwrap_or_else(|| panic!("{needle:?} in the expansion:\n{text}"));
-        program.source_map().file_ranges(at..at + needle.len()).single().unwrap_or_else(|| panic!("{needle:?} stands for one range"))
+        let at = text
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} in the expansion:\n{text}"));
+        program
+            .source_map()
+            .file_ranges(at..at + needle.len())
+            .single()
+            .unwrap_or_else(|| panic!("{needle:?} stands for one range"))
     };
     // The kernel's own text, copied.
     assert_eq!(&source[host("twice(uint32_t a)")], "twice(uint32_t a)");
@@ -6615,7 +6945,9 @@ fn vue_parse_costs() {
         .filter_map(|f| {
             let tape = vue_lean::encode(&grammar, f, &|| false).unwrap().unwrap();
             let cache = tape.own_cache();
-            let root = crate::code_rule_dsl::embed::host::Host::new(&tape, &grammar, cache.as_ref()).root()?;
+            let root =
+                crate::code_rule_dsl::embed::host::Host::new(&tape, &grammar, cache.as_ref())
+                    .root()?;
             let view = crate::code_rule_dsl::vue::view::View::build(root, f, &|| false)?;
             Some((view.dialect(), view.text().to_owned()))
         })
@@ -6997,12 +7329,14 @@ fn every_tape_format_reads_the_document_as_restored() {
     use rerail_tape_format::f16::Z;
     use rerail_tape_format::tape::{Tape, children};
     let source: String = (0..400).map(|i| format!("x{i} = f(a, {i})\n")).collect();
-    let (_, doc, _, _) = super::formats::as_run(Format::F16, || fixture(&source, GrammarDialect::Python));
+    let (_, doc, _, _) =
+        super::formats::as_run(Format::F16, || fixture(&source, GrammarDialect::Python));
     let n = doc.transducer_len();
     assert!(n > 2 * Z, "{n} nodes");
     for (format, name) in [(Format::F16, "16"), (Format::F16Z, "16z")] {
         // The tape a run of `format` makes, read against format 16's restored records.
-        let (_, made, _, _) = super::formats::as_run(format, || fixture(&source, GrammarDialect::Python));
+        let (_, made, _, _) =
+            super::formats::as_run(format, || fixture(&source, GrammarDialect::Python));
         let t = made.doc_tape().tape();
         assert_eq!(t.format(), name, "made in the run's format");
         rerail_tape_format::with_tape!(t, |t| {
@@ -7051,17 +7385,35 @@ fn a_parse_writes_its_tape_in_its_room() {
     for (language, source) in [
         (GrammarDialect::Python, "def f(a):\n    return len(a)\n"),
         (GrammarDialect::Json, "{\"a\": [1, 2, {\"b\": null}]}\n"),
-        (GrammarDialect::Go, "package p\n\nfunc f(a int) int { return a }\n"),
+        (
+            GrammarDialect::Go,
+            "package p\n\nfunc f(a int) int { return a }\n",
+        ),
         (GrammarDialect::Rust, "fn f(a: u8) -> u8 { a }\n"),
     ] {
         let grammar = Arc::new(Grammar::new(language).unwrap());
-        let image = TapeImage::parse(&grammar, source, &|| false).expect("parsed").expect("encoded").primary;
+        let image = TapeImage::parse(&grammar, source, &|| false)
+            .expect("parsed")
+            .expect("encoded")
+            .primary;
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        assert_eq!(image.placed(), super::placed::device().is_some(), "{language:?}: written in a slab's room where there is a device");
+        assert_eq!(
+            image.placed(),
+            super::placed::device().is_some(),
+            "{language:?}: written in a slab's room where there is a device"
+        );
         let home = image.place_stored().unwrap();
-        assert_eq!(&*home, &image.to_bytes().unwrap()[..], "{language:?}: the bytes as stored");
+        assert_eq!(
+            &*home,
+            &image.to_bytes().unwrap()[..],
+            "{language:?}: the bytes as stored"
+        );
         if image.placed() {
-            assert_eq!(home.as_ptr(), image.room().unwrap().bytes().as_ptr(), "{language:?}: placed where its parser wrote it");
+            assert_eq!(
+                home.as_ptr(),
+                image.room().unwrap().bytes().as_ptr(),
+                "{language:?}: placed where its parser wrote it"
+            );
         }
     }
 }
@@ -7076,7 +7428,8 @@ fn a_placed_tape_reads_as_one_held_in_its_own_bytes() {
     let grammar = Arc::new(Grammar::new(GrammarDialect::Python).unwrap());
     for format in Format::ALL {
         // The parser's tape, as a run of `format` writes it.
-        let (_, _, image, _) = super::formats::as_run(format, || fixture(&source, GrammarDialect::Python));
+        let (_, _, image, _) =
+            super::formats::as_run(format, || fixture(&source, GrammarDialect::Python));
         assert_eq!(image.format(), format, "written in the run's format");
         let bytes = image.to_bytes().unwrap();
         let own = TapeImage::from_bytes(&bytes, &grammar).unwrap();
@@ -7088,8 +7441,16 @@ fn a_placed_tape_reads_as_one_held_in_its_own_bytes() {
         let placed = TapeImage::from_home(home, &grammar).unwrap();
         assert_eq!(placed.format(), own.format(), "held as stored");
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        assert_eq!(placed.placed(), crate::code_rule_dsl::tape::placed::device().is_some(), "{format:?}: in a slab's room where there is a device");
-        assert_eq!(placed.to_bytes().unwrap(), bytes, "{format:?}: the bytes as stored");
+        assert_eq!(
+            placed.placed(),
+            crate::code_rule_dsl::tape::placed::device().is_some(),
+            "{format:?}: in a slab's room where there is a device"
+        );
+        assert_eq!(
+            placed.to_bytes().unwrap(),
+            bytes,
+            "{format:?}: the bytes as stored"
+        );
         let text = Arc::new(crate::code_rule_dsl::tape::Text::from(source.clone()));
         // Each read in a batch of its own: a 16z tape's blocks decoded into a cache made for it.
         let batch = |image: TapeImage| {
@@ -7103,11 +7464,26 @@ fn a_placed_tape_reads_as_one_held_in_its_own_bytes() {
                 assert_eq!(a.len(), b.len());
                 for i in 0..a.len() {
                     let at = |what: &str| format!("{format:?}: {what} of {i}");
-                    assert_eq!(a.table().entry(a.code(i)), b.table().entry(b.code(i)), "{}", at("code"));
-                    assert_eq!((a.start(i), a.end(i)), (b.start(i), b.end(i)), "{}", at("span"));
+                    assert_eq!(
+                        a.table().entry(a.code(i)),
+                        b.table().entry(b.code(i)),
+                        "{}",
+                        at("code")
+                    );
+                    assert_eq!(
+                        (a.start(i), a.end(i)),
+                        (b.start(i), b.end(i)),
+                        "{}",
+                        at("span")
+                    );
                     assert_eq!(a.subtree_end(i), b.subtree_end(i), "{}", at("subtree"));
                     assert_eq!(a.parent(i), b.parent(i), "{}", at("parent"));
-                    assert_eq!(children(&a, i).collect::<Vec<_>>(), children(&b, i).collect::<Vec<_>>(), "{}", at("children"));
+                    assert_eq!(
+                        children(&a, i).collect::<Vec<_>>(),
+                        children(&b, i).collect::<Vec<_>>(),
+                        "{}",
+                        at("children")
+                    );
                 }
             });
         });
@@ -7119,7 +7495,11 @@ fn a_placed_tape_reads_as_one_held_in_its_own_bytes() {
             }
             v
         };
-        assert_eq!((ta, unnamed(va)), (tb, unnamed(vb)), "{format:?}: the reads' bytes and view");
+        assert_eq!(
+            (ta, unnamed(va)),
+            (tb, unnamed(vb)),
+            "{format:?}: the reads' bytes and view"
+        );
     }
 }
 
@@ -7185,9 +7565,11 @@ fn a_file_stored_in_each_format_reads_back_as_format_16() {
     ];
     for (lang, source) in cases {
         let grammar = Grammar::new(lang).unwrap();
-        let image = super::formats::as_run(Format::F16, || TapeImage::parse(&grammar, &source, &|| false))
-            .unwrap()
-            .unwrap();
+        let image = super::formats::as_run(Format::F16, || {
+            TapeImage::parse(&grammar, &source, &|| false)
+        })
+        .unwrap()
+        .unwrap();
         let reference = TapeDoc::restore(
             Arc::new(source.clone().into()),
             Arc::clone(&grammar),
@@ -7196,8 +7578,18 @@ fn a_file_stored_in_each_format_reads_back_as_format_16() {
         )
         .unwrap();
         for format in Format::ALL {
-            let stored = super::formats::as_run(format, || TapeImage::parse(&grammar, &source, &|| false)).unwrap().unwrap().round_trip(&grammar).unwrap();
-            assert_eq!(stored.primary.format(), format, "{lang:?} in {}", format.name());
+            let stored =
+                super::formats::as_run(format, || TapeImage::parse(&grammar, &source, &|| false))
+                    .unwrap()
+                    .unwrap()
+                    .round_trip(&grammar)
+                    .unwrap();
+            assert_eq!(
+                stored.primary.format(),
+                format,
+                "{lang:?} in {}",
+                format.name()
+            );
             for d in &stored.derived {
                 assert_eq!(
                     d.tape.format(),
@@ -7235,7 +7627,7 @@ fn a_file_stored_in_each_format_reads_back_as_format_16() {
 #[test]
 fn the_lean_parsers_write_each_format_directly() {
     use super::formats::{Format, as_run};
-        use crate::code_rule_dsl::transducer::packed::json_parser::simdjson as json_simdjson;
+    use crate::code_rule_dsl::transducer::packed::json_parser::simdjson as json_simdjson;
     use rerail_tape_format::tape::Tape;
     type Encode = fn(&Grammar, &str) -> Result<TapeImage, String>;
     fn lean<R: std::fmt::Debug>(
@@ -7243,31 +7635,152 @@ fn the_lean_parsers_write_each_format_directly() {
     ) -> Result<TapeImage, String> {
         r.map_err(|why| format!("the lean parser refused it: {why:?}"))?
     }
-    let python: String = (0..300).map(|i| format!("class C{i}(B):\n    def f(self, x={i}):\n        return [y for y in x if y]\n")).collect();
-    let js: String = (0..200).map(|i| format!("const x{i} = (a) => a?.b ?? {i};\nfunction f{i}(y) {{ return y + 1; }}\n")).collect();
+    let python: String = (0..300)
+        .map(|i| {
+            format!("class C{i}(B):\n    def f(self, x={i}):\n        return [y for y in x if y]\n")
+        })
+        .collect();
+    let js: String = (0..200)
+        .map(|i| {
+            format!("const x{i} = (a) => a?.b ?? {i};\nfunction f{i}(y) {{ return y + 1; }}\n")
+        })
+        .collect();
     // Each language's file: a few hundred top-level items, so that the writer commits many times and its window
     // (decision 0434 §2) holds a small part of the tape. `{i}` is the item's number.
-    let many = |item: &str| -> String { (0..200).map(|i| item.replace("{i}", &i.to_string())).collect() };
+    let many = |item: &str| -> String {
+        (0..200)
+            .map(|i| item.replace("{i}", &i.to_string()))
+            .collect()
+    };
     #[allow(unused_mut)]
     let cases: Vec<(GrammarDialect, String, Encode)> = vec![
-        (GrammarDialect::Python, python, |g, s| lean(super::python_lean::encode(g, s, &|| false))),
-        (GrammarDialect::JavaScript, js, |g, s| lean(super::ecma_lean::encode(rerail_ecma_lean::Dialect::JavaScript, g, s, &|| false))),
-        (GrammarDialect::TypeScript, many("interface A{i} { x?: number }\nconst x{i}: A{i} = {};\n"), |g, s| lean(super::ecma_lean::encode(rerail_ecma_lean::Dialect::TypeScript, g, s, &|| false))),
-        (GrammarDialect::Tsx, many("const A{i} = () => <div title=\"x\">text {i}</div>;\n"), |g, s| lean(super::ecma_lean::encode(rerail_ecma_lean::Dialect::Tsx, g, s, &|| false))),
-        (GrammarDialect::Rust, many("// item {i}\n#[inline]\nfn f{i}() { let x = Some({i}); if let Some(y) = x { println!(\"{y}\"); } }\nstruct S{i} { a: u8 }\n"), |g, s| lean(super::rust_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Php, format!("<?php\n{}", many("// f{i}\nfunction f{i}($x) { return $x + {i}; }\n$a{i} = \"v{$x}\";\n")), |g, s| lean(super::php_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Sql, many("-- q{i}\nSELECT a, count(*) FROM t{i} GROUP BY a;\nINSERT INTO t VALUES ({i});\n"), |g, s| lean(super::sql_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Vue, format!("{}<script>\nlet value = 1;\n</script>\n", many("<template><div>{{ value{i} }}</div></template>\n<!-- c{i} -->\n")), |g, s| lean(super::vue_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Css, many("/* r{i} */\na{i} { color: red; }\n.b > c { margin: 0 {i}px; }\n@media screen { d { x: y } }\n"), |g, s| lean(super::css_lean::encode(g, s, &|| false))),
-        (GrammarDialect::CSharp, format!("using System;\n{}", many("// A{i}\nclass A{i} { void F() { var x = {i}; } }\n")), |g, s| lean(super::csharp_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Html, many("<div class=\"a\"><p>hi {i}<p>there</div>\n<!-- c{i} -->\ntext &amp; {i}\n"), |g, s| lean(super::html_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Java, format!("import a.b;\n{}", many("// A{i}\nclass A{i} { void f() { int x = {i}; } }\n")), |g, s| lean(super::java_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Markdown, many("# Title {i}\n\nSome *text* here.\n\nSetext {i}\n---\n\n- a\n- b\n\n    code {i}\n\n"), |g, s| lean(super::markdown_lean::encode(g, s, &|| false))),
-        (GrammarDialect::MarkdownInline, many("Some *text* and `code` {i} [a](b) "), |g, s| lean(super::markdown_inline_lean::encode(g, s, &|| false))),
-        (GrammarDialect::Rr, ".decl item(n:number)\nitem(1).\n.output item\n".into(), |g, s| TapeImage::encode_rr(g, s, &|| false)),
+        (GrammarDialect::Python, python, |g, s| {
+            lean(super::python_lean::encode(g, s, &|| false))
+        }),
+        (GrammarDialect::JavaScript, js, |g, s| {
+            lean(super::ecma_lean::encode(
+                rerail_ecma_lean::Dialect::JavaScript,
+                g,
+                s,
+                &|| false,
+            ))
+        }),
+        (
+            GrammarDialect::TypeScript,
+            many("interface A{i} { x?: number }\nconst x{i}: A{i} = {};\n"),
+            |g, s| {
+                lean(super::ecma_lean::encode(
+                    rerail_ecma_lean::Dialect::TypeScript,
+                    g,
+                    s,
+                    &|| false,
+                ))
+            },
+        ),
+        (
+            GrammarDialect::Tsx,
+            many("const A{i} = () => <div title=\"x\">text {i}</div>;\n"),
+            |g, s| {
+                lean(super::ecma_lean::encode(
+                    rerail_ecma_lean::Dialect::Tsx,
+                    g,
+                    s,
+                    &|| false,
+                ))
+            },
+        ),
+        (
+            GrammarDialect::Rust,
+            many(
+                "// item {i}\n#[inline]\nfn f{i}() { let x = Some({i}); if let Some(y) = x { println!(\"{y}\"); } }\nstruct S{i} { a: u8 }\n",
+            ),
+            |g, s| lean(super::rust_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Php,
+            format!(
+                "<?php\n{}",
+                many("// f{i}\nfunction f{i}($x) { return $x + {i}; }\n$a{i} = \"v{$x}\";\n")
+            ),
+            |g, s| lean(super::php_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Sql,
+            many(
+                "-- q{i}\nSELECT a, count(*) FROM t{i} GROUP BY a;\nINSERT INTO t VALUES ({i});\n",
+            ),
+            |g, s| lean(super::sql_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Vue,
+            format!(
+                "{}<script>\nlet value = 1;\n</script>\n",
+                many("<template><div>{{ value{i} }}</div></template>\n<!-- c{i} -->\n")
+            ),
+            |g, s| lean(super::vue_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Css,
+            many(
+                "/* r{i} */\na{i} { color: red; }\n.b > c { margin: 0 {i}px; }\n@media screen { d { x: y } }\n",
+            ),
+            |g, s| lean(super::css_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::CSharp,
+            format!(
+                "using System;\n{}",
+                many("// A{i}\nclass A{i} { void F() { var x = {i}; } }\n")
+            ),
+            |g, s| lean(super::csharp_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Html,
+            many("<div class=\"a\"><p>hi {i}<p>there</div>\n<!-- c{i} -->\ntext &amp; {i}\n"),
+            |g, s| lean(super::html_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Java,
+            format!(
+                "import a.b;\n{}",
+                many("// A{i}\nclass A{i} { void f() { int x = {i}; } }\n")
+            ),
+            |g, s| lean(super::java_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Markdown,
+            many(
+                "# Title {i}\n\nSome *text* here.\n\nSetext {i}\n---\n\n- a\n- b\n\n    code {i}\n\n",
+            ),
+            |g, s| lean(super::markdown_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::MarkdownInline,
+            many("Some *text* and `code` {i} [a](b) "),
+            |g, s| lean(super::markdown_inline_lean::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Rr,
+            ".decl item(n:number)\nitem(1).\n.output item\n".into(),
+            |g, s| TapeImage::encode_rr(g, s, &|| false),
+        ),
         // simdjson's kernel (decision 0434): strict JSON, and JSONC with its comments and a trailing comma.
-        (GrammarDialect::Json, format!("[{}{{}}]", many("{\"k{i}\": [{i}, \"s\\n{i}\", true, null, {}, []], \"\": \"\"},\n")), |g, s| lean(json_simdjson::encode(g, s, &|| false))),
-        (GrammarDialect::Json, format!("// head\n[{}1,]", many("/* {i} */ {\"k\": {i}, // c\n\"v\": {/* in */}},\n")), |g, s| lean(json_simdjson::encode(g, s, &|| false))),
+        (
+            GrammarDialect::Json,
+            format!(
+                "[{}{{}}]",
+                many("{\"k{i}\": [{i}, \"s\\n{i}\", true, null, {}, []], \"\": \"\"},\n")
+            ),
+            |g, s| lean(json_simdjson::encode(g, s, &|| false)),
+        ),
+        (
+            GrammarDialect::Json,
+            format!(
+                "// head\n[{}1,]",
+                many("/* {i} */ {\"k\": {i}, // c\n\"v\": {/* in */}},\n")
+            ),
+            |g, s| lean(json_simdjson::encode(g, s, &|| false)),
+        ),
     ];
     let mut direct = Vec::new();
     for (lang, source, encode) in cases {
@@ -7323,14 +7836,35 @@ fn the_cursor_walk_writes_each_format_directly() {
     let cases: Vec<(GrammarDialect, String)> = vec![
         (GrammarDialect::Python, python),
         (GrammarDialect::Python, "def f(:\n    pass\n".into()),
-        (GrammarDialect::JavaScript, "const x = (a) => a?.b ?? 1; // c\nfunction f(y) { return <div>{y}</div>; }\n".into()),
-        (GrammarDialect::TypeScript, "interface A { x?: number }\nconst x: A = {};\n".into()),
-        (GrammarDialect::Rust, "fn main() { let x = Some(1); if let Some(y) = x { println!(\"{y}\"); } }\n".into()),
-        (GrammarDialect::Go, "package main\nfunc main() { x := 1; _ = x }\n".into()),
-        (GrammarDialect::Java, "class A { void f() { int x = 1; } }\n".into()),
-        (GrammarDialect::Php, "<?php function f($x) { return $x + 1; }\n".into()),
+        (
+            GrammarDialect::JavaScript,
+            "const x = (a) => a?.b ?? 1; // c\nfunction f(y) { return <div>{y}</div>; }\n".into(),
+        ),
+        (
+            GrammarDialect::TypeScript,
+            "interface A { x?: number }\nconst x: A = {};\n".into(),
+        ),
+        (
+            GrammarDialect::Rust,
+            "fn main() { let x = Some(1); if let Some(y) = x { println!(\"{y}\"); } }\n".into(),
+        ),
+        (
+            GrammarDialect::Go,
+            "package main\nfunc main() { x := 1; _ = x }\n".into(),
+        ),
+        (
+            GrammarDialect::Java,
+            "class A { void f() { int x = 1; } }\n".into(),
+        ),
+        (
+            GrammarDialect::Php,
+            "<?php function f($x) { return $x + 1; }\n".into(),
+        ),
         (GrammarDialect::Css, "a { color: red; }\n".into()),
-        (GrammarDialect::CSharp, "class A { void F() { var x = 1; } }\n".into()),
+        (
+            GrammarDialect::CSharp,
+            "class A { void F() { var x = 1; } }\n".into(),
+        ),
         (GrammarDialect::Ruby, "def f(x)\n  x + 1\nend\n".into()),
     ];
     let mut direct = Vec::new();
@@ -7343,27 +7877,49 @@ fn the_cursor_walk_writes_each_format_directly() {
         if crate::code_rule_dsl::language::tape_tag(lang).is_none() {
             continue;
         }
-        let encode = || TapeImage::encode_tree_image(tree.root_node(), &grammar, &source, None, &|| false);
+        let encode =
+            || TapeImage::encode_tree_image(tree.root_node(), &grammar, &source, None, &|| false);
         let native = AstGrep::doc(StrDoc::new(&source, lang));
         let expected = stored(&native);
         for format in [Format::F16, Format::F16Z, Format::F17P] {
             let image = as_run(format, encode).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
             let at = format!("{lang:?} in {}", format.name());
             assert_eq!(image.format(), format, "{at}: written in the run's format");
-            let tape = AstGrep::doc(TapeDoc::restore(Arc::new(source.clone().into()), Arc::clone(&grammar), &image, &|| false).unwrap());
+            let tape = AstGrep::doc(
+                TapeDoc::restore(
+                    Arc::new(source.clone().into()),
+                    Arc::clone(&grammar),
+                    &image,
+                    &|| false,
+                )
+                .unwrap(),
+            );
             let actual = tape.root().dfs().collect::<Vec<_>>();
             assert_eq!(expected.len(), actual.len(), "{at}: nodes");
             for (native, restored) in expected.iter().zip(&actual) {
                 assert_eq!(
-                    (restored.kind_id(), restored.kind(), restored.is_named(), restored.range()),
-                    (native.kind_id(), native.kind(), native.is_named(), native.range()),
+                    (
+                        restored.kind_id(),
+                        restored.kind(),
+                        restored.is_named(),
+                        restored.range()
+                    ),
+                    (
+                        native.kind_id(),
+                        native.kind(),
+                        native.is_named(),
+                        native.range()
+                    ),
                     "{at}"
                 );
             }
             direct.push(at);
         }
     }
-    assert!(direct.iter().any(|d| d.starts_with("Python")), "the tables cover Python: {direct:?}");
+    assert!(
+        direct.iter().any(|d| d.starts_with("Python")),
+        "the tables cover Python: {direct:?}"
+    );
     eprintln!("written directly: {direct:?}");
 }
 
@@ -7375,17 +7931,41 @@ fn the_cursor_walk_writes_each_format_directly() {
 fn no_intermediate_tape() {
     use super::formats::{Format, as_run};
     let cases: Vec<(GrammarDialect, &str)> = vec![
-        (GrammarDialect::Python, "def f(x):\n    return '%s' % x  # c\n"),
-        (GrammarDialect::JavaScript, "const x = (a) => a?.b ?? 1; // eslint-disable-line no-x\n"),
-        (GrammarDialect::TypeScript, "interface A { x?: number }\nconst x: A = {};\n"),
-        (GrammarDialect::Tsx, "const A = () => <div title=\"x\">text</div>;\n"),
+        (
+            GrammarDialect::Python,
+            "def f(x):\n    return '%s' % x  # c\n",
+        ),
+        (
+            GrammarDialect::JavaScript,
+            "const x = (a) => a?.b ?? 1; // eslint-disable-line no-x\n",
+        ),
+        (
+            GrammarDialect::TypeScript,
+            "interface A { x?: number }\nconst x: A = {};\n",
+        ),
+        (
+            GrammarDialect::Tsx,
+            "const A = () => <div title=\"x\">text</div>;\n",
+        ),
         (GrammarDialect::Rust, "fn main() { println!(\"{}\", 1); }\n"),
-        (GrammarDialect::Php, "<?php function f($x) { return sprintf('%d', $x); }\n"),
-        (GrammarDialect::Blade, "<div>{{ $x }}</div>\n@if($y)\n<p>{!! $z !!}</p>\n@endif\n"),
+        (
+            GrammarDialect::Php,
+            "<?php function f($x) { return sprintf('%d', $x); }\n",
+        ),
+        (
+            GrammarDialect::Blade,
+            "<div>{{ $x }}</div>\n@if($y)\n<p>{!! $z !!}</p>\n@endif\n",
+        ),
         (GrammarDialect::Sql, "SELECT a FROM t;\n"),
-        (GrammarDialect::Vue, "<template><div>{{ value }}</div></template>\n<script>\nlet value = 1;\n</script>\n"),
+        (
+            GrammarDialect::Vue,
+            "<template><div>{{ value }}</div></template>\n<script>\nlet value = 1;\n</script>\n",
+        ),
         (GrammarDialect::Rr, ".decl item(n:number)\nitem(1).\n"),
-        (GrammarDialect::Json, "{\"a\": [1, \"x\\n\", true, null], \"b\": {}}\n"),
+        (
+            GrammarDialect::Json,
+            "{\"a\": [1, \"x\\n\", true, null], \"b\": {}}\n",
+        ),
         (GrammarDialect::Json, "{\"a\": 1, // c\n}\n"),
     ];
     for format in [Format::F16, Format::F16Z, Format::F17P] {
@@ -7393,8 +7973,11 @@ fn no_intermediate_tape() {
             let grammar = Grammar::new(lang).unwrap();
             let at = format!("{lang:?} in {}", format.name());
             eprintln!("{at}");
-            let image = as_run(format, || TapeImage::parse(&grammar, source, &|| false)).unwrap().unwrap();
-            let docs = std::iter::once((&image.primary, lang)).chain(image.derived.iter().map(|d| (&d.tape, d.dialect())));
+            let image = as_run(format, || TapeImage::parse(&grammar, source, &|| false))
+                .unwrap()
+                .unwrap();
+            let docs = std::iter::once((&image.primary, lang))
+                .chain(image.derived.iter().map(|d| (&d.tape, d.dialect())));
             for (tape, dialect) in docs {
                 assert_eq!(tape.format(), format, "{at}: its {dialect:?} document");
             }
@@ -7443,8 +8026,11 @@ fn the_clif_reads_read_every_format_as_the_document_does() {
             let native = StrDoc::new(source, *lang);
             let grammar = Grammar::new(*lang).unwrap();
             let doc = as_run(format, || {
-                let image = TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap().primary;
-                TapeDoc::restore(Arc::new(source.clone().into()), grammar, &image, &|| false).unwrap()
+                let image = TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false)
+                    .unwrap()
+                    .primary;
+                TapeDoc::restore(Arc::new(source.clone().into()), grammar, &image, &|| false)
+                    .unwrap()
             });
             assert_eq!(
                 doc.doc_tape().image().format(),
@@ -7456,7 +8042,10 @@ fn the_clif_reads_read_every_format_as_the_document_does() {
             let doc = doc.alone();
             let (tape, view) = doc.doc_tape().in_place().unwrap();
             let view = &doc.doc_tape().cache().map_or(view, |c| c.view_for(&view));
-            let zc = doc.doc_tape().cache().map_or(std::ptr::null(), |c| c.at().cast_const());
+            let zc = doc
+                .doc_tape()
+                .cache()
+                .map_or(std::ptr::null(), |c| c.at().cast_const());
             let codes = resident::doc_codes(&doc).unwrap();
             let none = |v: Option<u32>| v.unwrap_or(NONE);
             let n = doc.transducer_len() as u32;
@@ -7549,10 +8138,17 @@ fn lean_tapes_are_tree_sitters<E: std::fmt::Debug>(
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&dialect.get_ts_language()).unwrap();
     for &source in sources {
-        let ours = encode(&grammar, source, &|| false).unwrap_or_else(|why| panic!("refused {source:?}: {why:?}")).unwrap();
+        let ours = encode(&grammar, source, &|| false)
+            .unwrap_or_else(|why| panic!("refused {source:?}: {why:?}"))
+            .unwrap();
         let tree = parser.parse(source, None).unwrap();
-        assert!(!tree.root_node().has_error(), "tree-sitter's tree of {source:?} has an error");
-        let theirs = TapeImage::encode(tree.root_node(), &grammar, source, &|| false).unwrap().primary;
+        assert!(
+            !tree.root_node().has_error(),
+            "tree-sitter's tree of {source:?} has an error"
+        );
+        let theirs = TapeImage::encode(tree.root_node(), &grammar, source, &|| false)
+            .unwrap()
+            .primary;
         assert!(
             ours.to_bytes().unwrap() == theirs.to_bytes().unwrap(),
             "the tapes of {source:?} differ:\n{}\n{}",
@@ -7562,17 +8158,35 @@ fn lean_tapes_are_tree_sitters<E: std::fmt::Debug>(
     }
     // Any syntax error: refused, for tree-sitter, which recovers as it recovers.
     for &text in invalid {
-        assert!(parser.parse(text, None).unwrap().root_node().has_error(), "{text:?} reads without an error");
-        assert!(encode(&grammar, text, &|| false).is_err(), "accepted {text:?}");
+        assert!(
+            parser.parse(text, None).unwrap().root_node().has_error(),
+            "{text:?} reads without an error"
+        );
+        assert!(
+            encode(&grammar, text, &|| false).is_err(),
+            "accepted {text:?}"
+        );
     }
     // The product's route: the lean parser where it reads the file, tree-sitter where it refuses.
-    assert!(tree_parser(dialect).is_some(), "{dialect:?}'s parser is installed");
+    assert!(
+        tree_parser(dialect).is_some(),
+        "{dialect:?}'s parser is installed"
+    );
     let source = sources.last().expect("a source");
-    let product = TapeImage::parse(&grammar, *source, &|| false).unwrap().unwrap();
+    let product = TapeImage::parse(&grammar, *source, &|| false)
+        .unwrap()
+        .unwrap();
     let lean = encode(&grammar, source, &|| false).unwrap().unwrap();
-    assert_eq!(product.primary.to_bytes().unwrap(), lean.to_bytes().unwrap());
+    assert_eq!(
+        product.primary.to_bytes().unwrap(),
+        lean.to_bytes().unwrap()
+    );
     let refused = invalid.first().expect("an invalid text");
-    assert!(TapeImage::parse(&grammar, *refused, &|| false).unwrap().is_ok());
+    assert!(
+        TapeImage::parse(&grammar, *refused, &|| false)
+            .unwrap()
+            .is_ok()
+    );
 }
 
 /// Kotlin's tapes from the lean parser (the product's parser for Kotlin, decision 0326) are
@@ -7581,7 +8195,9 @@ fn lean_tapes_are_tree_sitters<E: std::fmt::Debug>(
 fn kotlin_tapes_from_the_lean_parser_are_tree_sitters() {
     lean_tapes_are_tree_sitters(
         GrammarDialect::Kotlin,
-        |grammar, source, budget| crate::code_rule_dsl::tape::kotlin_lean::encode(grammar, source, budget),
+        |grammar, source, budget| {
+            crate::code_rule_dsl::tape::kotlin_lean::encode(grammar, source, budget)
+        },
         &[
             "",
             "// only a comment\n/* block */\nclass A\n",
@@ -7600,7 +8216,9 @@ fn kotlin_tapes_from_the_lean_parser_are_tree_sitters() {
 fn swift_tapes_from_the_lean_parser_are_tree_sitters() {
     lean_tapes_are_tree_sitters(
         GrammarDialect::Swift,
-        |grammar, source, budget| crate::code_rule_dsl::tape::swift_lean::encode(grammar, source, budget),
+        |grammar, source, budget| {
+            crate::code_rule_dsl::tape::swift_lean::encode(grammar, source, budget)
+        },
         &[
             "",
             "// only a comment\nlet x = 1\n",
@@ -7619,7 +8237,9 @@ fn swift_tapes_from_the_lean_parser_are_tree_sitters() {
 fn scala_tapes_from_the_lean_parser_are_tree_sitters() {
     lean_tapes_are_tree_sitters(
         GrammarDialect::Scala,
-        |grammar, source, budget| crate::code_rule_dsl::tape::scala_lean::encode(grammar, source, budget),
+        |grammar, source, budget| {
+            crate::code_rule_dsl::tape::scala_lean::encode(grammar, source, budget)
+        },
         &[
             "",
             "// only a comment\nobject A\n",
@@ -7683,7 +8303,6 @@ fn a_node_reached_without_its_parent_reads_the_kept_parents() {
     }
 }
 
-
 /// Decision 0466 R2 against tree-sitter: a `type` fragment's tape is tree-sitter-python's `type` node of the same text
 /// written after `x: ` (positions less the prefix's bytes, its field gone), unions too, where the lean parser
 /// refuses such a file and tree-sitter reads it.
@@ -7693,7 +8312,9 @@ fn a_type_fragment_is_tree_sitters_written_annotation() {
     use rerail_tape_format::tape::Tape as _;
     let grammar = Grammar::new(GrammarDialect::Python).unwrap();
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&GrammarDialect::Python.get_ts_language()).unwrap();
+    parser
+        .set_language(&GrammarDialect::Python.get_ts_language())
+        .unwrap();
     // A tape's nodes from `root` on, in either format: depth, kind, field, flags, classes and span, the span less
     // `shift`, the root's field left out.
     // Each image is read in a batch of its own (a 16z tape's blocks decoded into a cache made for it, 0628 §6).
@@ -7708,22 +8329,56 @@ fn a_type_fragment_is_tree_sitters_written_annotation() {
                 open.pop();
             }
             let e = t.table().entry(t.code(i));
-            let field = if i == root || e.field == 0 { String::new() } else { format!(" {}:", grammar.field_name(e.field).unwrap_or("?")) };
-            let classes: Vec<&str> = e.classes.iter().map(|&c| grammar.kind_name(c).unwrap_or("?")).collect();
-            out.push_str(&format!("{}{}{field} {} {classes:?} [{}..{}]\n", "  ".repeat(open.len()), grammar.kind_name(e.kind).unwrap_or("?"), e.flags, t.start(i) - shift, t.end(i) - shift));
+            let field = if i == root || e.field == 0 {
+                String::new()
+            } else {
+                format!(" {}:", grammar.field_name(e.field).unwrap_or("?"))
+            };
+            let classes: Vec<&str> = e
+                .classes
+                .iter()
+                .map(|&c| grammar.kind_name(c).unwrap_or("?"))
+                .collect();
+            out.push_str(&format!(
+                "{}{}{field} {} {classes:?} [{}..{}]\n",
+                "  ".repeat(open.len()),
+                grammar.kind_name(e.kind).unwrap_or("?"),
+                e.flags,
+                t.start(i) - shift,
+                t.end(i) - shift
+            ));
             open.push(t.subtree_end(i));
         }
         out
     };
-    for text in ["int", "List[int]", "Dict[str, List[int]]", "a.b.C", "Optional['A']", "Callable[[int], str]", "int | None", "List[int] | None", "Optional[A] | B[C]", "Literal[1, 'a']", "*Ts", "x: y"] {
-        let ours = python_lean::encode_from(&grammar, text, "type", &|| false).unwrap_or_else(|e| panic!("{text:?}: {e:?}")).unwrap();
+    for text in [
+        "int",
+        "List[int]",
+        "Dict[str, List[int]]",
+        "a.b.C",
+        "Optional['A']",
+        "Callable[[int], str]",
+        "int | None",
+        "List[int] | None",
+        "Optional[A] | B[C]",
+        "Literal[1, 'a']",
+        "*Ts",
+        "x: y",
+    ] {
+        let ours = python_lean::encode_from(&grammar, text, "type", &|| false)
+            .unwrap_or_else(|e| panic!("{text:?}: {e:?}"))
+            .unwrap();
         let src = format!("x: {text}\n");
         let tree = parser.parse(&src, None).unwrap();
         assert!(!tree.root_node().has_error(), "{src:?}");
-        let theirs = TapeImage::encode(tree.root_node(), &grammar, &src, &|| false).unwrap().primary;
+        let theirs = TapeImage::encode(tree.root_node(), &grammar, &src, &|| false)
+            .unwrap()
+            .primary;
         let theirs_cache = theirs.own_cache();
         let t = theirs.tape_in(theirs_cache.as_ref());
-        let at = (0..t.len()).find(|&i| grammar.kind_name(t.table().entry(t.code(i)).kind) == Some("type")).expect("the annotation's type");
+        let at = (0..t.len())
+            .find(|&i| grammar.kind_name(t.table().entry(t.code(i)).kind) == Some("type"))
+            .expect("the annotation's type");
         assert_eq!(plain(&ours, 0, 0), plain(&theirs, at, 3), "{text:?}");
         let ours_cache = ours.own_cache();
         let o = ours.tape_in(ours_cache.as_ref());
@@ -7739,7 +8394,11 @@ fn every_fragment_starts_where_its_parser_starts() {
         if !dialect.built() {
             continue;
         }
-        assert!(super::starts(dialect).contains(&start), "fragment {name}: {dialect:?}'s hand-written parser does not start at `{start}` (it starts at {:?})", super::starts(dialect));
+        assert!(
+            super::starts(dialect).contains(&start),
+            "fragment {name}: {dialect:?}'s hand-written parser does not start at `{start}` (it starts at {:?})",
+            super::starts(dialect)
+        );
     }
 }
 
@@ -7754,16 +8413,31 @@ fn a_fragment_is_parsed_from_its_start_by_its_parser() {
         let t = image.primary.tape_in(cache.as_ref());
         assert_eq!(t.subtree_end(0), t.len(), "one root");
         let e = t.table().entry(t.code(0));
-        (if e.flags & CODE_ERROR != 0 { "ERROR" } else { js.kind_name(e.kind).unwrap() }, t.start(0), t.end(0))
+        (
+            if e.flags & CODE_ERROR != 0 {
+                "ERROR"
+            } else {
+                js.kind_name(e.kind).unwrap()
+            },
+            t.start(0),
+            t.end(0),
+        )
     };
-    let image = TapeImage::parse_from(&js, " <a>{b}</a> ", "jsx_element", &|| false).unwrap().unwrap();
+    let image = TapeImage::parse_from(&js, " <a>{b}</a> ", "jsx_element", &|| false)
+        .unwrap()
+        .unwrap();
     assert_eq!(root(&image), ("jsx_element", 1, 11));
-    let image = TapeImage::parse_from(&js, " <a>{b} ", "jsx_element", &|| false).unwrap().unwrap();
+    let image = TapeImage::parse_from(&js, " <a>{b} ", "jsx_element", &|| false)
+        .unwrap()
+        .unwrap();
     assert_eq!(root(&image), ("ERROR", 1, 7));
     let ts = Grammar::new(GrammarDialect::TypeScript).unwrap();
     assert!(TapeImage::parse_from(&ts, "<a></a>", "jsx_element", &|| false).is_none());
     let py = Grammar::new(GrammarDialect::Python).unwrap();
-    assert!(TapeImage::parse_from(&py, "int", "expression", &|| false).is_none(), "a start no parser lists");
+    assert!(
+        TapeImage::parse_from(&py, "int", "expression", &|| false).is_none(),
+        "a start no parser lists"
+    );
 }
 
 /// Decision 0466 R1 for HTML: an element alone is one `element` over its text, with no `document`, `html` or `body`.
@@ -7771,11 +8445,20 @@ fn a_fragment_is_parsed_from_its_start_by_its_parser() {
 fn an_html_fragment_is_one_element() {
     use rerail_tape_format::tape::Tape as _;
     let html = Grammar::new(GrammarDialect::Html).unwrap();
-    let image = TapeImage::parse_from(&html, "\n<li>a <b>c</b></li>\n", "element", &|| false).unwrap().unwrap();
+    let image = TapeImage::parse_from(&html, "\n<li>a <b>c</b></li>\n", "element", &|| false)
+        .unwrap()
+        .unwrap();
     let cache = image.primary.own_cache();
     let t = image.primary.tape_in(cache.as_ref());
     assert_eq!(t.subtree_end(0), t.len(), "one root");
-    assert_eq!((html.kind_name(t.table().entry(t.code(0)).kind), t.start(0), t.end(0)), (Some("element"), 1, 20));
+    assert_eq!(
+        (
+            html.kind_name(t.table().entry(t.code(0)).kind),
+            t.start(0),
+            t.end(0)
+        ),
+        (Some("element"), 1, 20)
+    );
 }
 
 /// A file of a dialect that embeds others is read by its lean parser, and its programs are built over that tape
@@ -7786,19 +8469,38 @@ fn a_file_that_embeds_code_is_read_by_its_lean_parser() {
     let html = Grammar::new(GrammarDialect::Html).unwrap();
     let parser = tree_parser(GrammarDialect::Html).expect("HTML's parser");
     let source = "<p>a</p>\n<script>let x = 1;</script>\n<style>p { color: red }</style>\n";
-    let image = parse_own(parser, &html, &source.into(), &|| false).expect("the lean parser reads it").unwrap();
+    let image = parse_own(parser, &html, &source.into(), &|| false)
+        .expect("the lean parser reads it")
+        .unwrap();
     assert_eq!(image.derived.len(), 2, "a program per script and style");
     let routed = TapeImage::parse(&html, source, &|| false).unwrap().unwrap();
     assert_eq!(routed.derived.len(), 2);
-    assert!(routed.primary.to_bytes().unwrap() == image.primary.to_bytes().unwrap(), "the router reads it the same way");
+    assert!(
+        routed.primary.to_bytes().unwrap() == image.primary.to_bytes().unwrap(),
+        "the router reads it the same way"
+    );
 }
-
 
 fn call_argument_programs(source: &str) -> Vec<(String, usize)> {
     let grammar = Grammar::new(GrammarDialect::Python).unwrap();
-    let image = TapeImage::parse(&grammar, source, &|| false).unwrap().unwrap();
-    let doc = TapeDoc::restore(std::sync::Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
-    crate::code_rule_dsl::embed::Embedder::build_in_doc(&crate::code_rule_dsl::embed::call_argument::CallArgument, &doc, &|| false).into_iter().map(|p| (p.text.clone(), p.segments.bounds(0..1).start)).collect()
+    let image = TapeImage::parse(&grammar, source, &|| false)
+        .unwrap()
+        .unwrap();
+    let doc = TapeDoc::restore(
+        std::sync::Arc::new(source.to_owned().into()),
+        grammar,
+        &image,
+        &|| false,
+    )
+    .unwrap();
+    crate::code_rule_dsl::embed::Embedder::build_in_doc(
+        &crate::code_rule_dsl::embed::call_argument::CallArgument,
+        &doc,
+        &|| false,
+    )
+    .into_iter()
+    .map(|p| (p.text.clone(), p.segments.bounds(0..1).start))
+    .collect()
 }
 
 /// Decision 0470 R2, R3: a string at a declared place is a program over its content, at its bytes; the callee is
@@ -7806,11 +8508,28 @@ fn call_argument_programs(source: &str) -> Vec<(String, usize)> {
 #[test]
 fn call_argument_a_string_at_a_place_is_a_program_at_its_bytes() {
     let src = "from markupsafe import Markup as M\nimport markupsafe\nx = M(\"<b>a</b>\")\ny = markupsafe.Markup('<i>b</i>')\n";
-    assert_eq!(call_argument_programs(src), [("<b>a</b>".to_owned(), 60), ("<i>b</i>".to_owned(), 94)]);
+    assert_eq!(
+        call_argument_programs(src),
+        [("<b>a</b>".to_owned(), 60), ("<i>b</i>".to_owned(), 94)]
+    );
     let src = "from django.utils.html import format_html\nformat_html('<a href=\"{}\">{}</a>', '<p>not</p>')\n";
-    assert_eq!(call_argument_programs(src).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["<a href=\"{}\">{}</a>"], "argument 0 only");
+    assert_eq!(
+        call_argument_programs(src)
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect::<Vec<_>>(),
+        ["<a href=\"{}\">{}</a>"],
+        "argument 0 only"
+    );
     let src = "from django.utils.safestring import mark_safe\nmark_safe(\"<p>\" \"x</p>\")\n";
-    assert_eq!(call_argument_programs(src).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["<p>x</p>"], "a concatenation is one program");
+    assert_eq!(
+        call_argument_programs(src)
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect::<Vec<_>>(),
+        ["<p>x</p>"],
+        "a concatenation is one program"
+    );
 }
 
 /// R3: a name the file binds otherwise, or never imports, is not the place's callee.
@@ -7829,11 +8548,22 @@ fn call_argument_a_callee_the_file_does_not_import_is_no_place() {
 /// R4: only a plain string is a program.
 #[test]
 fn call_argument_only_a_plain_string_is_a_program() {
-    for arg in ["f\"<b>{x}</b>\"", "b\"<b>x</b>\"", "name", "\"<b>\\n</b>\"", "\"<b>\" + x", "*args"] {
+    for arg in [
+        "f\"<b>{x}</b>\"",
+        "b\"<b>x</b>\"",
+        "name",
+        "\"<b>\\n</b>\"",
+        "\"<b>\" + x",
+        "*args",
+    ] {
         let src = format!("from markupsafe import Markup\nMarkup({arg})\n");
         assert_eq!(call_argument_programs(&src), [], "{arg}");
     }
-    assert_eq!(call_argument_programs("from markupsafe import Markup\nMarkup(r\"<b>\\d</b>\")\n").len(), 1, "a raw string's bytes are its value");
+    assert_eq!(
+        call_argument_programs("from markupsafe import Markup\nMarkup(r\"<b>\\d</b>\")\n").len(),
+        1,
+        "a raw string's bytes are its value"
+    );
 }
 
 /// A sweep's read (design "Reference Graph in One Sweep", V1, V2, V5): the tape's reader, a group at a time in vectors
@@ -7846,21 +8576,47 @@ fn unnamed_leaves_are_passed_over_a_group_at_a_time() {
     use rerail_lang::code_rule_dsl::tape::direct::{OnDirect, Syntax, TNode};
     use rerail_tape_format::tape::Tape;
     struct Both;
-    type Row = (usize, Option<usize>, Option<usize>, u16, std::ops::Range<usize>);
+    type Row = (
+        usize,
+        Option<usize>,
+        Option<usize>,
+        u16,
+        std::ops::Range<usize>,
+    );
     impl OnDirect for Both {
         type Out = (Vec<(Vec<Row>, Vec<Row>)>, bool);
         fn on<T: Tape>(self, root: TNode<'_, T>) -> Self::Out {
-            let row = |(node, up): (TNode<'_, T>, Option<usize>)| (node.node_id(), up, node.parent().map(|p| p.node_id()), node.kind_id(), node.range());
-            let starts: Vec<_> = root.preorder().map(|(node, _)| node).filter(|node| node.children().next().is_some()).step_by(7).collect();
+            let row = |(node, up): (TNode<'_, T>, Option<usize>)| {
+                (
+                    node.node_id(),
+                    up,
+                    node.parent().map(|p| p.node_id()),
+                    node.kind_id(),
+                    node.range(),
+                )
+            };
+            let starts: Vec<_> = root
+                .preorder()
+                .map(|(node, _)| node)
+                .filter(|node| node.children().next().is_some())
+                .step_by(7)
+                .collect();
             // The default, from `preorder` (its parents by depth).
-            fn by_depth<'r, S: Syntax<'r>>(from: &S, unnamed_leaves: bool) -> Vec<(S, Option<usize>)> {
+            fn by_depth<'r, S: Syntax<'r>>(
+                from: &S,
+                unnamed_leaves: bool,
+            ) -> Vec<(S, Option<usize>)> {
                 let mut ids: Vec<usize> = Vec::new();
                 from.preorder()
                     .filter_map(|(node, depth)| {
                         ids.truncate(depth as usize);
                         let up = ids.last().copied();
                         ids.push(node.node_id());
-                        (depth == 0 || unnamed_leaves || node.is_named() || node.children().next().is_some()).then_some((node, up))
+                        (depth == 0
+                            || unnamed_leaves
+                            || node.is_named()
+                            || node.children().next().is_some())
+                        .then_some((node, up))
                     })
                     .collect()
             }
@@ -7869,7 +8625,8 @@ fn unnamed_leaves_are_passed_over_a_group_at_a_time() {
                 .flat_map(|from| {
                     [false, true].map(|unnamed| {
                         let read: Vec<Row> = from.preorder_up(unnamed).map(row).collect();
-                        let want: Vec<Row> = by_depth(&from, unnamed).into_iter().map(row).collect();
+                        let want: Vec<Row> =
+                            by_depth(&from, unnamed).into_iter().map(row).collect();
                         (read, want)
                     })
                 })
@@ -7878,9 +8635,13 @@ fn unnamed_leaves_are_passed_over_a_group_at_a_time() {
         }
     }
     let long = "x".repeat(700);
-    let wide = (0..300).map(|j| format!("a{j}")).collect::<Vec<_>>().join(", ");
+    let wide = (0..300)
+        .map(|j| format!("a{j}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let sources = [
-        "def f(a, b=1, *c, **d):\n    return (a + b) * len(c) if d else [x for x in c]\n".to_owned(),
+        "def f(a, b=1, *c, **d):\n    return (a + b) * len(c) if d else [x for x in c]\n"
+            .to_owned(),
         format!("s = \"{long}\"\nt = f({wide})\nclass C(B):\n    y: int = s.upper()  # done\n"),
         "import os\nnamé = os.path.join('a', \"é\")\nwhile True:\n    break\n".to_owned(),
     ];
@@ -7902,7 +8663,9 @@ fn unnamed_leaves_are_passed_over_a_group_at_a_time() {
 fn lab_unnamed_leaves_share_and_read_cost() {
     use rerail_lang::code_rule_dsl::tape::direct::{OnDirect, Syntax, TNode};
     use rerail_tape_format::tape::Tape;
-    let Ok(dir) = std::env::var("RERAIL_LAB_PY") else { return };
+    let Ok(dir) = std::env::var("RERAIL_LAB_PY") else {
+        return;
+    };
     let mut files = Vec::new();
     let mut stack = vec![std::path::PathBuf::from(dir)];
     while let Some(d) = stack.pop() {
@@ -7977,7 +8740,9 @@ fn lab_unnamed_leaves_share_and_read_cost() {
 fn lab_preorder_layers() {
     use rerail_lang::code_rule_dsl::tape::direct::{OnDirect, Syntax, TNode};
     use rerail_tape_format::tape::{CodeBits, Tape};
-    let Ok(dir) = std::env::var("RERAIL_LAB_PY") else { return };
+    let Ok(dir) = std::env::var("RERAIL_LAB_PY") else {
+        return;
+    };
     let mut files = Vec::new();
     let mut stack = vec![std::path::PathBuf::from(dir)];
     while let Some(d) = stack.pop() {
@@ -8005,9 +8770,20 @@ fn lab_preorder_layers() {
         type Out = [u128; 3];
         fn on<T: Tape>(self, root: TNode<'_, T>) -> Self::Out {
             [
-                best(|| root.preorder().fold(0usize, |s, (n, d)| s.wrapping_add(n.node_id() + d as usize))),
-                best(|| root.preorder().fold(0usize, |s, (n, d)| s.wrapping_add(n.range().end + d as usize))),
-                best(|| root.preorder_up(true).fold(0usize, |s, (n, up)| s.wrapping_add(n.range().end + up.unwrap_or(0)))),
+                best(|| {
+                    root.preorder()
+                        .fold(0usize, |s, (n, d)| s.wrapping_add(n.node_id() + d as usize))
+                }),
+                best(|| {
+                    root.preorder().fold(0usize, |s, (n, d)| {
+                        s.wrapping_add(n.range().end + d as usize)
+                    })
+                }),
+                best(|| {
+                    root.preorder_up(true).fold(0usize, |s, (n, up)| {
+                        s.wrapping_add(n.range().end + up.unwrap_or(0))
+                    })
+                }),
             ]
         }
     }
@@ -8022,8 +8798,16 @@ fn lab_preorder_layers() {
             let none = CodeBits::new(tp.table().len(), |_| false);
             nodes += tp.len() as u64;
             [
-                best(|| tp.preorder_reads(0).fold(0usize, |s, (c, e, st)| s.wrapping_add(c as usize + e + st as usize))),
-                best(|| tp.preorder_kept(0, &none).fold(0usize, |s, r| s.wrapping_add((r.id + r.code + r.end + r.stop + r.parent) as usize))),
+                best(|| {
+                    tp.preorder_reads(0).fold(0usize, |s, (c, e, st)| {
+                        s.wrapping_add(c as usize + e + st as usize)
+                    })
+                }),
+                best(|| {
+                    tp.preorder_kept(0, &none).fold(0usize, |s, r| {
+                        s.wrapping_add((r.id + r.code + r.end + r.stop + r.parent) as usize)
+                    })
+                }),
             ]
         });
         let [handles, ranges, up] = tape.direct(Handles);
@@ -8046,7 +8830,13 @@ fn lab_preorder_layers() {
 #[test]
 #[ignore]
 fn lab_sweep_frame_sizes() {
-    type S = rerail_lang::code_rule_dsl::tape::direct::TNode<'static, rerail_tape_format::f16::g17::F17<'static>>;
-    let [node, frame, kids, close, state, recorder, entry, result] = rerail_lang_python::code_rule_dsl::scope::python::frame_sizes::<S>();
-    println!("sizes: node {node} scope frame {frame} (kids {kids} close {close} state {state}) recorder frame {recorder} stack entry {entry} open's result {result}");
+    type S = rerail_lang::code_rule_dsl::tape::direct::TNode<
+        'static,
+        rerail_tape_format::f16::g17::F17<'static>,
+    >;
+    let [node, frame, kids, close, state, recorder, entry, result] =
+        rerail_lang_python::code_rule_dsl::scope::python::frame_sizes::<S>();
+    println!(
+        "sizes: node {node} scope frame {frame} (kids {kids} close {close} state {state}) recorder frame {recorder} stack entry {entry} open's result {result}"
+    );
 }

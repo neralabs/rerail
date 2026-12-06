@@ -12,10 +12,7 @@ fn the_napi_slice_audits_and_applies_as_the_slice_does() {
     std::fs::create_dir_all(&dir).unwrap();
     write(&dir, "a.py", "assert x\nimport os\nos.chmod('f', 0o777)\n");
     write(&dir, "b.py", "def f():\n    password = 'hunter2'\n    return password\n");
-    let mut documents = Vec::new();
-    files(&pack().join("rules"), "json", &mut documents);
-    files(&pack().join("candidates/rules"), "json", &mut documents);
-    documents.sort();
+    let documents = crate::code_rule_dsl::test_support::json_rule_documents(&pack());
     let sources = documents
         .iter()
         .map(|path| super::napi::SlicePolicy {

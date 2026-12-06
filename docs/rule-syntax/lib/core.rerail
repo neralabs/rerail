@@ -374,8 +374,8 @@
 // Guests have no source, src_line or line_count rows.
 .decl parsed(s: node, grammar: symbol, root: node)       // root of string s parsed as `grammar` ("annotation", …)
 .decl sub_tape(at: node, grammar: symbol, t: tape)       // the tape (content key) of the guest at `at`
-.decl tape_of(d: doc, t: tape)                        // document d places tape t; equal texts share a tape
-.decl doc_grammar(d: doc, grammar: symbol)           // the grammar file d was parsed with
+.decl tape_of(d: doc, t: tape)                           // document d places tape t; equal texts share a tape
+.decl doc_grammar(d: doc, grammar: symbol)               // the grammar file d was parsed with
 .decl guest_policy(k: symbol, v: symbol)                 // the program's `.on guest_error` settings
 .decl host_node(n: node, h: node)                        // h is the innermost host node over guest node n
 .decl guest_of(n: node, s: node)                         // n is a node of the code parsed at s (decision 0431); a

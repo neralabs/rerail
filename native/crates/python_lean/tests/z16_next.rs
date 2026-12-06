@@ -296,7 +296,7 @@ fn decode_block(b: &BlockIn) -> (Vec<u64>, Vec<u32>, Vec<u32>) {
         bd = end;
         if b.leaf[x] && k + 1 < b.n {
             let &(p, idx, last, _) = stack.last().expect("a node after a leaf has a parent");
-            slots[x] = if idx as usize % K == 0 { u64::from(k as u32 + 1 - p) << 2 | 3 } else { u64::from(k as u32 + 1 - last) << 2 | 1 };
+            slots[x] = if (idx as usize).is_multiple_of(K) { u64::from(k as u32 + 1 - p) << 2 | 3 } else { u64::from(k as u32 + 1 - last) << 2 | 1 };
         }
     }
     // The block's nodes still open: their values from the frame record, in the order they opened.
@@ -781,8 +781,8 @@ fn measure(name: &str, src: &[u8], t: &[u8], lang: &f16::Lang, s: &mut Sums, ver
     let block_index = block_pieces.len() * 13;
     let mut block_file = [0usize; 2];
     for (h, hc) in [false, true].into_iter().enumerate() {
-        for c in 0..4 {
-            s.block_cols[h][c] += stored_all(&by_col[c], &[], hc);
+        for (c, col) in by_col.iter().enumerate().take(4) {
+            s.block_cols[h][c] += stored_all(col, &[], hc);
         }
         let lb = stored_all(&line_pieces, &[], hc).min(lines);
         s.lines_blocks[h] += lb;
@@ -840,12 +840,12 @@ fn measure(name: &str, src: &[u8], t: &[u8], lang: &f16::Lang, s: &mut Sums, ver
     }
     let mut text_pieces: Vec<Vec<u8>> = Vec::new();
     let mut text_by_col: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 5];
-    for b in 0..blocks {
+    for (b, &first_line) in first_lines.iter().enumerate().take(blocks) {
         let (bs, be) = (b * Z, ((b + 1) * Z).min(n));
         let codes = cells(&nd.code[bs..be]);
         let shape_vals: Vec<u32> = (bs..be).map(|k| u32::from(w.leaf[k]) | w.closes[k] << 1).collect();
         let mut shape = cells(&shape_vals);
-        shape.extend_from_slice(&frame_record(&nd, &w, b, Some(first_lines[b])));
+        shape.extend_from_slice(&frame_record(&nd, &w, b, Some(first_line)));
         let lead: Vec<u32> = (bs..be).map(|k| gaps.id(&src[w.boundary[k] as usize..nd.start[k] as usize])).collect();
         let names: Vec<u32> = (bs..be).filter(|&k| w.closes[k] > 0).map(|k| terms.id(&src[nd.start[k] as usize..(nd.start[k] + nd.len[k]) as usize])).collect();
         let mut tail = Vec::new();
@@ -951,14 +951,14 @@ fn measure(name: &str, src: &[u8], t: &[u8], lang: &f16::Lang, s: &mut Sums, ver
     }
     // The text form keeps today's header and part starts, less the checkpoints, the newline index, today's pieces and
     // index; the source's digest is the pieces'.
-    for h in 0..2 {
+    for (h, &kept) in keep.iter().enumerate() {
         let hc = h == 1;
-        for c in 0..5 {
-            s.text_cols[h][c] += stored_all(&text_by_col[c], &[], hc);
+        for (c, col) in text_by_col.iter().enumerate().take(5) {
+            s.text_cols[h][c] += stored_all(col, &[], hc);
         }
         s.pool_meta[h] += stored_all(&meta_pieces, &[], hc);
         s.pool_bytes[h] += stored_all(&byte_pieces, &[], hc);
-        s.text_total[h] += keep[h] + text_index + stored_all(&text_pieces, &[], hc) + stored_all(&pool_pieces, &[], hc);
+        s.text_total[h] += kept + text_index + stored_all(&text_pieces, &[], hc) + stored_all(&pool_pieces, &[], hc);
     }
     let mut all_text = text_pieces.clone();
     all_text.extend(pool_pieces.iter().cloned());

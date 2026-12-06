@@ -610,7 +610,7 @@ impl Source for Slice {
 /// makes (`within`'s outer rows start at `1 << 31`, and a chunk makes far fewer than `1 << 30` of them), within the
 /// `u32` the engine reads a row by. A scan of the source numbers them past the base's rows instead (`Made::at`).
 const MADE_AT: usize = 0xF000_0000;
-const MADE_ROOM: usize = (1 << 32) - MADE_AT; // bits: the u32 rows' room
+const MADE_ROOM: usize = ((1u64 << 32) - MADE_AT as u64) as usize; // bits: the u32 rows' room
 
 /// A layered source made on lookup (containment, an axis) with values admitted: the values' rows, made whole once per
 /// admission (`Layered::scanned`), each part's solve made once over its batch, and read without a lock. Made per
@@ -690,6 +690,17 @@ impl crate::code_rule_dsl::facts::vtab::Cells for LayeredCells {
     fn document(&self, cell: i64) -> Option<i64> {
         use crate::code_rule_dsl::facts::vtab::Cells as _;
         self.base.document(cell).or_else(|| self.values.batches.read().iter().find_map(|b| b.document(cell)))
+    }
+    fn doc_file(&self, cell: i64) -> Option<i64> {
+        use crate::code_rule_dsl::facts::vtab::Cells as _;
+        if rerail_blocks::located::is_based_cell(cell) {
+            return self.base.doc_file(cell).or_else(|| self.values.batches.read().iter().find_map(|b| b.doc_file(cell)));
+        }
+        let k = rerail_blocks::located::Located::key_of(cell)?;
+        if self.base.range(i64::from(k)).is_some() {
+            return self.base.doc_file(cell);
+        }
+        self.values.batches.read().iter().find(|b| b.range(i64::from(k)).is_some()).and_then(|b| b.doc_file(cell)).or(Some(i64::from(k)))
     }
     fn range(&self, doc: i64) -> Option<[i64; 2]> {
         use crate::code_rule_dsl::facts::vtab::Cells as _;
@@ -1044,6 +1055,9 @@ impl Layered {
 }
 
 impl Source for Layered {
+    fn generation(&self) -> usize {
+        self.base.generation().wrapping_add(self.values.parts.load().get(self.name.as_str()).map_or(0, |p| p.list.len()))
+    }
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.base.syntax_batch()
     }
@@ -1474,9 +1488,7 @@ impl Source for Layered {
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         use crate::code_rule_dsl::facts::vtab::RangeListing;
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        if self.range_indexed(column).is_none() {
-            return None;
-        }
+        self.range_indexed(column)?;
         let mut out = self.base.range_lookup(column, lower, upper)?;
         let inside = |x: i64| lower.is_none_or(|(v, eq)| if eq { x >= v } else { x > v }) && upper.is_none_or(|(v, eq)| if eq { x <= v } else { x < v });
         self.parts(|p| {

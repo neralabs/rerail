@@ -12,7 +12,7 @@
 //   x = 1  # type :ignore                 not reported: not a type comment
 #include "python/misc2-noqa.rerail"
 
-.violation PGH003(at: span) code "PGH003"
+.violation PGH003(at: match) code "PGH003"
     "Name the error in brackets after `ignore`, as in `# type: ignore[attr-defined]` or `# pyright: ignore[reportAttributeAccessIssue]`, so other errors on this line still surface."
     suppress ruff "PGH003"
 PGH003(D) :- type_ignore_blanket(_, D).

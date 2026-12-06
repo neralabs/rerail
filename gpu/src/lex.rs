@@ -314,8 +314,8 @@ impl Lexer {
         }
         // Ops, their scans, the last ends.
         run(q, &base, 5, r);
-        for k in 9..=12 {
-            scan_exclusive_u32(q, &rec[k], &rec[k], r as u32).unwrap();
+        for buf in &rec[9..=12] {
+            scan_exclusive_u32(q, buf, buf, r as u32).unwrap();
         }
         done(q);
         run(q, &base, 6, r);
@@ -323,7 +323,7 @@ impl Lexer {
         let got_nodes = words_of(&rec[9], r + 1)[r] as usize;
         assert_eq!(got_nodes, nodes, "Part 2b in structural form: its nodes, Part 1's");
         // Events.
-        let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead", "s2 inv"].iter().map(|n| kept.get(*n, w(e.max(nodes)))).collect();
+        let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead", "s2 inv"].iter().map(|n| kept.get(n, w(e.max(nodes)))).collect();
         let (etk, etv) = (kept.get("s2 tmp ekeys", w(e)), kept.get("s2 tmp evalues", w(e)));
         let mut a = base;
         (a[2], a[3], a[4], a[5], a[6], a[7]) = (&ev[0], &ev[1], &ev[2], &ev[3], &ev[4], &ev[5]);
@@ -1012,7 +1012,7 @@ impl Lex {
         self.rchunks * sw
     }
     pub fn b_span(&self, s: usize) -> [u32; B_SW] {
-        let at = self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.rchunks as u64 + 64) + (B_SW * s) as u64;
+        let at = self.pool_words(32)[26] as u64 + msg(B_W * (2 * self.rchunks + 64)) as u64 + (B_SW * s) as u64;
         Lex::part(&self.pool, self.at[1] + 4 * at, B_SW).try_into().unwrap()
     }
 
@@ -1020,7 +1020,7 @@ impl Lex {
     /// anti-opens' kinds, then its opens'.
     pub fn b_kinds(&self, sw: usize, records: usize) -> Vec<u8> {
         let spans = self.b_spans(sw) as u64;
-        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.rchunks as u64 + 64) + B_SW as u64 * spans);
+        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + msg(B_W * (2 * self.rchunks + 64)) as u64 + B_SW as u64 * spans);
         assert!(records <= self.records && at as usize + records <= self.pool.length() as usize);
         // SAFETY: the buffer holds `records` bytes from `at`; no launch runs while the host reads them.
         unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), records).to_vec() }
@@ -1050,7 +1050,7 @@ impl Lex {
     /// (or past the walk's end: `places` refused, `places + 1` ended), the nodes before it, the frame summary (depth,
     /// low point, children at it, the last of them), the last node's start.
     pub fn p1_sum(&self, c: usize, places: usize) -> [u32; P1_W] {
-        let at = self.p1_at() + 4 * (P1_W * places * (2 * self.rchunks + 64) + P1_W * c) as u64;
+        let at = self.p1_at() + 4 * (msg(P1_W * places * (2 * self.rchunks + 64)) + P1_W * c) as u64;
         Lex::part(&self.pool, at, P1_W).try_into().unwrap()
     }
 
@@ -1059,7 +1059,7 @@ impl Lex {
         Lex::part(&self.pool, self.p1_span_places(places), spans)
     }
     fn p1_span_places(&self, places: usize) -> u64 {
-        self.p1_at() + 4 * (P1_W * places * (2 * self.rchunks + 64) + P1_W * (self.rchunks + 1)) as u64
+        self.p1_at() + 4 * (msg(P1_W * places * (2 * self.rchunks + 64)) + P1_W * (self.rchunks + 1)) as u64
     }
 
     /// The byte the file's walk is refused at, as Part 1 found it (the walk again in the span it is refused in).
@@ -1177,18 +1177,18 @@ fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
     32 + msg(tn) + (k + 2) * sw * chunks + msg(k * tn) + 64
 }
 
-/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node), each span's `B_SW` words, the kinds
+/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node, each a message), each span's `B_SW` words, the kinds
 /// pushed (a byte a record); its chunks tier 2's (`r_chunks`).
 fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
-    B_W * (2 * chunks + 64) + B_SW * chunks * sw + records.div_ceil(4)
+    msg(B_W * (2 * chunks + 64)) + B_SW * chunks * sw + records.div_ceil(4)
 }
 
-/// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node), each chunk's sum (a
+/// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node, each a message), each chunk's sum (a
 /// record) and the file's, each span's place, each span's end places (a byte a place), each span's own record (Part
 /// 2a's), the byte refused at; Part 2a's
 /// frames' room and the frames pushed, then `frames` frames (`P1_FW` words each).
 fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
-    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4) + P1_RUNW) + 1 + 2 + P1_FW * frames
+    msg(P1_W * places * (2 * chunks + 64)) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4) + P1_RUNW) + 1 + 2 + P1_FW * frames
 }
 
 /// WALK's slots' rows' words (`<ukl/part1_run.h>`'s `UKL_P1_SRW` a span: its places' mask, a row of `P1_RW` words a

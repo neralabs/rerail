@@ -3323,8 +3323,10 @@ struct ClassStratum {
 /// reads none.
 fn view_binds(c: &super::DeviceClass) -> Result<Option<rerail_join_classes::device::ViewBinds>, String> {
     let Some(first) = c.views.first() else { return Ok(None) };
-    let mut b = rerail_join_classes::device::ViewBinds::default();
-    b.format = if c.views.iter().all(|v| v.1.format == first.1.format) { first.1.format } else { 0 };
+    let mut b = rerail_join_classes::device::ViewBinds {
+        format: if c.views.iter().all(|v| v.1.format == first.1.format) { first.1.format } else { 0 },
+        ..Default::default()
+    };
     if b.format != 0 {
         let at = std::mem::offset_of!(rerail_clif::view::TapeView, format);
         b.prelude = format!("#define clif_view(v,a) (((a)=={at}u)?{}u:(v)[(a)/4u])\n", b.format);
@@ -3412,11 +3414,8 @@ impl ClassStratum {
                     let rows = room.iter().find(|r| r.0 == h).map_or(1, |r| r.1).max(1);
                     let part = Part::for_writes(store.rels[h].k, rows);
                     let hb = part.in_block(0);
-                    let held = match held {
-                        // Its every-column index found or built in the launch (below).
-                        Some(b) => Some((b.clone(), 0)),
-                        None => None,
-                    };
+                    // Its every-column index found or built in the launch (below).
+                    let held = held.as_ref().map(|b| (b.clone(), 0));
                     heads.push((h, part, hb, held));
                     heads.len() - 1
                 }

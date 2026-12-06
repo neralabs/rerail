@@ -463,7 +463,9 @@ impl Visitor<'_, '_> {
                 );
                 binding.name = Some(NodeRef::of(name_node));
                 let scope = self.scope;
-                let index = self.builder.table
+                let index = self
+                    .builder
+                    .table
                     .bindings
                     .of(scope, name.as_str())
                     .map_or(0, |c| c.len());

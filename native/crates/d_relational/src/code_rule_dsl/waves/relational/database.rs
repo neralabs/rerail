@@ -142,21 +142,21 @@ impl Database {
     }
 
     #[cfg(feature = "code-rule-profile")]
-    pub(in crate::code_rule_dsl) fn context(&self, value: serde_json::Value) {
+    pub fn context(&self, value: serde_json::Value) {
         if let Some(profiler) = &self.profiler {
             profiler.context(value);
         }
     }
 
     #[cfg(feature = "code-rule-profile")]
-    pub(in crate::code_rule_dsl) fn stage(&self, name: &str) {
+    pub fn stage(&self, name: &str) {
         if let Some(profiler) = &self.profiler {
             profiler.stage(name);
         }
     }
 
     #[cfg(feature = "code-rule-profile")]
-    pub(in crate::code_rule_dsl) fn operation(
+    pub fn operation(
         &self,
         name: &str,
         index: usize,
@@ -167,14 +167,14 @@ impl Database {
     }
 
     #[cfg(feature = "code-rule-profile")]
-    pub(in crate::code_rule_dsl) fn explain_pending(&self) {
+    pub fn explain_pending(&self) {
         if let Some(profiler) = &self.profiler {
             profiler.explain_pending(&self.connection);
         }
     }
 
     #[cfg(feature = "code-rule-profile")]
-    pub(in crate::code_rule_dsl) fn checkpoint(&self) -> rusqlite::Result<()> {
+    pub fn checkpoint(&self) -> rusqlite::Result<()> {
         if let Some(profiler) = &self.profiler {
             profiler.checkpoint(&self.connection)?;
         }

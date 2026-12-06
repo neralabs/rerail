@@ -102,7 +102,9 @@ impl CrossFileScheduler {
             .map(|stamp| calls_state::calls_context(context, stamp))
     }
 
-    pub(super) fn summary_publication(file: &FileState) -> Result<Option<(CandidateClause, HashKey, Vec<u8>)>> {
+    pub(super) fn summary_publication(
+        file: &FileState,
+    ) -> Result<Option<(CandidateClause, HashKey, Vec<u8>)>> {
         calls_state::summary_publication(file)
     }
 

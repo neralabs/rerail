@@ -275,11 +275,14 @@ cmp_pair(c, i, o, l, r) :- kind(c, "comparison_operator"), child(c, l, i), j = i
 // fstring, string_form, plain_str_node: python/syntax.
 // plain_str(e, v): e is a str literal without interpolation (not bytes, not an f- or t-string), or adjacent
 // ones, and v its decoded value: `"a" 'b'` gives "ab". What Ruff calls a StringLiteral.
+.decl plain_str_val(e: node, v: symbol)
+plain_str_val(e, v) :- value(e, v).
+plain_str_val(e, v) :- kind(e, "string"), !value(e, _), str(e, v).
 .decl plain_str(e: node, v: symbol) extensible   // python/python-12 adds string annotations' strings
-plain_str(e, v) :- string_form(e, "str"), !fstring(e), value(e, v).
+plain_str(e, v) :- string_form(e, "str"), !fstring(e), plain_str_val(e, v).
 plain_str(e, v) :- kind(e, "concatenated_string"),
     count : { child(e, s0, _), !kind(s0, "comment"), !string_form(s0, "str") } = 0,
-    v = join x by i sep "" : { child(e, s, i), kind(s, "string"), value(s, x) }.
+    v = join x by i sep "" : { child(e, s, i), kind(s, "string"), plain_str_val(s, x) }.
 // str_const(n, v): n is a whole str Constant with value v, decoded: no interpolation, not bytes. Adjacent
 // literals count once, at the concatenated_string (str_part's literal), not at each piece.
 .decl str_const(n: node, v: symbol)

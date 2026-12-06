@@ -195,7 +195,11 @@ impl<T> Held<T> {
     fn get_or(&self, key: ModelKey, load: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         held.retain(|(_, model)| model.strong_count() > 0);
-        if let Some(model) = held.iter().find(|(k, _)| *k == key).and_then(|(_, model)| model.upgrade()) {
+        if let Some(model) = held
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, model)| model.upgrade())
+        {
             return Ok(model);
         }
         let model = Arc::new(load()?);
@@ -268,7 +272,10 @@ mod tests {
 
     #[test]
     fn one_object_holds_one_copy_of_a_model_and_two_objects_two() {
-        let key = |n: &str| ModelKey { root: PathBuf::from(n), checksums: Default::default() };
+        let key = |n: &str| ModelKey {
+            root: PathBuf::from(n),
+            checksums: Default::default(),
+        };
         let (one, other) = (Held::<String>::default(), Held::<String>::default());
         let mut loads = 0;
         let mut load = || {
@@ -277,12 +284,19 @@ mod tests {
         };
         let first = one.get_or(key("m"), &mut load).unwrap();
         let again = one.get_or(key("m"), &mut load).unwrap();
-        assert!(Arc::ptr_eq(&first, &again), "one object's engines share the copy");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "one object's engines share the copy"
+        );
         let apart = other.get_or(key("m"), &mut load).unwrap();
         assert!(!Arc::ptr_eq(&first, &apart), "another object loads its own");
         drop((first, again));
         let after = one.get_or(key("m"), &mut load).unwrap();
-        assert_eq!((after.as_str(), loads), ("model 3", 3), "a copy no engine holds is loaded again");
+        assert_eq!(
+            (after.as_str(), loads),
+            ("model 3", 3),
+            "a copy no engine holds is loaded again"
+        );
     }
 
     #[test]

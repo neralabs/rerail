@@ -1,7 +1,5 @@
 //! Git tree and snapshot storage.
 
-#[allow(unused_imports)]
-use crate::content_store::Cached as _;
 use super::object_segments::Placing;
 use super::objects::{put_source_tx, put_tape_tx, validate_tape_payload};
 #[cfg(any(test, feature = "test-hooks"))]
@@ -14,6 +12,8 @@ use super::{
     STRING_PATH_COMPONENT, SnapshotFilePublication, SnapshotId, SourceId, StoreError, StoreResult,
     StoredFile, TapeId, WorkspaceId, WorkspaceRegistration,
 };
+#[allow(unused_imports)]
+use crate::content_store::Cached as _;
 #[allow(unused_imports)]
 use crate::content_store::Cached as _;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -452,7 +452,8 @@ impl ContentStore {
             .connection
             .lock()
             .expect("content store mutex poisoned");
-        let transaction = super::connection::begin(&mut connection, TransactionBehavior::Immediate)?;
+        let transaction =
+            super::connection::begin(&mut connection, TransactionBehavior::Immediate)?;
         let seg = placing.number(&transaction)?.expect("the files, placed");
         let place = |i: usize| placing.place(seg, i);
         let mut stored = Vec::with_capacity(publications.len());
@@ -465,8 +466,16 @@ impl ContentStore {
             )?;
             let tape_id = match publication.tape {
                 Some(payload) => {
-                    let documents = (0..payload.documents.len()).map(|d| (place(at + 2 + 2 * d), place(at + 3 + 2 * d))).collect::<Vec<_>>();
-                    Some(put_tape_tx(&transaction, source_id, payload, place(at + 1), &documents)?)
+                    let documents = (0..payload.documents.len())
+                        .map(|d| (place(at + 2 + 2 * d), place(at + 3 + 2 * d)))
+                        .collect::<Vec<_>>();
+                    Some(put_tape_tx(
+                        &transaction,
+                        source_id,
+                        payload,
+                        place(at + 1),
+                        &documents,
+                    )?)
                 }
                 None => None,
             };

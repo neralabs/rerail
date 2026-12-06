@@ -709,8 +709,7 @@ pub(super) fn code_pass_in_loop(text: &str) -> String {
         lines.push(l.to_owned());
     }
     let out: String = lines.concat();
-    let out = out.replacen(lp, &format!("{pass}{lp}        code_pass!(b);\n"), 1);
-    out
+    out.replacen(lp, &format!("{pass}{lp}        code_pass!(b);\n"), 1)
 }
 
 /// The regions' masks as the walk makes them (`lw_…`, `Gen::walk_writes`), the test build's alone: only its checks read
@@ -722,7 +721,7 @@ fn lw_for_tests(out: String) -> String {
     for l in out.split_inclusive('\n') {
         let t = l.trim_start();
         if (t.starts_with("set(&mut lw_") || t.starts_with("let mut lw_")) && prev.trim() != cfg {
-            let _ = write!(o, "{}{cfg}\n", &l[..l.len() - t.len()]);
+            let _ = writeln!(o, "{}{cfg}", &l[..l.len() - t.len()]);
         }
         o.push_str(l);
         prev = l;
@@ -933,9 +932,9 @@ fn stage1_live_of(text: &str) -> Option<String> {
             })?;
             let joined: String = format!("{} 0;", l.trim_end().strip_suffix('{')?);
             let (target, compound, mut reads) = assign(&joined)?;
-            for j in i + 1..e {
-                if !lines[j].trim_start().starts_with("//") {
-                    reads.extend(words(lines[j]));
+            for line in lines.iter().take(e).skip(i + 1) {
+                if !line.trim_start().starts_with("//") {
+                    reads.extend(words(line));
                 }
             }
             spans.insert(i, e);
@@ -1067,9 +1066,9 @@ fn stage1_live_of(text: &str) -> Option<String> {
                     }
                 }
             }
-        } else if k > ra && k < re && lines[k - 1].trim() != CFG && l.trim().split(':').next().is_some_and(|f| dead_fields.contains(f.trim())) {
-            out.push(format!("{ind}{CFG}"));
-        } else if k > sa && k < se && lines[k - 1].trim() != CFG && l.trim().split(':').next().is_some_and(|f| dead_s1.contains(f.trim())) {
+        } else if (k > ra && k < re && lines[k - 1].trim() != CFG && l.trim().split(':').next().is_some_and(|f| dead_fields.contains(f.trim())))
+            || (k > sa && k < se && lines[k - 1].trim() != CFG && l.trim().split(':').next().is_some_and(|f| dead_s1.contains(f.trim())))
+        {
             out.push(format!("{ind}{CFG}"));
         } else if k == s1n {
             let body = l.trim().strip_prefix("Stage1 { ")?.strip_suffix(" }")?;
@@ -1204,11 +1203,11 @@ pub(super) fn unread_fns_for_tests(text: &str) -> String {
     let mut dead: HashSet<usize> = HashSet::new();
     loop {
         let mut more = false;
-        for i in 0..fns.len() {
+        for (i, sites) in named.iter().enumerate().take(fns.len()) {
             if dead.contains(&i) {
                 continue;
             }
-            let called = named[i].iter().any(|&k| owner[k].is_none_or(|o| !dead.contains(&o)));
+            let called = sites.iter().any(|&k| owner[k].is_none_or(|o| !dead.contains(&o)));
             if !called {
                 dead.insert(i);
                 more = true;

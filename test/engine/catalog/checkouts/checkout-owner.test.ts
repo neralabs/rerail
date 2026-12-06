@@ -38,7 +38,7 @@ describe("CheckoutOwners", () => {
     const first = join(root, "first"), second = join(root, "second");
     for (const directory of [first, second]) {
       await mkdir(directory);
-      recordCheckout(catalogs.database, directory);
+      recordCheckout(catalogs.database, directory, "person");
     }
     const owners = new CheckoutOwners(catalogs.database);
     const owner = (root: string) => owners.ownerOf(join(root, "src", "a.py"))?.checkoutRoot;
@@ -53,7 +53,7 @@ describe("CheckoutOwners", () => {
     expect(owner(second)).toBe(second);
     await rename(join(root, "moved", ".rerail"), join(first, ".rerail"));
     expect(owner(first)).toBeUndefined();
-    recordCheckout(catalogs.database, first);
+    recordCheckout(catalogs.database, first, "person");
     expect(owner(first)).toBe(first);
   });
 

@@ -803,6 +803,7 @@ pub mod tests {
                 out.insert(name, got);
             };
             put("package", rows.package.iter().map(|(a, b)| atoms(vec![a, b])).collect());
+            put("package_export", rows.package_export.iter().map(|(a, b, c)| atoms(vec![a, b, c])).collect());
             put("package_field", rows.package_field.iter().map(|(a, b, c)| atoms(vec![a, b, c])).collect());
             put("tsconfig", rows.tsconfig.iter().map(|(a, b)| atoms(vec![a, b])).collect());
             put("tsconfig_path", rows.tsconfig_path.iter().map(|(a, b, c)| atoms(vec![a, b, c])).collect());

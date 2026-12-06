@@ -14,13 +14,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// The most frames a sample keeps.
+#[allow(dead_code)]
 const FRAMES: usize = 160;
+
+type SampleList = Vec<(u32, Vec<u64>)>;
+pub type LeafCounts = (Vec<(String, u64)>, Vec<(String, u64)>);
 
 /// A sampler of the thread that made it.
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     tag: Arc<AtomicU32>,
-    handle: Option<std::thread::JoinHandle<Vec<(u32, Vec<u64>)>>>,
+    handle: Option<std::thread::JoinHandle<SampleList>>,
 }
 
 impl Sampler {
@@ -245,7 +249,7 @@ fn placed(line: &str) -> String {
 /// The leaves of the samples of tag `tag`: by source line (the innermost frame's, inlined ones its own), and by the
 /// innermost function a frame names (an inlined part's `run`, not the class it is inlined into); each with its count,
 /// most first.
-pub fn leaves(samples: &[(u32, Vec<u64>)], tag: u32) -> Result<(Vec<(String, u64)>, Vec<(String, u64)>), String> {
+pub fn leaves(samples: &[(u32, Vec<u64>)], tag: u32) -> Result<LeafCounts, String> {
     // Its leaves, and the calls their link registers return to (a leaf outside the binary, a libc copy, is put at
     // the line that called it).
     let mut addrs: Vec<u64> = samples.iter().filter(|(t, _)| *t == tag).flat_map(|(_, f)| f.first().copied().into_iter().chain(f.get(1).map(|a| a - 4))).collect();
@@ -285,6 +289,7 @@ pub fn leaves(samples: &[(u32, Vec<u64>)], tag: u32) -> Result<(Vec<(String, u64
 }
 
 /// A frame's name as `atos` gave it, without its binary, its place, or its hash: `a::b::c`.
+#[allow(dead_code)]
 fn clean(line: &str) -> String {
     let name = line.split(" (in ").next().unwrap_or(line).trim();
     let name = match name.rfind("::h") {

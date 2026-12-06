@@ -91,7 +91,8 @@ pub fn ast_captures<'a>(
     match matcher {
         AstMatcher::Pattern(pattern) => names.extend(pattern.defined_vars()),
         AstMatcher::Semantic(semantic) => semantic::ast_captures(semantic, utils, summaries, names),
-        AstMatcher::Kind(_) | AstMatcher::Supertype(_)
+        AstMatcher::Kind(_)
+        | AstMatcher::Supertype(_)
         | AstMatcher::Regex(_)
         | AstMatcher::Not(_)
         | AstMatcher::Compare(_)
@@ -311,7 +312,8 @@ fn node_regexes_in<'a>(
         }
         AstMatcher::Constrained(core) => node_regexes_in(&core.rule, utils, summaries, regexes),
         AstMatcher::Pattern(_)
-        | AstMatcher::Kind(_) | AstMatcher::Supertype(_)
+        | AstMatcher::Kind(_)
+        | AstMatcher::Supertype(_)
         | AstMatcher::Not(_)
         | AstMatcher::Compare(_)
         | AstMatcher::Count(_)
@@ -364,14 +366,17 @@ fn node_gap_tests<'a>(
     seen: &mut Vec<usize>,
     tests: &mut Vec<&'a crate::code_rule_dsl::matcher::gap::GapTest>,
 ) {
-    let utility = |index: usize, seen: &mut Vec<usize>, tests: &mut Vec<&'a crate::code_rule_dsl::matcher::gap::GapTest>| {
-        if !seen.contains(&index) {
-            seen.push(index);
-            if let Some(rule) = utils.rule(index) {
-                node_gap_tests(rule, utils, seen, tests);
+    let utility =
+        |index: usize,
+         seen: &mut Vec<usize>,
+         tests: &mut Vec<&'a crate::code_rule_dsl::matcher::gap::GapTest>| {
+            if !seen.contains(&index) {
+                seen.push(index);
+                if let Some(rule) = utils.rule(index) {
+                    node_gap_tests(rule, utils, seen, tests);
+                }
             }
-        }
-    };
+        };
     match matcher {
         AstMatcher::All(items) | AstMatcher::Any(items) => {
             for item in items {
@@ -451,7 +456,12 @@ pub(super) fn bind(
             }
             for grammar in matchers.iter() {
                 let mut tests = Vec::new();
-                node_gap_tests(&grammar.matcher, &grammar.utils, &mut Vec::new(), &mut tests);
+                node_gap_tests(
+                    &grammar.matcher,
+                    &grammar.utils,
+                    &mut Vec::new(),
+                    &mut tests,
+                );
                 for test in &tests {
                     node_groups.extend(
                         test.regex
@@ -502,7 +512,10 @@ pub(super) fn bind(
             Some(via) => via.host_family(),
             None => Family::of(grammar.language),
         });
-        let language = family.map_or("empty", |family| { let pack = language_pack::pack(family); pack.label() });
+        let language = family.map_or("empty", |family| {
+            let pack = language_pack::pack(family);
+            pack.label()
+        });
         for linter in suppress.requested() {
             if !family.is_some_and(|family| family.honours(linter)) {
                 return Err(invalid(format!(

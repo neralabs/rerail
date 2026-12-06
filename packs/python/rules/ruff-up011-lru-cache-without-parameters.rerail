@@ -19,7 +19,7 @@
 //   sym_at(e, q): e names q, through the bindings visible where it runs; targets(m): Python 3.m or later
 //   unparen(e, m) (python/ast)
 
-.violation UP011(at: span, al: node) code "UP011"
+.violation UP011(at: match, al: node) code "UP011"
     "Remove the empty parentheses after `lru_cache` in this decorator and write it bare; it defaults to the same cache size. Keep the call only if the code must support Python 3.7 or older."
     suppress ruff "UP011"
     fix safe drop_call "Remove the unnecessary parentheses"

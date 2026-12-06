@@ -151,10 +151,21 @@ pub struct Apart {
 #[derive(Clone, Default)]
 struct PreparingAhead(bool);
 
+/// Bound for the lifetime of a preparation-ahead thread (not cleared by `Ahead::apart`): its run and any nested
+/// constants run (`constants::derive`) must not lock `session::current()`, because the phase's run may already hold
+/// the session lock while waiting in `Ahead::take`.
+#[derive(Clone, Default)]
+struct InAheadThread(bool);
+
 impl Ahead {
     /// Whether the run under way is a preparation ahead: it ends once its program is prepared, and runs no stage.
     pub fn only() -> bool {
         crate::code_rule_dsl::logic::profile::bound::<PreparingAhead>().0
+    }
+
+    /// Whether this thread is running a preparation ahead (including nested runs like `constants::derive`).
+    pub fn in_thread() -> bool {
+        crate::code_rule_dsl::logic::profile::bound::<InAheadThread>().0
     }
 
     /// The preparation ahead's program, prepared under `key`, kept for its phase's run, with where the preparation
@@ -248,6 +259,7 @@ fn prepare_planned(node: &Planned, down: Facts, root: &Path, modes: &str, bindin
     }
     let _keys = (!own_keys.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(own_keys));
     let _down = HandingDown::enter(&name, down);
+    let _in_ahead = crate::code_rule_dsl::logic::profile::bind(InAheadThread(true));
     let _only = crate::code_rule_dsl::logic::profile::bind(PreparingAhead(true));
     let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: prepared ahead"));
     let mut image = Vec::new();
@@ -708,7 +720,7 @@ pub fn batch_begins() {
     }
 }
 
-fn session_phase_exports(phase: [u8; 32], wanted: &BTreeSet<String>) -> BTreeSet<String> {
+pub fn session_phase_exports(phase: [u8; 32], wanted: &BTreeSet<String>) -> BTreeSet<String> {
     let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<PhaseExportsCache>().0 else {
         return wanted.clone();
     };
@@ -978,7 +990,7 @@ mod tied_parts_tests {
 /// cone holds a per-file relation reading another staged one (`plp_docin` over `plp_cand`, which reads `plp_shared`) is
 /// no stage's in the first: it is the next's, once the program reads the first's exports as inputs. Such a call stages
 /// only relations no earlier stage took, and probes only their reads: the earlier stages' are the program's already.
-pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bool, mut layers: Option<&mut Option<Layers>>) -> Result<Option<(std::sync::Arc<Version>, Staged)>> {
+pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bool, layers: Option<&mut Option<Layers>>) -> Result<Option<(std::sync::Arc<Version>, Staged)>> {
     use crate::code_rule_dsl::logic::program_image::fields::FieldsMut;
     use crate::code_rule_dsl::logic::program_image::{AtomRef, Builder, Rewrite};
     use crate::code_rule_dsl::logic::plan::phased::STAGE;
@@ -1106,7 +1118,17 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             }
         }
         let read_below: BTreeSet<&str> = below.iter().flat_map(|h| rule_reads_of(h)).collect();
-        todo = answering.iter().filter(|(q, (made, _))| !below.contains(q.as_str()) && made.iter().any(|m| read_below.contains(m.as_str()))).map(|(q, _)| q.clone()).collect();
+        todo = answering
+            .iter()
+            .filter(|(q, (made, _))| !below.contains(q.as_str()) && made.iter().any(|m| read_below.contains(m.as_str())))
+            .map(|(q, _)| q.clone())
+            .chain(
+                crate::code_rule_dsl::logic::rr::WORLD
+                    .iter()
+                    .filter(|&(answer, req)| read_below.contains(*answer) && derived(req) && !below.contains(*req))
+                    .map(|&(_, req)| req.to_owned()),
+            )
+            .collect();
         if todo.is_empty() {
             break;
         }
@@ -1139,11 +1161,38 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // documents (an export is read by name, and a location read across files is refused: decision 0727), a request
     // (0065 §2a: the program's asks derive it), and an output (written by the program: handed on, `base_edges` was
     // written empty).
+    // Only relations reachable from the program's outputs (plus typing's held outputs when present, matching
+    // `wanted_in`): dead library rules left in the program must not force cross-exports that `wanted_in` never asks the
+    // stage for, nor keep world requests alive in `left` (decision 0710/0747).
+    let live_left: Option<BTreeSet<crate::code_rule_dsl::logic::program_image::RelId>> = {
+        let mut roots: Vec<_> = fields.outputs().filter_map(|o| v.rel(o)).collect();
+        if !roots.is_empty() && v.declares("declared_ret") {
+            roots.extend(
+                rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::typing::HELD
+                    .iter()
+                    .filter_map(|(rel, width)| v.columns_of(rel).filter(|c| c.len() == *width).and_then(|_| v.rel(rel))),
+            );
+        }
+        (!roots.is_empty()).then(|| {
+            let mut seen = BTreeSet::new();
+            let mut todo = roots;
+            while let Some(r) = todo.pop() {
+                if seen.insert(r) {
+                    todo.extend(graph.rule_reads_of(r).iter().copied());
+                }
+            }
+            seen
+        })
+    };
     let cross_exports: BTreeSet<String> = if staging.staged.is_empty() {
         BTreeSet::new()
     } else {
         let outs: BTreeSet<&str> = fields.outputs().filter_map(|o| v.rel(o).map(|r| v.rel_name(r))).collect();
-        let read_by_program: BTreeSet<&str> = graph.with_rules().filter(|&h| !below.contains(v.rel_name(h))).flat_map(|h| graph.rule_reads_of(h).iter().map(|&x| v.rel_name(x))).collect();
+        let read_by_program: BTreeSet<&str> = graph
+            .with_rules()
+            .filter(|&h| !below.contains(v.rel_name(h)) && live_left.as_ref().is_none_or(|live| live.contains(&h)))
+            .flat_map(|h| graph.rule_reads_of(h).iter().map(|&x| v.rel_name(x)))
+            .collect();
         let plain = |x: &str| v.columns_of(x).is_some_and(|c| c.iter().all(|(_, t)| !matches!(t.as_str(), "node" | "match" | "place" | "line" | "token" | "doc")));
         below
             .iter()
@@ -1354,12 +1403,31 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     let alone: BTreeSet<String> = {
         use crate::code_rule_dsl::logic::program_image::RelId;
         let exits: BTreeSet<RelId> = exported.iter().filter_map(|e| v.rel(e)).collect();
-        let demands: BTreeSet<RelId> = crate::code_rule_dsl::logic::rr::lower::DEMANDS.iter().filter_map(|d| v.rel(d)).collect();
+        let mut demands: BTreeSet<RelId> = crate::code_rule_dsl::logic::rr::lower::DEMANDS.iter().filter_map(|d| v.rel(d)).collect();
+        let mut world_stage_only: Vec<String> = Vec::new();
+        for &(answer, req) in crate::code_rule_dsl::logic::rr::WORLD.iter() {
+            if !below.contains(req) {
+                continue;
+            }
+            let left_reads = graph
+                .with_rules()
+                .filter(|&h| !below.contains(v.rel_name(h)) && live_left.as_ref().is_none_or(|live| live.contains(&h)))
+                .any(|h| graph.rule_reads_of(h).iter().any(|&x| v.rel_name(x) == answer));
+            if left_reads {
+                if let Some(id) = v.rel(req) {
+                    demands.insert(id);
+                }
+            } else {
+                world_stage_only.push(req.to_owned());
+            }
+        }
         let exit_list: Vec<RelId> = exits.iter().copied().collect();
-        graph
+        let mut alone: BTreeSet<String> = graph
             .cone_leaving(&exit_list, &|r| exits.contains(&r) || demands.contains(&r) || !below.contains(v.rel_name(r)))
             .map(|c| c.relations.iter().filter(|r| c.exits.binary_search(r).is_err()).map(|r| v.rel_name(*r).to_owned()).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        alone.extend(world_stage_only);
+        alone
     };
     let stage_alone = |rel: &str| alone.contains(rel);
     // The rules of the relations `heads`, in the version's order (ids ascend in `rules`' order), by the graph's index of
@@ -1738,7 +1806,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         )
     });
     // What the next layer stages over: the first layer's program, this layer's relations gone from it.
-    if let Some(slot) = layers.as_deref_mut() {
+    if let Some(slot) = layers {
         let alone_now: BTreeSet<String> = below.iter().filter(|r| stage_alone(r)).cloned().collect();
         // What the next layer's program changes of the one this layer's split is of: the exports but those staged (the
         // split's own, `staging_in`, took those), and the relations alone.
@@ -2463,7 +2531,7 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
                 let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
                 return Ok(Ran { rows, run: PhaseRun { name, report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
             }
-            None => claimed = Some(StageUnderWay(&**memo, node.name.as_str(), false)),
+            None => claimed = Some(StageUnderWay(memo, node.name.as_str(), false)),
         }
     }
     if staged(&name).is_some()
@@ -2636,12 +2704,15 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     let ready = |i: usize, ran: &[Option<Ran>]| plan.nodes[i].ups.keys().all(|u| index.get(u.as_str()).is_none_or(|&u| ran[u].is_some()));
     let mut ran: Vec<Option<Ran>> = (0..n).map(|_| None).collect();
     // Each phase that waits for another prepared ahead, on a thread of its own, as the phases start (decision 0734):
-    // only the run's own phases (a phase's own run plans its stages alone, which read rows).
-    let ahead: Option<std::sync::Arc<AheadState>> = (handed.is_none() && prepare_ahead() && (0..n).any(|i| !ready(i, &ran))).then(Default::default);
+    // only the run's own phases (a phase's own run plans its stages alone, which read rows). Inside a batch, a
+    // non-staged phase may hit `Batch::get_phase` or widen its `handed` exports via `Batch::phase_exports`, which
+    // changes its `prepared_key`, so it is prepared on demand in `run_planned` instead.
+    let can_ahead = |i: usize, ran: &[Option<Ran>]| !ready(i, ran) && !(Batch::active() && staged(&plan.nodes[i].name).is_none());
+    let ahead: Option<std::sync::Arc<AheadState>> = (handed.is_none() && prepare_ahead() && (0..n).any(|i| can_ahead(i, &ran))).then(Default::default);
     let _ahead_bound = ahead.as_ref().map(|s| crate::code_rule_dsl::logic::profile::bind(Ahead(Some(std::sync::Arc::clone(s)))));
     let _ahead_join = ahead.as_ref().map(|s| AheadJoin(std::sync::Arc::clone(s)));
     if let Some(state) = &ahead {
-        for i in (0..n).filter(|&i| !ready(i, &ran)) {
+        for i in (0..n).filter(|&i| can_ahead(i, &ran)) {
             let mut down = Facts::new();
             for reads in plan.nodes[i].ups.values() {
                 for (rel, _) in reads {
@@ -2883,7 +2954,7 @@ impl Drop for UnderWay {
     /// context, and end inside it.
     fn drop(&mut self) {
         if std::sync::Arc::strong_count(&self.0) > 1 {
-            let _ = rerail_accel::exec::help_until_as("the run's phases, beside its preparation: their end", || (std::sync::Arc::strong_count(&self.0) == 1).then_some(()));
+            rerail_accel::exec::help_until_as("the run's phases, beside its preparation: their end", || (std::sync::Arc::strong_count(&self.0) == 1).then_some(()));
         }
     }
 }
@@ -3118,7 +3189,7 @@ pub fn sources(
                         untracked_ok = false;
                     }
                 }
-                if untracked_ok && changed_rel.is_empty() {
+                if untracked_ok && changed_rel.is_empty() && super::reuse::own_frame_manifests(root, &kept.plans)? {
                     let rows = match cached_rows {
                         Some(rows) => Some(rows),
                         None => store
@@ -3352,6 +3423,9 @@ fn try_patch_python_phase_one(
                 *d = new_c.to_owned();
             }
         }
+    }
+    if !super::reuse::own_frame_manifests(root, &kept.plans)? {
+        return Ok(None);
     }
     let new_frame = super::frame::Frame {
         reads: reads.clone(),

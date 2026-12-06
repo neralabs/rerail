@@ -502,7 +502,13 @@ fn frame_key(key: &str) -> [u8; 32] {
 fn kept(frame: &[u8; 32], root: &Path, prog: &Version) -> Option<(Derived, Vector<[u8; 32]>)> {
     let kept = super::phases::reading_store().and_then(|store| super::frame::get(&store, frame))?;
     let mut leaves = super::leaves::Leaves::new(root, prog);
-    kept.reads.iter().all(|c| leaves.still(c)).then(|| ((kept.image.into_owned(), kept.reads), kept.plans))
+    if !kept.reads.iter().all(|c| leaves.still(c)) {
+        return None;
+    }
+    if !super::reuse::own_frame_manifests(root, &kept.plans).ok()? {
+        return None;
+    }
+    Some(((kept.image.into_owned(), kept.reads), kept.plans))
 }
 
 /// Keeps the constants' rows and their run's leaves and plans as the frame `frame`.
@@ -571,6 +577,9 @@ fn kept_revision(base: &str, root: &Path, program: &Version) -> Option<(Derived,
         }
         let mut plans = recorded.iter().filter(|(k, _, _)| k == "plan")
             .map(|(_, _, s)| crate::content_store::observe::unhex(s)).collect::<Option<Vector<_>>>()?;
+        if !super::reuse::own_frame_manifests(root, &plans).ok()? {
+            return None;
+        }
         plans.push(owner);
         return Some(((image, reads), plans));
     }

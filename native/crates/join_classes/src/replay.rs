@@ -114,9 +114,11 @@ fn probe<'b>(b: &'b Block, p: &ClassPart, seen: &'b core::cell::Cell<[u64; 2]>) 
     ProbeSetup::over(probed, keys, prog(p)).carrying((0..crate::class::DEVICE_SLOTS).collect())
 }
 
+pub type ProbeCols = Vec<(usize, u64, Vec<(u32, [u32; 7])>)>;
+
 /// Each probing part's relation as it lies (the lab's `--cols`): part `k`, its rows, and each column it reads (its
 /// keys' first): the column, then its chunks' count by encoding (`col::CONST..=DICT`, then plain, unsealed).
-pub fn probe_cols(c: &Capture) -> Vec<(usize, u64, Vec<(u32, [u32; 7])>)> {
+pub fn probe_cols(c: &Capture) -> ProbeCols {
     let mut out = Vec::new();
     for (k, p) in c.parts.iter().enumerate() {
         let (Some(b), true) = (c.part_block[k].map(|b| &c.blocks[b]), p.ncols > 0 && p.rel != 0) else { continue };

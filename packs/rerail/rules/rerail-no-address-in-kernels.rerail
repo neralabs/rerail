@@ -1,0 +1,63 @@
+.policy "rerail-no-address-in-kernels" revision 2
+.description "A record a kernel reads from memory never holds a pointer, and a kernel never makes a pointer of an integer or an integer of a pointer (decision 0749, 0260 §1, 0266 §3): it reaches its own block by an offset from the block's start and another block by a reference (its descriptor and an offset, decision 0740) resolved against the blocks its launch binds (`ukl_ref`, <ukl/blocks.h>), into a pointer held in a register."
+.mode log
+.scope include "**/*.uglykl", "native/crates/ukl/lib/**/*.h", "native/crates/ukl/mldb/**/*.h", "native/crates/ukl/mldb/**/*.cl", "accel/**/*.h", "gpu/**/*.metal", "gpu/**/*.h"
+.scope text "**/*.uglykl", "native/crates/ukl/lib/**/*.h", "native/crates/ukl/mldb/**/*.h", "native/crates/ukl/mldb/**/*.cl", "accel/**/*.h", "gpu/**/*.metal", "gpu/**/*.h"
+.scope exclude "**/target/**"
+// A record a kernel reads from memory never holds a pointer, and a kernel never casts between a pointer and an
+// integer (decision 0749):
+//   typedef struct Job { JSPACE uint32_t* totals; } Job; UKL_STATIC_ASSERT(sizeof(Job) == 40, …)  POINTER_IN_RECORD
+//   (UKL_GLOBAL const uint8_t*)((uint64_t)f.at_high << 32 | f.at)                                 INTEGER_TO_POINTER
+//   (uint64_t)(uintptr_t)p  or  (uint64_t)&t[0]                                                   POINTER_TO_INTEGER
+//   typedef struct Job { Ref totals; } Job; UKL_STATIC_ASSERT(sizeof(Job) == 40, …)               not reported
+// The kernel sources are read as text: three regex searches over each file's full content, as the JSON's clauses.
+
+.violation POINTER_IN_RECORD(at: match) "Don't declare a pointer in a record laid out to match memory (its size asserted): a pointer stored in device memory is an address another device, another launch or a moved buffer cannot follow (decision 0749). Hold an offset in the same block, or a reference (descriptor and offset) for another, and resolve it against the launch's blocks (`ukl_ref`) into a pointer in a register."
+POINTER_IN_RECORD(m) :- document_source(_, sp), line_regex_match("(?:typedef\\s+)?struct\\s*[A-Za-z_0-9]*\\s*\\{[^{}]*?(?:(?:const|volatile|JSPACE|UKL_GLOBAL|UKL_DEVICE|UKL_CONSTANT|UKL_COHERENT|UKL_LOCAL|__global|__constant|__local|device|constant|threadgroup)\\s+)*[A-Za-z_]\\w*(?:\\s+const)?\\s*\\*+\\s*(?:const\\s+)?[A-Za-z_]\\w*\\s*(?:\\[[^\\]]*\\])?\\s*;[^{}]*\\}\\s*[A-Za-z_0-9]*\\s*;\\s*(?://[^\\n]*\\s*)*UKL_STATIC_ASSERT\\s*\\(\\s*sizeof", sp, m).
+
+.violation INTEGER_TO_POINTER(at: match) "Don't make a pointer of an integer: it follows an address that was stored or passed as a number (decision 0749). Bind the block as the kernel's argument, and reach another block by a reference resolved against the launch's bound blocks (`ukl_ref`, <ukl/blocks.h>)."
+INTEGER_TO_POINTER(m) :- document_source(_, sp), line_regex_match("\\(\\s*(?:(?:const|volatile|JSPACE|UKL_GLOBAL|UKL_DEVICE|UKL_CONSTANT|UKL_COHERENT|UKL_LOCAL|__global|__constant|__local|device|constant|threadgroup)\\s+)*[A-Za-z_]\\w*(?:\\s+const)?\\s*\\*+\\s*\\)\\s*\\(*\\s*(?:\\(\\s*(?:uint64_t|int64_t|ulong|long|uintptr_t|intptr_t|size_t|ptrdiff_t)\\s*\\)|[A-Za-z_]\\w*(?:__at|_addr|_address|addr|address)\\b)", sp, m).
+
+.violation POINTER_TO_INTEGER(at: match) "Don't make a number of a pointer: it is how an address gets stored (decision 0749). Keep offsets: from the slab's start, or between two pointers into one slab."
+POINTER_TO_INTEGER(m) :- document_source(_, sp), line_regex_match("\\(\\s*(?:uint64_t|int64_t|ulong|long|uintptr_t|intptr_t|size_t|ptrdiff_t)\\s*\\)\\s*\\(*\\s*&|\\(\\s*(?:uintptr_t|intptr_t)\\s*\\)", sp, m).
+
+// The pack's example (packs/rerail/pack.json).
+.test a_pointer_in_a_sized_record_is_reported exactly
+    .fixture "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl" ```
+        typedef struct Job {
+            Longs L;
+            JSPACE uint32_t* totals;
+            JobWords at;
+        } Job;
+        UKL_STATIC_ASSERT(sizeof(Job) == 40, "Job: size");
+        ```
+    .expect POINTER_IN_RECORD at "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl":1
+.end
+
+.test integer_and_pointer_casts_are_reported exactly
+    .fixture "native/crates/metal/src/pp_eval.uglykl" ```
+        UKL_INLINE UKL_GLOBAL const uint8_t* file_of(PpFile f) {
+            return (UKL_GLOBAL const uint8_t*)((uint64_t)f.at_high << 32 | f.at);
+        }
+        UKL_INLINE uint64_t where(UKL_GLOBAL const uint8_t* p) {
+            return (uint64_t)(uintptr_t)p;
+        }
+        ```
+    .expect INTEGER_TO_POINTER at "native/crates/metal/src/pp_eval.uglykl":2
+    .expect POINTER_TO_INTEGER at "native/crates/metal/src/pp_eval.uglykl":5
+.end
+
+.test references_and_register_pointers_pass exactly
+    .fixture "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl" ```
+        typedef struct Job {
+            Longs L;
+            Ref totals;
+            JobWords at;
+        } Job;
+        UKL_STATIC_ASSERT(sizeof(Job) == 40, "Job: size");
+
+        // A job's places, resolved once in registers.
+        typedef struct JobR { JSPACE uint32_t* totals; } JobR;
+        UKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }
+        ```
+.end

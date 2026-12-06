@@ -719,7 +719,7 @@ impl Regions {
         let plain: Vec<&Region> = self.kinds.iter().filter(|r| r.after.is_empty() && r.or.is_some()).collect();
         // Each plain kind's closers at its second closer: where a template opens.
         let mut templates: Vec<(String, Expr)> = Vec::new();
-        let mut template_lasts: Vec<(String, Expr)> = Vec::new();
+        let _template_lasts: Vec<(String, Expr)> = Vec::new();
         // Where two kinds open a byte the walk opens the first listed that may: each kind's
         // opener excludes the earlier kinds' taken.
         let mut earlier: Option<Expr> = None;

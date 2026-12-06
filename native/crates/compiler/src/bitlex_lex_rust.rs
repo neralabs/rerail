@@ -5253,7 +5253,7 @@ impl Gen<'_> {
         let from = (0..opens).any(|d| bb.meets(&self.opener_bytes(k, d)));
         if is_closer(part) {
             let most = i64::from(r.bytes.max(r.or.as_ref().map_or(0, |o| o.1)));
-            let first = part != 2 && (part - CLOSE_AT) % 4 == 0;
+            let first = part != 2 && (part - CLOSE_AT).is_multiple_of(4);
             if most > 1 && !first {
                 let closers = r.closers();
                 if !none(self.in_region(a, Some(k), 2)) || (0..most - 1).any(|d| bb.meets(&self.bytes_at(&closers, d, memo))) {
@@ -5538,9 +5538,7 @@ impl Gen<'_> {
                     9..=12 => body_part(i64::from(part) - 8 + j),
                     p => p,
                 };
-                let Some(v) = val(a, at_part, memo) else {
-                    return None;
-                };
+                let v = val(a, at_part, memo)?;
                 let v0 = val(a, 0, memo);
                 if f == "prev" {
                     // From the token's first byte `q` on: `j - q` before it, out of it; at it, part 0.
@@ -7728,7 +7726,7 @@ impl Gen<'_> {
             Expr::Name(n) if !self.kinds.iter().any(|r| *n == format!("o_{}", r.kind) || *n == format!("f_{}", r.kind)) => self.defs.get(n)?.clone(),
             e => e.clone(),
         };
-        let (Expr::And(a, b)) = &e else { return None };
+        let Expr::And(a, b) = &e else { return None };
         let (x, f) = match (&**a, &**b) {
             (x, Expr::Call(p, args)) | (Expr::Call(p, args), x) if p == "prev" && args.len() == 1 => match &args[0] {
                 Arg::E(f) => (x, f.clone()),
@@ -7959,7 +7957,7 @@ impl Gen<'_> {
             if in_pass {
                 let f = factored(start, x.stmts);
                 let t = self.node(&f)?;
-                self.types.push((format!("{kind}"), t, f));
+                self.types.push((kind.to_string(), t, f));
                 self.bears.push(!matches!(rule, Some(TokenRule::Pair(Expr::Empty))));
             }
             let k = self.kind_of(*row);
@@ -8555,7 +8553,6 @@ impl Gen<'_> {
                     };
                     let mut made: Vec<(Option<String>, Option<String>, Expr, String, Option<[bool; 256]>)> = Vec::new();
                     for (when, at) in &cases {
-                        let at = at;
                         let n = self.opens.as_ref().map_or(0, Vec::len);
                         let gap = self.in_region_of(at, None, 0, &Ctx::of(skipped), &mut HashMap::new());
                         let set = match &gap {
@@ -9323,7 +9320,7 @@ impl Gen<'_> {
             row_shapes.push(row_shape);
             let start_read = {
                 let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
-                if these.is_empty() { start.clone() } else { substitute(&start, &these, &self.defs) }
+                if these.is_empty() { start.clone() } else { substitute(start, &these, &self.defs) }
             };
             // A template's code's brackets, in a token of code whose bytes may hold one.
             if let Some(rc) = &reader_code
@@ -13052,7 +13049,7 @@ fn one_pass_after(code: &str) -> Option<String> {
     let mut cur = 0;
     let mut here: Vec<&str> = Vec::new();
     for (k, l) in lines.iter().enumerate() {
-        if matches!(l, L::Mark(_)) && seg[..k].iter().any(|&s| s == cur) {
+        if matches!(l, L::Mark(_)) && seg[..k].contains(&cur) {
             cur += 1;
             here.clear();
         }

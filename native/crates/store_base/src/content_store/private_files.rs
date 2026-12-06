@@ -23,7 +23,10 @@ pub fn check_mapped_folder(dir: &Path) -> io::Result<()> {
 /// Prepares a database at a caller-supplied path. Only new parent directories get a mode here.
 pub fn prepare(path: &Path) -> io::Result<()> {
     // SQLite maps the database (`mmap_size`): its folder the user's alone, refused otherwise (`rerail_blocks::mapped`).
-    match path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+    match path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
         Some(folder) => rerail_blocks::mapped::make_folder(folder)?,
         None => rerail_blocks::mapped::check_folder_of(path)?,
     }
@@ -76,10 +79,24 @@ fn keep_private(path: &Path, directory: bool) -> io::Result<()> {
     if metadata.is_file() {
         // SAFETY: `geteuid` reads the process's effective user id; it cannot fail and touches no memory.
         if metadata.uid() != unsafe { libc::geteuid() } {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: a mapped database of user {}, not this user's", path.display(), metadata.uid())));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{}: a mapped database of user {}, not this user's",
+                    path.display(),
+                    metadata.uid()
+                ),
+            ));
         }
         if metadata.mode() & 0o022 != 0 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: a mapped database of mode {:o}: group or world may write it", path.display(), metadata.mode() & 0o7777)));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{}: a mapped database of mode {:o}: group or world may write it",
+                    path.display(),
+                    metadata.mode() & 0o7777
+                ),
+            ));
         }
     }
     // SAFETY: as above.

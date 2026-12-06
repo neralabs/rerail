@@ -219,8 +219,8 @@ cnw_self_ref_at(et, kq, m) :- cnw_sink(e, et, _, "ref"), cnw_self_ref(e, kq, m).
 cnw_self_key(kq, m) :- cnw_self_ref_at(_, kq, m).
 // cnw_self_target(kq, m, g): `self.m` in kq may be g: what kq or any subclass of it resolves m to.
 .decl cnw_self_target(kq: symbol, m: symbol, g: symbol)
-cnw_self_target(kq, m, g) :- cnw_self_key(kq, m), mro_method_sym(kq, m, g).
-cnw_self_target(kq, m, g) :- cnw_self_key(kq, m), subclass(sq, kq), mro_method_sym(sq, m, g).
+cnw_self_target(kq, m, g) :- cnw_self_key(kq, m), mro_method_sym(_, kq, m, g).
+cnw_self_target(kq, m, g) :- cnw_self_key(kq, m), subclass(_, sq, kq), mro_method_sym(_, sq, m, g).
 // cnw_self_other(kq, m): `self.m` in kq may be something else: a target that is not a plain async def, an attribute
 // assigned on self (in any class: cnw_self_assigned, by the attribute's name), no method at all, or a class of the
 // hierarchy with a base outside the run.
@@ -229,12 +229,12 @@ cnw_self_other(kq, m) :- cnw_self_target(kq, m, g), !cnw_plain_sym(g).
 cnw_self_other(kq, m) :- cnw_self_key(kq, m), !cnw_self_target(kq, m, _).
 cnw_self_other(kq, m) :- cnw_self_key(kq, m), cnw_self_assigned(m).
 cnw_self_other(kq, m) :- cnw_self_key(kq, m), cnw_open_class(kq).
-cnw_self_other(kq, m) :- cnw_self_key(kq, m), subclass(sq, kq), cnw_open_class(sq).
+cnw_self_other(kq, m) :- cnw_self_key(kq, m), subclass(_, sq, kq), cnw_open_class(sq).
 .decl cnw_self_assigned(m: symbol)
 cnw_self_assigned(m) :- assigned_attr(_, "self", m, _).
 .decl cnw_open_class(q: symbol)
 cnw_open_class(q) :- cnw_open_base(q).
-cnw_open_class(q) :- subclass(q, b), cnw_open_base(b).
+cnw_open_class(q) :- subclass(_, q, b), cnw_open_base(b).
 // cnw_open_base(q): class q lists a base that is no class of the run (one its file can name, through python/names'
 // phase) nor a known root. Stated in q's file.
 .decl cnw_open_base(q: symbol)

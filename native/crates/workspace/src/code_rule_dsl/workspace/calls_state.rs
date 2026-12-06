@@ -4,7 +4,6 @@
 //! read of the closure) changed. A consumer's stored result is kept under its file context and
 //! stamp, so any workspace whose closure gives the same stamp reuses it.
 
-use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::evaluate::encode_tape;
 use super::ingest::candidate_dispatch;
 use super::persisted::file_context;
@@ -17,6 +16,7 @@ use crate::code_rule_dsl::json::invalid;
 use crate::code_rule_dsl::language::Family;
 use crate::code_rule_dsl::language::adapter::pack as language_pack;
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::model::{ClauseKind, CompiledCodeRule, FileInput, Metrics, Query, Terms};
 use crate::code_rule_dsl::tape;
 use crate::content_store::{CandidateClause, HashKey, StoredLocalResult};
@@ -24,10 +24,10 @@ use ast_grep_core::AstGrep as Root;
 use napi::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 /// A consumer file whose results must follow the graph: its new stamp, and the terms silent in
 /// it (no call reaches or may reach their seeds).
@@ -446,7 +446,13 @@ impl CallsState {
         let changed: Vec<Restamp> = if candidates.len() < 256 {
             candidates.into_iter().filter_map(stamp).collect()
         } else {
-            crate::code_rule_dsl::logic::profile::on_cores(|| candidates.into_par_iter().carried().filter_map(stamp).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                candidates
+                    .into_par_iter()
+                    .carried()
+                    .filter_map(stamp)
+                    .collect()
+            })
         };
         Some((view, changed))
     }
@@ -611,7 +617,8 @@ fn version_key(file: &FileState) -> (HashKey, HashKey) {
 
 /// `file`'s summary as some workspace holds it.
 fn shared_summary(file: &FileState) -> Option<Arc<Summary>> {
-    crate::code_rule_dsl::logic::profile::shared::<SharedSummariesKept>().0
+    crate::code_rule_dsl::logic::profile::shared::<SharedSummariesKept>()
+        .0
         .lock()
         .summaries
         .get(&version_key(file))
@@ -643,11 +650,22 @@ fn share_summary(file: &FileState, summary: Summary) -> Arc<Summary> {
 
 /// `file`'s current call summary as a stored result (its clause, its context and its bytes): kept in the file's entry
 /// beside its clause results, which is written whole, so a summary the store held already is written again with it.
-pub(super) fn summary_publication(file: &FileState) -> Result<Option<(CandidateClause, HashKey, Vec<u8>)>> {
-    let Some((_, summary)) = file.crossfile.summary.as_ref().filter(|(revision, _)| *revision == file.source_revision) else {
+pub(super) fn summary_publication(
+    file: &FileState,
+) -> Result<Option<(CandidateClause, HashKey, Vec<u8>)>> {
+    let Some((_, summary)) = file
+        .crossfile
+        .summary
+        .as_ref()
+        .filter(|(revision, _)| *revision == file.source_revision)
+    else {
         return Ok(None);
     };
-    Ok(Some((summary_candidate(), file_context(&file.input), summary.encode())))
+    Ok(Some((
+        summary_candidate(),
+        file_context(&file.input),
+        summary.encode(),
+    )))
 }
 
 /// Summaries extracted (not restored from the store), in any workspace of the process.

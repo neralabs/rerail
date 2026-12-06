@@ -137,7 +137,12 @@ fn tape_doc(source: &str, language: GrammarDialect) -> AstGrep<TapeDoc> {
     let parsed = StrDoc::new(source, language);
     let grammar = Grammar::new(language).unwrap();
     let image = TapeImage::encode(parsed.tree.root_node(), &grammar, source, &|| false).unwrap();
-    AstGrep::doc(TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap())
+    AstGrep::doc(
+        TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .unwrap(),
+    )
 }
 
 /// Each matcher (named for its failures) selects, from the anchor index of the restored tape, the
@@ -157,7 +162,10 @@ fn compare_matchers(
     );
     let grammar = Grammar::new(language).unwrap();
     let image = TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap();
-    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+        false
+    })
+    .unwrap();
     let tree_nodes = tape.transducer_len();
     let tape = AstGrep::doc(tape);
     assert_eq!(tape.root().dfs().count(), tree_nodes);
@@ -622,7 +630,10 @@ fn incomplete_index_is_not_a_clean_absence() {
     let native = StrDoc::new(source, GrammarDialect::TypeScript);
     let grammar = Grammar::new(GrammarDialect::TypeScript).unwrap();
     let image = TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap();
-    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+        false
+    })
+    .unwrap();
     // The tree\'s nodes: a stored image is named-only (decision 0161).
     let tree_nodes = tape.transducer_len();
     let matcher = compile_rule(
@@ -811,8 +822,10 @@ fn sibling_projections_are_exact_around_zero_width_nodes_and_the_root() {
         let grammar = Grammar::new(GrammarDialect::TypeScript).unwrap();
         let image =
             TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap();
-        let tape =
-            TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+        let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .unwrap();
         exact_sibling_projection(&AstGrep::doc(tape), source, &rules);
     }
 }
@@ -840,8 +853,10 @@ fn sibling_projections_are_exact_in_both_blade_documents() {
         let grammar = Grammar::new(GrammarDialect::Blade).unwrap();
         let image = crate::code_rule_dsl::blade::tape::encode_template(&grammar, source, &|| false)
             .unwrap();
-        let host =
-            TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+        let host = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+            false
+        })
+        .unwrap();
         let guests = host.guests().unwrap();
         let view = guests.first().expect("the compiled view").doc.clone();
         let text = view.get_source().clone();
@@ -930,7 +945,10 @@ fn tape_sibling_walks_match_native_around_zero_width_nodes() {
         let image =
             TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap();
         let tape = AstGrep::doc(
-            TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap(),
+            TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+                false
+            })
+            .unwrap(),
         );
         let stored = tape
             .root()
@@ -998,7 +1016,9 @@ fn zero_width_end_sibling_selection_is_linear_in_the_run() {
     );
 }
 
-fn assert_stop_rule_supersets<D: Doc<Lang = GrammarDialect, Source: std::ops::Deref<Target = str>>>(
+fn assert_stop_rule_supersets<
+    D: Doc<Lang = GrammarDialect, Source: std::ops::Deref<Target = str>>,
+>(
     root: &AstGrep<D>,
     rules: &[Value],
 ) where
@@ -1042,7 +1062,10 @@ fn stop_rule_relations_plan_as_unbounded_supersets() {
     let native = StrDoc::new(source, GrammarDialect::TypeScript);
     let grammar = Grammar::new(GrammarDialect::TypeScript).unwrap();
     let image = TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap();
-    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false).unwrap();
+    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+        false
+    })
+    .unwrap();
     assert_stop_rule_supersets(&AstGrep::doc(native), &rules);
     assert_stop_rule_supersets(&AstGrep::doc(tape), &rules);
 }
@@ -1501,7 +1524,11 @@ fn airflow_ports_select_no_root_in_a_file_without_an_airflow_import() {
         "ruff-air312-airflow3-suggested-to-move-to-provider",
     ] {
         let document = std::fs::read_to_string(rules.join(format!("{name}.json"))).unwrap();
-        let compiled = crate::code_rule_dsl::rule_api::compile(&document, "json", crate::code_rule_dsl::test_support::CAPABILITIES)
+        let compiled = crate::code_rule_dsl::rule_api::compile(
+            &document,
+            "json",
+            crate::code_rule_dsl::test_support::CAPABILITIES,
+        )
         .unwrap_or_else(|error| panic!("{name}: {}", error.reason));
         let grammars: Vec<&GrammarMatcher> = compiled
             .inner
@@ -1571,7 +1598,11 @@ fn ann_ports_select_soundly_with_and_without_a_builtins_import() {
         "ruff-ann401-any-type",
     ] {
         let document = std::fs::read_to_string(rules.join(format!("{name}.json"))).unwrap();
-        let compiled = crate::code_rule_dsl::rule_api::compile(&document, "json", crate::code_rule_dsl::test_support::CAPABILITIES)
+        let compiled = crate::code_rule_dsl::rule_api::compile(
+            &document,
+            "json",
+            crate::code_rule_dsl::test_support::CAPABILITIES,
+        )
         .unwrap_or_else(|error| panic!("{name}: {}", error.reason));
         let grammars: Vec<&GrammarMatcher> = compiled
             .inner

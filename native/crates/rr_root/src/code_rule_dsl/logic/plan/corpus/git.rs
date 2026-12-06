@@ -421,14 +421,14 @@ pub const INVENTORY: &str = concat!(
     include_str!("../../../../../../../src/code_rule_dsl/typing/programs/git-inventory.rerail"),
 );
 
-fn source_checks(root: &Path, paths: &[String]) -> super::Result<SourceChecks> {
+fn source_checks(root: &Path, paths: &[String]) -> super::Result<(SourceChecks, rerail_blocks::vector::Vector<[u8; 32]>)> {
     use crate::code_rule_dsl::logic::plan::output::{Outputs, Value as Cell};
     if paths.is_empty() {
-        return Ok(Default::default());
+        return Ok((Default::default(), rerail_blocks::vector::Vector::new()));
     }
     let program = SOURCE_CHECKS;
     let options = serde_json::json!({ "reuse": false, "inputFiles": [], "gitSourcePaths": paths });
-    let image = super::run_fact_image(program, root, &options)?;
+    let (image, plans) = super::run_fact_image_planned(program, root, &options)?;
     let outputs = Outputs::of(&image).map_err(super::Error::Plan)?;
     let invalid = || super::Error::Plan("invalid Git source observation".into());
     let checked: std::collections::HashMap<_, _> = outputs.rows("git_selected_source_readable").into_iter().map(|row| {
@@ -444,12 +444,12 @@ fn source_checks(root: &Path, paths: &[String]) -> super::Result<SourceChecks> {
     }
     let failures = outputs.rows("git_selected_source_error").iter()
         .filter_map(|row| Some((row.get(0).text()?.to_owned(), row.get(1).text()?.to_owned()))).collect();
-    Ok((checked, failures))
+    Ok(((checked, failures), plans))
 }
 
 pub(super) fn check_source_digests(root: &Path, store: &Path, paths: &[String], owner: Option<&crate::content_store::analysis_scope::AnalysisOwner>) -> Result<std::collections::HashMap<String, crate::content_store::HashKey>, snapshot::InventoryError> {
     let _store = super::ThreadStore::select(store, owner.map(|o| (root.to_owned(), o.clone())));
-    let (checked, _) = source_checks(root, paths).map_err(|err| match err {
+    let ((checked, _), _) = source_checks(root, paths).map_err(|err| match err {
         super::Error::Cache(error) => snapshot::InventoryError::Cache(error),
         other => snapshot::InventoryError::Source(other.to_string()),
     })?;
@@ -460,11 +460,11 @@ pub fn verify_sources(
     root: &Path,
     paths: &mut Vec<String>,
     consulted: &mut Vec<(String, String, String)>,
-) -> super::Result<()> {
+) -> super::Result<rerail_blocks::vector::Vector<[u8; 32]>> {
     if paths.is_empty() || !snapshot::contains(root) {
-        return Ok(());
+        return Ok(rerail_blocks::vector::Vector::new());
     }
-    let (checked, failures) = source_checks(root, paths)?;
+    let ((checked, failures), plans) = source_checks(root, paths)?;
     super::observe(|observer| {
         for observation in checked.values() {
             let key = match observation.blob {
@@ -486,7 +486,7 @@ pub fn verify_sources(
         snapshot::record_source_error(root, path, format!("Git source object is {reason}"));
         false
     });
-    Ok(())
+    Ok(plans)
 }
 
 pub(super) fn selection_stamp(root: &Path) -> String {

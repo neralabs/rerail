@@ -1869,7 +1869,7 @@ fn in_layer<R>(at: StratumAt, layer: Layer, ancestors: &[u64], f: impl FnOnce() 
 fn bound_to<R>(run: &Arc<RunPlans>, view: &Arc<ChunkView>, f: impl FnOnce() -> R) -> R {
     let shared = SharedPlans { run: Arc::clone(run), view: Some(Arc::clone(view)) };
     // The view is the plans its extent binds (its jobs carry it), and its own (`enter_plans`) go back to it.
-    let r = {
+    {
         // The chunk's plans are the run's context's while `f` runs (and its jobs', which carry the context), and
         // what it plans is put into the view as the job's own end (`enter_plans`), before the binding goes.
         let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(KeptPlans(Some(Box::new(shared.clone()))));
@@ -1878,8 +1878,7 @@ fn bound_to<R>(run: &Arc<RunPlans>, view: &Arc<ChunkView>, f: impl FnOnce() -> R
         let _observed_at = view.observed.clone().map(keeps::bind_observed);
         let _observed = view.observed.clone().map(keeps::enter_observed);
         f()
-    };
-    r
+    }
 }
 
 /// The planning choices kept in the process, as a chunk begins from them (`choices::snapshot`).
@@ -4980,7 +4979,7 @@ impl Model {
             // value (`ndv_or_default`), every row a binding: `rf_top_rr_dk($rr_dk, $g, $t)` by `$g` was priced at all
             // of its estimated 951 K rows, `rf_owner` at 35 M and `rf_bind` at 55 M against 25 K, and `rf_fn_read`
             // was inlined on it. Taken before the lead's, so the basis shown is the lead's.
-            let doc_rows = fixed_doc.map(|d| postings(d));
+            let doc_rows = fixed_doc.map(postings);
             let mut rows = postings(first);
             // A constant's share of the rows where its postings are counted, else one value's share: a hot value is
             // not one of `ndv`. `pv($o, 218, $k)` by `$k`, 644 rows a value, was priced at 92 a binding (`218` one

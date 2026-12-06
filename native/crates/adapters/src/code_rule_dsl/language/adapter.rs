@@ -36,11 +36,11 @@ pub use value::{ValueFeature, ValueRules};
 use super::{
     Family, GrammarDialect, PackageType, SourceType, is_declaration_file, language_not_supported,
 };
+use crate::code_rule_dsl::file_input::python_module_path_on_disk;
 use crate::code_rule_dsl::identifier::{ecma_name, python_name};
 use crate::code_rule_dsl::json::invalid;
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use crate::code_rule_dsl::matcher::file_index;
-use crate::code_rule_dsl::file_input::python_module_path_on_disk;
 use crate::code_rule_dsl::suppress::{Suppress, root};
 use ast_grep_core::{Doc, Node};
 use std::borrow::Cow;

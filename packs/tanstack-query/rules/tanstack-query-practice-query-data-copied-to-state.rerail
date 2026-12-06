@@ -269,31 +269,31 @@ qdc_own_hook("default", g) :- kind(e, "export_statement"), field(e, "declaration
     text(k, "default").
 qdc_own_hook("default", g) :- kind(e, "export_statement"), field(e, "value", v), kind(v, "identifier"),
     ref_site(v, s), rc_fn_at(s, g).
-// qdc_def(p, t, x, m, cs, cx, cn): Hook x of module t, the file at path p, returns m (qdc_gives), where the Hook it
+// qdc_def(d, p, t, x, m, cs, cx, cn): Hook x of module t, file d at path p, returns m (qdc_gives), where the Hook it
 // imports as cx from cs returns cn.
-.decl qdc_def(p: symbol, t: symbol, x: symbol, m: symbol, cs: symbol, cx: symbol, cn: symbol)
-qdc_def(p, t, x, m, cs, cx, cn) :- qdc_own_hook(x, g), qdc_gives(g, m, cs, cx, cn), docof(g, d), doc(d, p, _),
+.decl qdc_def(d: doc, p: symbol, t: symbol, x: symbol, m: symbol, cs: symbol, cx: symbol, cn: symbol)
+qdc_def(d, p, t, x, m, cs, cx, cn) :- qdc_own_hook(x, g), qdc_gives(g, m, cs, cx, cn), docof(g, d), doc(d, p, _),
     ts_module(d, t).
-// qdc_reexport(p, t, x, s, y): module t, the file at path p, exports s's name y as x (`export { y as x } from s`);
-// qdc_star(p, t, s): it exports every name of s but its default (`export * from s`).
-.decl qdc_reexport(p: symbol, t: symbol, x: symbol, s: symbol, y: symbol)
-qdc_reexport(p, t, x, s, y) :- kind(e, "export_statement"), export_from(e, s, y, x), docof(e, d), doc(d, p, _),
+// qdc_reexport(d, p, t, x, s, y): module t, file d at path p, exports s's name y as x (`export { y as x } from s`);
+// qdc_star(d, p, t, s): it exports every name of s but its default (`export * from s`).
+.decl qdc_reexport(d: doc, p: symbol, t: symbol, x: symbol, s: symbol, y: symbol)
+qdc_reexport(d, p, t, x, s, y) :- kind(e, "export_statement"), export_from(e, s, y, x), docof(e, d), doc(d, p, _),
     ts_module(d, t).
-.decl qdc_star(p: symbol, t: symbol, s: symbol)
-qdc_star(p, t, s) :- kind(e, "export_statement"), star_export(e, s), docof(e, d), doc(d, p, _), ts_module(d, t).
-// qdc_import(p, s, x): the file at path p calls the Hook it imports as x from s.
-.decl qdc_import(p: symbol, s: symbol, x: symbol)
-qdc_import(p, s, x) :- qdc_import_call(h, s, x), docof(h, d), doc(d, p, _).
-// qdc_spec(p, s): the file at path p names specifier s, to resolve.
-.decl qdc_spec(p: symbol, s: symbol)
-qdc_spec(p, s) :- qdc_import(p, s, _).
-qdc_spec(p, s) :- qdc_def(p, _, _, _, s, _, _), s != "".
-qdc_spec(p, s) :- qdc_reexport(p, _, _, s, _).
-qdc_spec(p, s) :- qdc_star(p, _, s).
-// qdc_module(b, t): module t is a file whose path is b with one of the endings TypeScript tries (none, .ts, .tsx, …,
-// /index.ts, …): an import of b names t.
-.decl qdc_module(b: symbol, t: symbol)
-qdc_module(b, t) :- doc(d, f, _), ts_module(d, t), qdc_ext(e), k = strlen(f) - strlen(e), k >= 0, b = substr(f, 0, k),
+.decl qdc_star(d: doc, p: symbol, t: symbol, s: symbol)
+qdc_star(d, p, t, s) :- kind(e, "export_statement"), star_export(e, s), docof(e, d), doc(d, p, _), ts_module(d, t).
+// qdc_import(d, p, s, x): file d at path p calls the Hook it imports as x from s.
+.decl qdc_import(d: doc, p: symbol, s: symbol, x: symbol)
+qdc_import(d, p, s, x) :- qdc_import_call(h, s, x), docof(h, d), doc(d, p, _).
+// qdc_spec(d, p, s): file d at path p names specifier s, to resolve.
+.decl qdc_spec(d: doc, p: symbol, s: symbol)
+qdc_spec(d, p, s) :- qdc_import(d, p, s, _).
+qdc_spec(d, p, s) :- qdc_def(d, p, _, _, _, s, _, _), s != "".
+qdc_spec(d, p, s) :- qdc_reexport(d, p, _, _, s, _).
+qdc_spec(d, p, s) :- qdc_star(d, p, _, s).
+// qdc_module(d, b, t): module t of file d is a file whose path is b with one of the endings TypeScript tries (none,
+// .ts, .tsx, …, /index.ts, …): an import of b names t.
+.decl qdc_module(d: doc, b: symbol, t: symbol)
+qdc_module(d, b, t) :- doc(d, f, _), ts_module(d, t), qdc_ext(e), k = strlen(f) - strlen(e), k >= 0, b = substr(f, 0, k),
     f = cat(b, e).
 .decl qdc_ext(e: symbol)
 qdc_ext(""). qdc_ext(".ts"). qdc_ext(".tsx"). qdc_ext(".js"). qdc_ext(".jsx"). qdc_ext(".mts").
@@ -301,27 +301,30 @@ qdc_ext("/index.ts"). qdc_ext("/index.tsx"). qdc_ext("/index.js").
 // qdc_target(p, s, t): specifier s, named by the file at path p, names workspace module t. It pairs two files, by
 // their paths and modules alone.
 .decl qdc_target(p: symbol, s: symbol, t: symbol) cross_file
-qdc_target(p, s, t) :- qdc_spec(p, s), prefix(".", s), qdc_module(@join(@dir(p), s), t).
-qdc_target(p, s, t) :- qdc_alias(p, s, rest), qdc_root(p, a), qdc_module(@join(a, rest), t).
-qdc_target(p, s, t) :- qdc_alias(p, s, rest), qdc_root(p, a), qdc_module(@join(@join(a, "src"), rest), t).
-.decl qdc_alias(p: symbol, s: symbol, rest: symbol)
-qdc_alias(p, s, substr(s, 2, strlen(s) - 2)) :- qdc_spec(p, s), (prefix("@/", s) ; prefix("~/", s) ; prefix("#/", s)).
-// qdc_root(p, a): a is the folder of the file at path p, which imports an alias, or a folder above it.
-.decl qdc_root(p: symbol, a: symbol)
-qdc_root(p, @dir(p)) :- qdc_alias(p, _, _).
-qdc_root(p, @dir(a)) :- qdc_root(p, a), a != "", a != ".", a != "/".
+qdc_target(p, s, t) :- qdc_spec(_, p, s), prefix(".", s), qdc_module(_, @join(@dir(p), s), t).
+qdc_target(p, s, t) :- qdc_alias(_, p, s, rest), qdc_root(_, p, a), qdc_module(_, @join(a, rest), t).
+qdc_target(p, s, t) :- qdc_alias(_, p, s, rest), qdc_root(_, p, a), qdc_module(_, @join(@join(a, "src"), rest), t).
+.decl qdc_alias(d: doc, p: symbol, s: symbol, rest: symbol)
+qdc_alias(d, p, s, substr(s, 2, strlen(s) - 2)) :- qdc_spec(d, p, s), (prefix("@/", s) ; prefix("~/", s) ; prefix("#/", s)).
+// qdc_root(d, p, a): a is the folder of file d at path p, which imports an alias, or a folder above it.
+.decl qdc_root(d: doc, p: symbol, a: symbol)
+qdc_root(d, p, @dir(p)) :- qdc_alias(d, p, _, _).
+qdc_root(d, p, @dir(a)) :- qdc_root(d, p, a), a != "", a != ".", a != "/".
 // qdc_hook_of(t, x, m): module t's name x is a Hook that returns m: declared there, `export default`, or re-exported
 // through `export { x } from` and `export *` barrels.
-.decl qdc_hook_of(t: symbol, x: symbol, m: symbol)
-qdc_hook_of(t, x, m) :- qdc_def(_, t, x, m, "", "", "").
-qdc_hook_of(t, x, m) :- qdc_def(p, t, x, m, cs, cx, cn), qdc_target(p, cs, t2), qdc_hook_of(t2, cx, cn).
-qdc_hook_of(t, x, m) :- qdc_reexport(p, t, x, s, y), qdc_target(p, s, t2), qdc_hook_of(t2, y, m).
-qdc_hook_of(t, x, m) :- qdc_star(p, t, s), qdc_target(p, s, t2), qdc_hook_of(t2, x, m), x != "default".
+.decl qdc_hook_of(t: symbol, x: symbol, m: symbol) cross_file
+qdc_hook_of(t, x, m) :- qdc_def(_, _, t, x, m, "", "", "").
+qdc_hook_of(t, x, m) :- qdc_def(_, p, t, x, m, cs, cx, cn), qdc_target(p, cs, t2), qdc_hook_of(t2, cx, cn).
+qdc_hook_of(t, x, m) :- qdc_reexport(_, p, t, x, s, y), qdc_target(p, s, t2), qdc_hook_of(t2, y, m).
+qdc_hook_of(t, x, m) :- qdc_star(_, p, t, s), qdc_target(p, s, t2), qdc_hook_of(t2, x, m), x != "default".
+// qdc_true_imp(p, s, x, m): in the file at path p, the Hook imported as x from s returns m.
+.decl qdc_true_imp(p: symbol, cs: symbol, cx: symbol, cn: symbol) cross_file staged
+qdc_true_imp(p, s, x, m) :- qdc_import(_, p, s, x), qdc_target(p, s, t), qdc_hook_of(t, x, m).
 // qdc_true(p, cs, cx, cn): in the file at path p, the Hook imported as cx from cs returns cn; and, with all three "",
 // what holds always. A finding reads it at its own file's path.
 .decl qdc_true(p: symbol, cs: symbol, cx: symbol, cn: symbol)
 qdc_true(p, "", "", "") :- doc(_, p, _).
-qdc_true(p, s, x, m) :- qdc_import(p, s, x), qdc_target(p, s, t), qdc_hook_of(t, x, m).
+qdc_true(p, s, x, m) :- doc(_, p, _), qdc_true_imp(p, s, x, m).
 // qdc_group_true(p, g): one of group g's conditions holds for the file at path p. qdc_unmet(p, n): a group need n
 // names holds none: a reference sets the state elsewhere.
 .decl qdc_group_true(p: symbol, g: symbol)

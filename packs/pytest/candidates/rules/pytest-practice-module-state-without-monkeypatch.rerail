@@ -97,17 +97,17 @@ ms_container_value(r) :- kind(r, "call"), field(r, "function", f), sym_of(f, q),
 // ms_private(q, d): class q is defined in test document d, and no other document names it (ms_named_at: document d
 // names class q, a class of a module its file reads, by the phase py_names). ms_named_elsewhere joins documents on
 // purpose: whether a document other than q's own names q, by symbol and document number, no node.
-.decl ms_test_class(q: symbol, d: number)
+.decl ms_test_class(q: symbol, d: doc)
 ms_test_class(q, d) :- class_def(c, q), docof(c, d), pt_test_doc(d).
-.decl ms_named_at(q: symbol, d: number)
-ms_named_at(q, d) :- sym_of(n, q), docof(n, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q).
-.decl ms_named_elsewhere(q: symbol, d: number) cross_file
+.decl ms_named_at(q: symbol, d: doc)
+ms_named_at(q, d) :- sym_of(n, q), docof(n, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(q, m).
+.decl ms_named_elsewhere(q: symbol, d: doc) cross_file staged
 ms_named_elsewhere(q, d) :- ms_test_class(q, d), ms_named_at(q, d2), d2 != d.
-.decl ms_private(q: symbol, d: number)
+.decl ms_private(q: symbol, d: doc)
 ms_private(q, d) :- ms_test_class(q, d), !ms_named_elsewhere(q, d).
 // ms_shared(q, d): q, named in document d, is shared state of the run: a module, a module-level variable, or a class
 // (not one defined inside a def, nor one of test document d that only d names).
-.decl ms_shared(q: symbol, d: number)
+.decl ms_shared(q: symbol, d: doc)
 ms_shared(q, d) :- ms_at(_, q, _, _, d), ms_module(q).
 ms_shared(q, d) :- ms_at(_, q, _, _, d), ms_var(q).
 ms_shared(q, d) :- ms_at(_, q, _, _, d), ms_class(q), !ms_private(q, d).
@@ -173,7 +173,7 @@ ms_reset(n) :- pt_change(n), pt_at(n, _, _, "reset").
 // fixtures patch (ms_fx_name).
 // ms_restored(u, q, p): undo code that runs after u, or a function-scoped fixture u requests, puts q's path p back
 // (the library's pt_restored), or such a fixture patches its dotted name or one it runs through.
-.decl ms_at(u: symbol, q: symbol, p: symbol, k: symbol, d: number)
+.decl ms_at(u: symbol, q: symbol, p: symbol, k: symbol, d: doc)
 ms_at(uq, q, p, k, d) :- ms_cand(n, u, q, p, k), pt_def(u, uq), docof(n, d).
 .decl ms_cov(u: symbol, q: symbol, p: symbol, a: symbol)
 ms_cov(uq, q, p, a) :- ms_cand(n, u, q, p, _), ms_view(n, e, q, p), pt_covers(n, e, p, a), pt_def(u, uq).
@@ -186,10 +186,10 @@ ms_restored(uq, q, p) :- ms_at(uq, q, p, _, _), pt_guard_fx(uq, gq), ms_fx_name(
 
 // ms_hit(u, q, p, k, d): u, a def of document d that runs inside a test and is not itself undo code, changes q's path p
 // (through container k), shared state that nothing puts back; ms_beaten: a hit of the same key comes first in u.
-.decl ms_hit(u: symbol, q: symbol, p: symbol, k: symbol, d: number)
+.decl ms_hit(u: symbol, q: symbol, p: symbol, k: symbol, d: doc)
 ms_hit(uq, q, p, k, d) :- ms_at(uq, q, p, k, d), ms_shared(q, d), (k = "" ; ms_container(k)), pt_runs_in_test(uq),
     !pt_undo_body(uq), !ms_restored(uq, q, p).
-.decl ms_beaten(u: symbol, q: symbol, p: symbol, k: symbol, d: number)
+.decl ms_beaten(u: symbol, q: symbol, p: symbol, k: symbol, d: doc)
 ms_beaten(uq, q, p, k, d) :- ms_ahead(uq, q, p, k, q2, p2, k2), ms_hit(uq, q2, p2, k2, d).
 
 // The cases, `upstream/pytest-practice/authored/pytest-practice-module-state-without-monkeypatch/` (pack test data in

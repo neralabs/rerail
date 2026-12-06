@@ -26,6 +26,8 @@
 //!
 //! Usage: `paces [docs] [runs] [dir]`.
 
+#![allow(clippy::disallowed_types, clippy::disallowed_methods)]
+
 // The device's joins and residency (macOS, Linux and Windows, decision 0440 step C) are its only readers.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use rerail_blocks::block::Block;

@@ -156,13 +156,19 @@ struct Contribution {
 impl Contribution {
     /// `summary`'s entries, under the graph's ids of its names (`ids`: the summary's names in order).
     fn of(names: &LinkNames, path: &str, summary: &Summary, ids: &[LinkId]) -> Self {
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Contribution, summary.defs.len() as u64, 0);
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::Contribution,
+            summary.defs.len() as u64,
+            0,
+        );
         let mut contribution = Self::default();
         // A file is named by its package module, and by its path where that differs.
         let module = summary.module.map(|module| ids[module as usize]);
         let alternate = crate::code_rule_dsl::language::base(Family::Python)
             .path_module(path)
-            .filter(|alternate| Some(alternate.as_str()) != module.map(|module| names.text(module)));
+            .filter(|alternate| {
+                Some(alternate.as_str()) != module.map(|module| names.text(module))
+            });
         let spell = |name: LinkId| {
             let renamed = module
                 .zip(alternate.as_deref())
@@ -193,11 +199,7 @@ impl Contribution {
                     .or_default()
                     .push((target, *kind));
                 if *kind == super::PARENT {
-                    contribution
-                        .children
-                        .entry(target)
-                        .or_default()
-                        .push(key);
+                    contribution.children.entry(target).or_default().push(key);
                 }
             }
         }
@@ -236,7 +238,10 @@ fn ids_of(names: &LinkNames, summary: &Summary) -> Box<[LinkId]> {
     let local = &summary.names;
     let family = local.family;
     if !local.linked() {
-        return local.iter().map(|name| names.intern(family, name)).collect();
+        return local
+            .iter()
+            .map(|name| names.intern(family, name))
+            .collect();
     }
     const UNMADE: LinkId = LinkId(u32::MAX);
     let mut ids = vec![UNMADE; local.all()];
@@ -286,7 +291,7 @@ fn replace<T: PartialEq>(
             None => {}
         }
         if let Some(changed) = changed.as_deref_mut() {
-            changed.insert(name.clone());
+            changed.insert(name);
         }
         let entries = table.entry(name).or_default();
         entries.extend(after.into_iter().map(|entry| (file, entry)));
@@ -307,9 +312,17 @@ fn parallel<I: Sync, R: Send>(items: &[I], work: impl Fn(&I) -> R + Sync + Send)
     } else {
         // Counted on each thread it runs on, where W's joins are counted.
         if rerail_prof::code_rule_dsl::w_joins::on() {
-            crate::code_rule_dsl::logic::profile::on_cores(|| items.par_iter().carried().map(|i| rerail_prof::code_rule_dsl::w_joins::counted(|| work(i))).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                items
+                    .par_iter()
+                    .carried()
+                    .map(|i| rerail_prof::code_rule_dsl::w_joins::counted(|| work(i)))
+                    .collect()
+            })
         } else {
-            crate::code_rule_dsl::logic::profile::on_cores(|| items.par_iter().carried().map(work).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                items.par_iter().carried().map(work).collect()
+            })
         }
     }
 }
@@ -448,10 +461,7 @@ fn reader<'k>(names: &'k LinkNames, keys: &'k HashSet<LinkId>) -> impl Fn(&LinkI
         .collect::<HashSet<_>>();
     // Such a name shares a key's root: most names are told apart by their root alone, without
     // walking their lineage.
-    let mut roots = keys
-        .iter()
-        .map(|key| names.root(*key))
-        .collect::<Vec<_>>();
+    let mut roots = keys.iter().map(|key| names.root(*key)).collect::<Vec<_>>();
     roots.sort_unstable();
     roots.dedup();
     move |name: &LinkId| {
@@ -612,7 +622,10 @@ pub struct ReferenceRows {
 /// subclass), `super().x` (`super`), a late-bound name (`late`: `C.m^`), and any other qualified name (`name`: a
 /// definition, an import or re-export of one, a module or class member).
 pub fn reference_via(name: &str) -> &'static str {
-    let marked = |marker: &str, rest: char| name.split_once(marker).is_some_and(|(_, tail)| tail.contains(rest));
+    let marked = |marker: &str, rest: char| {
+        name.split_once(marker)
+            .is_some_and(|(_, tail)| tail.contains(rest))
+    };
     if marked(".<type>.", '.') {
         "param_type"
     } else if marked(".<field>.", '.') {
@@ -680,9 +693,17 @@ impl Graph {
                 .collect();
             let referenced: HashSet<(u32, u32)> = summary.references.iter().copied().collect();
             let mut labelled = Vec::new();
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::RowsEdges, summary.edges.len() as u64 + summary.references.len() as u64, 0);
+            rerail_prof::code_rule_dsl::w_joins::count(
+                rerail_prof::code_rule_dsl::w_joins::Site::RowsEdges,
+                summary.edges.len() as u64 + summary.references.len() as u64,
+                0,
+            );
             for &(owner, name) in &summary.edges {
-                rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::RowsTargets, self.links[&file.ids[name as usize]].defs.len() as u64, 0);
+                rerail_prof::code_rule_dsl::w_joins::steps(
+                    rerail_prof::code_rule_dsl::w_joins::Site::RowsTargets,
+                    self.links[&file.ids[name as usize]].defs.len() as u64,
+                    0,
+                );
                 let text = summary.name(name);
                 let vias = [
                     referenced
@@ -740,10 +761,16 @@ impl Graph {
         ReferenceEdge {
             path: Arc::clone(&file.path),
             source,
-            source_name: NameIn { summary: Arc::clone(&file.summary), id: source.name },
+            source_name: NameIn {
+                summary: Arc::clone(&file.summary),
+                id: source.name,
+            },
             target_path: Arc::clone(&target_file.path),
             target,
-            target_name: NameIn { summary: Arc::clone(&target_file.summary), id: target.name },
+            target_name: NameIn {
+                summary: Arc::clone(&target_file.summary),
+                id: target.name,
+            },
         }
     }
     /// Links every summary. Definitions are numbered by file path, so the result is independent
@@ -842,7 +869,9 @@ impl Graph {
         let mut removed = Vec::new();
         let mut touched = Vec::new();
         let mut dropped = Vec::new();
-        for ((path, slot, _, summary), (before, after, ids)) in staged.into_iter().zip(contributions) {
+        for ((path, slot, _, summary), (before, after, ids)) in
+            staged.into_iter().zip(contributions)
+        {
             replace(
                 &mut self.by_name,
                 slot,
@@ -959,10 +988,10 @@ impl Graph {
             }
             for short in self.reference_classes.keys().chain(classes.keys()) {
                 if self.reference_classes.get(short) != classes.get(short) {
-                    keys.insert(self.names.intern(
-                        Family::Python,
-                        &format!("<global-class>.{short}"),
-                    ));
+                    keys.insert(
+                        self.names
+                            .intern(Family::Python, &format!("<global-class>.{short}")),
+                    );
                 }
             }
             self.reference_classes = classes;
@@ -988,7 +1017,7 @@ impl Graph {
             self.links
                 .iter()
                 .filter(|(name, memo)| is_stale(name, memo))
-                .map(|(name, _)| name.clone())
+                .map(|(name, _)| *name)
                 .collect::<Vec<_>>()
         } else {
             // A name `reads` shares a key's root, itself or through a name it followed.
@@ -1140,7 +1169,11 @@ impl Graph {
                 relay_callers(file, first, changes);
             }
         } else {
-            crate::code_rule_dsl::logic::profile::on_cores(|| jobs.par_iter_mut().carried().for_each(|(_, file, changes)| relay_callers(file, first, changes)));
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                jobs.par_iter_mut()
+                    .carried()
+                    .for_each(|(_, file, changes)| relay_callers(file, first, changes))
+            });
         }
         for (slot, file, _) in jobs {
             self.slots[slot as usize] = Some(file);
@@ -1158,12 +1191,21 @@ impl Graph {
             .collect::<Vec<_>>();
         let unlinked = summaries
             .iter()
-            .flat_map(|(_, summary, ids)| summary.targets.iter().map(|target| ids[*target as usize]))
+            .flat_map(|(_, summary, ids)| {
+                summary.targets.iter().map(|target| ids[*target as usize])
+            })
             .filter(|name| !self.links.contains_key(name))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkTargets, summaries.iter().map(|(_, s, _)| s.targets.len() as u64).sum(), unlinked.len() as u64);
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::LinkTargets,
+            summaries
+                .iter()
+                .map(|(_, s, _)| s.targets.len() as u64)
+                .sum(),
+            unlinked.len() as u64,
+        );
         let linked = parallel(&unlinked, |name| self.link_followed(name));
         self.links.reserve(unlinked.len());
         for (name, (link, followed)) in unlinked.into_iter().zip(linked) {
@@ -1178,7 +1220,11 @@ impl Graph {
             self.links.insert(name, memo);
         }
         for (slot, summary, ids) in &summaries {
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkUsers, summary.targets.len() as u64, 0);
+            rerail_prof::code_rule_dsl::w_joins::count(
+                rerail_prof::code_rule_dsl::w_joins::Site::LinkUsers,
+                summary.targets.len() as u64,
+                0,
+            );
             for target in &summary.targets {
                 let memo = self
                     .links
@@ -1199,10 +1245,7 @@ impl Graph {
         roots.dedup();
         self.link_root_entries += roots.len();
         for root in roots {
-            self.link_roots
-                .entry(root.clone())
-                .or_default()
-                .push(name.clone());
+            self.link_roots.entry(root).or_default().push(*name);
         }
     }
 
@@ -1228,10 +1271,18 @@ impl Graph {
         let summary = &file.summary;
         let mut edges = Vec::new();
         let mut open = Vec::new();
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveEdges, summary.edges.len() as u64, 0);
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::ResolveEdges,
+            summary.edges.len() as u64,
+            0,
+        );
         for (owner, name) in &summary.edges {
             let memo = &self.links[&file.ids[*name as usize]];
-            rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::ResolveEdges, 0, memo.defs.len() as u64);
+            rerail_prof::code_rule_dsl::w_joins::steps(
+                rerail_prof::code_rule_dsl::w_joins::Site::ResolveEdges,
+                0,
+                memo.defs.len() as u64,
+            );
             if memo.open && open.last() != Some(owner) {
                 open.push(*owner);
             }
@@ -1613,7 +1664,11 @@ impl Graph {
     }
 
     pub fn link_name(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkName, 1, 0);
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::LinkName,
+            1,
+            0,
+        );
         if hops > MAX_HOPS {
             return Link {
                 defs: Vec::new(),
@@ -1641,7 +1696,11 @@ impl Graph {
         let defs = self.by_name.get(name);
         let aliases = self.aliases.get(name);
         let opaque = self.opaque.contains_key(name);
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkMember, 3, u64::from(defs.is_some() || aliases.is_some() || opaque));
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::LinkMember,
+            3,
+            u64::from(defs.is_some() || aliases.is_some() || opaque),
+        );
         if defs.is_none() && aliases.is_none() && !opaque {
             return None;
         }
@@ -1665,7 +1724,7 @@ impl Graph {
             link.extend(self.instantiate(name, hops + 1, followed));
         }
         if let Some(entries) = aliases {
-            let targets = entries.iter().map(|(_, target)| target.clone()).collect();
+            let targets = entries.iter().map(|(_, target)| *target).collect();
             link.extend(self.union(targets, hops, followed));
         }
         link.defs.sort_unstable_by_key(|def| self.path_order(*def));
@@ -1720,7 +1779,11 @@ impl Graph {
         hops: u32,
         followed: &mut Vec<LinkId>,
     ) -> Option<Link> {
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkLookup, order.len() as u64, 0);
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::LinkLookup,
+            order.len() as u64,
+            0,
+        );
         let mut uncertain = false;
         for entry in order {
             match entry {
@@ -1744,11 +1807,15 @@ impl Graph {
     /// as `External`. `None` where it is unknown: the name is no one workspace class, a base no
     /// name denotes, an inconsistent order.
     pub fn mro(&self, class: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Option<Vec<Mro>> {
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkMro, 1, 0);
+        rerail_prof::code_rule_dsl::w_joins::count(
+            rerail_prof::code_rule_dsl::w_joins::Site::LinkMro,
+            1,
+            0,
+        );
         if hops > MAX_HOPS {
             return None;
         }
-        followed.push(class.clone());
+        followed.push(*class);
         let [(_, (_, flags))] = self.by_name.get(class)?.as_slice() else {
             return None;
         };
@@ -1771,7 +1838,7 @@ impl Graph {
             });
         }
         sequences.push(bases);
-        let mut order = vec![Mro::Workspace(class.clone())];
+        let mut order = vec![Mro::Workspace(*class)];
         order.extend(c3(sequences)?);
         Some(order)
     }
@@ -1799,31 +1866,36 @@ impl Graph {
         {
             let family = self.names.family(*name);
             for kind in ["imported", "class"] {
-                let key = self.names.intern(family, &format!("{module}.<{kind}>.{short}"));
-                followed.push(key.clone());
+                let key = self
+                    .names
+                    .intern(family, &format!("{module}.<{kind}>.{short}"));
+                followed.push(key);
                 if let Some(aliases) = self.aliases.get(&key) {
                     for (_, target) in aliases {
-                        followed.push(target.clone());
+                        followed.push(*target);
                         if self.by_name.get(target).is_some_and(|entries| {
                             entries.iter().all(|(_, (_, flags))| flags & CLASS != 0)
                         }) {
-                            return Some(Mro::Workspace(target.clone()));
+                            return Some(Mro::Workspace(*target));
                         }
                     }
                 }
             }
-            followed.push(self.names.intern(family, &format!("<global-class>.{short}")));
+            followed.push(
+                self.names
+                    .intern(family, &format!("<global-class>.{short}")),
+            );
             return match self.reference_classes.get(short).map(Vec::as_slice) {
-                Some([class]) => Some(Mro::Workspace(class.clone())),
+                Some([class]) => Some(Mro::Workspace(*class)),
                 _ => None,
             };
         }
-        followed.push(name.clone());
+        followed.push(*name);
         if let Some(entries) = self.by_name.get(name) {
             return entries
                 .iter()
                 .all(|(_, (_, flags))| flags & CLASS != 0)
-                .then(|| Mro::Workspace(name.clone()));
+                .then_some(Mro::Workspace(*name));
         }
         if self.opaque.contains_key(name) {
             return None;
@@ -1833,7 +1905,7 @@ impl Graph {
             entries
                 .iter()
                 .all(|(_, target)| target == first)
-                .then(|| first.clone())
+                .then_some(*first)
         };
         if let Some(entries) = self.aliases.get(name) {
             return self.class_noting(&only(entries)?, hops + 1, followed, missing);
@@ -1867,13 +1939,18 @@ impl Graph {
                     });
             }
         }
-        Some(Mro::External(name.clone()))
+        Some(Mro::External(*name))
     }
 
     /// Python: each class's subclasses and the orphan classes, by text.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn hierarchy(&self) -> (BTreeMap<String, Vec<String>>, Vec<String>) {
-        let text = |names: &[LinkId]| names.iter().map(|name| self.names.text(*name).to_owned()).collect();
+        let text = |names: &[LinkId]| {
+            names
+                .iter()
+                .map(|name| self.names.text(*name).to_owned())
+                .collect()
+        };
         (
             self.subclasses
                 .iter()
@@ -1908,7 +1985,7 @@ impl Graph {
                                 .iter()
                                 .any(|(star, rest)| names.find_under(*star, rest).is_some())
                     })
-                    .map(|(class, _)| class.clone())
+                    .map(|(class, _)| *class)
                     .collect::<HashSet<_>>();
                 classes.extend(
                     keys.iter()
@@ -1932,7 +2009,7 @@ impl Graph {
                 (memo.bases.clone(), memo.orphan)
             });
             let old = match memo {
-                Some(memo) => self.class_memos.insert(class.clone(), memo),
+                Some(memo) => self.class_memos.insert(class, memo),
                 None => self.class_memos.remove(&class),
             };
             let (old_bases, old_orphan) =
@@ -1945,14 +2022,14 @@ impl Graph {
                     if children.is_empty() {
                         self.subclasses.remove(base);
                     }
-                    bases.insert(base.clone());
+                    bases.insert(*base);
                 }
             }
             for base in new_bases.iter().filter(|base| !old_bases.contains(base)) {
-                let children = self.subclasses.entry(base.clone()).or_default();
+                let children = self.subclasses.entry(*base).or_default();
                 if let Err(at) = children.binary_search_by(by_text(&class)) {
-                    children.insert(at, class.clone());
-                    bases.insert(base.clone());
+                    children.insert(at, class);
+                    bases.insert(*base);
                 }
             }
             if old_orphan != new_orphan {

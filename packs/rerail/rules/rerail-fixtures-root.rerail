@@ -3,7 +3,7 @@
 .language rust
 .mode steer
 .scope include "native/**/*.rs"
-.scope exclude "native/build.rs", "native/src/code_rule_dsl/fixtures.rs", "native/target/**"
+.scope exclude "native/build.rs", "native/src/code_rule_dsl/fixtures.rs", "native/crates/lang/src/code_rule_dsl/fixtures.rs", "native/target/**"
 // The fixtures directory is reached through `fixtures_dir!()` and `oracle!(…)`, the only paths that follow its override
 // (RERAIL_ORACLES_DIR, resolved once by native/build.rs); native/src/code_rule_dsl/fixtures.rs defines them and is left
 // out.

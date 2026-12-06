@@ -15,7 +15,7 @@
 //   foo = 1,; bar = 2            not reported: a `;` follows
 #include "python/ast.rerail"
 
-.violation COM818(at: span) code "COM818"
+.violation COM818(at: match) code "COM818"
     "Remove the trailing comma if a single value was meant; if a tuple is intended, parenthesize it as `(value,)`."
     suppress ruff "COM818"
 // A simple statement is a bare tuple exactly when its source ends at a comma (allowing comments and explicit line

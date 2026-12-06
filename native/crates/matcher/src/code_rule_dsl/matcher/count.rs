@@ -57,7 +57,11 @@ impl Count {
     ) -> bool {
         let three = THREE_VALUED.get();
         let saved = three && UNKNOWN.replace(false);
-        let mut found = self.gap.as_ref().and_then(|gap| gap.implied_count(node)).unwrap_or(0);
+        let mut found = self
+            .gap
+            .as_ref()
+            .and_then(|gap| gap.implied_count(node))
+            .unwrap_or(0);
         let mut unknown = 0usize;
         // To the end, a rule looking for a sibling with the same key as a capture bound outside
         // it is tested at the siblings it may match only (`Related::same_key_siblings`).

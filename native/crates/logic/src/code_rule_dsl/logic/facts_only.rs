@@ -166,10 +166,7 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/costs/join_steps.rs", "INSTALL"),
     ("code_rule_dsl/logic/strings.rs", "FUNCTORS"),
     ("code_rule_dsl/logic/strings/functions.rs", "PY_REPR"),
-    ("code_rule_dsl/logic/strings/functions.rs", "PY_PARSES"),
-    ("code_rule_dsl/logic/strings/functions.rs", "PY_CONSECUTIVE_NAMES"),
     ("code_rule_dsl/logic/strings/functions.rs", "TO_PRECISION"),
-    ("code_rule_dsl/logic/plan/corpus/world.rs", "MODULE_RESOLVER"),
     // The guests this thread's runs make while a `Recording` lives (decision 0725), read back to place their
     // findings in the file: state of the run in progress, gone when the recording ends.
     ("code_rule_dsl/logic/plan/corpus/guests.rs", "RECORDED"),
@@ -240,10 +237,29 @@ const STATE: &[(&str, &str)] = &[
     // A thread's last directory of an arena's runs, read again while no atom was added (`made_texts`): where the
     // runs are, the arena's own, not a result kept.
     ("code_rule_dsl/logic/native/setfix/class_site.rs", "MADE_TEXTS_DIR"),
-    // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
-    // not a result kept.
-    ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
-    ("code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS"),
+    // The cone baseline lab's capture (`RERAIL_CONE_CAPTURE`): each run's atoms and capture tables, a measuring aid, not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "ATOMS"),
+    ("code_rule_dsl/logic/native/setfix.rs", "DONE"),
+    ("code_rule_dsl/logic/native/setfix.rs", "JOINS"),
+    ("code_rule_dsl/logic/native/setfix.rs", "LAST_ATOMS"),
+    ("code_rule_dsl/logic/native/setfix.rs", "LAST_TEXT"),
+    ("code_rule_dsl/logic/native/setfix.rs", "NAMED"),
+    ("code_rule_dsl/logic/native/setfix.rs", "PENDING"),
+    ("code_rule_dsl/logic/native/setfix.rs", "READS"),
+    ("code_rule_dsl/logic/native/setfix.rs", "SEEN"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "SEEN"),
+    // The current phase name while profiling (`plan.rs`), a diagnostic, not a result kept.
+    ("code_rule_dsl/logic/plan.rs", "PHASE"),
+    // Background frame-write join handles (`frame.rs`), joined before process exit, not a result kept.
+    ("code_rule_dsl/logic/plan/corpus/frame.rs", "PENDING_PUTS"),
+    // Reusable scratch buffer for memo probe lookups (`memo.rs`): storage, not a result kept.
+    ("code_rule_dsl/logic/plan/corpus/memo.rs", "PROBE_SCRATCH"),
+    // Session-bound phase export & grouping caches (decisions 0728, 0442), scoped to a single session/check.
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "PhaseExportsCache"),
+    ("code_rule_dsl/logic/rr.rs", "GroupingCache"),
+    // Transaction commit callbacks (`connection.rs`) and per-thread write-back handle (`write_back.rs`): live state, not cached results.
+    ("content_store/connection.rs", "AFTER_COMMIT"),
+    ("content_store/write_back.rs", "OWN_WRITER"),
     // A test process's own tape cache path (`corpus::test_tape_cache`): where the store is, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/base.rs", "PATH"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "LAST"),
@@ -279,11 +295,6 @@ const STATE: &[(&str, &str)] = &[
     // The dialect of each run under way and how many of the other dialects' files it read as text (`corpus::lane`,
     // decision 0767): the run's context, gone when it ends.
     ("code_rule_dsl/logic/plan/corpus/lane.rs", "RUNS"),
-    // And the batch's phase runs, by the shared run (decision 0775): each phase once for the batch's programs, dropped
-    // with the batch.
-    ("code_rule_dsl/logic/plan/corpus/phases.rs", "BATCH_PHASES"),
-    // A test's step between a connection's read of its identity and the read's keeping (`#[cfg(test)]`): a hook.
-    ("content_store/atoms.rs", "AFTER_IDENTITY_READ"),
     // The stores this process owns or was refused, with their held locks, and the slot it took of each base store
     // (`corpus::owner`): which files are this process's, not results.
     ("code_rule_dsl/logic/plan/corpus/owner.rs", "CLAIMS"),

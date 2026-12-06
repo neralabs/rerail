@@ -332,11 +332,8 @@ impl Positions {
         let file = std::cell::OnceCell::new();
         let file = || {
             file.get_or_init(|| {
-                let scopes = super::FileScopeSlot::install(
-                    Vec::new(),
-                    None,
-                    tape.has_syntax_error(),
-                );
+                let scopes =
+                    super::FileScopeSlot::install(Vec::new(), None, tape.has_syntax_error());
                 (ast_grep_core::AstGrep::doc(tape.clone()), scopes)
             })
         };
@@ -400,7 +397,9 @@ impl Positions {
 pub struct SiblingPositions {
     positions:
         std::sync::Mutex<std::collections::HashMap<Option<String>, std::sync::Arc<Positions>>>,
-    answers: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<rerail_blocks::vector::Vector<u64>>>>,
+    answers: std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<rerail_blocks::vector::Vector<u64>>>,
+    >,
     /// The answers written in a batch's fact block (`Fact::found`, Q289): each one's byte offset there.
     placed: std::sync::Mutex<std::collections::HashMap<String, usize>>,
 }
@@ -424,7 +423,11 @@ impl SiblingPositions {
     }
 
     /// Where the answer to `question` is in the fact block: written by `place` the first time it is asked.
-    pub(in crate::code_rule_dsl) fn placed(&self, question: &str, place: impl FnOnce() -> Option<usize>) -> Option<usize> {
+    pub(in crate::code_rule_dsl) fn placed(
+        &self,
+        question: &str,
+        place: impl FnOnce() -> Option<usize>,
+    ) -> Option<usize> {
         let mut placed = self.placed.lock().expect("nthChild placed answers");
         if let Some(&at) = placed.get(question) {
             return Some(at);

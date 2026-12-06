@@ -1258,7 +1258,9 @@ pub fn summarize<D: Doc>(
 ) -> (Summary, Option<ScopeTable>) {
     // The table and the summary from one read, where the language makes them so.
     if known.is_none() {
-        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| "W's reference graph: a file's table and summary".into());
+        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| {
+            "W's reference graph: a file's table and summary".into()
+        });
         let pack = language_pack::pack(Family::of(language));
         let both = language_pack::calls_summarize(
             pack,
@@ -1277,7 +1279,9 @@ pub fn summarize<D: Doc>(
         }
     }
     let built = known.is_none().then(|| {
-        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| "W's reference graph: a file's scope table".into());
+        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| {
+            "W's reference graph: a file's scope table".into()
+        });
         ScopeTable::build_in(
             root.clone(),
             language,
@@ -1290,7 +1294,9 @@ pub fn summarize<D: Doc>(
     });
     let table = known.or(built.as_ref().and_then(Option::as_ref));
     let mut summary = {
-        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| "W's reference graph: a file's summary walk".into());
+        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| {
+            "W's reference graph: a file's summary walk".into()
+        });
         let pack = language_pack::pack(Family::of(language));
         language_pack::calls_summary(pack, &root, path, module, table, has_errors)
     };

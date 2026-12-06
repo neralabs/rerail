@@ -991,7 +991,7 @@ HUB(i) :- impmod(i, m), fan_mod(m, k), k >= 4.
     let show = |what: &str, report: &super::super::Report| {
         let spans = crate::code_rule_dsl::logic::profile::spans();
         let cross: f64 = spans.iter().filter(|(p, _)| p.ends_with("/cross") || p.as_str() == "cross").map(|(_, t)| t.total).sum();
-        eprintln!("{what}: strata {:?}, maintained {:?}; cross {cross:.3} s CPU", report.cross_strata, maintained_of(&report));
+        eprintln!("{what}: strata {:?}, maintained {:?}; cross {cross:.3} s CPU", report.cross_strata, maintained_of(report));
         for (path, t) in spans.iter().filter(|(p, _)| p.split_once("session/").is_some_and(|(_, rest)| !rest.contains('/'))) {
             eprintln!("    {:>7.3} s  {path}", t.total);
         }

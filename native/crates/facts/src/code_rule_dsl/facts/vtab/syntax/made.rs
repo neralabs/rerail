@@ -1762,7 +1762,7 @@ impl Batch {
             let made = {
                 // The make's own span: the reading step that asked for it is not charged it (t56 step 1).
                 let _made = profile::span(|| "batch: rows made".to_owned());
-                self.make_rows(&need, self.rows.first(), &[]).and_then(|mut m| {
+                self.make_rows(&need, self.rows.first(), &[], None).and_then(|mut m| {
                     let used: Option<Arc<Vec<u32>>> = m.used.take().map(Arc::new);
                     self.group_rels(m, &need).map(|r| (r, used))
                 })

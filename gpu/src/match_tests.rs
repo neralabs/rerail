@@ -92,6 +92,7 @@ fn sa_dictionary(ps: &[Vec<u8>], size: usize) -> Vec<u8> {
     let mut cands: Vec<(u64, usize, usize)> = Vec::new();
     // The LCP intervals, by a stack of (length, left bound).
     let mut stack: Vec<(usize, usize)> = Vec::new();
+    #[allow(clippy::needless_range_loop)]
     for i in 1..=n {
         let h = if i < n { lcp[i] as usize } else { 0 };
         let mut lb = i - 1;
@@ -111,7 +112,7 @@ fn sa_dictionary(ps: &[Vec<u8>], size: usize) -> Vec<u8> {
             stack.push((h, lb));
         }
     }
-    cands.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    cands.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     let mut have = std::collections::HashSet::new();
     let mut chosen: Vec<&[u8]> = Vec::new();
     let mut used = 0;
@@ -954,10 +955,10 @@ fn rebuild(ar: &AtRest, residual: bool) -> (Vec<u64>, Vec<u32>, Vec<u32>) {
     let (mut slots, mut starts, mut lens) = (vec![0u64; n], vec![0u32; n], vec![0u32; n]);
     // Frames: (node, children so far, last child).
     let mut open: Vec<(u32, u32, u32)> = Vec::with_capacity(64);
-    let (mut li, mut ti, mut start, mut prev_end) = (0, 0, 0u32, 0u32);
+    let (mut li, mut ti, mut prev_end) = (0, 0, 0u32);
     for k in 0..n {
         let i = k as u32;
-        start = prev_end + ar.gap[k];
+        let start = prev_end + ar.gap[k];
         starts[k] = start;
         if let Some(f) = open.last_mut() {
             let (p, idx, last) = *f;
@@ -1295,7 +1296,8 @@ fn suffix_array_device_cost() {
     for (name, s) in &all {
         let s: &[u8] = if cpu { &s[..s.len().min(20_000)] } else { s };
         let (want, _, cpu_s, _) = suffix_array(s);
-        let mut best: Option<(f64, Vec<(f64, usize)>, usize)> = None;
+        type BestRun = (f64, Vec<(f64, usize)>, usize);
+        let mut best: Option<BestRun> = None;
         for _ in 0..3 {
             let (got, rounds, launches, _) = suffix_array_device(&mut q, s, usize::MAX);
             assert!(got.iter().zip(&want).all(|(&g, &w)| g as i32 == w), "{name}: the device's suffix array is not libsais's");

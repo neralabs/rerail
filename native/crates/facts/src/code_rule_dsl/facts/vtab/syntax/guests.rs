@@ -65,15 +65,20 @@ impl Hosts for super::made::Docs {
     }
 }
 
-/// A batch's documents, then (a tape value admitted alone, decision 0431 §8) the chunk's it is admitted to.
+/// A batch's documents, then (a tape value admitted alone, decision 0431 §8) the chunk's it is admitted to and any
+/// previously admitted tape values whose nodes may host a nested tape value (e.g., a quoted annotation inside another).
 pub(super) struct HostsOf<'a> {
     pub(super) docs: &'a super::made::Docs,
     pub(super) outer: Option<&'a super::made::Docs>,
+    pub(super) values: Option<&'a std::collections::BTreeMap<u32, (std::sync::Arc<super::Batch>, usize, bool)>>,
 }
 
 impl Hosts for HostsOf<'_> {
     fn host(&self, key: u32) -> Option<&Projected> {
-        self.docs.host(key).or_else(|| self.outer?.host(key))
+        self.docs
+            .host(key)
+            .or_else(|| self.outer.and_then(|o| o.host(key)))
+            .or_else(|| self.values.and_then(|vs| vs.get(&key)).and_then(|(b, _, _)| b.docs.host(key)))
     }
     fn cell_of(&self, at: i64) -> i64 {
         match self.docs.cell_of(at) {

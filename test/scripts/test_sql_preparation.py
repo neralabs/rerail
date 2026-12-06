@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SQL = ROOT / "native/src/code_rule_dsl/matcher/d_anchors/sql"
+SQL = ROOT / "native/crates/d_anchors/src/code_rule_dsl/matcher/d_anchors/sql"
+FILL_SQL = ROOT / "native/src/code_rule_dsl/matcher/d_anchors/sql/vocabulary-fill.sql"
 
 
 class VocabularyTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class VocabularyTests(unittest.TestCase):
         return re.search(expression, term) is not None
 
     def prepare(self):
-        self.db.execute((SQL / "vocabulary-fill.sql").read_text())
+        self.db.execute(FILL_SQL.read_text())
         self.db.execute("UPDATE vocabulary_predicate SET ready=1 WHERE ready=0")
         self.db.execute("DELETE FROM vocabulary_pending")
 

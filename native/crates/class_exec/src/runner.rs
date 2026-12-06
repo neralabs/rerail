@@ -24,6 +24,8 @@ use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
 use rerail_join_forms::Form;
 use rerail_logic_core::code_rule_dsl::facts::vtab::NO_MEMO;
 
+pub type StepRuns = Vec<Option<(usize, StepJitFn, *mut u8)>>;
+
 /// Resumable execution state for `PreparedCone` across `Ran::Asking` request suspensions (S8).
 pub struct ConeState {
     pub locals: LocalRels,
@@ -33,7 +35,7 @@ pub struct ConeState {
     pub posted_upto: Vec<u32>,
     pub total_rounds: u64,
     /// Pre-compiled fused Tier 1 step-run JIT kernels indexed by `[pipeline][op_idx] -> (run_len, fn, ctx)`.
-    pub step_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>>,
+    pub step_runs: Vec<StepRuns>,
     /// Pre-compiled Tier 2 whole-cone Cranelift JIT kernel (taking `*mut JitConeVtable`).
     pub compiled_cone: Option<ConeJitFn>,
     pub jit_prepared: bool,
@@ -61,13 +63,13 @@ impl ConeState {
             return;
         }
         self.jit_prepared = true;
-        if plan.gates.is_empty() && plan.requests.is_empty() {
-            if let Some((cfn, _)) = jit.compile_cone(plan) {
-                self.compiled_cone = Some(cfn);
-            }
+        if plan.gates.is_empty() && plan.requests.is_empty()
+            && let Some((cfn, _)) = jit.compile_cone(plan)
+        {
+            self.compiled_cone = Some(cfn);
         }
         let mut any_step = false;
-        let mut all_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>> = Vec::with_capacity(plan.pipelines.len());
+        let mut all_runs: Vec<StepRuns> = Vec::with_capacity(plan.pipelines.len());
         for p in &plan.pipelines {
             let nops = p.ops.len();
             let mut row = vec![None; nops];
@@ -220,7 +222,7 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub input_view_indexes: Vec<Vec<ViewHashIndex>>,
     pub locals: LocalRels,
     /// Borrowed pre-compiled fused Tier 1 step-run table (empty when no step JIT is installed).
-    pub step_runs: &'a [Vec<Option<(usize, StepJitFn, *mut u8)>>],
+    pub step_runs: &'a [StepRuns],
     /// Optional row-id window restricting root `Scan`s for morsel / hybrid CPU+GPU execution (`ScanWindow::ALL` = full).
     pub scan_window: ScanWindow,
     /// True while executing the semi-naive step loop of a `ConeStage::Recursive` stage: `HeadFull` / `HeadDelta`
@@ -329,11 +331,11 @@ pub fn run_cone_morsels<R: RunAt + ?Sized>(
     }
     let mut rows = 0u64;
     for (h, info) in plan.heads.iter().enumerate() {
-        if info.role == HeadRole::Exit {
-            if let Some(held) = merged.take_exit(h) {
-                rows += held.n as u64;
-                at.publish_exit(h, held)?;
-            }
+        if info.role == HeadRole::Exit
+            && let Some(held) = merged.take_exit(h)
+        {
+            rows += held.n as u64;
+            at.publish_exit(h, held)?;
         }
     }
     let ns = t0.elapsed().as_nanos() as u64;
@@ -399,7 +401,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     let (width_cap, width_cut) = at.width_limits();
     let mut locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
     locals.set_row_cap_all(width_cap);
-    let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
+    let step_runs_ref: &[StepRuns] = &state.step_runs;
     let mut ctx = ConeRuntimeCtx {
         plan,
         at,
@@ -562,10 +564,10 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
 
                     let mut grew = false;
                     for &h in heads {
-                        if let Some(loc) = ctx.locals.get_mut(h) {
-                            if loc.advance_round() {
-                                grew = true;
-                            }
+                        if let Some(loc) = ctx.locals.get_mut(h)
+                            && loc.advance_round()
+                        {
+                            grew = true;
                         }
                     }
 
@@ -612,19 +614,19 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                                 // Run `after` rules now that this gate opened!
                                 state.total_rounds += 1;
                                 for &pi in steps {
-                                    if g.after.contains(&plan.pipelines[pi].head) {
-                                        if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
-                                            ctx.in_recursive = false;
-                                            state.locals = ctx.locals;
-                                            return Err(e);
-                                        }
+                                    if g.after.contains(&plan.pipelines[pi].head)
+                                        && let Err(e) = run_root_pipeline(&mut ctx, pi, jit)
+                                    {
+                                        ctx.in_recursive = false;
+                                        state.locals = ctx.locals;
+                                        return Err(e);
                                     }
                                 }
                                 for &h in heads {
-                                    if let Some(loc) = ctx.locals.get_mut(h) {
-                                        if loc.advance_round() {
-                                            grew = true;
-                                        }
+                                    if let Some(loc) = ctx.locals.get_mut(h)
+                                        && loc.advance_round()
+                                    {
+                                        grew = true;
                                     }
                                 }
                             }
@@ -672,15 +674,15 @@ fn drain_answers<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, heads: &[us
     for &h in heads {
         let name = ctx.plan.heads[h].name.clone();
         let rows = ctx.at.take_answers(&name);
-        if !rows.is_empty() {
-            if let Some(loc) = ctx.locals.get_mut(h) {
-                for r in rows {
-                    if loc.push_unique(&r).is_some() {
-                        any = true;
-                    }
+        if !rows.is_empty()
+            && let Some(loc) = ctx.locals.get_mut(h)
+        {
+            for r in rows {
+                if loc.push_unique(&r).is_some() {
+                    any = true;
                 }
-                let _ = loc.advance_round();
             }
+            let _ = loc.advance_round();
         }
     }
     any
@@ -689,11 +691,11 @@ fn drain_answers<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, heads: &[us
 fn finish_exits<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, rounds: u64, t0: Instant) -> anyhow::Result<()> {
     let mut rows = 0u64;
     for (h, info) in ctx.plan.heads.iter().enumerate() {
-        if info.role == HeadRole::Exit {
-            if let Some(held) = ctx.locals.take_exit(h) {
-                rows += held.n as u64;
-                ctx.at.publish_exit(h, held)?;
-            }
+        if info.role == HeadRole::Exit
+            && let Some(held) = ctx.locals.take_exit(h)
+        {
+            rows += held.n as u64;
+            ctx.at.publish_exit(h, held)?;
         }
     }
     let ns = t0.elapsed().as_nanos() as u64;
@@ -792,6 +794,7 @@ fn is_dead(rel: &HeldRel, id: u32) -> bool {
 
 /// Scans a `HeldRel` (either `HeldView` or `Rows` blocks) in chunks of `CHUNK` rows, checking `consts`, `tests`, and
 /// `range` inline before handing each full chunk to `on_chunk`.
+#[allow(clippy::too_many_arguments)]
 fn scan_held_rel<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
     rel: &HeldRel,
@@ -915,6 +918,7 @@ fn upper_bound_rows(rows: &rerail_logic_core::code_rule_dsl::facts::rows::Rows, 
 }
 
 /// Scans a `HeldView` directly through its `vtab::Source` (`row_at_memo`), keeping a forward memo across rows.
+#[allow(clippy::too_many_arguments)]
 fn scan_held_view<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
     view: &HeldView,
@@ -972,6 +976,7 @@ fn scan_held_view<R: RunAt + ?Sized>(
 }
 
 /// Scans `LocalRel[h]` over row ids `lo..hi` in chunks of `CHUNK`.
+#[allow(clippy::too_many_arguments)]
 fn scan_local_range<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
     h: usize,
@@ -1074,15 +1079,15 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             continue;
         }
         // 2) Single-op pre-registered `step_kernel` override.
-        if op.is_in_place() {
-            if let Some((step_fn, step_ctx)) = jit.step_kernel(step_digest) {
-                let kept = unsafe { step_fn(step_ctx, chunk as *mut FlatChunk) };
-                if kept == 0 {
-                    return Ok(());
-                }
-                idx += 1;
-                continue;
+        if op.is_in_place()
+            && let Some((step_fn, step_ctx)) = jit.step_kernel(step_digest)
+        {
+            let kept = unsafe { step_fn(step_ctx, chunk as *mut FlatChunk) };
+            if kept == 0 {
+                return Ok(());
             }
+            idx += 1;
+            continue;
         }
 
         match op {
@@ -1358,36 +1363,35 @@ fn probe_source<R: RunAt + ?Sized>(
                 return false;
             }
             // Fast path 1: ByValue (`NODE_ROWS` in block).
-            if form == Form::ByValue && key_cols.len() == 1 && rel.ndead == 0 {
-                if let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) {
-                    if let Some(ix) = ib.relation().find_node_index(rerail_blocks::relation::NODE_ROWS, key_cols[0] as u16, ib.rows) {
-                        let ni = ib.relation().node_index(ix);
-                        let mut hint = 0u32;
-                        matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                        return false;
-                    }
-                }
+            if form == Form::ByValue && key_cols.len() == 1 && rel.ndead == 0
+                && let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n)
+                && let Some(ix) = ib.relation().find_node_index(rerail_blocks::relation::NODE_ROWS, key_cols[0] as u16, ib.rows)
+            {
+                let ni = ib.relation().node_index(ix);
+                let mut hint = 0u32;
+                matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
+                return false;
             }
             // Fast path 2: Group (block hash index in block).
-            if form == Form::Group && rel.ndead == 0 {
-                if let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) {
-                    let mut c16_stack = [0u16; 8];
-                    let c16_dyn: Vec<u16>;
-                    let c16: &[u16] = if key_cols.len() <= 8 {
-                        for (i, &c) in key_cols.iter().enumerate() {
-                            c16_stack[i] = c as u16;
-                        }
-                        &c16_stack[..key_cols.len()]
-                    } else {
-                        c16_dyn = key_cols.iter().map(|&c| c as u16).collect();
-                        &c16_dyn
-                    };
-                    let r = ib.relation();
-                    if r.find_index_from(c16, 0, ib.rows).is_some() {
-                        let (iter, _) = rerail_blocks::relation::own_matching(r, c16, key_vals);
-                        matches.extend(iter);
-                        return false;
+            if form == Form::Group && rel.ndead == 0
+                && let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n)
+            {
+                let mut c16_stack = [0u16; 8];
+                let c16_dyn: Vec<u16>;
+                let c16: &[u16] = if key_cols.len() <= 8 {
+                    for (i, &c) in key_cols.iter().enumerate() {
+                        c16_stack[i] = c as u16;
                     }
+                    &c16_stack[..key_cols.len()]
+                } else {
+                    c16_dyn = key_cols.iter().map(|&c| c as u16).collect();
+                    &c16_dyn
+                };
+                let r = ib.relation();
+                if r.find_index_from(c16, 0, ib.rows).is_some() {
+                    let (iter, _) = rerail_blocks::relation::own_matching(r, c16, key_vals);
+                    matches.extend(iter);
+                    return false;
                 }
             }
             // Fast path 3: Fenced key-led binary search over recorded `lying` runs (handles `SearchKeyLed`,
@@ -1610,20 +1614,19 @@ fn probe_held_view(
         .filter(|&(_, &c)| view.src.indexed(src_cols[c]))
         .min_by_key(|&(_, &c)| view.src.estimated_matches(src_cols[c], false))
         && let Some(cands) = view.src.lookup(src_cols[vc], &[key_vals[ki]])
+        && let Some(ids) = view.ids()
     {
-        if let Some(ids) = view.ids() {
-            for r in cands {
-                let Ok(idx) = ids.binary_search(&(r as u32)) else { continue };
-                let id = idx as u32;
-                if is_dead(rel, id) {
-                    continue;
-                }
-                if key_cols.iter().zip(key_vals).all(|(&c, &v)| view.src.value_memo(r, src_cols[c], memo) == v) {
-                    matches.push(id);
-                }
+        for r in cands {
+            let Ok(idx) = ids.binary_search(&(r as u32)) else { continue };
+            let id = idx as u32;
+            if is_dead(rel, id) {
+                continue;
             }
-            return false;
+            if key_cols.iter().zip(key_vals).all(|(&c, &v)| view.src.value_memo(r, src_cols[c], memo) == v) {
+                matches.push(id);
+            }
         }
+        return false;
     }
 
     let idx = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
@@ -1676,6 +1679,7 @@ fn read_src_val<R: RunAt + ?Sized>(ctx: &ConeRuntimeCtx<'_, R>, src: ProbeSrc, i
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_semi_or_anti<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
     src: ProbeSrc,
@@ -1824,10 +1828,10 @@ fn observe_probe<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, src: ProbeS
     }
     if let ProbeSrc::Input(i) = src {
         let rel = Arc::clone(&ctx.inputs[i]);
-        if !rel.base {
-            if let Some(name) = rel.name.as_deref() {
-                ctx.at.observe(ReadSeen { rel: name, k: rel.k, cols: key_cols, probes, found, test, class: true, rows: rel.len() as u64 });
-            }
+        if !rel.base
+            && let Some(name) = rel.name.as_deref()
+        {
+            ctx.at.observe(ReadSeen { rel: name, k: rel.k, cols: key_cols, probes, found, test, class: true, rows: rel.len() as u64 });
         }
     }
 }

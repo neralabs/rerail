@@ -922,12 +922,12 @@ fn run_in(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, seen: &
                 // Edited in place so it stays ordered before any node opened at `start`. One a
                 // token: a second test at it finds `lost` set.
                 let at_level = mode == 2 || flags >> (mode - 3) & 1 == 1;
-                if at_level && pending > 0 && lost.is_none() && gap(operand, next, at_end) {
-                    if let Some(last) = nodes.last_mut() {
-                        last.start = start;
-                        last.end = start;
-                        lost = Some(last.kind);
-                    }
+                if at_level && pending > 0 && lost.is_none() && gap(operand, next, at_end)
+                    && let Some(last) = nodes.last_mut()
+                {
+                    last.start = start;
+                    last.end = start;
+                    lost = Some(last.kind);
                 }
             }
             SETTLE if mode == 1 => {

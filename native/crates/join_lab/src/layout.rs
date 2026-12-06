@@ -235,7 +235,7 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
             let jw = |k: usize| core::ptr::addr_of!(j.at).cast::<u32>().add(k).read_volatile();
             let pick = |at: u32, own: *mut i64| if at != 0 { arena.add(at as usize - 1) } else { own };
             let witness = if kind == PK_WITNESS_COUNT { (0..(*j.s).agg[0].min(3) as usize).map(|k| (j.bs.add(k), j.w[k] as *const u8, j.wf[k])).collect() } else { Vec::new() };
-            let auto = (kind == PK_ROW_TEXT && !j.g.is_null() && !j.p.is_null()).then(|| (j.g as *const u8, [1, 2, 3, 4].map(|k| *j.p.add(k))));
+            let auto = (kind == PK_ROW_TEXT && !j.g.is_null() && !j.p.is_null()).then(|| (j.g, [1, 2, 3, 4].map(|k| *j.p.add(k))));
             let kept = (kind == PK_ROW_TEXT && !j.vc.is_null() && !j.p.is_null()).then(|| (j.vc as *const u8, *j.p.add(5)));
             Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness, auto, kept }
         })

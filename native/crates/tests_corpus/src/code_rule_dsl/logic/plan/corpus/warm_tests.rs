@@ -175,7 +175,7 @@ fn a_warm_run_with_nothing_to_run_gives_the_per_file_outputs() {
     c.write("pkg/loader.py", "import pickle as p\n\ndef load(b):\n    return p.loads(b)\n");
     c.write("main.py", "from pkg.loader import load\nload(b'x')\n");
     // As the CLI reads a pack's policy files.
-    let rules = crate::source_tree::native().join("../docs/rule-syntax/packs/python");
+    let rules = crate::source_tree::native().join("../packs/python/rules");
     let paths: Vec<PathBuf> = ["bandit-b101-assert-used.rerail", "bandit-b301-pickle.rerail", "ruff-pyi019-custom-type-var-for-self.rerail"].iter().map(|r| rules.join(r)).collect();
     let programs = crate::code_rule_dsl::logic::settings::program_texts_read(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(), vec![None; paths.len()]).unwrap();
     let texts: Vec<&str> = programs.iter().map(String::as_str).collect();

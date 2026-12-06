@@ -1242,13 +1242,15 @@ pub fn lower_module_seeded_written_with_edits(statements: Statements, seeds: &Se
     }
     drop(rules);
     let places = l.unseed(seeded);
-    l.stated = l.prog.input_names().iter().take_while(|r| stated.contains(*r)).count();
-    // The inputs its lowering added are a set, by name: in no order of the clauses that first read them, so a link
-    // of modules orders them as one lowering of them all (`append_fields`).
-    let mut inputs = l.prog.input_names();
-    if inputs[l.stated..].windows(2).any(|w| w[0] > w[1]) {
-        inputs[l.stated..].sort();
-        l.prog.fields().set_inputs(&inputs);
+    // Stated `.input` relations stay first in their written order, even when a lowering-added input (`uses`) was also
+    // present in `seeded.inputs` ahead of them; lowering-added inputs follow sorted so a link of modules orders them
+    // as one lowering of them all (`append_fields`).
+    let (mut own_inputs, mut added_inputs): (Vec<String>, Vec<String>) = l.prog.input_names().into_iter().partition(|r| stated.contains(r));
+    l.stated = own_inputs.len();
+    added_inputs.sort();
+    own_inputs.extend(added_inputs);
+    if own_inputs != l.prog.input_names() {
+        l.prog.fields().set_inputs(&own_inputs);
     }
     l.deps = own_deps;
     let docof = declares_docof.then_some(l.docof_of_locs);
@@ -3888,6 +3890,7 @@ impl Lowerer {
                 let &(_, _, rel, cols) = TAPE_OPS.iter().find(|(f, k, _, _)| *f == name && *k == args.len()).expect("matched");
                 let s = place(self, sub, "tape");
                 out.push(LitAt::Op(n, s));
+                self.uses.insert(rel.to_owned());
                 if !self.prog.has_input(rel) {
                     self.prog.fields().add_input(rel);
                     self.prog.declare_cols(rel, cols.iter().copied());
@@ -3900,6 +3903,7 @@ impl Lowerer {
                 self.hoist(&args[0], base, sub, out, true);
                 let s = place(self, sub, "digest");
                 out.push(LitAt::Op(n, s));
+                self.uses.insert("tree_digest".to_owned());
                 if !self.prog.has_input("tree_digest") {
                     self.prog.fields().add_input("tree_digest");
                     self.prog.declare_cols("tree_digest", [("n", "node"), ("s", "int")]);
@@ -3974,7 +3978,10 @@ impl Lowerer {
                 if rel == "match_all"
                     && args.len() == 3
                     && str_of(self, &args[0]).is_some()
-                    && var_of(self, &args[1]).is_some_and(|n| self.span_container(&n).is_none() && self.kind_bound(&n)) =>
+                    && var_of(self, &args[1]).is_some_and(|n| {
+                        matches!(self.written_rel(lit).as_deref(), Some("node_regex_match" | "match_regex_match"))
+                            || (self.span_container(&n).is_none() && self.kind_bound(&n))
+                    }) =>
             {
                 one(self, &mut |me| me.node_matches(&args))
             }
@@ -4668,6 +4675,7 @@ impl Lowerer {
         }
         let (n, a) = (self.term_tm(n)?, self.term_tm(a)?);
         let within = crate::code_rule_dsl::facts::vtab::syntax::WITHIN;
+        self.uses.insert(within.to_owned());
         self.prog.declare_cols(within, [("n", "node"), ("a", "node")]);
         if !self.prog.has_input(within) {
             self.prog.fields().add_input(within);
@@ -4989,6 +4997,7 @@ impl Lowerer {
         let T::Var(n) = self.tv(subject) else {
             return Err(Error::Syntax(format!("`{pattern}`: a pattern's subject is a variable")));
         };
+        self.uses.insert("ast_match".to_owned());
         if !self.prog.has_input("ast_match") {
             self.prog.fields().add_input("ast_match");
             let cols = [("p", "sym"), ("n", "node"), ("g", "sym"), ("c", "node")];

@@ -345,20 +345,23 @@ fn a_built_text_keys_a_later_probe_by_its_atom() {
 /// `split_dot(q, m, x)`'s split at the last "." (`$q = @cat($m, $x)`, `@contains($x, ".") = 0`: `Step::Split::last`)
 /// past a scan, by class: each part a text made of the whole (`Make::LastDot`). Its parts only looked up (a probe of
 /// `p` by both), made into the head, one compared with a constant, one no step reads (`rf_walk`'s `split_dot(p, p2,
-/// _)`), one a later function reads. Wholes with no ".", a "." first (no row), several, and one last (an empty second part). The class's rows are
-/// the walk's, and the check (each class held to the walk at each call) passes.
+/// _)`), and one a later function reads (whose `Kind::Func` has no CPU class since d56d445326:
+/// `class_code_calls_nothing_of_setfix`, so that form walks, counted unfit, while its rows remain the walk's). Wholes
+/// with no ".", a "." first (no row), several, and one last (an empty second part). The class's rows are the walk's,
+/// and the check (each class held to the walk at each call) passes.
 #[test]
 fn a_split_at_the_last_dot_runs_by_its_class_in_each_form_of_its_parts() {
     let dot = hex(".");
     let forms = [
-        ("looked up", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\npos P v1 v2\nhead v0"), "s"),
-        ("made", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v1 v2"), "ss"),
-        ("compared", format!("cat v0 x:{} v2\ntest contains v2 x:{dot} 0\nhead v0 v2", hex("m3")), "ss"),
-        ("one unread", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v0 v1"), "ss"),
-        // A part read by a later function (`py_qlast`'s `@rr_strlen(m)`): bound by the split.
-        ("read by a function", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nfunc rr_strlen v3 v1\nlt v3 i:3\nhead v1 v2"), "ss"),
+        ("looked up", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\npos P v1 v2\nhead v0"), "s", true),
+        ("made", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v1 v2"), "ss", true),
+        ("compared", format!("cat v0 x:{} v2\ntest contains v2 x:{dot} 0\nhead v0 v2", hex("m3")), "ss", true),
+        ("one unread", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v0 v1"), "ss", true),
+        // A part read by a later function (`py_qlast`'s `@rr_strlen(m)`): bound by the split; `Kind::Func` has no CPU
+        // class since d56d445326 (`class_code_calls_nothing_of_setfix`), so it walks, counted unfit.
+        ("read by a function", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nfunc rr_strlen v3 v1\nlt v3 i:3\nhead v1 v2"), "ss", false),
     ];
-    for (what, rest, cols) in forms {
+    for (what, rest, cols, runs_by_class) in forms {
         let ran = |mode: class_site::Mode| {
             class_site::with_mode(mode, || {
                 let db = connection();
@@ -388,7 +391,7 @@ fn a_split_at_the_last_dot_runs_by_its_class_in_each_form_of_its_parts() {
         assert!(!walked.iter().any(|(a, b)| a.starts_with(".h") || b.starts_with(".h")), "{what}: a \".\" first splits into no row");
         let (by_class, classes) = ran(class_site::Mode::On);
         assert_eq!(by_class, walked, "{what}: the class's rows are the walk's");
-        assert!(classes > 0, "{what}: the rule ran by its class");
+        assert_eq!(classes > 0, runs_by_class, "{what}: class runs {classes} (expected by class: {runs_by_class})");
         ran(class_site::Mode::Check);
     }
 }

@@ -152,8 +152,7 @@ pub fn compile(ssa: &Ssa, data: &[u8], w: u32) -> R<Module> {
 
     // Emit callees (`ssa.funcs[1..]`).
     let mut bodies: Vec<(u32, Vec<u8>)> = Vec::new();
-    for fi in 1..ssa.funcs.len() {
-        let (params, results) = &fn_sigs[fi];
+    for (fi, (params, results)) in fn_sigs.iter().enumerate().take(ssa.funcs.len()).skip(1) {
         let ty_idx = m.intern_type(params, results);
         let code = emit_func(ssa, fi, &layout, &callee_fn_idx)?;
         bodies.push((ty_idx, code));
@@ -1037,6 +1036,7 @@ fn emit_func(ssa: &Ssa, fi: usize, lay: &Layout, callee_idx: &dyn Fn(usize) -> u
     Ok(cg.w.finish())
 }
 
+#[allow(clippy::needless_range_loop)]
 impl<'a> FnCg<'a> {
     fn depth_of(&self, want: Label) -> u32 {
         self.labels
@@ -1328,7 +1328,7 @@ impl<'a> FnCg<'a> {
     fn push_mask64(&mut self, mask: V, r64: usize) {
         let k = self.vals[mask as usize][r64 / 2];
         self.w.get(k);
-        self.w.simd(if r64 % 2 == 0 { 199 } else { 200 }); // i64x2.extend_low/high_i32x4_s
+        self.w.simd(if r64.is_multiple_of(2) { 199 } else { 200 }); // i64x2.extend_low/high_i32x4_s
     }
 
     /// Return default values from the current function (leaving `fail_addr` untouched).

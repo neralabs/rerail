@@ -5,12 +5,12 @@ use super::api::{
     CodeRuleDslWorkspace, LAST_APPLY_STORAGE_RETRIES, LAST_APPLY_UNPUBLISHED_FILES,
     ON_STORAGE_ATTACHED, StorageAttachment, WorkspaceApplyTask,
 };
+use super::fixtures::{WORKSPACE_TEST_SLOT, git, result_page};
 use super::persisted::{AFTER_FILES_PUBLISHED, LEASE_RENEWAL_ATTEMPTS};
 use super::secret_names::SecretNamePatterns;
 use super::storage::storage_context_in;
-use super::fixtures::{WORKSPACE_TEST_SLOT, git, result_page};
 use super::{STORE_BUSY_COOLDOWN, TEST_STORE_BUSY_CLOCK_ADVANCE, TEST_UNPUBLISHED_RESIDENT_BYTES};
-use crate::code_rule_dsl::{CompiledCodeRuleDsl};
+use crate::code_rule_dsl::CompiledCodeRuleDsl;
 use crate::content_store::{
     AFTER_GIT_TREE_TRANSACTION, BUSY_ATTEMPT_HOOK, BUSY_DEADLINE_OVERRIDE, BUSY_TIMEOUT_OVERRIDE,
     BUSY_WAIT_HOOK, CLOCK_OFFSET, ContentStore, MAX_COLLECTION_BATCH,
@@ -130,7 +130,11 @@ fn needle_code_rule_reporting(code: &str) -> CompiledCodeRuleDsl {
             "forbid": { "regex": { "pattern": "NEEDLE", "source": "file.content" } }
         }]
     });
-    crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap()
 }
 
@@ -1206,7 +1210,10 @@ fn a_completion_inside_the_busy_window_makes_no_store_write() {
 
     window.pass_window();
     workspace.completion_task().compute().unwrap();
-    assert!(completed() > 0, "once the window passed the clean directories are recorded");
+    assert!(
+        completed() > 0,
+        "once the window passed the clean directories are recorded"
+    );
     workspace.close();
 }
 
@@ -1861,7 +1868,8 @@ fn the_store_never_holds_a_file_named_like_one_holding_secrets() {
             "maxFiles": 100, "maxGraphDepth": 16, "maxSourceBytes": 1000000,
             "maxVisitedNodes": 100000, "maxWitnesses": 10000 }
     });
-    let code_rule = crate::code_rule_dsl::rule_api::compile(&json!({
+    let code_rule = crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": "secret-needle", "revision": 1, "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] },
             "clauses": [{
@@ -1870,7 +1878,10 @@ fn the_store_never_holds_a_file_named_like_one_holding_secrets() {
                 "forbid": { "regex": { "pattern": "NEEDLE", "source": "file.content" } }
             }]
         })
-        .to_string(), "json", &capabilities.to_string())
+        .to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let mut workspace = CodeRuleDslWorkspace::new();
     workspace.add_code_rule(&code_rule, None).unwrap();

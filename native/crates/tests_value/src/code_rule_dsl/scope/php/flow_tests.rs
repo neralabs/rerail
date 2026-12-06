@@ -107,7 +107,13 @@ fn php_bindings_and_occurrences_agree_with_php_parser() {
             expected.insert(sites[0].0, (name, sites, occurrences));
         }
         variables += expected.len();
-        let line = |start: u64| crate::code_rule_dsl::lines::line_of(&source, crate::code_rule_dsl::language::GrammarDialect::Php, start as usize);
+        let line = |start: u64| {
+            crate::code_rule_dsl::lines::line_of(
+                &source,
+                crate::code_rule_dsl::language::GrammarDialect::Php,
+                start as usize,
+            )
+        };
         for (start, variable) in &expected {
             match rerail.get(start) {
                 Some(found) if found == variable => {}
@@ -257,11 +263,17 @@ fn php_flow_agrees_with_traced_runs() {
             for (name, chain) in table.bindings.in_scope(scope as u32) {
                 for (index, binding) in chain.iter().enumerate() {
                     let start = u64::from(binding.name.expect("a name node").start);
-                    starts.insert(start, (scope as u32, name.clone(), index));
+                    starts.insert(start, (scope as u32, name, index));
                 }
             }
         }
-        let line = |start: u64| crate::code_rule_dsl::lines::line_of(&source, crate::code_rule_dsl::language::GrammarDialect::Php, start as usize);
+        let line = |start: u64| {
+            crate::code_rule_dsl::lines::line_of(
+                &source,
+                crate::code_rule_dsl::language::GrammarDialect::Php,
+                start as usize,
+            )
+        };
         let mut traced = BTreeSet::new();
         for record in records.as_array().expect("records") {
             bindings += 1;
@@ -278,7 +290,7 @@ fn php_flow_agrees_with_traced_runs() {
                 .bindings
                 .iter()
                 .map(|&(scope, index)| {
-                    let binding = &table.bindings.of(scope as u32, name).unwrap()[index];
+                    let binding = &table.bindings.of(scope, name).unwrap()[index];
                     i64::from(binding.name.expect("a name node").start)
                 })
                 .collect();

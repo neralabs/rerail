@@ -16,7 +16,11 @@ fn oracle_dir() -> PathBuf {
 }
 
 fn line_of(source: &str, offset: usize) -> u64 {
-    crate::code_rule_dsl::lines::line_of(source, crate::code_rule_dsl::language::GrammarDialect::Php, offset) as u64
+    crate::code_rule_dsl::lines::line_of(
+        source,
+        crate::code_rule_dsl::language::GrammarDialect::Php,
+        offset,
+    ) as u64
 }
 
 /// What Rerail answers at one call node.
@@ -107,7 +111,7 @@ fn answers(
                 None => Answer::NoEdge,
                 Some(Callee::Open) => Answer::Unknown,
                 Some(Callee::Name(name)) => {
-                    let (defs, open) = graph.link_of(&Name::new(Family::Php, &name));
+                    let (defs, open) = graph.link_of(Name::new(Family::Php, &name));
                     if open {
                         Answer::Unknown
                     } else {

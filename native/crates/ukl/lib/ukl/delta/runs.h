@@ -69,6 +69,10 @@ UKL_INLINE bool runs_same(CBlk r, uint32_t a, uint32_t b) {
 // Place `k`'s value indexed, its diff `d` (its cells written): its slot claimed by compare-and-swap, a slot another
 // place holds compared by that place's cells (fenced: written before its claim), its diff into the slot's net, its
 // digest's move into the block's, the low word's carry into the high one (`RunsW::index`).
+// Sharing plain cells between groups within a dispatch requires `UKL_SHARE` (`<ukl/msg.h>`): on WebGPU and OpenCL C
+// 1.2 (`UKL_SHARE` 0) nothing orders those writes within one launch, so `runs_index` and `runs_diff` are not defined
+// there while the readers above and `runs_digest` below stay available everywhere (including `<ukl/delta/trace.h>`).
+#if UKL_SHARE
 UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     uint64_t h = runs_row_digest(r, k);
     ukl_share_fence();
@@ -127,6 +131,7 @@ UKL_INLINE void runs_diff(Blk r, uint32_t k, int32_t d) {
     I32(r, U64(r, RUNS_DIFF_AT) + 4u * k) = d;
     runs_index(r, k, d);
 }
+#endif
 
 // Its pairs' move of the state digest.
 UKL_INLINE uint64_t runs_digest(CBlk r) { return (uint64_t)U32(r, RUNS_DIGEST_HI_AT) << 32 | (uint64_t)U32(r, RUNS_DIGEST_LO_AT); }

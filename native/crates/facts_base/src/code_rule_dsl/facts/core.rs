@@ -203,7 +203,7 @@ fn kept_tape(keep: bool, file: &dyn SourceFile, grammar: &Arc<crate::code_rule_d
         return Ok(None);
     }
     let _restore = crate::code_rule_dsl::logic::profile::span(|| "tape restore for the matchers".into());
-    let image = match grammar.lang.embeds().is_empty() {
+    let image = match grammar.lang.program_embeds().is_empty() {
         true => None,
         false => crate::code_rule_dsl::tape::TapeImage::parse(grammar, file.source(), &|| false).transpose()?,
     };
@@ -321,7 +321,14 @@ pub fn build_fragment(file: &dyn SourceFile, fragment: Fragment) -> Result<Built
     let language = file_language(file).ok_or_else(|| format!("{} has no grammar", file.language()))?;
     let grammar = Grammar::embedded(language)?;
     let Some(image) = TapeImage::parse_from(&grammar, file.source(), fragment.start, &|| false) else { return Ok(Built::Unparsed) };
-    facts_of_image(file, &grammar, image?.primary, crate::code_rule_dsl::lines::terminators(language), false).map(|(built, _)| built)
+    // A fragment (decision 0466, e.g. a Python `type` annotation) is not a whole file of its dialect: its syntax
+    // verdict is its fragment parser's tape (which writes an `ERROR` root on refusal), never a module parser.
+    facts_of_image(file, &grammar, image?.primary, crate::code_rule_dsl::lines::terminators(language), false).map(|(mut built, _)| {
+        if let Built::Facts(ref mut facts) = built {
+            facts.tape_verdict = true;
+        }
+        built
+    })
 }
 
 /// [`build_with_tape`] of an embedded program (decision 0431 §4), read off the tape or tree its embedder parsed
@@ -611,7 +618,9 @@ fn build_in_wave_as(
         // Found: the programs recorded with its tape, where they are known.
         None => {
             let mut facts = facts;
-            if fragment.is_none() {
+            if fragment.is_some() {
+                facts.tape_verdict = true;
+            } else {
                 facts.programs = found.and_then(crate::content_store::TapeFrame::programs).and_then(|stored| stored_programs(stored, language, file.source().len()));
             }
             Built::Facts(facts)

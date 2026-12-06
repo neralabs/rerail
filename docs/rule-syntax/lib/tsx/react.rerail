@@ -205,7 +205,7 @@ create_dom(c) :- create_tag(c, x), glob("[a-z]**", x).
 .decl class_component(k: node)
 class_component(k) :- superclass(k, s), component_base(s).
 class_component(k) :- class_target(k, t), next_sibling(c, t), kind(c, "comment"), jsdoc_extends(c),
-    end_line(c, ce), line(t, ts), ts - ce <= 1.
+    node_end_line_number(c, ce), node_line_number(t, ts), ts - ce <= 1.
 // superclass(k, s): the expression after `extends`, parentheses skipped. TypeScript wraps it in an extends_clause:
 // class A extends React.Component<P> { … }.
 .decl superclass(k: node, s: node)

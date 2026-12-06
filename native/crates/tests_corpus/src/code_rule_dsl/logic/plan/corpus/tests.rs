@@ -316,7 +316,7 @@ fn the_cross_file_part_is_maintained_from_its_frames_in_a_new_process() {
     std::fs::write(src.join("pkg/loader.py"), "import pickle as p\n\ndef load(b):\n    return p.loads(b)\n").unwrap();
     std::fs::write(src.join("main.py"), "from pkg.loader import load\nload(b'x')\n").unwrap();
     std::fs::write(src.join("other.py"), "import json\njson.loads('1')\n").unwrap();
-    let rules = crate::source_tree::native().join("../docs/rule-syntax/packs/python");
+    let rules = crate::source_tree::native().join("../packs/python/rules");
     let programs: Vec<String> = ["bandit-b301-pickle.rerail", "bandit-b307-eval.rerail"].iter().map(|r| crate::code_rule_dsl::logic::settings::program_text(&rules.join(r)).unwrap()).collect();
     let texts: Vec<&str> = programs.iter().map(String::as_str).collect();
     let (maintained, _) = edit(
@@ -1918,7 +1918,7 @@ fn the_run_after_a_cold_one_writes_nothing() {
 #[test]
 fn the_run_after_a_cold_one_with_tape_values_writes_nothing() {
     let temp = tempfile::tempdir().unwrap();
-    let c408 = rerail_store::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-c408-unnecessary-collection-call.rerail");
+    let c408 = rerail_store::source_tree::native().join("../packs/python/rules/ruff-c408-unnecessary-collection-call.rerail");
     let files = [("pkg/__init__.py", ""), ("pkg/a.py", "from typing import List\n\na: \"dict()\" = {}\nb: List[\"list()\"] = []\n"), ("main.py", "c: \"tuple()\" = ()\n")];
     cold_then_warm(temp.path(), Some(&c408), &files, &mut None);
 }
@@ -1938,7 +1938,7 @@ fn the_run_after_a_cold_one_through_a_phase_writes_nothing() {
 #[test]
 fn the_run_after_a_cold_one_of_a_names_policy_writes_nothing() {
     let temp = tempfile::tempdir().unwrap();
-    let c408 = rerail_store::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-c408-unnecessary-collection-call.rerail");
+    let c408 = rerail_store::source_tree::native().join("../packs/python/rules/ruff-c408-unnecessary-collection-call.rerail");
     let files = [("pkg/__init__.py", ""), ("pkg/a.py", "from typing import List\n\na: dict = dict()\nb: List[int] = list()\n"), ("main.py", "c = tuple()\n")];
     cold_then_warm(temp.path(), Some(&c408), &files, &mut None);
 }
@@ -2123,7 +2123,7 @@ fn a_string_tests_inequality_runs_natively() {
 fn one_corpus_run_for_a_parent() {
     let (Some(src), Some(out)) = (std::env::var_os("RERAIL_CHILD_RUN"), std::env::var_os("RERAIL_CHILD_OUT")) else { return };
     // `RERAIL_CHILD_PROGRAM=<file.rerail>`: that rule file, else the pickle pack's.
-    let rules = crate::source_tree::native().join("../docs/rule-syntax/packs/python");
+    let rules = crate::source_tree::native().join("../packs/python/rules");
     let file = std::env::var_os("RERAIL_CHILD_PROGRAM").map_or_else(|| rules.join("bandit-b301-pickle.rerail"), std::path::PathBuf::from);
     let program = crate::code_rule_dsl::logic::settings::program_text(&file).unwrap();
     // `RERAIL_CHILD_RUNS=<n>`: n runs in this one process, as a daemon's or `repeat`'s; under `RERAIL_CHILD_SESSION`,
@@ -2215,7 +2215,7 @@ fn a_pair_of_programs_asking_for_an_attribute_through_the_library_stratifies() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/a.py"), "from typing import Generic, Literal, TypeVar\nT = TypeVar('T')\nx: Literal[1, 1]\nclass C(Generic[T], int): pass\n").unwrap();
-    let rules = crate::source_tree::native().join("../docs/rule-syntax/packs/python");
+    let rules = crate::source_tree::native().join("../packs/python/rules");
     let programs: Vec<String> = ["ruff-pyi062-duplicate-literal-member.rerail", "ruff-pyi059-generic-not-last-base-class.rerail"]
         .iter()
         .map(|r| crate::code_rule_dsl::logic::settings::program_text(&rules.join(r)).unwrap())
@@ -2398,6 +2398,7 @@ fn every_switch_lowering_reads_is_classified() {
         "RERAIL_MERGE_WHY",
         "RERAIL_SPLIT_CHECK",
         "RERAIL_SPLIT_DUMP",
+        "RERAIL_NODE_CROSSINGS",
         "RERAIL_DEMAND_DUMP",
         "RERAIL_PREPARED_TRACE",
         // Whether the program reads the relations its stage derives from the stage's entries (decision 0734): the cut
@@ -4435,14 +4436,14 @@ root(n) :- kind(n, "function_definition"), package_field(".", "type", "module").
 none(n) :- kind(n, "function_definition").
 .output none
 .decl tsx_names__target_at(p: symbol, s: symbol, t: symbol)
-.decl tsx_names__module(m: symbol, d: doc)
+.decl tsx_names__resolved(k: symbol, q: symbol)
 .decl tgt(d: number, s: symbol, t: symbol)
 tgt(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
 .decl resolved(n: node, t: symbol)
-resolved(n, t) :- kind(n, "identifier"), text(n, s), docof(n, d), tgt(d, s, t), tsx_names__module(t, _).
+resolved(n, t) :- kind(n, "identifier"), text(n, s), docof(n, d), tgt(d, s, t), tsx_names__resolved(t, _).
 .output resolved
 .decl other(n: node, t: symbol)
-other(n, t) :- kind(n, "identifier"), text(n, t), tsx_names__module(t, _).
+other(n, t) :- kind(n, "identifier"), text(n, t), tsx_names__resolved(t, _).
 .output other
 "#).unwrap();
     let v = crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap();
@@ -5135,7 +5136,7 @@ fn a_pass_kept_rows_are_bound_in_a_chunk_that_admits_no_value() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("pass-kept-empty");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.py"), "x = 1\n").unwrap();
-    let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/rule-syntax/packs/python");
+    let pack = crate::source_tree::native().join("../packs/python/rules");
     let async100 = std::fs::read_to_string(pack.join("ruff-async100-cancel-scope-no-checkpoint.rerail")).unwrap();
     let pyi050 = "\
 .policy \"t:pyi050-before\" revision 1
@@ -5389,7 +5390,7 @@ script_reads(x) :- vtemplate_script_ref(_, x).
 /// shadowed by a v-for's alias is found; a name only the template reads (`items`) is no shadow.
 #[test]
 fn no_template_shadow_reads_the_scripts_names_of_its_context() {
-    let policy = crate::source_tree::native().join("../docs/rule-syntax/packs/vue/eslint-plugin-vue-no-template-shadow.rerail");
+    let policy = crate::source_tree::native().join("../packs/vue/rules/eslint-plugin-vue-no-template-shadow.rerail");
     let policy = std::fs::read_to_string(policy).unwrap();
     assert!(policy.contains("vscript_name"), "the policy reads the script's names of its context");
     let file = ("a.vue", "<script setup>\nconst item = 1\n</script>\n<template>\n  <ul><li v-for=\"item in items\">{{ item }}</li><li v-for=\"x in items\">{{ x }}</li></ul>\n</template>\n");
@@ -5492,7 +5493,7 @@ fn findings_alone(name: &str, file: (&str, &str), program: &str, rel: &str) -> (
 /// contexts' alone, and no-mutating-props, which reads both contexts, over every case's component, each in a
 /// directory of its own (`case<k>/a.vue`). A case's findings in the pack are its policy's in its file.
 fn vue_pack_cases(cases: &[(&str, String, &str, Vec<&str>)]) {
-    let read = |policy: &str| std::fs::read_to_string(crate::source_tree::native().join(format!("../docs/rule-syntax/packs/vue/eslint-plugin-vue-{policy}.rerail"))).unwrap();
+    let read = |policy: &str| std::fs::read_to_string(crate::source_tree::native().join(format!("../packs/vue/rules/eslint-plugin-vue-{policy}.rerail"))).unwrap();
     let mut policies: Vec<&str> = cases.iter().map(|c| c.0).chain(["no-template-shadow", "no-mutating-props"]).collect();
     policies.sort_unstable();
     policies.dedup();
@@ -6211,7 +6212,7 @@ HUB(i) :- impmod(i, m), hub(m).
     let (report, kept, want) = &runs[1];
     assert_eq!(paths_of(want), ["a.py", "b.py"]);
     assert_eq!(kept, want);
-    let again: Vec<_> = with_stages(report).flat_map(|r| r.cross_again.iter().map(|(k, n)| (k.clone(), *n))).collect();
+    let again: Vec<_> = with_stages(report).flat_map(|r| r.cross_again.iter().map(|(k, n)| (*k, *n))).collect();
     assert!(again.is_empty(), "no stratum is derived again: {again:?}");
     assert!(with_stages(report).map(|r| r.cross_maintained.0).sum::<usize>() > 0, "the count is maintained");
 }
@@ -6334,7 +6335,7 @@ fn an_input_nothing_produces_is_an_error_and_an_unstated_extension_is_empty() {
         super::run(&program, &dir.join("ws"), None, &dir.join(out), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18)
     };
     let missing = run(
-        ".language python\n.decl nobody_makes(path: symbol)\n.input nobody_makes\n.decl hit(p: symbol)\nhit(p) :- doc(_, p, _), nobody_makes(p).\n.output hit\n",
+        ".language python\n.decl nobody_makes(path: symbol)\n.input nobody_makes\n.decl doc_path(d: doc, p: symbol)\ndoc_path(d, p) :- doc(d, p, _).\n.decl hit(p: symbol) cross_file\nhit(p) :- doc_path(_, p), nobody_makes(p).\n.output hit\n",
         "missing",
     );
     let err = missing.err().expect("an input nothing produces fails the run").to_string();
@@ -6572,10 +6573,10 @@ in_ann_tree(e) :- ann_tree(t), within(e, t).
 .decl ann_host_up(e: node, h: node)
 ann_host_up(e, h) :- in_ann_tree(e), host_node(e, h).
 ann_host_up(e, h) :- ann_host_up(e, m), host_node(m, h).
-.decl guest_file(e: node)
-guest_file(e) :- ann_host_up(e, h), !host_node(h, _), docof(h, _).
+.decl guest_file(e: node, h: node)
+guest_file(e, h) :- ann_host_up(e, h), !host_node(h, _), docof(h, _).
 .decl found(l: number)
-found(l) :- in_ann_tree(c), kind(c, "call"), guest_file(c), line(c, l).
+found(l) :- in_ann_tree(c), kind(c, "call"), guest_file(c, h), node_line_number(h, l).
 .output found
 "#,
         )
@@ -6594,7 +6595,7 @@ found(l) :- in_ann_tree(c), kind(c, "call"), guest_file(c), line(c, l).
         run("rows.sqlite")
     };
     let lines = |ls: &[&str]| ls.iter().map(|l| vec![(*l).to_owned()]).collect::<Vec<_>>();
+    assert_eq!(native, rows, "native reach index vs rows");
     assert_eq!(native, lines(&["1", "2", "3", "5"]), "every call in a type string, by the reach's whole closure");
-    assert_eq!(native, rows);
     let _ = std::fs::remove_dir_all(&dir);
 }

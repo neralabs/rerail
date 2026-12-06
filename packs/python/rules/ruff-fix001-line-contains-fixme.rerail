@@ -11,7 +11,7 @@
 //   # FIXMES                     not reported: not the whole word
 #include "python/misc-comments.rerail"
 
-.violation FIX001(at: span, d: symbol) code "FIX001"
+.violation FIX001(at: match, d: symbol) code "FIX001"
     "Fix the bug this `{d}` comment describes, then remove the `{d}` note; if the fix belongs in a separate change, leave the note until that change lands."
     suppress ruff "FIX001"
-FIX001(D, d) :- fixme_tag(_, "fixme", D), text(D, d).
+FIX001(D, d) :- fixme_tag(_, "fixme", D), match_text(D, d).

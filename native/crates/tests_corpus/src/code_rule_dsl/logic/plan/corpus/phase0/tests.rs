@@ -558,16 +558,16 @@
         assert_eq!(back.plan, graph.plan, "the module plan");
         assert_eq!(back.lowered, graph.lowered, "the modules' images");
         assert_eq!(back.digests, graph.digests, "the modules' digests");
-        // A rule file outside the library, including a pack's table beside it (`../packs/…`), as the bench's rules do.
+        // A rule file outside the library, including a pack's table beside it (`../../../packs/…`), as the rules do.
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("r.rerail"), "#include \"python/ruff-classes.rerail\"\n#include \"../packs/python/ruff-ruf013-implicit-optional.stdlib.rerail\"\n.decl k(m: symbol)\nk(m) :- stdlib_module(m).\n.output k\n").unwrap();
+        std::fs::write(dir.path().join("r.rerail"), "#include \"python/ruff-classes.rerail\"\n#include \"../../../packs/python/rules/lib/ruff-ruf013-implicit-optional.stdlib.rerail\"\n.decl k(m: symbol)\nk(m) :- stdlib_module(m).\n.output k\n").unwrap();
         let seed = super::Seed::File(dunce::canonicalize(dir.path().join("r.rerail")).unwrap());
         let graph = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
         let back = graph.kept_and_read().expect("the graph read back from its facts");
         assert!(!graph.plan.is_empty(), "{}", graph.describe());
-        // The pack's table keeps its include's spelling here (`lib/../packs/…`, a module of the library, decision 0639
+        // The pack's table keeps its include's spelling here (`lib/../../../packs/…`, a module of the library, decision 0639
         // §2), and is the program's canonical `packs/…` spelled once (`Library::scope`).
-        let table = lib.join("../packs/python/ruff-ruf013-implicit-optional.stdlib.rerail");
+        let table = lib.join("../../../packs/python/rules/lib/ruff-ruf013-implicit-optional.stdlib.rerail");
         assert_eq!(crate::code_rule_dsl::logic::rr::one_spelling(&table), dunce::canonicalize(&table).unwrap(), "one spelling");
         assert_eq!(format!("{back:#?}"), format!("{graph:#?}"), "the graph, as its facts keep it");
     }

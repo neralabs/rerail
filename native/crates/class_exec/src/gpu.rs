@@ -43,11 +43,11 @@ pub struct GpuExecutionReport {
 
 /// Returns `true` if a non-CPU GPU device (Metal, CUDA, OpenCL) is available in this process.
 pub fn gpu_available() -> bool {
-    #[cfg(feature = "device")]
+    #[cfg(all(feature = "device", not(target_family = "wasm")))]
     {
         rerail_accel_gpu::gpu::join::device().is_ok_and(|d| !d.is_cpu())
     }
-    #[cfg(not(feature = "device"))]
+    #[cfg(not(all(feature = "device", not(target_family = "wasm"))))]
     {
         false
     }
@@ -121,7 +121,7 @@ pub fn gpu_chain_names(plan: &ConePlan, pi: usize) -> Option<Vec<&'static str>> 
             _ => return None,
         }
     }
-    if !KERNELS.iter().any(|c| *c == names.as_slice()) {
+    if !KERNELS.contains(&names.as_slice()) {
         return None;
     }
     Some(names)
@@ -285,12 +285,14 @@ fn build_scan_part(
     Ok(part)
 }
 
+type ProbeProg = (Vec<(Val, usize)>, Vec<usize>, RowProg, Option<usize>);
+
 fn build_probe_prog(
     keys: &[(usize, KeyPlan)],
     binds: &[(usize, usize)],
     tests: &[(usize, usize)],
     extra_col: Option<usize>,
-) -> (Vec<(Val, usize)>, Vec<usize>, RowProg, Option<usize>) {
+) -> ProbeProg {
     let mut all_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let kv: Vec<(Val, usize)> = keys.iter().map(|&(c, k)| (to_val(k), c)).collect();
     let mut at = |rc: usize| -> usize {
@@ -338,7 +340,7 @@ pub struct GpuPipelineOut {
 
 /// Dispatches `prep` on the GPU over shared input blocks restricted to `window` `[lo..hi)`.
 /// Returns `Ok(None)` if the device is unavailable or a 64-bit `Sum` aggregate overflowed (`ran.over`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub fn run_prepared_gpu(
     plan: &ConePlan,
     pi: usize,
@@ -492,7 +494,7 @@ pub fn run_prepared_gpu(
     Ok(Some(GpuPipelineOut { part: head_part, rows: written, launches: ran.launches, seconds: ran.seconds }))
 }
 
-#[cfg(not(feature = "device"))]
+#[cfg(not(all(feature = "device", not(target_family = "wasm"))))]
 pub fn run_prepared_gpu(
     _plan: &ConePlan,
     _pi: usize,
@@ -624,11 +626,11 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
                 dst.capped = true;
             }
         }
-        if let Some(ref cpu_locals) = cpu_locals_opt {
-            if let Some(src) = cpu_locals.get(prep.head) {
-                cpu_rows = src.len();
-                dst.merge_from(src);
-            }
+        if let Some(ref cpu_locals) = cpu_locals_opt
+            && let Some(src) = cpu_locals.get(prep.head)
+        {
+            cpu_rows = src.len();
+            dst.merge_from(src);
         }
     }
 
@@ -638,11 +640,11 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
 
     let mut merged_rows = 0u32;
     for (h, info) in plan.heads.iter().enumerate() {
-        if info.role == HeadRole::Exit {
-            if let Some(held) = merged.take_exit(h) {
-                merged_rows += held.n as u32;
-                at.publish_exit(h, held)?;
-            }
+        if info.role == HeadRole::Exit
+            && let Some(held) = merged.take_exit(h)
+        {
+            merged_rows += held.n as u32;
+            at.publish_exit(h, held)?;
         }
     }
     let wall_ns = t0.elapsed().as_nanos() as u64;

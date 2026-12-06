@@ -66,7 +66,12 @@ input_rel(d, rel) :- kind(io, "io_directive"), text(io, s), match("\\s*\\.input\
 // constants or functions, and a rule reading one joins no document by it.
 .decl nowhere_input(rel: symbol) cross_file staged
 nowhere_input(rel) :- input_rel(_, rel), kind(d, "declaration"), field(d, "name", n), text(n, rel), !located_col(rel),
-    !core_decl(_, rel), !bound_by_run(rel).
+    !core_decl(_, rel), !bound_by_run(rel), !keyed_setting(_, rel).
+// keyed_setting(rel): a library `.decl` declaring a setting (`keyed`, `by_path`, or `setting`, decision 0710): the
+// run binds it once beside every chunk, as core.rerail's `.keyed` settings are.
+.decl keyed_setting(d: doc, rel: symbol) cross_file staged
+keyed_setting(f, rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel), child(d, q, _), kind(q, "identifier"),
+    q != n, text(q, k), (k = "keyed" ; k = "by_path" ; k = "setting"), docof(d, f).
 // bound_by_run(rel): an input the run binds once beside every chunk, as core's are, though a library declares it:
 // the selected tree (`phased::SELECTION`), the host's grammar registry, a program image's kind sets (`view::Given`).
 .decl bound_by_run(rel: symbol) cross_file staged

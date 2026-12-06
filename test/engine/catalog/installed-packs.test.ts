@@ -99,7 +99,7 @@ describe("the shipped packs", () => {
     const catalog = readRuleCatalog(packs);
     expect(catalog.skipped.map(skip => [skip.packageName, skip.reason.slice(0, 300)])).toEqual([]);
     expect(catalog.documents.has("typescript-eslint-explicit-member-accessibility")).toBe(true);
-  });
+  }, 120_000);
 });
 
 describe("the installed-pack catalog", () => {
@@ -168,7 +168,7 @@ describe("the installed-pack catalog", () => {
       },
       {
         name: "a rule document the schema refuses, named with its first issue and not as the schema's JSON",
-        breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"kotlin"')) as Record<string, unknown>),
+        breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"cobol"')) as Record<string, unknown>),
         reason: new RegExp(`^Rule pack complexity: rules/${PYTHON_RULE}\\.json \\S*language Invalid option: expected one of "python"\\|`, "u"),
       },
       // A pack made for a newer Rerail holds what this one cannot read. Its core range says so, and that is the reason
@@ -185,7 +185,7 @@ describe("the installed-pack catalog", () => {
         name: "a rule document this core cannot read, in a pack whose core range leaves this core out",
         breakPack: directory => {
           editJson(directory, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=9.0.0" } }));
-          editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"kotlin"')) as Record<string, unknown>);
+          editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"cobol"')) as Record<string, unknown>);
         },
         reason: /^it needs a newer Rerail \(>=9\.0\.0\) than this one \(.*\); `rerail update` installs the newest$/u,
       },

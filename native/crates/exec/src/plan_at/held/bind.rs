@@ -25,8 +25,8 @@ impl Held {
         match s {
             Source::Native(t) => self.derived(t).ok_or_else(|| format!("no native relation {t}")),
             Source::Input(key) => match self.input(key) {
-                Some(rec) => Ok(rec),
-                None => self.bind_input(db.ok_or_else(|| format!("{s:?}: an input not filed, and no connection to bind it over"))?, key, atom),
+                Some(rec) if !rec.stale() => Ok(rec),
+                _ => self.bind_input(db.ok_or_else(|| format!("{s:?}: an input not filed, and no connection to bind it over"))?, key, atom),
             },
             Source::Version(t, ver) => self.version(t, *ver),
             Source::Delta(_) | Source::Full(_) => Err(format!("{s:?}: a component relation, read by the component")),
@@ -123,6 +123,7 @@ impl Held {
 
     /// The versions given for a batch's `table` (`give_versions`): each a view of every row of its source, its columns
     /// `cols` (`None`: every column in order), filed (old, minus, plus, now) and returned.
+    #[allow(clippy::type_complexity)]
     pub fn give_versions(&self, table: &str, types: &[u8], given: [(Arc<dyn vtab::Source>, Option<Vector<usize>>); 4]) -> [Arc<HeldRel>; 4] {
         let k = types.len();
         let vers = ["old", "minus", "plus", "now"];

@@ -89,8 +89,10 @@ fn a_blade_tape_holds_its_compiled_view_as_a_php_document() {
     let grammar = Grammar::new(GrammarDialect::Blade).expect("grammar");
     let image = crate::code_rule_dsl::blade::tape::encode_template(&grammar, source, &|| false)
         .expect("encodes");
-    let host = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| false)
-        .expect("restores");
+    let host = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &image, &|| {
+        false
+    })
+    .expect("restores");
     let errors = host.syntax_error_ranges();
     assert!(!errors.is_empty());
     let guests = host.guests().expect("owned");
@@ -133,7 +135,8 @@ fn scope_and_usage_read_an_embedded_program() {
         Some(Form::Definition)
     );
     let usage = Usage::build(&table, &doc.root(), usize::MAX, &|| false).expect("usage");
-    let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, "go").is_some())
+    let scope = (0..table.scopes.len())
+        .position(|scope| table.bindings.of(scope as u32, "go").is_some())
         .expect("go is bound");
     let go = BindingId {
         scope: scope as u32,

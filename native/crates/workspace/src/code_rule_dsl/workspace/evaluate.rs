@@ -1,7 +1,6 @@
 //! File evaluation: jobs run serially or on the worker pool, regex clauses, tape parsing, and AST
 //! clause evaluation under the match budget.
 
-use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::crossfile::{CrossFileConsumer, CrossFileScheduler};
 use super::documents;
 use super::persisted::{candidate_catalog, restore_persisted_file, result_context};
@@ -22,6 +21,7 @@ use crate::code_rule_dsl::eval::{
 use crate::code_rule_dsl::json::invalid;
 use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::lines::LineTable;
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 #[cfg(not(all(any(test, feature = "test-hooks"), feature = "p-anchor-corpus")))]
 use crate::code_rule_dsl::matcher::{AnchorPlan, FileAnchorIndex, Selection};
 use crate::code_rule_dsl::matcher::{FileGates, FileScopeSlot, GrammarMatcher, UtilLimit};
@@ -232,7 +232,8 @@ pub(super) fn run_jobs(jobs: &mut Vec<Job>, context: &JobContext<'_>) -> Result<
         // Each job in the run under way here (a pool thread that takes one holds none: decision 0442).
         let carry = crate::code_rule_dsl::logic::profile::carry();
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            jobs.into_par_iter().carried()
+            jobs.into_par_iter()
+                .carried()
                 .map_init(BTreeMap::new, |grammars, job| {
                     let _in = carry.enter("evaluate job");
                     work(job, grammars)
@@ -352,7 +353,8 @@ pub(super) fn run_jobs(jobs: &mut Vec<Job>, context: &JobContext<'_>) -> Result<
         // Each job in the run under way here (a pool thread that takes one holds none: decision 0442).
         let carry = crate::code_rule_dsl::logic::profile::carry();
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            jobs.into_par_iter().carried()
+            jobs.into_par_iter()
+                .carried()
                 .zip(storage_times.into_par_iter().carried())
                 .map_init(BTreeMap::new, |grammars, job| {
                     let _in = carry.enter("evaluate job");
@@ -450,7 +452,8 @@ fn restore_job(
             .objects
             .get(&source_hash)
             .ok_or_else(|| invalid(format!("{path} is not in the store")))?;
-        file.input.source = Arc::new(documents::stored_source(&storage.store, stored, path)?.into());
+        file.input.source =
+            Arc::new(documents::stored_source(&storage.store, stored, path)?.into());
     }
     Ok(())
 }
@@ -1044,7 +1047,10 @@ fn clause_matchers(code_rule: &CompiledCodeRule, clause: usize) -> &[GrammarMatc
 /// Whether the document may hold a root of `grammar`'s clause, by its presence (decision 0434 §4): a clause none of
 /// whose root kinds the document has matches nothing in it, and no anchor index is built for it.
 fn admits_presence(doc: &tape::TapeDoc, grammar: &GrammarMatcher) -> bool {
-    let admits = grammar.anchors.root_kinds().is_none_or(|kinds| kinds.iter().any(|&kind| doc.may_have_kind(kind)));
+    let admits = grammar
+        .anchors
+        .root_kinds()
+        .is_none_or(|kinds| kinds.iter().any(|&kind| doc.may_have_kind(kind)));
     #[cfg(any(test, feature = "test-hooks"))]
     if !admits {
         PRESENCE_RULED_OUT.set(PRESENCE_RULED_OUT.get() + 1);
@@ -1138,17 +1144,20 @@ fn evaluate_document(
     // A document where no clause runs (each ruled out by its presence or its text) builds no index: nothing selects.
     let any_runs = runs.iter().any(|&runs| runs);
     #[cfg(not(all(any(test, feature = "test-hooks"), feature = "p-anchor-corpus")))]
-    let index = any_runs.then(|| FileAnchorIndex::build(&root, &plans, max_nodes, matcher_budget_exhausted));
+    let index = any_runs
+        .then(|| FileAnchorIndex::build(&root, &plans, max_nodes, matcher_budget_exhausted));
     // The corpus holds each file's primary document under its path; a document it does not
     // hold (an embedded program, whose digest differs) selects no roots and is walked whole.
     #[cfg(all(any(test, feature = "test-hooks"), feature = "p-anchor-corpus"))]
-    let index = any_runs.then(|| crate::code_rule_dsl::matcher::p_anchors::sql::FileAnchorIndex::build_at(
-        &root,
-        &plans,
-        max_nodes,
-        matcher_budget_exhausted,
-        &file.input.path,
-    ));
+    let index = any_runs.then(|| {
+        crate::code_rule_dsl::matcher::p_anchors::sql::FileAnchorIndex::build_at(
+            &root,
+            &plans,
+            max_nodes,
+            matcher_budget_exhausted,
+            &file.input.path,
+        )
+    });
     metrics.visited_nodes += index.as_ref().map_or(0, |index| index.visited_nodes());
     #[cfg(feature = "code-rule-profile")]
     drop(index_timer);
@@ -1162,7 +1171,10 @@ fn evaluate_document(
         if !runs[position] {
             return Some(Arc::from([]));
         }
-        select_roots(index.as_ref().expect("a clause runs"), &slots[position].1.anchors)
+        select_roots(
+            index.as_ref().expect("a clause runs"),
+            &slots[position].1.anchors,
+        )
     };
     #[cfg(all(any(test, feature = "test-hooks"), feature = "p-anchor-corpus"))]
     let select = |position: usize| -> Option<Arc<[u32]>> {
@@ -1172,7 +1184,9 @@ fn evaluate_document(
         #[cfg(feature = "code-rule-profile")]
         let _selection_timer = profile::PhaseTimer::start(profile::Phase::Selection);
         let index = index.as_ref().expect("a clause runs");
-        let roots = index.selected(&crate::code_rule_dsl::matcher::p_anchors::plan_for(slots[position].1));
+        let roots = index.selected(&crate::code_rule_dsl::matcher::p_anchors::plan_for(
+            slots[position].1,
+        ));
         #[cfg(feature = "code-rule-profile")]
         profile::record_selection(
             roots.as_ref().map_or(index.len(), |roots| roots.len()),
@@ -1384,7 +1398,15 @@ fn encode_own_image(
     #[cfg(any(test, feature = "test-hooks"))]
     pause_at_test_phase("native-tree", &file.input.source);
     // The text's digest, taken as it was ingested: the tape's writer takes none of its own.
-    let parsed = tape::parse_own(parser, grammar, &tape::Source { text: &file.input.source, sha256: Some(file.source_digest) }, interrupted);
+    let parsed = tape::parse_own(
+        parser,
+        grammar,
+        &tape::Source {
+            text: &file.input.source,
+            sha256: Some(file.source_digest),
+        },
+        interrupted,
+    );
     #[cfg(feature = "code-rule-profile")]
     drop(parse_timer);
     metrics.ast_parse_nanoseconds += parse_started.elapsed().as_nanos() as u64;

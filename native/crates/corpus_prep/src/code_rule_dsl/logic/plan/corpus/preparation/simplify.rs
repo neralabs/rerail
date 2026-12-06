@@ -2319,8 +2319,45 @@ impl ProgramPass for ProjectExistentials {
         let mut bodies: Vec<Vec<EItem<'_>>> = Vec::new();
         let mut new_rules: Vec<(String, RuleRef<'_>, Slot, Vec<LitRef<'_>>)> = Vec::new();
         let mut decls: Vec<(String, String)> = Vec::new();
+        // Relations that depend (directly or transitively) on guest/value admission: factoring a document sub-query
+        // out of a rule that reads one would strip its stratum dependency on admission, causing `exists_*` to evaluate
+        // before tape values are admitted.
+        let mut after_admission: HashSet<&str> = HashSet::new();
+        for name in ["parsed", "sub_tape", "parse_of", "splice_of", "tape_of", "doc_grammar", "rr_program", "guest_of", "host_node", "rr_embed_req", "rr_parse_req", "rr_splice_req"] {
+            if v.rel(name).is_some() {
+                after_admission.insert(name);
+            }
+        }
+        if !after_admission.is_empty() {
+            loop {
+                let before = after_admission.len();
+                for r in v.rules() {
+                    let head = v.rel_name(r.head().rel());
+                    if !after_admission.contains(head)
+                        && r.body().any(|l| match l.view() {
+                            Lit::Atom(a) | Lit::Agg { atom: a, .. } => after_admission.contains(v.rel_name(a.rel())),
+                            _ => false,
+                        })
+                    {
+                        after_admission.insert(head);
+                    }
+                }
+                if after_admission.len() == before {
+                    break;
+                }
+            }
+        }
         for r in v.rules() {
             let mut body: Vec<EItem<'_>> = r.body().map(EItem::Own).collect();
+            let reads_admitted = !after_admission.is_empty()
+                && r.body().any(|l| match l.view() {
+                    Lit::Atom(a) | Lit::Agg { atom: a, .. } => after_admission.contains(v.rel_name(a.rel())),
+                    _ => false,
+                });
+            if reads_admitted {
+                bodies.push(body);
+                continue;
+            }
             loop {
                 let mut next = made.len();
                 let name = loop {

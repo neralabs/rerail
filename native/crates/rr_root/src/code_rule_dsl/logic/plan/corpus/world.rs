@@ -134,7 +134,7 @@ static MODULE_RESOLVER: rerail_registry::Slot<ModuleResolver> = rerail_registry:
 
 /// Registers what resolves module specifiers (once, at load).
 pub fn install_module_resolver(resolver: ModuleResolver) {
-    let _ = MODULE_RESOLVER.register("import_target", resolver);
+    MODULE_RESOLVER.register("import_target", resolver);
 }
 
 /// The request relation of `module_target`, whose key names no path (`still` asks it again every run).

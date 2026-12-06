@@ -15,7 +15,7 @@
 #include "python/upgrade.rerail"
 //   sym_at(e, q): e names q, through the bindings visible where it runs; targets(m): Python 3.m or later
 
-.violation UP033(at: span) code "UP033"
+.violation UP033(at: match) code "UP033"
     "Replace `lru_cache(maxsize=None)` with `functools.cache` (importing `cache` from functools if needed); it is the same unbounded cache and takes no call."
     suppress ruff "UP033"
 UP033(R) :- targets(9), kind(dc, "decorator"), child(dc, e, 0), unparen(e, c), kind(c, "call"),

@@ -68,7 +68,7 @@ pub fn part(kind: &str, mode: &str, input: &str, view: Option<u32>, keyed: bool)
 }
 
 /// Of `needed` (a shape's parts, `Emit` with them), the first the library has not built.
-pub fn missing<'a>(needed: &'a [String]) -> Option<&'a str> {
+pub fn missing(needed: &[String]) -> Option<&str> {
     needed.iter().map(String::as_str).find(|p| !built(p))
 }
 

@@ -429,7 +429,7 @@ pt_cb_self(fq, kq, x) :- pt_cleanup_call(c, f), posarg(c, 0, a), attr_of(a, o, x
     pt_class_of(f, k), class_def(k, kq), pt_def(f, fq).
 .decl pt_cb_sym(f: symbol, g: symbol)
 pt_cb_sym(fq, gq) :- pt_callback(c, g), pt_cleanup_call(c, f), pt_def(f, fq), pt_def(g, gq).
-pt_cb_sym(fq, gq) :- pt_cb_self(fq, kq, x), mro_method_sym(kq, x, gq).
+pt_cb_sym(fq, gq) :- pt_cb_self(fq, kq, x), mro_method_sym(_, kq, x, gq).
 // pt_undo_runs(a, f): the undo code for a (pt_undo_at) runs after f, by symbol. pt_anchor(a): a has such code.
 .decl pt_anchor(a: symbol)
 pt_anchor(aq) :- pt_undo_at(_, aq).

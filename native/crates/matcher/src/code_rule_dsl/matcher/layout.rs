@@ -115,15 +115,15 @@ impl Layout {
         let lines = file.lines();
         let source = file.source();
         let at = lines.line(range.start);
-        if self
-            .line
-            .as_ref()
-            .is_some_and(|regex| !regex.is_match(&source[lines.start(at)..lines.end(at, source.as_bytes())]))
-        {
+        if self.line.as_ref().is_some_and(|regex| {
+            !regex.is_match(&source[lines.start(at)..lines.end(at, source.as_bytes())])
+        }) {
             return None;
         }
         if let Some(regex) = &self.previous_line
-            && (at == 0 || !regex.is_match(&source[lines.start(at - 1)..lines.end(at - 1, source.as_bytes())]))
+            && (at == 0
+                || !regex
+                    .is_match(&source[lines.start(at - 1)..lines.end(at - 1, source.as_bytes())]))
         {
             return None;
         }
@@ -135,7 +135,9 @@ impl Layout {
                     if !spend_util_step() {
                         return None;
                     }
-                    if through.is_match(&source[lines.start(line)..lines.end(line, source.as_bytes())]) {
+                    if through
+                        .is_match(&source[lines.start(line)..lines.end(line, source.as_bytes())])
+                    {
                         last = line;
                         break;
                     }

@@ -107,7 +107,10 @@ pub(super) fn relationship_references_current(
 }
 
 /// Runs the pass in `transaction`.
-pub(super) fn execute_relationship_pass(transaction: &Connection, pass: &PreparedRelationshipPass) -> StoreResult<()> {
+pub(super) fn execute_relationship_pass(
+    transaction: &Connection,
+    pass: &PreparedRelationshipPass,
+) -> StoreResult<()> {
     for statement in &pass.statements {
         transaction
             .prepare_cached(&statement.sql)?

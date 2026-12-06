@@ -860,34 +860,34 @@ fn setfix_join_classes_make_the_walks_texts() {
     let n = format!("t:b:{}:{}:si", hex("n"), hex("c0, c1"));
     let m = format!("t:b:{}:{}:s", hex("m"), hex("c0"));
     let sym = |t: &str| format!("x:{}", hex(t));
-    // Each rule, its head's width, and whether its class runs (its chain of parts built).
+    // Each rule, its head's width, and whether its class runs (its chain of parts built; cross-joins with no key and
+    // `rx_replace` `Kind::Func` are unfit on CPU classes since d56d445326: `class_code_calls_nothing_of_setfix`).
     let rules = [
         // A held cat compared: with a constant, and not equal (filters fused before and after).
-        (format!("pos {n} v0 v1\ncat v2 v0 {}\neq v2 {}\nhead v0 v1", sym("ts"), sym("foo.ts")), 2),
-        (format!("pos {n} v0 v1\nlt v1 i:100\ncat v2 v0 {}\nne v2 {}\nlt v1 i:90\nhead v0 v1", sym("x9"), sym("foo.x9")), 2),
-        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\neq v2 {}\nhead v0 v1", sym("ts"), sym("foots")), 2),
+        (format!("pos {n} v0 v1\ncat v2 v0 {}\neq v2 {}\nhead v0 v1", sym("ts"), sym("foo.ts")), 2, true),
+        (format!("pos {n} v0 v1\nlt v1 i:100\ncat v2 v0 {}\nne v2 {}\nlt v1 i:90\nhead v0 v1", sym("x9"), sym("foo.x9")), 2, true),
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\neq v2 {}\nhead v0 v1", sym("ts"), sym("foots")), 2, true),
         // Made, the head's: a concatenation, a name between two texts, replaced, a number's digits.
-        (format!("pos {n} v0 v1\nlt v1 i:300\nfunc str_concat v2 v0 {}\nhead v2 v1", sym("!")), 2),
-        (format!("pos {n} v0 v1\nfunc str_between v2 v0 {} {}\nhead v2 v1", sym("a"), sym("b")), 2),
-        (format!("pos {n} v0 v1\nfunc sql_replace v2 v0 {} {}\nhead v2 v1", sym("_"), sym("--")), 2),
-        (format!("pos {n} v0 v1\nlt v1 i:500\nfunc rr_sub v3 i:250 v1\nfunc rr_to_string v2 v3\nhead v2 v1"), 2),
-        (format!("pos {n} v0 v1\nlt v1 i:500\nfunc zero_pad v2 v1 i:5\nhead v2 v1"), 2),
+        (format!("pos {n} v0 v1\nlt v1 i:300\nfunc str_concat v2 v0 {}\nhead v2 v1", sym("!")), 2, true),
+        (format!("pos {n} v0 v1\nfunc str_between v2 v0 {} {}\nhead v2 v1", sym("a"), sym("b")), 2, true),
+        (format!("pos {n} v0 v1\nfunc sql_replace v2 v0 {} {}\nhead v2 v1", sym("_"), sym("--")), 2, true),
+        (format!("pos {n} v0 v1\nlt v1 i:500\nfunc rr_sub v3 i:250 v1\nfunc rr_to_string v2 v3\nhead v2 v1"), 2, true),
+        (format!("pos {n} v0 v1\nlt v1 i:500\nfunc zero_pad v2 v1 i:5\nhead v2 v1"), 2, true),
         // A text made of a held one, the head's.
-        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\nfunc str_concat v3 v2 {}\nhead v3 v1", sym("<"), sym(">")), 2),
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\nfunc str_concat v3 v2 {}\nhead v3 v1", sym("<"), sym(">")), 2, true),
         // A cat found as the atom a probe reads; a made text found likewise.
-        (format!("pos {n} v0 v1\ncat v2 v0 {}\npos {m} v2\nhead v0 v1", sym("ts")), 2),
-        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\npos {m} v2\nhead v0 v1", sym("!")), 2),
+        (format!("pos {n} v0 v1\ncat v2 v0 {}\npos {m} v2\nhead v0 v1", sym("ts")), 2, true),
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\npos {m} v2\nhead v0 v1", sym("!")), 2, true),
         // A made text compared with a bound slot (a slot of the class's own, then `TextIs`).
-        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\nfunc str_between v0 v2 {} {}\nhead v0 v1", sym("<"), sym(""), sym("<")), 2),
-        // Literal tests: a held cat the pattern, and a bound symbol's (its set split, as the walk's test splits it).
-        (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\nfunc str_concat v3 v0 {}\ntest prefix v1 v3 1\nhead v0 v2", sym("_")), 2),
-        (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\ntest suffix v1 v0 0\nhead v1 v2"), 2),
-        // A regex's replacement, compared with a text, the head's alone (`imported_module`'s shape): many rows make
-        // each text.
-        (format!("pos {n} v0 v1\nfunc rx_replace v2 v0 {} {}\nne v2 {}\nhead v2", sym(r"[a-z]+$"), sym(""), sym("")), 1),
-        (format!("pos {m} v0\nfunc rx_replace v1 v0 {} {}\nne v1 {}\nhead v1", sym(r"\.?[^.]+$"), sym(""), sym("")), 1),
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\nfunc str_between v0 v2 {} {}\nhead v0 v1", sym("<"), sym(""), sym("<")), 2, true),
+        // Literal tests over a cross-join (a probe of no key has no CPU class form since d56d445326: walks, unfit).
+        (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\nfunc str_concat v3 v0 {}\ntest prefix v1 v3 1\nhead v0 v2", sym("_")), 2, false),
+        (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\ntest suffix v1 v0 0\nhead v1 v2"), 2, false),
+        // A regex's replacement (`Kind::Func`, no CPU class since d56d445326: walks, unfit), compared with a text.
+        (format!("pos {n} v0 v1\nfunc rx_replace v2 v0 {} {}\nne v2 {}\nhead v2", sym(r"[a-z]+$"), sym(""), sym("")), 1, false),
+        (format!("pos {m} v0\nfunc rx_replace v1 v0 {} {}\nne v1 {}\nhead v1", sym(r"\.?[^.]+$"), sym(""), sym("")), 1, false),
     ];
-    for (k, (join, width)) in rules.iter().enumerate() {
+    for (k, (join, width, runs_by_class)) in rules.iter().enumerate() {
         let mut runs = Vec::new();
         for how in ["walk", "class", "check"] {
             let (name, rel) = (format!("t{k}_{how}"), format!("r_t{k}_{how}"));
@@ -907,7 +907,7 @@ fn setfix_join_classes_make_the_walks_texts() {
             let order = (1..=*width).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
             let mut stmt = db.prepare(&format!("SELECT * FROM {rel} ORDER BY {order}")).unwrap();
             let rows: Vec<Vec<i64>> = stmt.query_map([], |r| (0..*width).map(|i| r.get::<_, i64>(i)).collect()).unwrap().map(Result::unwrap).collect();
-            assert_eq!(class_runs > 0, how != "walk", "rule {k} by {how}: its class ran {class_runs} times\n{join}");
+            assert_eq!(class_runs > 0, how != "walk" && *runs_by_class, "rule {k} by {how}: its class ran {class_runs} times\n{join}");
             runs.push((how, rows, steps));
         }
         let (_, rows, steps) = &runs[0];

@@ -151,11 +151,11 @@ cv_time(e, n) :- cv_name(e, _, _, w), cv_time_expr(w, n).
 // in a function it runs (f itself, or one python/calls' reach finds from it, over definitions' symbols). The call
 // graph spans files, so this is a repository fact over symbols (cross_file); a file states its own functions'
 // retries (cv_bare_retry).
-.decl cv_retries_q(f: symbol) cross_file
-cv_retries_q(fq) :- cv_bare_retry(fq).
-cv_retries_q(fq) :- reach(fq, gq), cv_bare_retry(gq).
-.decl cv_bare_retry(g: symbol)
-cv_bare_retry(gq) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, _, "retry"), nearest(c, g, scope),
+.decl cv_retries_q(f: symbol) cross_file staged
+cv_retries_q(fq) :- cv_bare_retry(_, fq).
+cv_retries_q(fq) :- cel_reach(fq, gq), cv_bare_retry(_, gq).
+.decl cv_bare_retry(d: doc, g: symbol) staged
+cv_bare_retry(d, gq) :- kind(c, "call"), docof(c, d), field(c, "function", fn), attr_of(fn, _, "retry"), nearest(c, g, scope),
     !call_arg(c, -1, "countdown", _), !call_arg(c, -1, "eta", _), pt_def(g, gq).
 // cv_backoff_factor(f, k): f sets autoretry_for and retry_backoff, whose first delay is k seconds (True: 1).
 .decl cv_backoff_factor(f: node, k: number)
@@ -268,9 +268,11 @@ cv_vt_value(v) :- kind(a, "assignment"), field(a, "left", l), attr_of(l, _, "vis
 cv_vt_value(v) :- cel_setting("visibility_timeout", v, s), cv_live(s).
 // cv_vt_open(): the run sets a visibility_timeout the rule cannot read, or passes broker_transport_options it cannot
 // read (a dict from configuration may hold one).
-.decl cv_vt_open()
-cv_vt_open() :- cv_vt_value(v), !cv_secs(v, _).
-cv_vt_open() :- cel_setting("broker_transport_options", v, s), cv_live(s), !cv_dict(v).
+.decl cv_vt_open_at(d: doc) staged
+cv_vt_open_at(d) :- cv_vt_value(v), !cv_secs(v, _), docof(v, d).
+cv_vt_open_at(d) :- cel_setting("broker_transport_options", v, s), cv_live(s), !cv_dict(v), docof(s, d).
+.decl cv_vt_open() cross_file staged
+cv_vt_open() :- cv_vt_open_at(_).
 // cv_dict(v): a dict literal without `**` spread, or a name (cv_name) every live binding of which is one.
 .decl cv_dict(v: node)
 cv_dict(v) :- unparen(v, u), kind(u, "dictionary"), !cv_dict_spread(u).
@@ -279,36 +281,38 @@ cv_dict(v) :- cv_name(v, s, x, _), !cv_dict_open(s, x).
 cv_dict_open(s, x) :- cv_name(_, s, x, w), unparen(w, d), (!kind(d, "dictionary") ; cv_dict_spread(d)).
 .decl cv_dict_spread(d: node)
 cv_dict_spread(d) :- kind(d, "dictionary"), child(d, s, _), kind(s, "dictionary_splat").
-.decl cv_vt_known(n: number)
-cv_vt_known(n) :- cv_vt_value(v), cv_secs(v, n).
+.decl cv_vt_known(d: doc, n: number) staged
+cv_vt_known(d, n) :- cv_vt_value(v), cv_secs(v, n), docof(v, d).
 // cv_threshold(t): on RabbitMQ, the largest `x-consumer-timeout` the run gives a queue (milliseconds), else its
 // default consumer_timeout of 30 minutes; elsewhere the largest visibility_timeout the run sets, else the broker's
 // default: 30 minutes on SQS, one hour on Redis or a broker the rule cannot name. No row when the value it would take
 // is unreadable. A fact of the whole run, read from every file's settings: cross_file, a number alone.
-.decl cv_threshold(t: number) cross_file
-cv_threshold(1800) :- cv_rabbit(), !cv_ct_open(), !cv_ct_known(_).
-cv_threshold(t) :- cv_rabbit(), !cv_ct_open(), cv_ct_known(_), m = max n : { cv_ct_known(n) }, t = m / 1000.
-cv_threshold(t) :- !cv_rabbit(), !cv_vt_open(), cv_vt_known(_), t = max n : { cv_vt_known(n) }.
-cv_threshold(1800) :- cv_sqs(), !cv_vt_open(), !cv_vt_known(_).
-cv_threshold(3600) :- !cv_rabbit(), !cv_sqs(), !cv_vt_open(), !cv_vt_known(_).
+.decl cv_threshold(t: number) cross_file staged
+cv_threshold(1800) :- cv_rabbit(), !cv_ct_open(), !cv_ct_known(_, _).
+cv_threshold(t) :- cv_rabbit(), !cv_ct_open(), cv_ct_known(_, _), m = max n : { cv_ct_known(_, n) }, t = m / 1000.
+cv_threshold(t) :- !cv_rabbit(), !cv_vt_open(), cv_vt_known(_, _), t = max n : { cv_vt_known(_, n) }.
+cv_threshold(1800) :- cv_sqs(), !cv_vt_open(), !cv_vt_known(_, _).
+cv_threshold(3600) :- !cv_rabbit(), !cv_sqs(), !cv_vt_open(), !cv_vt_known(_, _).
 // cv_ct_value(v): the run gives a queue a consumer timeout of v milliseconds (`{"x-consumer-timeout": v}` in its
 // queue arguments), outside tests.
 .decl cv_ct_value(v: node)
 cv_ct_value(v) :- kind(p, "pair"), field(p, "key", k), str(k, "x-consumer-timeout"), field(p, "value", v), cv_live(p).
-.decl cv_ct_open()
-cv_ct_open() :- cv_ct_value(v), !cv_secs(v, _).
-.decl cv_ct_known(n: number)
-cv_ct_known(n) :- cv_ct_value(v), cv_secs(v, n).
+.decl cv_ct_open_at(d: doc) staged
+cv_ct_open_at(d) :- cv_ct_value(v), !cv_secs(v, _), docof(v, d).
+.decl cv_ct_open() cross_file staged
+cv_ct_open() :- cv_ct_open_at(_).
+.decl cv_ct_known(d: doc, n: number) staged
+cv_ct_known(d, n) :- cv_ct_value(v), cv_secs(v, n), docof(v, d).
 // cv_broker_value(v): the run's broker URL: a broker_url setting, or `Celery(..., broker=v)`.
 .decl cv_broker_value(v: node)
 cv_broker_value(v) :- cel_setting("broker_url", v, s), cv_live(s).
 cv_broker_value(v) :- kind(c, "call"), field(c, "function", f), cel_app_cls_ref(f),
     call_arg(c, -1, "broker", v), cv_live(c).
-// cv_broker_scheme(s): the URL scheme of a broker value's string literal: the value itself (a string or f-string), or
+// cv_broker_scheme(d, s): the URL scheme of a broker value's string literal: the value itself (a string or f-string), or
 // the default of an environment read inside it (`os.environ.get("X", "amqp://...")`, `env("X", default=...)`). Other
 // strings in it are not URLs (`url.replace("amqps://", "pyamqp://")`).
-.decl cv_broker_scheme(s: symbol)
-cv_broker_scheme(s) :- cv_broker_value(v), cv_url_literal(v, n), text(n, t),
+.decl cv_broker_scheme(d: doc, s: symbol) staged
+cv_broker_scheme(d, s) :- cv_broker_value(v), cv_url_literal(v, n), text(n, t), docof(v, d),
     match("[a-zA-Z]*['\"]+(?<s>[a-z0-9+]+)://.*", t).
 .decl cv_url_literal(v: node, n: node)
 cv_url_literal(v, n) :- cv_broker_value(v), unparen(v, n), kind(n, "string").
@@ -323,20 +327,20 @@ cv_env_fn(f) :- (kind(f, "identifier"), text(f, x) ; attr_of(f, _, x)),
 cv_rabbit_scheme("amqp"). cv_rabbit_scheme("amqps"). cv_rabbit_scheme("pyamqp"). cv_rabbit_scheme("librabbitmq").
 // cv_rabbit(): every broker scheme the run names is RabbitMQ's, and it names one. cv_sqs(): every one is SQS's. Facts
 // of the whole run, read from every file's broker settings: cross_file, with no column.
-.decl cv_rabbit() cross_file
-cv_rabbit() :- cv_broker_scheme(s), cv_rabbit_scheme(s), !cv_other_broker().
-.decl cv_other_broker()
-cv_other_broker() :- cv_broker_scheme(s), !cv_rabbit_scheme(s).
-.decl cv_sqs() cross_file
-cv_sqs() :- cv_broker_scheme("sqs"), !cv_not_sqs().
-.decl cv_not_sqs()
-cv_not_sqs() :- cv_broker_scheme(s), s != "sqs".
+.decl cv_rabbit() cross_file staged
+cv_rabbit() :- cv_broker_scheme(_, s), cv_rabbit_scheme(s), !cv_other_broker().
+.decl cv_other_broker() cross_file staged
+cv_other_broker() :- cv_broker_scheme(_, s), !cv_rabbit_scheme(s).
+.decl cv_sqs() cross_file staged
+cv_sqs() :- cv_broker_scheme(_, "sqs"), !cv_not_sqs().
+.decl cv_not_sqs() cross_file staged
+cv_not_sqs() :- cv_broker_scheme(_, s), s != "sqs".
 
 // ---- files --------------------------------------------------------------------------------------------------------
 // cv_live(n): n is outside test code and test settings files (`test*.py`, `*_test*.py`).
 .decl cv_live(n: node)
 cv_live(n) :- docof(n, d), !cel_test_doc(d), !cv_test_settings(d).
-.decl cv_test_settings(d: number)
+.decl cv_test_settings(d: doc)
 cv_test_settings(d) :- file_name(d, s), (glob("test*.py", s) ; glob("*_test*.py", s)).
 
 // The cases, `upstream/celery-practice/authored/celery-practice-countdown-past-visibility-timeout/`: `proj/` is a Redis

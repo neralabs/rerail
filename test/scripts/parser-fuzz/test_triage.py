@@ -3,10 +3,13 @@
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
-from . import asan_replay, campaign, dictionaries, triage
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/dev"))
+
+from parser_fuzz import asan_replay, campaign, dictionaries, triage
 
 
 class TriageTest(unittest.TestCase):
@@ -111,3 +114,7 @@ class TriageTest(unittest.TestCase):
                     "INSERT INTO attempts VALUES (1,0,'java',0,'done',60,'{\"texts_checked\":100,\"valid_texts\":40,\"tree_sitter_fallbacks\":25,\"valid_fallbacks\":4,\"edges\":400,\"differences\":0}',1,'r1',NULL)"
                 )
             self.assertEqual(triage.fallback_report(out, as_json=True), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

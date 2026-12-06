@@ -352,7 +352,7 @@ pub(in crate::code_rule_dsl) fn record_version_rows(store: &ContentStore, what: 
 /// The rows of relation `rel` that entry `key` holds beside its program (`record_version_rows`), each cell's text:
 /// `None` where the store keeps no such entry or a cell is not a text.
 pub(in crate::code_rule_dsl) fn entry_rows(store: &ContentStore, key: &[u8; 32], rel: &str) -> Option<Vec<Vec<String>>> {
-    let facts = ENTRIES.get_only(store, Entries::part(key), &|r| r == rel)?;
+    let facts = ENTRIES.get_only(store, Entries::part(key), &|r| r == rel || r == PROGRAM)?;
     facts.get(rel).map_or(Some(Vec::new()), |rows| {
         rows.iter().map(|row| row.iter().map(|c| match c { Value::Str(s) => Some(s.to_string()), _ => None }).collect()).collect()
     })
@@ -370,11 +370,15 @@ fn record_encoded(store: &ContentStore, what: &'static str, key: &[u8; 32], read
         ].into()).collect();
         facts.insert(RESOLVES.to_owned(), rows);
     }
-    let images = images.iter().filter_map(|k| k.sha256_bytes()).map(|d| [Value::Str(hex(&d).into())].into()).collect();
+    let image_digests: Vec<[u8; 32]> = images.iter().filter_map(|k| k.sha256_bytes()).collect();
+    let images = image_digests.iter().map(|d| [Value::Str(hex(d).into())].into()).collect();
     facts.insert(IMAGE.to_owned(), images);
     if let Some(run) = run {
         facts.insert(RUN.to_owned(), vec![[Value::Str(hex(&run).into())].into()]);
     }
+    // Remember what this entry names in memory so `name_program` can name its sources in the same wave before
+    // `ENTRIES.put` (`queue_kept`) flushes its `KeptGather` to the store.
+    recent_named().0.lock().expect("recent combined entries").insert(*key, Named { program: Some(encoded.digest), images: image_digests, runs: run.into_iter().collect() });
     // A run building the engine's bundle (`RERAIL_EXPORT_IMAGES`) ships the entry (its program's image ships with
     // `program_text::encode_version`).
     if std::env::var_os("RERAIL_EXPORT_IMAGES").is_some() {
@@ -403,9 +407,10 @@ fn apply(cx: &crate::content_store::record::Apply<'_>, body: crate::content_stor
     // (`release`); a run that never names it leaves the pins to lapse.
     let lease = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + LEASE_SECS;
     // The entry, and every source its text was kept as (the text and its image, decision 0173).
-    for kept in std::iter::once(source).chain(text_source) {
+    for kept in std::iter::once(source).chain(text_source.iter().copied()) {
         store.pin_source(kept, &owner(&key), lease)?;
     }
+    cx.name(std::iter::once(source).chain(text_source));
     Ok(())
 }
 
@@ -441,21 +446,26 @@ impl Drop for Pins<'_> {
 /// manifest's), so collection keeps it while it keeps the run: queued on the store's writer, after the entry's own
 /// write when this process queued one.
 pub fn name_program(cache: &ContentStore, key: &[u8; 32], late: &std::sync::Arc<std::sync::Mutex<Vec<crate::content_store::SourceId>>>) {
+    // Whether the write that stores it is queued, asked before the store is (as in `memo::named_source`): a write the
+    // writer applies between the two is then found stored, where asked after it was neither stored nor queued, and the
+    // manifest lost the combined program's text and image sources.
+    let queued = cache.queued(&queued(key));
     // Stored already (decision 0228): named now, kept meanwhile by the run's collection lease (decision 0306 step 4).
-    if cache.source_by_hash(holder_key(key)).ok().flatten().is_some() {
-        if let Some(named) = Named::read(cache, key) {
+    if !queued && cache.source_by_hash(holder_key(key)).ok().flatten().is_some() {
+        if let Some(named) = Named::read(cache, key).or_else(|| recent_named().0.lock().expect("recent combined entries").get(key).cloned()) {
             let found = named.sources(cache).ok().unwrap_or_default();
             late.lock().expect("the late sources").extend(found);
         }
         return;
     }
     // Not stored, and no write of the entry queued (`record_encoded`'s): the writer would find nothing either.
-    if !cache.queued(&queued(key)) {
+    if !queued {
         return;
     }
-    // The entry's facts, kept behind the run as it was recorded, read here (a read waits for that write, not for the
-    // record's); the writer looks up the sources they name by their digests, after the record item that stores them.
-    let Some(named) = Named::read(cache, key) else { return };
+    // The entry's facts, kept behind the run as it was recorded, read here (preferring the in-memory record when
+    // `ENTRIES.put` is still gathered in this wave); the writer looks up the sources they name by their digests,
+    // after the record item that stores them.
+    let Some(named) = recent_named().0.lock().expect("recent combined entries").get(key).cloned().or_else(|| Named::read(cache, key)) else { return };
     fn apply(cx: &crate::content_store::record::Apply<'_>, body: crate::content_store::record::codec::Body) -> StoreResult<()> {
         let named: Named = crate::content_store::record::codec::from_body("the combined program's text, named", body)?;
         cx.name(named.sources(cx.store)?);
@@ -473,9 +483,16 @@ fn holder_digest(key: &[u8; 32]) -> [u8; 32] {
     holder_key(key).sha256_bytes().expect("a sha256 key")
 }
 
+#[derive(Default)]
+struct RecentNamed(std::sync::Mutex<std::collections::HashMap<[u8; 32], Named>>);
+
+fn recent_named() -> std::sync::Arc<RecentNamed> {
+    crate::code_rule_dsl::logic::profile::shared::<RecentNamed>()
+}
+
 /// What an entry names that a run reading it names too: its program's text (`PROGRAM`), the images it read or kept
 /// (`IMAGE`) and the tail runs it was made over (`RUN`), by their digests.
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 struct Named {
     program: Option<[u8; 32]>,
     images: Vec<[u8; 32]>,

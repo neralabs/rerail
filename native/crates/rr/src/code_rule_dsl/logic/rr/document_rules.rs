@@ -279,7 +279,10 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             found.push(format!("RR321: `{r}` is declared cross-file or staged and holds a `{t}` column: no node, line, match or token crosses (decisions 0677, 0727). Hand on a symbol, a document key or a node path"));
         }
     }
-    let run = |r: &str| the_runs(r) && !derived.contains(r);
+    // A relation declared a setting (`setting`, `keyed`, `by_path`, decision 0710) is read beside every file, as a
+    // `.keyed` relation is, not the cross part's alone.
+    let setting = |r: &str| quals.get(r).is_some_and(|w| crate::code_rule_dsl::logic::front::Setting::of(w.iter().map(String::as_str)).is_some());
+    let run = |r: &str| the_runs(r) && !derived.contains(r) && !setting(r);
     // A read of a document's rows in a file: a base relation's, or a per-file relation's that holds them.
     let doc_rows = |r: &str| (base().contains(r) && !derived.contains(r)) || (rows.contains(r) && !routed(r));
     // A read the program does not declare is core.rerail's as written: a print writes an engine read by its typed name

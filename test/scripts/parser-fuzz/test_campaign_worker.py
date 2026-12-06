@@ -2,10 +2,13 @@
 
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/dev/parser_fuzz"))
 
 import campaign_worker as worker
 
@@ -122,3 +125,7 @@ class CampaignWorkerTest(unittest.TestCase):
             self.assertEqual(kind, ("finished",))
             self.assertTrue(details["ok"])
             self.assertTrue(details["preempted"])
+
+
+if __name__ == "__main__":
+    unittest.main()

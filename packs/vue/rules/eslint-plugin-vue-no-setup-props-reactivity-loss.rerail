@@ -21,10 +21,10 @@
     suppress eslint "vue/no-setup-props-reactivity-loss"
 lost_in(p, "Keep `props` whole and read its fields where used, or destructure with toRefs, so the values stay reactive.") :-
     destructured(p).
-lost_in(c, m) :- kind(c, "call_expression"), !tagged(c), nearest(c, sc, fn_scope), accessed(c, sc), msg(sc, m).
+lost_in(c, m) :- kind(c, "call_expression"), !tagged_tpl(c), nearest(c, sc, fn_scope), accessed(c, sc), msg(sc, m).
 lost_in(at, m) :- assigned(l, r, sc), verify(l, r, sc, at), msg(sc, m).
-.decl tagged(n: node)  // a tagged template, foo`…`
-tagged(n) :- field(n, "arguments", a), kind(a, "template_string").
+.decl tagged_tpl(n: node)  // a tagged template, foo`…`
+tagged_tpl(n) :- field(n, "arguments", a), kind(a, "template_string").
 .decl msg(sc: node, m: symbol)
 msg(sc, cat("Read this from `props` inside a computed, watcher or function", w, ", or use toRefs, so it stays reactive.")) :-
     src(sc, _, _), (kind(sc, "program"), w = "" ; !kind(sc, "program"), w = " in setup()").

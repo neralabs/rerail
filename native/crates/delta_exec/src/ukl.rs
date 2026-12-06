@@ -978,14 +978,20 @@ fn chains_negrec_case(dir: &mut Directory) -> Case {
     )])
 }
 
+/// Reads a data-layer datalog candidate from the staged `publish/` overlay when present, else the pulled pack test data.
+pub(crate) fn data_layer_datalog(name: &str) -> String {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/data-layer/upstream/lint");
+    let rel = format!("authored/packs/data-layer/candidates/datalog/{name}.rerail");
+    let staged = base.join("publish").join(&rel);
+    let path = if staged.is_file() { staged } else { base.join(&rel) };
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect()
+}
+
 /// Two of the data layer's lint programs (more rules than a group of lanes): most of their rules refused for stepping
 /// on node views across files, the rest lowered into chains of terms.
 fn chains_real_case(dir: &mut Directory) -> Case {
-    let datalog = |src: &'static str| src.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect::<String>();
-    let (a, b) = (
-        datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-classvar-check.rerail")),
-        datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-forwardref.rerail")),
-    );
+    let (a, b) = (data_layer_datalog("data-layer-classvar-check"), data_layer_datalog("data-layer-forwardref"));
     chains_launch(dir, &[("data-layer-classvar-check.rerail", &a), ("data-layer-forwardref.rerail", &b)])
 }
 

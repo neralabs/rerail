@@ -1592,6 +1592,9 @@ impl ProgramPass for SpanPatterns {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::logic::rr::lower::span_patterns;
         let v = cx.v();
+        if v.rel("rx_span").is_none() && v.rel("ast_match").is_none() {
+            return Ok(());
+        }
         let found = with_span_program(v, self.library.as_ref().map(|(spans, _)| &**spans), span_patterns)?.map_err(|e| e.to_string())?;
         let (was_spans, was_patterns) = (v.rx_spans()?, v.ast_patterns()?);
         let (mut spans, mut patterns) = (was_spans.clone(), was_patterns.clone());
@@ -1863,7 +1866,22 @@ impl ProgramPass for Declared {
 /// A node's document read by its `node` row (`node(d, n, _, _, _)`, the lowering's for a finding at a node) is written
 /// as its value's document read (`match_document(m, d)`): a `.violation`'s `at: node` takes any place (decision 0724
 /// §3), a match or a line has no `node` row, and a print that read a match through `node` lowered to a refusal.
-pub struct TypedReads;
+pub struct TypedReads {
+    /// Whether polymorphic `place` reads spanning 2+ distinct typed relations (e.g. `{Node, Match}` or `{Node, Line}`)
+    /// are expanded into per-file `rr_typed_<node>_<tag>` union helpers. Enabled in `corpus::preparation` (right before
+    /// execution, after `locate_all`) and disabled in `rr::lower` so lowered `.rerail` stays idempotent across
+    /// `rr::lower::core::ALIASES`.
+    pub expand_unions: bool,
+}
+
+impl TypedReads {
+    pub const fn single_only() -> Self {
+        Self { expand_unions: false }
+    }
+    pub const fn with_unions() -> Self {
+        Self { expand_unions: true }
+    }
+}
 
 /// The type the value in column `c` of an atom of `rel` (of `arity` columns) is, where `rel` makes it. The built-ins
 /// `match_all("re", sp, m)` and `match_group("re", sp, m, g, gsp)` make matches as the relations the text pass writes
@@ -1879,6 +1897,10 @@ fn made_type(rel: &str, c: usize, arity: usize) -> Option<crate::code_rule_dsl::
         };
     }
     match (rel, c) {
+        ("node", 1)
+        | ("kind" | "op" | "quoted" | "value" | "intval" | "floatval", 0)
+        | ("child" | "within" | "parent" | "host_node" | "earlier" | "same_tree" | "nearest" | "inside" | "has", 0 | 1)
+        | ("field" | "parsed", 0 | 2) => Some(P::Node),
         ("source", 1) | ("src_line", 2) => Some(P::Line),
         ("rx_span", 4) => Some(P::Match),
         ("match_all", 2) if arity == 3 => Some(P::Match),
@@ -1897,54 +1919,113 @@ fn var_types(
     r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>,
     columns: &BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
 ) -> BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>> {
+    use crate::code_rule_dsl::facts::core::PlaceType as P;
     let mut out: BTreeMap<Slot, BTreeSet<_>> = BTreeMap::new();
     for l in r.body() {
-        let a = match l.view() {
-            L::Atom(a) | L::Agg { atom: a, .. } if !a.neg() => a,
-            _ => continue,
-        };
-        let rel = v.rel_name(a.rel());
-        for (c, t) in a.args().enumerate() {
-            let TermRef::Var(s) = t else { continue };
-            if let Some(ty) = made_type(rel, c, a.arity()) {
-                out.entry(s).or_default().insert(ty);
-            } else if let Some(tys) = columns.get(&(rel.to_owned(), c)) {
-                out.entry(s).or_default().extend(tys.iter().copied());
+        match l.view() {
+            L::Nearest { n, a, .. } => {
+                out.entry(n).or_default().insert(P::Node);
+                out.entry(a).or_default().insert(P::Node);
             }
+            L::Ast { node, .. } => {
+                out.entry(node).or_default().insert(P::Node);
+            }
+            L::Atom(a) | L::Agg { atom: a, .. } if !a.neg() => {
+                let rel = v.rel_name(a.rel());
+                for (c, t) in a.args().enumerate() {
+                    let TermRef::Var(s) = t else { continue };
+                    if let Some(ty) = made_type(rel, c, a.arity()) {
+                        out.entry(s).or_default().insert(ty);
+                    } else if let Some(tys) = columns.get(&(rel.to_owned(), c)) {
+                        out.entry(s).or_default().extend(tys.iter().copied());
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out
 }
 
+/// The typed read(s) a place read over `node` (e.g. `"docof"`, `"line"`, `"col"`, `"end_line"`, `"text"`) needs for a
+/// variable whose inferred place types are `tys`.
+///
+/// When every type in `tys` maps to one typed read `r`, returns `Some(Either::Single(r))` (which may equal `current`).
+/// When `tys` spans 2+ distinct typed reads (e.g. a `place` column receiving both `Node` and `Match`, or `Node` and
+/// `Line`), returns `Some(Either::Union(helper_name, members))`, so the read is rewritten to a per-file union helper
+/// that joins all of those typed relations instead of silently dropping non-node rows in `Shape::Core`.
+enum TypedReadTarget {
+    Single(&'static str),
+    Union(String, Vec<&'static str>),
+}
+
+fn typed_read_target(
+    node: &str,
+    tys: &BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>,
+    expand_unions: bool,
+) -> Option<TypedReadTarget> {
+    use crate::code_rule_dsl::facts::core::{PlaceType as P, typed_read};
+    // Tokens share the `Loc` view with nodes (`docof`, `line`, `end_line`, `col`, `text`), so a `{Node, Token}`
+    // column needs no union helper: the node read already covers both.
+    let mut members: Vec<&'static str> = tys
+        .iter()
+        .filter(|&&ty| !(ty == P::Token && tys.contains(&P::Node)))
+        .filter_map(|&ty| typed_read(ty, node))
+        .collect();
+    members.sort_unstable();
+    members.dedup();
+    match members.as_slice() {
+        [] => None,
+        [only] => Some(TypedReadTarget::Single(only)),
+        _ if !expand_unions => None,
+        _ => {
+            let tag: String = tys
+                .iter()
+                .filter(|&&ty| !(ty == P::Token && tys.contains(&P::Node)))
+                .map(|ty| match ty {
+                    P::Node => 'n',
+                    P::Line => 'l',
+                    P::Match => 'm',
+                    P::Token => 't',
+                })
+                .collect();
+            Some(TypedReadTarget::Union(format!("rr_typed_{node}_{tag}"), members))
+        }
+    }
+}
+
 /// The document read atom `a` is written by where it reads a place's document by its `node` row, `node(d, x, _, _, _)`,
-/// and `x` is of a type with a document read of its own (`line_document`, `match_document`, `token_document`).
+/// and `x` is of a type (or union of types including a non-node type) with a document read of its own
+/// (`line_document`, `match_document`, `token_document`).
 fn node_document(
     v: &Version,
     a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>,
     types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
-) -> Option<&'static str> {
-    use crate::code_rule_dsl::facts::core::{PlaceType as P, typed_read};
+    expand_unions: bool,
+) -> Option<TypedReadTarget> {
+    use crate::code_rule_dsl::facts::core::PlaceType as P;
     if v.rel_name(a.rel()) != "node" || a.arity() != 5 || a.args().skip(2).any(|t| !matches!(t, TermRef::Wild)) {
         return None;
     }
     let Some(TermRef::Var(s)) = a.args().nth(1) else { return None };
-    let [ty] = types.get(&s)?.iter().copied().collect::<Vec<_>>()[..] else { return None };
-    if ty == P::Node {
+    let tys = types.get(&s)?;
+    if tys.len() == 1 && tys.contains(&P::Node) {
         return None;
     }
-    typed_read(ty, "docof")
+    typed_read_target("docof", tys, expand_unions)
 }
 
 /// Writes each place read of a rule by its subject's type (`TypedReads`).
 struct Retyped<'a> {
     v: &'a Version,
     columns: &'a BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+    expand_unions: bool,
     types: BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
     /// The rule's variables' atoms, by slot: what a retyped call's argument is written with.
     vars: BTreeMap<Slot, AtomId>,
     /// The rule's `node` rows written as document reads (`node_document`), by atom: the read's name, and its two
     /// columns, the place and the document (`node`'s second and first).
-    documents: BTreeMap<u32, (&'static str, [T<'static>; 2])>,
+    documents: BTreeMap<u32, (String, [T<'static>; 2])>,
 }
 
 /// Term `t` of rule `r`, as a term to write: a variable, `_` or a constant, else none.
@@ -1987,19 +2068,24 @@ fn calls_retyped(v: &Version, r: crate::code_rule_dsl::logic::program_image::Rul
         })
 }
 
-/// The read atom `a` is written by, where its subject's type has a read of its own; `types` its rule's variables'.
+/// The read atom `a` is written by, where its subject's type(s) have typed read(s) of their own; `types` its rule's
+/// variables'.
 fn retyped(
     v: &Version,
     a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>,
     types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
-) -> Option<&'static str> {
+    expand_unions: bool,
+) -> Option<TypedReadTarget> {
     use crate::code_rule_dsl::facts::core::{PlaceType as P, counterpart, typed_read};
-    let node = counterpart(v.rel_name(a.rel()));
+    let current = v.rel_name(a.rel());
+    let node = counterpart(current);
     typed_read(P::Node, node)?;
     let Some(TermRef::Var(s)) = a.args().next() else { return None };
     let tys = types.get(&s)?;
-    let [ty] = tys.iter().copied().collect::<Vec<_>>()[..] else { return None };
-    typed_read(ty, node).filter(|r| *r != v.rel_name(a.rel()))
+    match typed_read_target(node, tys, expand_unions)? {
+        TypedReadTarget::Single(r) if r == current => None,
+        target => Some(target),
+    }
 }
 
 impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Retyped<'_> {
@@ -2009,13 +2095,19 @@ impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Retyped<'_> 
         self.documents.clear();
         for l in r.body() {
             if let L::Atom(a) | L::Agg { atom: a, .. } = l.view()
-                && let Some(read) = node_document(self.v, a, &self.types)
+                && let Some(target) = node_document(self.v, a, &self.types, self.expand_unions)
                 && let (Some(d), Some(x)) = (a.args().next().and_then(|t| owned_term(r, t)), a.args().nth(1).and_then(|t| owned_term(r, t)))
             {
-                self.documents.insert(a.node(), (read, [x, d]));
+                let name = match target {
+                    TypedReadTarget::Single(read) => read.to_owned(),
+                    TypedReadTarget::Union(helper, _) => helper,
+                };
+                self.documents.insert(a.node(), (name, [x, d]));
             }
         }
-        !self.documents.is_empty() || r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types).is_some())) || calls_retyped(self.v, r, &self.types)
+        !self.documents.is_empty()
+            || r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types, self.expand_unions).is_some()))
+            || calls_retyped(self.v, r, &self.types)
     }
     fn term(&mut self, _site: crate::code_rule_dsl::logic::program_image::build::Site<'_>, t: TermRef<'_>) -> Option<T<'static>> {
         let (f, s) = retyped_call(self.v, t, &self.types)?;
@@ -2023,9 +2115,15 @@ impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Retyped<'_> 
     }
     fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
         if let Some((read, _)) = self.documents.get(&a.node()) {
-            return Some(((*read).to_owned(), a.neg(), a.gated()));
+            return Some((read.clone(), a.neg(), a.gated()));
         }
-        retyped(self.v, a, &self.types).map(|r| (r.to_owned(), a.neg(), a.gated()))
+        retyped(self.v, a, &self.types, self.expand_unions).map(|target| {
+            let name = match target {
+                TypedReadTarget::Single(r) => r.to_owned(),
+                TypedReadTarget::Union(helper, _) => helper,
+            };
+            (name, a.neg(), a.gated())
+        })
     }
     fn drop_arg(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>, c: usize) -> bool {
         c >= 2 && self.documents.contains_key(&a.node())
@@ -2061,19 +2159,31 @@ impl ProgramPass for TypedReads {
             }
         }
         let mut reads: BTreeSet<&'static str> = BTreeSet::new();
+        let mut unions: BTreeMap<String, (&'static str, Vec<&'static str>)> = BTreeMap::new();
         for r in v.rules() {
             let types = var_types(v, r, &columns);
             for l in r.body() {
                 if let L::Atom(a) | L::Agg { atom: a, .. } = l.view()
-                    && let Some(read) = retyped(v, a, &types).or_else(|| node_document(v, a, &types))
+                    && let Some(target) = retyped(v, a, &types, self.expand_unions).or_else(|| node_document(v, a, &types, self.expand_unions))
                 {
-                    reads.insert(read);
+                    match target {
+                        TypedReadTarget::Single(read) => {
+                            reads.insert(read);
+                        }
+                        TypedReadTarget::Union(helper, members) => {
+                            let node = crate::code_rule_dsl::facts::core::counterpart(members[0]);
+                            for &m in &members {
+                                reads.insert(m);
+                            }
+                            unions.entry(helper).or_insert((node, members));
+                        }
+                    }
                 }
             }
         }
         // A line's measures (`@text_len`, `@indent` of a line) are its own functions, no input to declare.
         let calls = v.rules().any(|r| calls_retyped(v, r, &var_types(v, r, &columns)));
-        if reads.is_empty() && !calls {
+        if reads.is_empty() && unions.is_empty() && !calls {
             return Ok(());
         }
         let input = std::sync::Arc::clone(w.input());
@@ -2096,7 +2206,24 @@ impl ProgramPass for TypedReads {
             }
         }
         b.fields().set_inputs(&inputs);
-        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, types: BTreeMap::new(), vars: BTreeMap::new(), documents: BTreeMap::new() })?;
+        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, expand_unions: self.expand_unions, types: BTreeMap::new(), vars: BTreeMap::new(), documents: BTreeMap::new() })?;
+        // Union helpers for polymorphic `place` reads (e.g. `{Node, Match}` or `{Node, Line}`): declared per-file and
+        // populated by one rule per member typed read. Added *after* `rewrite_all`, which replaces the builder's rules.
+        for (helper, (node, members)) in &unions {
+            let names = crate::code_rule_dsl::facts::core::input_columns(node).ok_or_else(|| format!("{node}: no columns"))?;
+            let types: Vec<String> = match v.decl_of(node) {
+                Some(d) => d.cols().map(|(_, t)| v.text(t).to_owned()).collect(),
+                None => names.iter().map(|_| "node".to_owned()).collect(),
+            };
+            let cols: Vec<(&str, &str)> = names.iter().copied().zip(types.iter().map(String::as_str)).collect();
+            if v.decl_of(helper).is_none() {
+                b.fields().declare(helper, &cols);
+            }
+            let args: Vec<T<'_>> = names.iter().map(|n| T::Var(n)).collect();
+            for &member in members {
+                b.rule().head(helper.as_str(), &args).atom(member, &args).finish()?;
+            }
+        }
         Ok(())
     }
 }

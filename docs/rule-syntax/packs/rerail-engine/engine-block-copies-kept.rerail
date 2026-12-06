@@ -227,11 +227,11 @@ val_bind(n) :- given(q, _), base(q, n).
 .decl result(f: node, e: node)
 result(f, t) :- kind(f, "function_item"), field(f, "body", t).
 result(f, v) :- kind(r, "return_expression"), child(r, v, 0), in_fn(r, f).
-.decl dup_local(d: number, x: symbol)
+.decl dup_local(d: doc, x: symbol)
 dup_local(d, x) :- fn_name(f, x), fn_name(g, x), f != g, docof(f, d), docof(g, d).
-.decl local_val(d: number, x: symbol)
+.decl local_val(d: doc, x: symbol)
 local_val(d, x) :- result(f, e), cval(e), fn_name(f, x), docof(f, d), !test_node(f), !dup_local(d, x).
-.decl local_ref(d: number, x: symbol)
+.decl local_ref(d: doc, x: symbol)
 local_ref(d, x) :- result(f, e), cref(e), fn_name(f, x), docof(f, d), !test_node(f), !dup_local(d, x).
 
 .decl passes_to(e: node, c: node)  // e's value is c's, through passing structure
@@ -439,21 +439,21 @@ std_method("contains"). std_method("remove"). std_method("sort"). std_method("ke
 std_method("entry"). std_method("chunks"). std_method("split_at"). std_method("from"). std_method("default").
 std_method("with_capacity"). std_method("is_empty"). std_method("pop"). std_method("swap"). std_method("bytes").
 std_method("lock"). std_method("load"). std_method("store"). std_method("min"). std_method("max"). std_method("cmp").
-.decl fn_doc(d: number, x: symbol)
+.decl fn_doc(d: doc, x: symbol)
 fn_doc(d, x) :- fn_name(f, x), docof(f, d), !test_node(f).
 .decl dup_across(x: symbol) cross_file
 dup_across(x) :- fn_doc(d, x), fn_doc(e, x), d != e.
-.decl unique(x: symbol)
-unique(x) :- fn_doc(_, x), !dup_across(x), !dup_local(_, x), !std_method(x).
-.decl fills_direct(x: symbol)
-fills_direct(x) :- fills_here(f), fn_name(f, x), !test_node(f).
-.decl passes_buffer(x: symbol, y: symbol)
-passes_buffer(x, y) :- buffer(n, f), call_name(c, y, _), in_fn(c, f), call_arg(c, _, a), borrows(a, n), fn_name(f, x),
-    !test_node(f).
+.decl unique(x: symbol) cross_file
+unique(x) :- fn_doc(d, x), !dup_across(x), !dup_local(d, x), !std_method(x).
+.decl fills_direct(d: doc, x: symbol)
+fills_direct(d, x) :- fills_here(f), fn_name(f, x), docof(f, d), !test_node(f).
+.decl passes_buffer(d: doc, x: symbol, y: symbol)
+passes_buffer(d, x, y) :- buffer(n, f), call_name(c, y, _), in_fn(c, f), call_arg(c, _, a), borrows(a, n), fn_name(f, x),
+    docof(f, d), !test_node(f).
 .decl buffer_step(x: symbol, y: symbol) cross_file
-buffer_step(x, y) :- passes_buffer(x, y), unique(y).
-.decl fills(x: symbol)
-fills(x) :- fills_direct(x), unique(x).
+buffer_step(x, y) :- passes_buffer(_, x, y), unique(y).
+.decl fills(x: symbol) cross_file staged
+fills(x) :- fills_direct(_, x), unique(x).
 fills(x) :- buffer_step(x, y), fills(y), unique(x).
 
 // ---- findings ----------------------------------------------------------------------------------------------------

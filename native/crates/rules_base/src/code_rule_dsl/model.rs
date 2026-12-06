@@ -125,10 +125,7 @@ pub type Placement = Arc<[PlacementEntry]>;
 
 /// The entry that decides `path`: the deepest folder that contains it, if any. `web` contains
 /// `web` and `web/x`, never `web2/x`.
-pub fn placed<'a>(
-    placement: &'a [PlacementEntry],
-    path: &str,
-) -> Option<&'a PlacementEntry> {
+pub fn placed<'a>(placement: &'a [PlacementEntry], path: &str) -> Option<&'a PlacementEntry> {
     placement
         .iter()
         .filter(|entry| folder_contains(&entry.folder, path))
@@ -989,7 +986,8 @@ impl CompiledCodeRule {
 }
 
 pub use super::file_input::{
-    FileInput, package_marker_directory, python_module_in, python_module_path, python_module_path_on_disk,
+    FileInput, package_marker_directory, python_module_in, python_module_path,
+    python_module_path_on_disk,
 };
 
 #[derive(Clone)]

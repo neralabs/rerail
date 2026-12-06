@@ -82,7 +82,7 @@
 #include "python/calls.rerail"
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl pp_test_doc(d: number)
+.decl pp_test_doc(d: doc)
 pp_test_doc(d) :- doc(d, _, _), (path_part(d, "tests") ; path_part(d, "test") ; path_part(d, "testing") ;
     path_part(d, "unittests")).
 pp_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s) ; glob("*_test.py", s) ; s = "tests.py" ;
@@ -200,7 +200,7 @@ pp_loop_guarded(c) :- pp_loop_entry(c, h, _), py_if(i, t, b), within(c, b), pp_f
     pp_loop_test(t, h, "absent").
 pp_loop_guarded(c) :- pp_loop_entry(c, h, _), py_if(i, t, _), py_orelse(i, o), within(c, o), pp_frame(i, h),
     pp_loop_test(t, h, "present").
-pp_loop_guarded(c) :- pp_loop_entry(c, h, _), pp_nest_apply(a), pp_frame(a, h), line(a, la), line(c, lc), la <= lc.
+pp_loop_guarded(c) :- pp_loop_entry(c, h, _), pp_nest_apply(a), pp_frame(a, h), node_line_number(a, la), node_line_number(c, lc), la <= lc.
 pp_loop_guarded(c) :- pp_loop_entry(c, _, _), docof(c, d), pp_nest_apply(a), docof(a, d), !pp_frame(a, _).
 .decl pp_nest_apply(a: node)
 pp_nest_apply(a) :- kind(a, "call"), field(a, "function", f), sym_of(f, "nest_asyncio.apply").

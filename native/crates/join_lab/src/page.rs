@@ -136,7 +136,8 @@ pub fn write(tsv: &str, catalogue: Option<&BTreeMap<String, Entry>>, folded: &dy
     let _ = write!(h, "</section>");
 
     // Shapes by work on each engine: a launch's best time shared among its shapes by the rows into them.
-    let mut by_shape: BTreeMap<String, (BTreeMap<String, f64>, u64, Vec<String>, usize)> = BTreeMap::new();
+    type ShapeRow = (BTreeMap<String, f64>, u64, Vec<String>, usize);
+    let mut by_shape: BTreeMap<String, ShapeRow> = BTreeMap::new();
     for r in &rows {
         let total: u64 = r.shapes.iter().map(|s| s.2).sum::<u64>().max(1);
         for (s, rule, w) in &r.shapes {
@@ -268,6 +269,7 @@ fn flame(folded: &str) -> String {
     let (width, row) = (1200.0f64, 15.0f64);
     let mut rects = String::new();
     let mut depth = 0usize;
+    #[allow(clippy::too_many_arguments)]
     fn walk(f: &Frame, x: f64, d: usize, scale: f64, total: u64, row: f64, out: &mut String, depth: &mut usize) {
         let mut at = x;
         for (name, k) in &f.kids {

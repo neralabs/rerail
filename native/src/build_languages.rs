@@ -73,7 +73,10 @@ struct Fragment {
 
 /// Whether `kind` is a node kind's name: lowercase letters, digits and underscores, a letter first.
 fn is_kind_name(kind: &str) -> bool {
-    kind.starts_with(|c: char| c.is_ascii_lowercase()) && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    kind.starts_with(|c: char| c.is_ascii_lowercase())
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -524,13 +527,25 @@ fn validate_entry(name: &str, stem: &str, entry: &Entry, vendored: &[&str]) {
             embed.language,
             embed.via
         );
-        assert!(!embed.demand || embed.places.is_empty(), "{name}: embeds {} via `{}`: a program built on demand has no places", embed.language, embed.via);
+        assert!(
+            !embed.demand || embed.places.is_empty(),
+            "{name}: embeds {} via `{}`: a program built on demand has no places",
+            embed.language,
+            embed.via
+        );
         for place in &embed.places {
             let dotted = place.callee.split('.').all(|part| {
                 let mut chars = part.chars();
-                chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic()) && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+                chars
+                    .next()
+                    .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+                    && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
             });
-            assert!(dotted, "{name}: place `{}` is not a dotted name of identifiers", place.callee);
+            assert!(
+                dotted,
+                "{name}: place `{}` is not a dotted name of identifiers",
+                place.callee
+            );
         }
     }
 }
@@ -581,7 +596,10 @@ fn validate_registry(entries: &[(String, Entry)]) {
         }
     }
     // A fragment's name is a grammar name beside the dialects' labels: unique among both. Its tape tag is one too.
-    let mut grammars: BTreeMap<&str, &str> = labels.iter().map(|(label, (name, _))| (*label, name.as_str())).collect();
+    let mut grammars: BTreeMap<&str, &str> = labels
+        .iter()
+        .map(|(label, (name, _))| (*label, name.as_str()))
+        .collect();
     for (name, entry) in entries {
         for fragment in &entry.fragments {
             if let Some(other) = grammars.insert(fragment.name.as_str(), name.as_str()) {
@@ -591,7 +609,10 @@ fn validate_registry(entries: &[(String, Entry)]) {
                 );
             }
             if let Some(other) = tags.insert(fragment.tape_tag, name) {
-                panic!("{name}: tape tag {} is also {other}'s; a tape tag is never reused", fragment.tape_tag);
+                panic!(
+                    "{name}: tape tag {} is also {other}'s; a tape tag is never reused",
+                    fragment.tape_tag
+                );
             }
         }
         for embed in &entry.embeds {
@@ -600,7 +621,10 @@ fn validate_registry(entries: &[(String, Entry)]) {
                 "{name}: embeds unknown language {}",
                 embed.language
             );
-            let (_, embedded) = entries.iter().find(|(_, e)| e.id == embed.language).expect("validated embedded language");
+            let (_, embedded) = entries
+                .iter()
+                .find(|(_, e)| e.id == embed.language)
+                .expect("validated embedded language");
             for label in &embed.dialects {
                 assert!(
                     embedded.dialects.iter().any(|d| &d.label == label),
@@ -790,7 +814,12 @@ fn render_built(entries: &[Entry], test_planned: &[String], omitted: &[String]) 
     }
     out.push_str("            #[cfg(any(test, feature = \"test-hooks\"))]\n            Self::TestScript => \"test-script\",\n        }\n    }\n}\n\nimpl GrammarDialect {\n");
     for (name, doc, places, demand) in [
-        ("embeds", "    /// The dialects a file of this dialect embeds programs of, each with the `Via` that builds\n    /// them: every dialect of each language its registry entry `embeds`, in registry order, but those built on\n    /// demand ([`Self::demand_embeds`]).\n", None, false),
+        (
+            "embeds",
+            "    /// The dialects a file of this dialect embeds programs of, each with the `Via` that builds\n    /// them: every dialect of each language its registry entry `embeds`, in registry order, but those built on\n    /// demand ([`Self::demand_embeds`]).\n",
+            None,
+            false,
+        ),
         (
             "program_embeds",
             "    /// [`Self::embeds`] less those at places (decision 0470): the embeddings whose program is the file's own (a Blade\n    /// view's, a Vue component's), which its semantics read, where a string's code at a place never is.\n",
@@ -805,7 +834,10 @@ fn render_built(entries: &[Entry], test_planned: &[String], omitted: &[String]) 
         ),
     ] {
         out.push_str(doc);
-        let _ = writeln!(out, "    pub const fn {name}(self) -> &'static [(Via, GrammarDialect)] {{\n        match self {{");
+        let _ = writeln!(
+            out,
+            "    pub const fn {name}(self) -> &'static [(Via, GrammarDialect)] {{\n        match self {{"
+        );
         for entry in &supported {
             for dialect in &entry.dialects {
                 let host = dialect.variant.as_deref().expect("validated");
@@ -823,7 +855,8 @@ fn render_built(entries: &[Entry], test_planned: &[String], omitted: &[String]) 
                             .dialects
                             .iter()
                             .filter(move |embedded| {
-                                (embed.dialects.is_empty() || embed.dialects.contains(&embedded.label))
+                                (embed.dialects.is_empty()
+                                    || embed.dialects.contains(&embedded.label))
                                     && embedded.label != dialect.label
                             })
                             .map(move |dialect| {
@@ -861,11 +894,21 @@ fn render_built(entries: &[Entry], test_planned: &[String], omitted: &[String]) 
                         .expect("validated embedded language")
                         .dialects
                         .iter()
-                        .filter(|embedded| (embed.dialects.is_empty() || embed.dialects.contains(&embedded.label)) && embedded.label != dialect.label)
+                        .filter(|embedded| {
+                            (embed.dialects.is_empty() || embed.dialects.contains(&embedded.label))
+                                && embedded.label != dialect.label
+                        })
                         .map(|embedded| embedded.variant.as_deref().expect("validated"))
                         .collect::<Vec<_>>();
                     embed.places.iter().flat_map(move |place| {
-                        embedded.clone().into_iter().map(move |to| format!("(Via::{}, GrammarDialect::{to}, {:?}, {})", pascal(&embed.via), place.callee, place.argument))
+                        embedded.clone().into_iter().map(move |to| {
+                            format!(
+                                "(Via::{}, GrammarDialect::{to}, {:?}, {})",
+                                pascal(&embed.via),
+                                place.callee,
+                                place.argument
+                            )
+                        })
                     })
                 })
                 .collect::<Vec<_>>()
@@ -898,13 +941,24 @@ fn render_built(entries: &[Entry], test_planned: &[String], omitted: &[String]) 
     let registry_bytes = serde_json::to_vec(&source_suffixes).expect("ordered source suffixes");
     let digest = Sha256::digest(registry_bytes);
     let version: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    writeln!(out, "pub const SOURCE_GRAMMAR_REGISTRY: &str = {version:?};").unwrap();
+    writeln!(
+        out,
+        "pub const SOURCE_GRAMMAR_REGISTRY: &str = {version:?};"
+    )
+    .unwrap();
 
     out.push_str("/// The registry's fragment grammars (decisions 0082, 0466): name, dialect, start kind, tape tag.\n");
     out.push_str("const FRAGMENTS: &[(&str, GrammarDialect, &str, u8)] = &[\n");
     for entry in &supported {
         for fragment in &entry.fragments {
-            let _ = writeln!(out, "    ({:?}, {}, {:?}, {}),", fragment.name, variant(&fragment.dialect), fragment.start, fragment.tape_tag);
+            let _ = writeln!(
+                out,
+                "    ({:?}, {}, {:?}, {}),",
+                fragment.name,
+                variant(&fragment.dialect),
+                fragment.start,
+                fragment.tape_tag
+            );
         }
     }
     out.push_str("];\n\n");
@@ -1332,12 +1386,30 @@ mod tests {
         two["dialects"][0]["variant"] = json!("Two");
         let generated = Registry::new("demand-embeds", &[one, two]).generate();
         let body = |name: &str| {
-            let start = generated.find(&format!("pub const fn {name}(self)")).expect("generated");
-            generated[start..].split_once("Self::One => ").expect("the host's arm").1.split_once('\n').expect("one line").0.to_owned()
+            let start = generated
+                .find(&format!("pub const fn {name}(self)"))
+                .expect("generated");
+            generated[start..]
+                .split_once("Self::One => ")
+                .expect("the host's arm")
+                .1
+                .split_once('\n')
+                .expect("one line")
+                .0
+                .to_owned()
         };
-        assert_eq!(body("embeds"), "&[(Via::CompiledView, GrammarDialect::Two)],");
-        assert_eq!(body("program_embeds"), "&[(Via::CompiledView, GrammarDialect::Two)],");
-        assert_eq!(body("demand_embeds"), "&[(Via::Piece, GrammarDialect::Two)],");
+        assert_eq!(
+            body("embeds"),
+            "&[(Via::CompiledView, GrammarDialect::Two)],"
+        );
+        assert_eq!(
+            body("program_embeds"),
+            "&[(Via::CompiledView, GrammarDialect::Two)],"
+        );
+        assert_eq!(
+            body("demand_embeds"),
+            "&[(Via::Piece, GrammarDialect::Two)],"
+        );
     }
 
     /// Decision 0470 R1: a `call-argument` embed's places (a callee's qualified name, an argument's index) are
@@ -1353,8 +1425,14 @@ mod tests {
         assert!(generated.contains("Self::Two => &[],"), "{generated}");
         // A string's code at a place is no program of the file's own: `program_embeds` leaves it out.
         let program = &generated[generated.find("pub const fn program_embeds").unwrap()..];
-        assert!(program[..program.find("\n    }\n").unwrap()].contains("Self::One => &[],"), "{generated}");
-        assert!(generated.contains("Self::One => &[(Via::CallArgument, GrammarDialect::Two)],"), "{generated}");
+        assert!(
+            program[..program.find("\n    }\n").unwrap()].contains("Self::One => &[],"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("Self::One => &[(Via::CallArgument, GrammarDialect::Two)],"),
+            "{generated}"
+        );
     }
 
     #[test]
@@ -1385,16 +1463,21 @@ mod tests {
     #[test]
     fn a_fragment_names_a_start_kind_and_a_tag_of_its_own() {
         let mut one = supported("one", ".one", 1);
-        one["fragments"] = json!([{ "name": "one-type", "dialect": "one", "start": "type", "tapeTag": 2 }]);
+        one["fragments"] =
+            json!([{ "name": "one-type", "dialect": "one", "start": "type", "tapeTag": 2 }]);
         let generated = Registry::new("fragment", &[one]).generate();
-        assert!(generated.contains("(\"one-type\", GrammarDialect::One, \"type\", 2),"), "{generated}");
+        assert!(
+            generated.contains("(\"one-type\", GrammarDialect::One, \"type\", 2),"),
+            "{generated}"
+        );
     }
 
     #[test]
     #[should_panic(expected = "tape tag 1 is also")]
     fn a_fragment_does_not_share_a_dialects_tag() {
         let mut one = supported("one", ".one", 1);
-        one["fragments"] = json!([{ "name": "one-type", "dialect": "one", "start": "type", "tapeTag": 1 }]);
+        one["fragments"] =
+            json!([{ "name": "one-type", "dialect": "one", "start": "type", "tapeTag": 1 }]);
         Registry::new("fragment-tag", &[one]).generate();
     }
 
@@ -1402,7 +1485,8 @@ mod tests {
     #[should_panic(expected = "which is not a node kind's name")]
     fn a_fragment_starts_at_a_kind_name() {
         let mut one = supported("one", ".one", 1);
-        one["fragments"] = json!([{ "name": "one-type", "dialect": "one", "start": "Type!", "tapeTag": 2 }]);
+        one["fragments"] =
+            json!([{ "name": "one-type", "dialect": "one", "start": "Type!", "tapeTag": 2 }]);
         Registry::new("fragment-start", &[one]).generate();
     }
 
@@ -1415,9 +1499,13 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({ "label": "one-inline", "variant": "OneInline", "suffixes": [], "parser": "tree-sitter", "grammar": "vendored:one", "tapeTag": 2 }));
-        one["embeds"] = json!([{ "language": "one", "via": "inline-content", "dialects": ["one-inline"] }]);
+        one["embeds"] =
+            json!([{ "language": "one", "via": "inline-content", "dialects": ["one-inline"] }]);
         let generated = Registry::new("self-embeds", &[one]).generate();
-        assert!(generated.contains("Self::One => &[(Via::InlineContent, GrammarDialect::OneInline)],"), "{generated}");
+        assert!(
+            generated.contains("Self::One => &[(Via::InlineContent, GrammarDialect::OneInline)],"),
+            "{generated}"
+        );
         assert!(generated.contains("Self::OneInline => &[],"), "{generated}");
     }
 

@@ -166,16 +166,16 @@ ops_gp_ret(g, val) :- kind(g, "function_definition"), def_name(g, "get_permissio
 .decl ops_gp_multi(g: node)
 ops_gp_multi(g) :- kind(r1, "return_statement"), def_frame(r1, g), kind(r2, "return_statement"), def_frame(r2, g),
     r1 != r2, def_name(g, "get_permissions").
-.decl ops_gp_known_fq(gq: symbol)
-ops_gp_known_fq(gq) :- ops_gp_ret(g, val), !ops_gp_multi(g), kind(val, k), drf_seq(k), qualname(g, gq).
-.decl ops_gp_perm_fq(gq: symbol, q: symbol)
-ops_gp_perm_fq(gq, q) :- ops_gp_ret(g, val), !ops_gp_multi(g), kind(val, k), drf_seq(k), drf_perm_elem(val, e),
-    kind(e, "call"), field(e, "function", fn), sym_of(fn, q), qualname(g, gq).
-drf_cls_ask(q) :- ops_gp_perm_fq(_, q).
+.decl ops_gp_known_fq(d: doc, gq: symbol) cross_file staged
+ops_gp_known_fq(d, gq) :- ops_gp_ret(g, val), !ops_gp_multi(g), kind(val, k), drf_seq(k), qualname(g, gq), docof(g, d).
+.decl ops_gp_perm_fq(d: doc, gq: symbol, q: symbol) cross_file staged
+ops_gp_perm_fq(d, gq, q) :- ops_gp_ret(g, val), !ops_gp_multi(g), kind(val, k), drf_seq(k), drf_perm_elem(val, e),
+    kind(e, "call"), field(e, "function", fn), sym_of(fn, q), qualname(g, gq), docof(g, d).
+drf_cls_ask(q) :- ops_gp_perm_fq(_, _, q).
 .decl ops_gp_known(v: symbol)
-ops_gp_known(v) :- drf_view_q(v), drf_method_q(v, "get_permissions", gq), ops_gp_known_fq(gq).
+ops_gp_known(v) :- drf_view_q(v), drf_method_q(v, "get_permissions", gq), ops_gp_known_fq(_, gq).
 .decl ops_gp_perm(v: symbol, q: symbol)
-ops_gp_perm(v, q) :- drf_view_q(v), drf_method_q(v, "get_permissions", gq), ops_gp_perm_fq(gq, q).
+ops_gp_perm(v, q) :- drf_view_q(v), drf_method_q(v, "get_permissions", gq), ops_gp_perm_fq(_, gq, q).
 // ops_view_perm(v, q): view v runs permission class q.
 .decl ops_view_perm(v: symbol, q: symbol)
 ops_view_perm(v, q) :- ops_gp_perm(v, q).
@@ -261,7 +261,7 @@ ops_mgr_ctor(fn) :- kind(fn, "call"), field(fn, "function", g), attr_of(g, _, "f
 .decl ops_mgr_root(u: node, s: symbol, x: symbol)
 ops_mgr_root(u, s, x) :- attr_of(u, r, x), dj_manager_name(x), sym_of(r, s).
 ops_mgr_root(u, s, x) :- attr_of(u, r, x), !dj_manager_name(x), sym_of(r, s), docof(u, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__class(m, s).
+    py_names__asked_at(p, k), py_names__denotes(k, s), py_names__class(s, _).
 // ops_qs_root(o, s, x): o is a queryset from `R.x`, R naming s: the manager itself, a chain of QuerySet methods from
 // one, or a name bound to one (`books = Book.objects`).
 .decl ops_qs_root(o: node, s: symbol, x: symbol)

@@ -665,7 +665,7 @@ impl<'a> KeyLedRead<'a> {
     }
 
     #[inline(always)]
-    fn key_of(&self, kv: &[i64], j: usize, key: &mut [i64; 16]) -> usize {
+    fn key_of(&self, kv: &[i64], j: usize, key: &mut [i64]) -> usize {
         let m = self.perm.len();
         for (t, &q) in self.perm.iter().enumerate() {
             key[t] = kv[q * CHUNK + j];
@@ -677,8 +677,8 @@ impl<'a> KeyLedRead<'a> {
     #[inline(always)]
     fn cmp(&self, i: usize, key: &[i64], m: usize) -> Ordering {
         let id = self.run.ids.get(i);
-        for t in 0..m {
-            match self.segs.get(id, self.order[t]).cmp(&key[t]) {
+        for (&col, &k) in self.order.iter().zip(key).take(m) {
+            match self.segs.get(id, col).cmp(&k) {
                 Ordering::Equal => {}
                 o => return o,
             }
@@ -753,10 +753,12 @@ impl Probed for KeyLedSearch<'_> {
         let r = &self.0;
         let len = r.run.ids.len();
         let from = spans.len();
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         for j in 0..n {
-            let m = r.key_of(kv, j, &mut key);
-            let (s, e) = find(len, r.run.fences, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, &key, q));
+            let m = r.key_of(kv, j, key);
+            let (s, e) = find(len, r.run.fences, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, key, q));
             r.push(j as u16, s, e, spans);
         }
         if r.repeat.on() {
@@ -801,10 +803,12 @@ impl Probed for KeyLedRanged<'_> {
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let r = &self.read;
         let len = r.run.ids.len();
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         for j in 0..n {
-            let m = r.key_of(kv, j, &mut key);
-            let (s, e) = find(len, r.run.fences, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, &key, q));
+            let m = r.key_of(kv, j, key);
+            let (s, e) = find(len, r.run.fences, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, key, q));
             let v = |i: usize| r.segs.get(r.run.ids.get(i), self.col);
             let end = |x: usize| kv[(nkeys + x) * CHUNK + j];
             let s = match self.lo {
@@ -827,12 +831,14 @@ impl Probed for KeyLedRanged<'_> {
 impl ViewRead for KeyLedSearch<'_> {
     unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
         let r = &self.0;
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         rows.clear();
         from[0] = 0;
         for d in 0..n {
-            let m = r.key_of(kv, d, &mut key);
-            let (s, e) = r.places(&key, m);
+            let m = r.key_of(kv, d, key);
+            let (s, e) = r.places(key, m);
             for i in s..e {
                 let id = r.run.ids.get(i);
                 if r.holds(id) {
@@ -848,11 +854,13 @@ impl ViewRead for KeyLedSearch<'_> {
 
     unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
         let r = &self.0;
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         for (t, &q) in r.perm.iter().enumerate() {
             key[t] = kv[q];
         }
-        let (s, e) = r.places(&key, r.perm.len());
+        let (s, e) = r.places(key, r.perm.len());
         for i in s..e {
             let id = r.run.ids.get(i);
             if r.holds(id) && !f(id) {
@@ -868,10 +876,12 @@ impl ViewRead for KeyLedSearch<'_> {
 
     unsafe fn each_keys(&self, kvs: &[i64], _nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
         let r = &self.0;
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         for d in 0..nd {
-            let m = r.key_of(kvs, d, &mut key);
-            let (s, e) = r.places(&key, m);
+            let m = r.key_of(kvs, d, key);
+            let (s, e) = r.places(key, m);
             for i in s..e {
                 let id = r.run.ids.get(i);
                 if r.holds(id) && !f(d, id) {
@@ -883,16 +893,18 @@ impl ViewRead for KeyLedSearch<'_> {
 
     unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]) {
         let r = &self.0;
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         if nk == 0 {
-            let (s, e) = r.places(&key, 0);
+            let (s, e) = r.places(key, 0);
             let any = (s..e).any(|i| r.holds(r.run.ids.get(i)));
             held[..n].fill(any);
             return;
         }
         for (d, h) in held[..n].iter_mut().enumerate() {
-            let m = r.key_of(kvs, d, &mut key);
-            let (s, e) = r.places(&key, m);
+            let m = r.key_of(kvs, d, key);
+            let (s, e) = r.places(key, m);
             *h = (s..e).any(|i| r.holds(r.run.ids.get(i)));
         }
     }
@@ -925,12 +937,14 @@ impl Probed for KeyLedMerge<'_> {
         let len = r.run.ids.len();
         let fences = r.run.fences;
         let from = spans.len();
-        let mut key = [0i64; 16];
+        let mut stack = [0i64; 16];
+        let mut spill = Vec::new();
+        let key: &mut [i64] = if r.perm.len() <= 16 { &mut stack } else { spill.resize(r.perm.len(), 0); &mut spill };
         let mut hint = self.hint.get() as usize;
         for j in 0..n {
-            let m = r.key_of(kv, j, &mut key);
+            let m = r.key_of(kv, j, key);
             let lead = key[0];
-            let cmp = |i: usize| r.cmp(i, &key, m);
+            let cmp = |i: usize| r.cmp(i, key, m);
             // The key's span by the fences, galloping from the last key's place: a key after the last one (the
             // keys' order) reads only what lies between them.
             let a = gallop(fences, (hint / FENCE).min(fences.len()), |&f| f < lead);
@@ -940,7 +954,7 @@ impl Probed for KeyLedMerge<'_> {
                 let s = gallop_from(hint, hi, |i| cmp(i) == Ordering::Less);
                 (s, gallop_from(s, hi, |i| cmp(i) == Ordering::Equal))
             } else {
-                within(lo, hi, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, &key, q))
+                within(lo, hi, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, key, q))
             };
             hint = if s < e { e } else { s };
             r.push(j as u16, s, e, spans);
@@ -960,17 +974,37 @@ pub struct GroupRead<'a> {
     cols: Vec<ColRead>,
     dead: &'a [u64],
     seen: &'a Cell<[u64; 2]>,
+    /// Leading key columns and intra-row equality tests checked by its `ViewRead` methods (`Witness<Group>`).
+    nkeys: usize,
+    tests: Vec<(usize, usize)>,
 }
 
 impl<'a> GroupRead<'a> {
     /// `rel`'s index `index` (none: every row a candidate), its columns `cols` read.
     pub fn new(rel: &'a Relation, index: Option<usize>, cols: &[usize], dead: &'a [u64], seen: &'a Cell<[u64; 2]>) -> Self {
-        GroupRead { rel, index, cols: cols.iter().map(|&c| rel.rows.reader(c)).collect(), dead, seen }
+        GroupRead { rel, index, cols: cols.iter().map(|&c| rel.rows.reader(c)).collect(), dead, seen, nkeys: 0, tests: Vec::new() }
+    }
+
+    /// It, with `nkeys` leading key columns and `tests` intra-row equality tests checked by `ViewRead`.
+    pub fn keyed_testing(mut self, nkeys: usize, tests: Vec<(usize, usize)>) -> Self {
+        self.nkeys = nkeys;
+        self.tests = tests;
+        self
     }
 
     #[inline(always)]
     fn dead(&self, id: u32) -> bool {
         self.dead.get(id as usize / 64).is_some_and(|w| w >> (id % 64) & 1 != 0)
+    }
+
+    #[inline(always)]
+    fn holds(&self, id: u32) -> bool {
+        !self.dead(id) && self.tests.iter().all(|&(a, b)| self.cols[a].get(id) == self.cols[b].get(id))
+    }
+
+    #[inline(always)]
+    fn matches_key(&self, id: u32, kv: &[i64], d: usize, nk: usize) -> bool {
+        self.holds(id) && (0..nk).all(|q| self.cols[q].get(id) == kv[q * CHUNK + d])
     }
 }
 
@@ -986,7 +1020,7 @@ impl At for GroupRead<'_> {
 impl Probed for GroupRead<'_> {
     const EXACT: bool = false;
     fn empty(&self) -> bool {
-        self.rel.rows.len() == 0
+        self.rel.rows.is_empty()
     }
     #[inline(always)]
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
@@ -1021,6 +1055,184 @@ impl Probed for GroupRead<'_> {
         let [c, k] = self.seen.get();
         self.seen.set([c + got, k + n as u64]);
     }
+}
+
+/// `GroupRead` as a `ViewRead` (`Witness<Group>`): each key's rows found through its block hash index, verified on its
+/// key columns and intra-row tests, read in place.
+impl ViewRead for GroupRead<'_> {
+    unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
+        rows.clear();
+        from[0] = 0;
+        if let Some(index) = self.index.filter(|_| self.nkeys > 0) {
+            let mut hs = [rerail_blocks::SEED; CHUNK];
+            for q in 0..self.nkeys {
+                crate::mix_lanes(&mut hs[..n], &kv[q * CHUNK..q * CHUNK + n]);
+            }
+            for (d, &h) in hs[..n].iter().enumerate() {
+                let mut stopped = false;
+                self.rel.group_of_tag(index, h, |id| {
+                    if !stopped && self.matches_key(id, kv, d, self.nkeys) {
+                        rows.push(id);
+                        if first {
+                            stopped = true;
+                        }
+                    }
+                });
+                from[d + 1] = rows.len() as u32;
+            }
+        } else {
+            let len = self.rel.rows.len();
+            for d in 0..n {
+                for id in 0..len {
+                    if self.matches_key(id, kv, d, self.nkeys) {
+                        rows.push(id);
+                        if first {
+                            break;
+                        }
+                    }
+                }
+                from[d + 1] = rows.len() as u32;
+            }
+        }
+    }
+
+    unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        if let Some(index) = self.index.filter(|_| self.nkeys > 0) {
+            let h = (0..self.nkeys).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q]));
+            let mut go = true;
+            self.rel.group_of_tag(index, h, |id| {
+                if go && self.holds(id) && (0..self.nkeys).all(|q| self.cols[q].get(id) == kv[q]) && !f(id) {
+                    go = false;
+                }
+            });
+        } else {
+            for id in 0..self.rel.rows.len() {
+                if self.holds(id) && (0..self.nkeys).all(|q| self.cols[q].get(id) == kv[q]) && !f(id) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Row `row`'s relation column `col`.
+    unsafe fn get(&self, row: u32, col: u32) -> i64 {
+        self.rel.rows.get(row, col as usize)
+    }
+
+    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
+        if let Some(index) = self.index.filter(|_| nk > 0) {
+            let mut hs = [rerail_blocks::SEED; CHUNK];
+            for q in 0..nk {
+                crate::mix_lanes(&mut hs[..nd], &kvs[q * CHUNK..q * CHUNK + nd]);
+            }
+            for (d, &h) in hs[..nd].iter().enumerate() {
+                let mut go = true;
+                self.rel.group_of_tag(index, h, |id| {
+                    if go && self.matches_key(id, kvs, d, nk) && !f(d, id) {
+                        go = false;
+                    }
+                });
+            }
+        } else {
+            let len = self.rel.rows.len();
+            for d in 0..nd {
+                for id in 0..len {
+                    if self.matches_key(id, kvs, d, nk) && !f(d, id) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]) {
+        if nk == 0 {
+            let any = (0..self.rel.rows.len()).any(|id| self.holds(id));
+            held[..n].fill(any);
+            return;
+        }
+        if let Some(index) = self.index {
+            let mut hs = [rerail_blocks::SEED; CHUNK];
+            for q in 0..nk {
+                crate::mix_lanes(&mut hs[..n], &kvs[q * CHUNK..q * CHUNK + n]);
+            }
+            for (d, (&h, slot)) in hs[..n].iter().zip(&mut held[..n]).enumerate() {
+                let mut found = false;
+                self.rel.group_of_tag(index, h, |id| {
+                    if !found && self.matches_key(id, kvs, d, nk) {
+                        found = true;
+                    }
+                });
+                *slot = found;
+            }
+        } else {
+            let len = self.rel.rows.len();
+            for (d, slot) in held[..n].iter_mut().enumerate() {
+                *slot = (0..len).any(|id| self.matches_key(id, kvs, d, nk));
+            }
+        }
+    }
+}
+
+impl crate::ViewForm for Group {
+    type Data<'a> = GroupRead<'a>;
+    const NAME: &'static str = "Group";
+}
+
+/// A witness whose steps mix sealed view forms (`Search<KeyLed>`, `Group`).
+pub struct Mixed;
+impl Sealed for Mixed {}
+
+/// A reader of either a key-led run (`Search<KeyLed>`) or a block hash index (`Group`), for a witness whose steps
+/// read different layouts.
+#[allow(clippy::large_enum_variant)]
+pub enum MixedRead<'a> {
+    Search(KeyLedSearch<'a>),
+    Group(GroupRead<'a>),
+}
+
+impl Sealed for MixedRead<'_> {}
+
+impl ViewRead for MixedRead<'_> {
+    unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
+        match self {
+            MixedRead::Search(r) => unsafe { r.find(kv, n, first, rows, from) },
+            MixedRead::Group(r) => unsafe { r.find(kv, n, first, rows, from) },
+        }
+    }
+
+    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
+        match self {
+            MixedRead::Search(r) => unsafe { r.scan(kv, f) },
+            MixedRead::Group(r) => unsafe { r.scan(kv, f) },
+        }
+    }
+
+    unsafe fn get(&self, row: u32, col: u32) -> i64 {
+        match self {
+            MixedRead::Search(r) => unsafe { r.get(row, col) },
+            MixedRead::Group(r) => unsafe { r.get(row, col) },
+        }
+    }
+
+    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, f: impl FnMut(usize, u32) -> bool) {
+        match self {
+            MixedRead::Search(r) => unsafe { r.each_keys(kvs, nk, nd, f) },
+            MixedRead::Group(r) => unsafe { r.each_keys(kvs, nk, nd, f) },
+        }
+    }
+
+    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]) {
+        match self {
+            MixedRead::Search(r) => unsafe { r.exists_keys(kvs, nk, n, held) },
+            MixedRead::Group(r) => unsafe { r.exists_keys(kvs, nk, n, held) },
+        }
+    }
+}
+
+impl crate::ViewForm for Mixed {
+    type Data<'a> = MixedRead<'a>;
+    const NAME: &'static str = "Mixed";
 }
 
 /// `ByValue`'s data: an input's rows by its one key column's value (its value-keyed index in its block, `NodeIndex`,
@@ -1072,8 +1284,8 @@ impl Probed for ByValueRead<'_> {
     fn spans(&self, _nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let from = spans.len();
         let mut hint = self.hint.get();
-        for j in 0..n {
-            let ids = self.index.rows(kv[j], &mut hint);
+        for (j, &k) in kv.iter().enumerate().take(n) {
+            let ids = self.index.rows(k, &mut hint);
             let mut i = 0;
             while i < ids.len() {
                 // A stretch of consecutive ids one span.

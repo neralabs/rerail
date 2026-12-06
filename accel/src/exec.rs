@@ -214,7 +214,14 @@ pub fn set_job_scope(enter: JobScopeEnter, exit: JobScopeExit) {
 /// outside the launch budget's evaluation of the job it started in the middle of (`gpu::launch::apart`): its device
 /// work is charged to its own.
 pub fn in_job_scope<R>(f: impl FnOnce() -> R) -> R {
-    crate::gpu::launch::apart(|| job_scoped(f))
+    #[cfg(gpu_lane)]
+    {
+        crate::gpu::launch::apart(|| job_scoped(f))
+    }
+    #[cfg(not(gpu_lane))]
+    {
+        job_scoped(f)
+    }
 }
 
 fn job_scoped<R>(f: impl FnOnce() -> R) -> R {

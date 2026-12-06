@@ -3,11 +3,10 @@ use super::thread_cpu_ns;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::io::Write;
-use std::sync::LazyLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub fn enabled() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE").is_some())
+    crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE").is_some())
 }
 
 #[derive(Clone, Default)]
@@ -34,7 +33,7 @@ fn emit_to(writer: &mut impl Write, prefix: &str, value: Value) -> std::io::Resu
 pub struct Context(Option<Attribution>);
 impl Context {
     pub fn enter(rule: &str, clause: &str, path: Option<&str>) -> Self {
-        if !rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE").is_some()) {
+        if !crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE").is_some()) {
             return Self(None);
         }
         Self(Some(CONTEXT.with(|context| {
@@ -67,7 +66,7 @@ struct ActiveSpan {
 }
 impl Span {
     pub fn start(phase: &'static str, name: &str) -> Self {
-        Self(if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE").is_some()) {
+        Self(if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE").is_some()) {
             Some(ActiveSpan {
                 context: CONTEXT.with(|context| context.borrow().clone()),
                 phase,

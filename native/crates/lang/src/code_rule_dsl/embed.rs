@@ -40,8 +40,8 @@ pub mod json_object;
 // cratify: `match_regex` is rerail-rr's (the rule-file language's, decision 0495)
 pub mod match_regex;
 // cratify: `rule_pattern` is rerail-rr's (the rule-file language's, decision 0495)
-pub mod rule_pattern;
 pub mod raw_text;
+pub mod rule_pattern;
 pub mod segments;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_script;
@@ -80,19 +80,43 @@ impl Parse {
     /// `read` of a program's text, its placeholders `segments` omits left out of a lean parser's tape as the parse
     /// writes it (`Writer::omitting`): never walked again (a tree's are left out as it is encoded,
     /// `DerivedImage::encode`).
-    pub fn read_program(dialect: GrammarDialect, text: &str, segments: &segments::SegmentMap, budget: &dyn Fn() -> bool) -> Option<Self> {
-        Self::read_omitting(dialect, text, segments.omissions().map(|r| [r.start as u32, r.end as u32]).collect(), budget)
+    pub fn read_program(
+        dialect: GrammarDialect,
+        text: &str,
+        segments: &segments::SegmentMap,
+        budget: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        Self::read_omitting(
+            dialect,
+            text,
+            segments
+                .omissions()
+                .map(|r| [r.start as u32, r.end as u32])
+                .collect(),
+            budget,
+        )
     }
 
-    fn read_omitting(dialect: GrammarDialect, text: &str, omit: rerail_blocks::vector::Vector<[u32; 2]>, budget: &dyn Fn() -> bool) -> Option<Self> {
+    fn read_omitting(
+        dialect: GrammarDialect,
+        text: &str,
+        omit: rerail_blocks::vector::Vector<[u32; 2]>,
+        budget: &dyn Fn() -> bool,
+    ) -> Option<Self> {
         use crate::code_rule_dsl::tape::{Grammar, tree_parser};
         // A literal grammar's dialect (decision 0495 §2): tree-sitter has none, and its registered parser reads it.
         // Its programs omit nothing (`match_regex`'s segments are copies).
         if dialect == GrammarDialect::Regex && omit.is_empty() {
             let grammar = Grammar::embedded(dialect).ok()?;
-            return crate::code_rule_dsl::tape::TapeImage::parse(&grammar, text, &budget)?.ok().map(|image| Self::Tape(image.primary));
+            return crate::code_rule_dsl::tape::TapeImage::parse(&grammar, text, &budget)?
+                .ok()
+                .map(|image| Self::Tape(image.primary));
         }
-        let lean = tree_parser(dialect).and_then(|parser| Grammar::embedded(dialect).ok().and_then(|grammar| parser.program(&grammar, text, omit, budget)));
+        let lean = tree_parser(dialect).and_then(|parser| {
+            Grammar::embedded(dialect)
+                .ok()
+                .and_then(|grammar| parser.program(&grammar, text, omit, budget))
+        });
         if let Some(tape) = lean.and_then(Result::ok) {
             return Some(Self::Tape(tape));
         }
@@ -139,11 +163,17 @@ pub struct Program {
 pub trait Embedder: Send + Sync {
     /// The program the host whose tape's root is `root`, over `source`, embeds; `None` where it
     /// embeds none. The tape is read in place (`host`), whichever parser wrote it.
-    fn build(&self, root: HostNode<'_>, source: &str, budget: &dyn Fn() -> bool) -> Option<Program>;
+    fn build(&self, root: HostNode<'_>, source: &str, budget: &dyn Fn() -> bool)
+    -> Option<Program>;
 
     /// Every program the host embeds through this `via`: a program per place for an embedding that has several (an
     /// HTML file's scripts and styles, decision 0431 §4), else `build`'s one.
-    fn build_all(&self, root: HostNode<'_>, source: &str, budget: &dyn Fn() -> bool) -> Vec<Program> {
+    fn build_all(
+        &self,
+        root: HostNode<'_>,
+        source: &str,
+        budget: &dyn Fn() -> bool,
+    ) -> Vec<Program> {
         self.build(root, source, budget).into_iter().collect()
     }
 
@@ -166,7 +196,11 @@ pub trait Embedder: Send + Sync {
         false
     }
     /// The programs of the host `doc` (`reads_scope`).
-    fn build_in_doc(&self, _doc: &crate::code_rule_dsl::tape::TapeDoc, _budget: &dyn Fn() -> bool) -> Vec<Program> {
+    fn build_in_doc(
+        &self,
+        _doc: &crate::code_rule_dsl::tape::TapeDoc,
+        _budget: &dyn Fn() -> bool,
+    ) -> Vec<Program> {
         Vec::new()
     }
 }

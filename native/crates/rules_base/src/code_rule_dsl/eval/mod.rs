@@ -152,7 +152,9 @@ pub fn evaluate_clauses(
     let _tapes = TapeCacheSlot::install();
     // P's syntax facts, shared by P's relational inputs (test-only, open item O18): the admission's pool, where a
     // program registered the admission (`relational::ADMISSION`).
-    let _syntax = super::relational::ADMISSION.try_get().map(|admission| admission.syntax_pool());
+    let _syntax = super::relational::ADMISSION
+        .try_get()
+        .map(|admission| admission.syntax_pool());
     if mode != "decision" && mode != "report" {
         return Err(invalid(format!("unsupported evaluation mode `{mode}`")));
     }
@@ -320,12 +322,14 @@ pub fn evaluate_clauses(
                     vec![snapshot.clone()]
                 };
                 for partition in partitions {
-                    relational_jobs.push(crate::code_rule_dsl::residency::admission::relational::ClauseRun {
-                        code_rule,
-                        clause,
-                        snapshot: partition,
-                        budget: super::budget::Context::capture(),
-                    });
+                    relational_jobs.push(
+                        crate::code_rule_dsl::residency::admission::relational::ClauseRun {
+                            code_rule,
+                            clause,
+                            snapshot: partition,
+                            budget: super::budget::Context::capture(),
+                        },
+                    );
                 }
             }
             ClauseKind::Llm => evaluation.failures.push(failure(
@@ -348,7 +352,9 @@ pub fn evaluate_clauses(
     }
     // The registered admission's (`relational::ADMISSION`): none is needed where no clause is relational.
     if !relational_jobs.is_empty() {
-        for result in crate::code_rule_dsl::residency::admission::relational::registered().evaluate(relational_jobs) {
+        for result in crate::code_rule_dsl::residency::admission::relational::registered()
+            .evaluate(relational_jobs)
+        {
             merge(&mut evaluation, result);
         }
     }

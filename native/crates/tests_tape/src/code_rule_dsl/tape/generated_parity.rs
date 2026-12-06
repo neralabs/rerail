@@ -439,7 +439,7 @@ fn generated_fragments_match_across_tape_formats() {
         }
         let grammar = Grammar::embedded(dialect).unwrap();
         for case in 0..256 {
-            let mut r = Draw(0x561dee ^ (case + 1) * 1151);
+            let mut r = Draw(0x561dee ^ ((case + 1) * 1151));
             let expr = r.expr(4);
             let word = r.pick(&["alpha", "café", "雪"]);
             let source = match name {

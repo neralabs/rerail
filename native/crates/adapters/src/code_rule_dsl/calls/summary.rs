@@ -214,7 +214,10 @@ impl Summary {
 
     /// Name `id` with its family: what a graph is asked by (`closure::AsLink`).
     pub fn interned(&self, id: u32) -> NameOf<'_> {
-        NameOf { family: self.names.family, text: self.names.text(id) }
+        NameOf {
+            family: self.names.family,
+            text: self.names.text(id),
+        }
     }
 
     /// The functions (not classes) whose node holds `at`, innermost first.
@@ -235,11 +238,7 @@ impl Summary {
     /// A stable serialization for the content store.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
-            62 + self
-                .names
-                .iter()
-                .map(|name| name.len() + 4)
-                .sum::<usize>()
+            62 + self.names.iter().map(|name| name.len() + 4).sum::<usize>()
                 + 13 * self.defs.len()
                 + 8 * (self.edges.len()
                     + self.references.len()
@@ -440,15 +439,33 @@ impl Default for SummaryNames {
 
 impl SummaryNames {
     pub fn new(family: Family) -> Self {
-        Self { family, bytes: String::new(), ends: Vec::new(), given: 0, parents: Vec::new() }
+        Self {
+            family,
+            bytes: String::new(),
+            ends: Vec::new(),
+            given: 0,
+            parents: Vec::new(),
+        }
     }
 
     /// Names whose parents their maker knew (Python's extractor builds names by parent and segment): `ends` the
     /// texts' ends in `bytes`, the first `given` the summary's names, the rest the prefixes no name gave, each name's
     /// parent in `parents`. What `from_texts` makes of the given texts, the parents not found again.
-    pub fn from_parts(family: Family, bytes: String, ends: Vec<u32>, given: u32, parents: Vec<u32>) -> Self {
+    pub fn from_parts(
+        family: Family,
+        bytes: String,
+        ends: Vec<u32>,
+        given: u32,
+        parents: Vec<u32>,
+    ) -> Self {
         debug_assert_eq!(ends.len(), parents.len());
-        Self { family, bytes, ends, given, parents }
+        Self {
+            family,
+            bytes,
+            ends,
+            given,
+            parents,
+        }
     }
 
     /// `texts` (distinct), each with its parent.
@@ -468,7 +485,11 @@ impl SummaryNames {
     pub fn push(&mut self, text: &str) -> u32 {
         // The added prefixes go: the given names stay numbered from 0, and this one after them.
         let given = self.given as usize;
-        self.bytes.truncate(if given == 0 { 0 } else { self.ends[given - 1] as usize });
+        self.bytes.truncate(if given == 0 {
+            0
+        } else {
+            self.ends[given - 1] as usize
+        });
         self.ends.truncate(given);
         self.bytes.push_str(text);
         self.ends.push(self.bytes.len() as u32);
@@ -485,7 +506,11 @@ impl SummaryNames {
         // Each name's next of the same hash.
         let mut chain = Vec::with_capacity(self.ends.len() * 2);
         for id in 0..self.ends.len() as u32 {
-            chain.push(heads.insert(state.hash_one(self.text(id)), id).unwrap_or(NO_PARENT));
+            chain.push(
+                heads
+                    .insert(state.hash_one(self.text(id)), id)
+                    .unwrap_or(NO_PARENT),
+            );
         }
         self.parents.clear();
         let mut id = 0;
@@ -536,7 +561,11 @@ impl SummaryNames {
     #[inline]
     pub fn text(&self, id: u32) -> &str {
         let end = self.ends[id as usize] as usize;
-        let start = if id == 0 { 0 } else { self.ends[id as usize - 1] as usize };
+        let start = if id == 0 {
+            0
+        } else {
+            self.ends[id as usize - 1] as usize
+        };
         &self.bytes[start..end]
     }
 

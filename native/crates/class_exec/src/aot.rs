@@ -164,13 +164,15 @@ fn build_filter(a: Read, b: Read, cmp: u32) -> FilterSetup {
     FilterSetup::new(prog)
 }
 
+type ProbeColsProg = (Vec<(Val, usize)>, Vec<usize>, RowProg, Option<usize>);
+
 /// Builds the column list (`[key_cols..., extra_cols...]`) and `RowProg` for a `Probe` / `Semi` / `Anti` / `Agg` op.
 fn build_probe_cols_prog(
     keys: &[(usize, KeyPlan)],
     binds: &[(usize, usize)],
     tests: &[(usize, usize)],
     extra_col: Option<usize>,
-) -> (Vec<(Val, usize)>, Vec<usize>, RowProg, Option<usize>) {
+) -> ProbeColsProg {
     let mut all_cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let kv: Vec<(Val, usize)> = keys.iter().map(|&(c, k)| (to_val(k), c)).collect();
     let mut at = |rc: usize| -> usize {
@@ -208,10 +210,10 @@ fn single_lying_answers(rel: &HeldRel, key_cols: &[usize], range_col: Option<usi
     if !key_cols.iter().all(|c| ord[..key_cols.len()].contains(c)) {
         return false;
     }
-    if let Some(rc) = range_col {
-        if ord.get(key_cols.len()) != Some(&rc) {
-            return false;
-        }
+    if let Some(rc) = range_col
+        && ord.get(key_cols.len()) != Some(&rc)
+    {
+        return false;
     }
     true
 }
@@ -658,10 +660,10 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                 loc.append_fresh_part(part, written);
             }
         }
-        if was_full {
-            if let Some(loc) = ctx.locals.get_mut(head) {
-                loc.capped = true;
-            }
+        if was_full
+            && let Some(loc) = ctx.locals.get_mut(head)
+        {
+            loc.capped = true;
         }
         if let SinkPlan::Head { emit, .. } = &p.sink {
             ctx.at.count().run(*emit);
@@ -716,13 +718,13 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                 let mut at = 0usize;
                 while at < total {
                     let len = (total - at).min(CHUNK);
-                    for c in 0..n_emit_cols {
-                        out.read(c, at, &mut col_bufs[c][..len]);
+                    for (c, buf) in col_bufs.iter_mut().enumerate().take(n_emit_cols) {
+                        out.read(c, at, &mut buf[..len]);
                     }
                     let mut slices: Vec<&[i64]> = Vec::with_capacity(k);
                     let mut cc_pos = 0usize;
-                    for ci in 0..k {
-                        if let Some(ei) = term_at[ci] {
+                    for slot in term_at.iter().take(k) {
+                        if let Some(ei) = *slot {
                             slices.push(&col_bufs[ei][..len]);
                         } else {
                             slices.push(&const_cols[cc_pos].1[..len]);
@@ -740,9 +742,10 @@ pub fn try_run_built<R: RunAt + ?Sized>(
                 let mut at = 0usize;
                 while at < total {
                     let len = (total - at).min(CHUNK);
-                    for c in 0..n_emit_cols {
-                        out.read(c, at, &mut col_bufs[c][..len]);
+                    for (c, buf) in col_bufs.iter_mut().enumerate().take(n_emit_cols) {
+                        out.read(c, at, &mut buf[..len]);
                     }
+                    #[allow(clippy::needless_range_loop)]
                     for r in 0..len {
                         let dst_row: &mut [i64] = if k <= 32 { &mut row[..k] } else { &mut dyn_row[..k] };
                         for (ci, term) in terms.iter().enumerate() {
@@ -777,9 +780,10 @@ pub fn try_run_built<R: RunAt + ?Sized>(
             let mut at = 0usize;
             while at < total {
                 let len = (total - at).min(CHUNK);
-                for c in 0..n_emit_cols {
-                    out.read(c, at, &mut col_bufs[c][..len]);
+                for (c, buf) in col_bufs.iter_mut().enumerate().take(n_emit_cols) {
+                    out.read(c, at, &mut buf[..len]);
                 }
+                #[allow(clippy::needless_range_loop)]
                 for r in 0..len {
                     let dst_row: &mut [i64] = if k <= 32 { &mut row[..k] } else { &mut dyn_row[..k] };
                     for (ci, term) in terms.iter().enumerate() {

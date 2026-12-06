@@ -160,7 +160,7 @@ fn held_pages(start: usize, end: usize, page: usize) -> Vec<bool> {
             let mut e = vec![0u8; 8 * n];
             if f.read_exact_at(&mut e, (start / page * 8) as u64).is_ok() {
                 // Bit 63: present; bit 62: swapped.
-                return e.chunks_exact(8).map(|w| u64::from_ne_bytes(w.try_into().expect("8 bytes")) >> 62 != 0).collect();
+                return e.as_chunks::<8>().0.iter().map(|&w| u64::from_ne_bytes(w) >> 62 != 0).collect();
             }
         }
     }

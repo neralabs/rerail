@@ -99,7 +99,6 @@ export function commitEveryWriteDurably(): void {
  */
 function prepareWriter(database: RerailDatabase, path: string, journalMode: "wal" | "delete" = "wal"): void {
   if (path !== ":memory:") {
-    keepFilesPrivate(dirname(path), [basename(path)]);
     if (journalMode === "delete") database.run(sql`PRAGMA journal_mode = DELETE`);
     else enableWal(() => database.run(sql`PRAGMA journal_mode = WAL`));
   }
@@ -131,7 +130,10 @@ export function openSqliteDatabase(path: string, options: OpenRerailDatabaseOpti
   const readonly = options.readonly === true;
   const database = connectSqlite(path, readonly);
   try {
-    if (!readonly) prepareWriter(database, path, options.journalMode);
+    if (!readonly) {
+      if (path !== ":memory:") keepFilesPrivate(dirname(path), [basename(path)]);
+      prepareWriter(database, path, options.journalMode);
+    }
     return database;
   } catch (error) {
     database.$client.close();
@@ -428,8 +430,8 @@ function checkBeforeWriting(database: RerailDatabase, path: string, supported: n
   // A plain read: the WAL switch cannot run inside a transaction, so the stamp is read again under the lock.
   const refusal = schemaRefusal(path, schemaStamp(database), supported);
   if (refusal !== undefined) throw new Error(refusal);
-  keepRerailHomeFilesPrivate(dirname(path), [basename(path)]);
-  prepareWriter(database);
+  if (path !== ":memory:") keepRerailHomeFilesPrivate(dirname(path), [basename(path)]);
+  prepareWriter(database, path);
 }
 
 /**

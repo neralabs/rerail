@@ -164,7 +164,7 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
         };
         // Its state's layout (`block::WalkLayout`).
         let lay = walk.layout();
-        let (fr, tk) = (i64::from(lay.frame()), i64::from(lay.tkind));
+        let (_fr, tk) = (i64::from(lay.frame()), i64::from(lay.tkind));
         let open = f.ins().band_imm(state, ones(lay.open));
         let skip = f.ins().ushr_imm(state, i64::from(lay.open));
         let skip = f.ins().band_imm(skip, 3);

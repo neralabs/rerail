@@ -1,7 +1,6 @@
 //! Stored per-file results: engine and grammar identities, the local-result encoding, restoring a
 //! file from the store, and publishing evaluated files.
 
-use crate::code_rule_dsl::logic::profile::CarriedExt;
 #[cfg(any(test, feature = "test-hooks"))]
 use super::TEST_ENGINE_BUILD_ID;
 use super::calls_state::Consumers;
@@ -14,6 +13,7 @@ use super::{CLAUSE_WORK_BUDGET_EXCEEDED, ClauseId, FileState, LocalFailure};
 use crate::code_rule_dsl::eval::file_language;
 use crate::code_rule_dsl::json::{hex_digest, invalid, json_error};
 use crate::code_rule_dsl::language::GrammarDialect;
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::matcher::UtilLimit;
 use crate::code_rule_dsl::model::{ClauseKind, CompiledCodeRule, FileInput, Query};
 use crate::code_rule_dsl::placement::placement_identity;
@@ -366,23 +366,27 @@ pub(super) fn restore_persisted_file(
                 index_version: crate::code_rule_dsl::search_index::POSITIONAL_INDEX_VERSION,
                 kind_tokens: kinds
                     .iter()
-                    .map(|&kind| crate::code_rule_dsl::search_index::kind_index_token(matcher.language, kind))
+                    .map(|&kind| {
+                        crate::code_rule_dsl::search_index::kind_index_token(matcher.language, kind)
+                    })
                     .collect::<Option<_>>()?,
             })
         })
         .collect::<Option<Vec<_>>>();
     // The presence stored with the file's tape decides where it can (decision 0434 step 6), else the search index.
     let by_presence = presence_selects(store, source_id, grammar_id, file, code_rules);
-    file.selector_skipped = by_presence.unwrap_or_else(|| lookups.is_some_and(|lookups| {
-        !lookups.is_empty()
-            && store
-                .get_search_kind_presence_bulk(&lookups)
-                .is_ok_and(|selections| {
-                    selections.iter().all(|selection| {
-                        matches!(selection, crate::content_store::StoredKindPresence::Absent)
+    file.selector_skipped = by_presence.unwrap_or_else(|| {
+        lookups.is_some_and(|lookups| {
+            !lookups.is_empty()
+                && store
+                    .get_search_kind_presence_bulk(&lookups)
+                    .is_ok_and(|selections| {
+                        selections.iter().all(|selection| {
+                            matches!(selection, crate::content_store::StoredKindPresence::Absent)
+                        })
                     })
-                })
-    }));
+        })
+    });
     if file.selector_skipped {
         for &id in &file.candidates.ast {
             file.witnesses.insert(id, Vec::new());
@@ -399,8 +403,21 @@ pub(super) fn restore_persisted_file(
 /// bit) rules out none, as the index's syntax errors do not. `None` where the presence cannot tell and the search index
 /// is asked: a tape that holds none (a store's from before layout 5), a clause over a derived
 /// document, a clause with project evidence, or one with no root kinds.
-fn presence_selects(store: &crate::content_store::ContentStore, source: crate::content_store::SourceId, grammar_id: i64, file: &FileState, code_rules: &[Arc<CompiledCodeRule>]) -> Option<bool> {
-    let frames = store.tape_frames_for(&[source], grammar_id, grammar_version(), i64::from(tape::formats::stored_version())).ok()?;
+fn presence_selects(
+    store: &crate::content_store::ContentStore,
+    source: crate::content_store::SourceId,
+    grammar_id: i64,
+    file: &FileState,
+    code_rules: &[Arc<CompiledCodeRule>],
+) -> Option<bool> {
+    let frames = store
+        .tape_frames_for(
+            &[source],
+            grammar_id,
+            grammar_version(),
+            i64::from(tape::formats::stored_version()),
+        )
+        .ok()?;
     let frame = frames.into_iter().next()??;
     let presence = tape::stored_presence(frame.in_place(), u8::try_from(grammar_id).ok()?)?;
     let has = |kind: u16| presence.has_kind(u32::MAX, kind);
@@ -417,7 +434,12 @@ fn presence_selects(store: &crate::content_store::ContentStore, source: crate::c
             return None;
         }
         // An ERROR root's kind is `ERROR_CODE` in the presence (`presence_kind`).
-        if matcher.anchors.root_kinds()?.iter().any(|&kind| has(tape::presence_kind(kind))) {
+        if matcher
+            .anchors
+            .root_kinds()?
+            .iter()
+            .any(|&kind| has(tape::presence_kind(kind)))
+        {
             return Some(false);
         }
     }
@@ -582,9 +604,7 @@ type CatalogMemo = (
 struct Catalogs(parking_lot::Mutex<Vec<CatalogMemo>>);
 
 /// The result catalog of `code_rules`: every apply reads it, so it is hashed once per code-rule set.
-pub fn candidate_catalog(
-    code_rules: &[Arc<CompiledCodeRule>],
-) -> Result<CandidateCatalogIdentity> {
+pub fn candidate_catalog(code_rules: &[Arc<CompiledCodeRule>]) -> Result<CandidateCatalogIdentity> {
     let engine = engine_build_id();
     let same = |(known_engine, known, _): &CatalogMemo| {
         *known_engine == engine
@@ -685,7 +705,8 @@ pub(super) fn persist_files(
     // independent of every other file's, so they are built on the worker pool.
     let mut prepared = crate::code_rule_dsl::logic::profile::on_cores(|| {
         paths
-            .par_iter().carried()
+            .par_iter()
+            .carried()
             .map(|path| {
                 let file = files
                     .get(path)
@@ -720,15 +741,27 @@ pub(super) fn persist_files(
                 let stamped = CrossFileScheduler::stamped_context(file, context);
                 // The file's results under each of its contexts, each one entry written whole (`results.rs`): its
                 // restored results too. None when the evaluation was transient, or every result was restored.
-                let summary = if file.transient_failure { None } else { CrossFileScheduler::summary_publication(file)? };
-                let stored = local_result_ids.iter().filter(|id| !file.unstored.contains(id));
+                let summary = if file.transient_failure {
+                    None
+                } else {
+                    CrossFileScheduler::summary_publication(file)?
+                };
+                let stored = local_result_ids
+                    .iter()
+                    .filter(|id| !file.unstored.contains(id));
                 let fresh = !file.transient_failure
-                    && (stored.clone().any(|id| !file.restored_result_ids.contains(id))
+                    && (stored
+                        .clone()
+                        .any(|id| !file.restored_result_ids.contains(id))
                         || (summary.is_some() && !file.crossfile.summary_stored));
                 let mut groups = BTreeMap::<HashKey, Vec<(CandidateClause, Vec<u8>)>>::new();
                 if fresh {
                     for id in stored {
-                        let Some(context) = (if consumers.contains_key(id) { stamped } else { Some(context) }) else {
+                        let Some(context) = (if consumers.contains_key(id) {
+                            stamped
+                        } else {
+                            Some(context)
+                        }) else {
                             continue;
                         };
                         let witnesses = file.witnesses.get(id).map(Vec::as_slice).unwrap_or(&[]);
@@ -737,7 +770,10 @@ pub(super) fn persist_files(
                             file.failures.get(id).copied(),
                             file.syntax.as_deref(),
                         )?;
-                        groups.entry(context).or_default().push((candidate(id), bytes));
+                        groups
+                            .entry(context)
+                            .or_default()
+                            .push((candidate(id), bytes));
                     }
                     if let Some((clause, context, bytes)) = summary {
                         groups.entry(context).or_default().push((clause, bytes));
@@ -746,7 +782,11 @@ pub(super) fn persist_files(
                 let source = HashKey::from_sha256_digest(file.source_digest);
                 let local_results = groups
                     .into_iter()
-                    .map(|(context, results)| WorkspaceResults { source, context, results })
+                    .map(|(context, results)| WorkspaceResults {
+                        source,
+                        context,
+                        results,
+                    })
                     .collect::<Vec<_>>();
                 let grammar_id = file_language(&file.input).map_or(0, grammar_id);
                 let aliases = clean_blob_alias(storage, file)
@@ -787,7 +827,11 @@ pub(super) fn persist_files(
         .iter()
         .map(|(file, ..)| {
             file.tape.as_ref().is_some_and(|_| {
-                file_language(&file.input).and_then(|language| tape::Grammar::embedded(language).ok()).is_some_and(|grammar| crate::code_rule_dsl::facts::core::programs_are_the_parse(&grammar))
+                file_language(&file.input)
+                    .and_then(|language| tape::Grammar::embedded(language).ok())
+                    .is_some_and(|grammar| {
+                        crate::code_rule_dsl::facts::core::programs_are_the_parse(&grammar)
+                    })
             })
         })
         .collect();
@@ -832,7 +876,10 @@ pub(super) fn persist_files(
     }
     // The files' results, beside their sources: a store that stays busy keeps none, and the files stay resident as
     // if unpublished (their results stand; a later apply publishes them again, their objects reused).
-    let results = prepared.iter_mut().flat_map(|(_, _, _, _, results)| std::mem::take(results)).collect::<Vec<_>>();
+    let results = prepared
+        .iter_mut()
+        .flat_map(|(_, _, _, _, results)| std::mem::take(results))
+        .collect::<Vec<_>>();
     if !results.is_empty() {
         match storage.store.put_workspace_results(catalog, &results) {
             Ok(()) => {}

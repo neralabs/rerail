@@ -998,7 +998,8 @@ pub fn placed_outer(addr: usize) -> Option<Placed> {
 /// back to what they were when the work began (Q265 on the V100).
 pub fn written(fence: &Fence, lo: usize, hi: usize) -> Vec<(usize, usize)> {
     // Every live ledger overlapping it: its range clipped, its making order, whether it is a block's.
-    let ledgers: Vec<(usize, usize, u64, Option<(Arc<Ledger>, usize)>)> = {
+    type LiveOverlap = (usize, usize, u64, Option<(Arc<Ledger>, usize)>);
+    let ledgers: Vec<LiveOverlap> = {
         let live = blocks();
         live.iter()
             .filter(|&(&(start, _), &(end, _))| start < hi && end > lo)

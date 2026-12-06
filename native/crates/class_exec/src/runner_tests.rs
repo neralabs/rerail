@@ -1015,6 +1015,7 @@ fn aot_to_head_agg_and_map_parity() {
 /// 1. Generic chunk runner vs AOT `BUILT` fast-path on a 25k-row 3-way join + anti-join.
 /// 2. Per-stratum execution vs Fused multi-stratum cones (`ConeGraph::discover` + `fuse_specs` + `Streamed`/`Local`
 ///    + AOT `BUILT`) on a 4-stratum chain (30k rows), a 4-stratum diamond (20k rows), and a mixed recursive cone.
+///
 /// Run with: `nice -n 19 cargo test -p rerail-class-exec --lib --release bench_aot_vs_generic_and_fused_cones -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -1461,7 +1462,7 @@ fn bench_aot_vs_generic_and_fused_cones() {
         use rerail_tape_format::tape::{CodeTable, Entry};
 
         const N_CALLS: usize = 10_000; // 1 root + 10_000 * 4 = 40_001 nodes
-        let codes = vec![
+        let codes = [
             TapeCode { kind: 1, field: 0, flags: 1, _pad: [0; 3] },
             TapeCode { kind: 10, field: 0, flags: 1, _pad: [0; 3] },
             TapeCode { kind: 20, field: 1, flags: 1, _pad: [0; 3] },
@@ -1980,7 +1981,7 @@ fn tape_axis_and_ast_match_jit_parity() {
     const F_FUNC: u16 = 1;
     const F_ARGS: u16 = 2;
 
-    let codes = vec![
+    let codes = [
         TapeCode { kind: K_MOD, field: 0, flags: 1, _pad: [0; 3] },   // code 0
         TapeCode { kind: K_CALL, field: 0, flags: 1, _pad: [0; 3] },  // code 1
         TapeCode { kind: K_IDENT, field: F_FUNC, flags: 1, _pad: [0; 3] }, // code 2

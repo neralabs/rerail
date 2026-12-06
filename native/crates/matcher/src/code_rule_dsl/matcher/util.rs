@@ -192,10 +192,7 @@ pub struct UtilCall {
 impl UtilCall {
     /// The caller's names for the parameters among `names` (the utility's own): what the call binds
     /// or reads, seen from its caller.
-    pub fn outward<S: AsRef<str>>(
-        &self,
-        names: impl IntoIterator<Item = S>,
-    ) -> BTreeSet<&str> {
+    pub fn outward<S: AsRef<str>>(&self, names: impl IntoIterator<Item = S>) -> BTreeSet<&str> {
         let names = names
             .into_iter()
             .map(|name| name.as_ref().to_owned())
@@ -265,12 +262,7 @@ impl<K: Ord + Clone, T: Clone + PartialEq> UtilitySummary<K, T> {
     }
 
     /// The summary of `key`, which `walk` computes from the summaries it asks of `self`.
-    pub fn summarize(
-        &mut self,
-        key: K,
-        initial: T,
-        mut walk: impl FnMut(&mut Self) -> T,
-    ) -> T {
+    pub fn summarize(&mut self, key: K, initial: T, mut walk: impl FnMut(&mut Self) -> T) -> T {
         let started = match self.start(&key, initial) {
             Ok(value) => return value,
             Err(started) => started,

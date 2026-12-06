@@ -1519,7 +1519,7 @@ impl<'v> Program<'v> {
                     kept.unwrap_or_else(|| (0..self.f.width(self.name(r as u32))).collect())
                 })
                 .collect();
-            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize]).collect::<Vec<u32>>(), |r| {
+            settle(rank, (0..n as u32).filter(|&r| in_scope[r as usize]).collect::<Vec<u32>>(), |r| {
                 let rules = &rels.rules[r as usize];
                 let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_classes_set(rels, &locs, &hint)).collect();
                 let kept: Vector<usize> = locs[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_built(self.v, self.rules[k], c, p))).collect();
@@ -1537,7 +1537,7 @@ impl<'v> Program<'v> {
                     None => locs[r].clone(),
                 })
                 .collect();
-            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize] && !real[r as usize].is_empty()).collect::<Vec<u32>>(), |r| {
+            settle(rank, (0..n as u32).filter(|&r| in_scope[r as usize] && !real[r as usize].is_empty()).collect::<Vec<u32>>(), |r| {
                 let rules = &rels.rules[r as usize];
                 let placed: Vec<Bits> = rules
                     .iter()
@@ -1567,7 +1567,7 @@ impl<'v> Program<'v> {
                     }
                 })
                 .collect();
-            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize] && !nulls[r as usize].is_empty()).collect::<Vec<u32>>(), |r| {
+            settle(rank, (0..n as u32).filter(|&r| in_scope[r as usize] && !nulls[r as usize].is_empty()).collect::<Vec<u32>>(), |r| {
                 let rules = &rels.rules[r as usize];
                 let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_or_null(rels, &locs, &nulls)).collect();
                 let kept: Vector<usize> = nulls[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_or_unset(self.rules[k], c, p))).collect();
@@ -1668,7 +1668,7 @@ impl<'v> Program<'v> {
         // `!pv2_registered(_, v)`, a `cross_file` one), it was the cross part's, reading the nodes it drops.
         let existence = |rel: &str| rel.split_once(super::ANY).is_some_and(|(p, _)| p.is_empty() || p.ends_with('_'));
         let holds_node = |rel: &str| self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| *t == "node"));
-        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && !super::of_a_pass(&passes, rel) && !holds_node(rel) && !existence(rel) && super::lowering_source_in(self.v, rel, &readers).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
+        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && !super::of_a_pass(passes, rel) && !holds_node(rel) && !existence(rel) && super::lowering_source_in(self.v, rel, &readers).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
         // A derived relation of values with stated facts besides its rules (`py_want("builtins")`): those rows are no
         // document's, so it is no union of one file's rows each (decision 0680).
         let stated = |r: usize| locs[r].is_empty() && self.fact(self.name(r as u32)) && !self.name(r as u32).starts_with(crate::code_rule_dsl::logic::plan::body::READER_DEMAND);
@@ -1872,7 +1872,11 @@ impl<'v> Program<'v> {
             for &x in &round {
                 for &k in rels.reading(x) {
                     let h = rels.head[k];
-                    if walk[h as usize] && local_now[h as usize] && !placeless[x as usize] {
+                    // A relation explicitly declared `cross_file` (not `staged`) runs in the cross part even if its
+                    // rules read only settings/constants (e.g. a scoped `@place` finding reading `file`): its readers
+                    // follow it there so a run with zero files in scope still evaluates its findings.
+                    let explicit_cross = !local_now[x as usize] && !staged(x) && self.f.qualified(self.name(x), super::CROSS_FILE);
+                    if walk[h as usize] && local_now[h as usize] && (!placeless[x as usize] || explicit_cross) {
                         local_now[h as usize] = false;
                         if causes[h as usize].is_none() {
                             causes[h as usize] = Some(match local_now[x as usize] {
@@ -1906,7 +1910,7 @@ impl<'v> Program<'v> {
             let leaving: Vector<u32> = round
                 .iter()
                 .copied()
-                .filter(|&r| one_row[r as usize] && !single(r) && !rels.rules[r as usize].iter().all(|&k| forms.get(k).one_document(r, rels, &placeless_or_input, &one_row, &filtering, &none, &locs, &nulls, &local_now, &keyed, &|_, _| false)))
+                .filter(|&r| one_row[r as usize] && !single(r) && !rels.rules[r as usize].iter().all(|&k| forms.get(k).one_document(r, rels, &placeless_or_input, &one_row, &filtering, &none, locs, nulls, &local_now, &keyed, &|_, _| false)))
                 .collect();
             for &r in &leaving {
                 one_row[r as usize] = false;

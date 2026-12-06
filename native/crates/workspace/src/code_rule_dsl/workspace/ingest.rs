@@ -26,7 +26,10 @@ impl ProjectFiles for WorkspaceState {
             .iter()
             .any(|code_rule| code_rule.reads_server_graph())
     }
-    fn below<'a>(&'a self, directory: &'a str) -> Box<dyn Iterator<Item = (&'a String, &'a FileInput)> + 'a> {
+    fn below<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> Box<dyn Iterator<Item = (&'a String, &'a FileInput)> + 'a> {
         let start = if directory.is_empty() {
             String::new()
         } else {
@@ -156,7 +159,6 @@ pub fn decode_buffer_request(buffer: &[u8]) -> Result<Request> {
         quiet: metadata.quiet,
     })
 }
-
 
 /// Whether the workspace evaluates `clause` one file at a time (`CompiledClause::is_file_local`,
 /// which `CompiledCodeRule::reads_other_files` reads too).
@@ -315,7 +317,6 @@ pub(super) fn reclaim_candidate_sets(candidate_sets: &mut CandidateSets) {
     }
 }
 
-
 /// The module of `input`'s path as `FileInput` normalizes it, from the workspace's markers where
 /// `is_package` says a directory holds one.
 fn module_under(input: &FileInput, is_package: impl Fn(&str) -> bool) -> Result<FileInput> {
@@ -355,7 +356,11 @@ impl WorkspaceState {
     /// Holds `path`'s `source` for import target resolution (`import_target::fs::HeldFiles`): a
     /// change disk below the root does not already show moves `import_generation`. A workspace
     /// whose clauses read no import targets (they are fixed before its first apply) holds none.
-    pub(super) fn hold_import_file(&mut self, path: &str, source: &Arc<crate::code_rule_dsl::tape::Text>) {
+    pub(super) fn hold_import_file(
+        &mut self,
+        path: &str,
+        source: &Arc<crate::code_rule_dsl::tape::Text>,
+    ) {
         if self.import_clauses.is_empty() {
             return;
         }

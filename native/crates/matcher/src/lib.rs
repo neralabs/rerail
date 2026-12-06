@@ -22,6 +22,15 @@ pub mod code_rule_dsl {
     pub mod matcher;
     #[cfg(feature = "code-rule-profile")]
     pub mod profile;
+    #[cfg(feature = "code-rule-profile")]
+    pub(crate) use profile::sql as sql_profile;
+    #[cfg(feature = "code-rule-profile")]
+    #[path = "../../../sql_profile/src/code_rule_dsl"]
+    mod sql_admission_host {
+        pub(crate) mod sql_admission;
+    }
+    #[cfg(feature = "code-rule-profile")]
+    pub(crate) use sql_admission_host::sql_admission;
     pub mod soundness;
     #[path = "transducer"]
     pub mod transducer {

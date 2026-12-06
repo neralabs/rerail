@@ -259,6 +259,7 @@ impl Itl {
     }
 
     fn run_parent_worker(&self) {
+        #[allow(clippy::missing_spin_loop)] // `work()` runs a queued job, not a spin poll.
         while !self.shutdown.load(Ordering::SeqCst) && self.work() {}
         self.parent_jobs.fetch_sub(1, Ordering::SeqCst);
     }

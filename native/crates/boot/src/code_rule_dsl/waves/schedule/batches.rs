@@ -93,12 +93,12 @@ pub fn run_over(
                 waves(&**lease, program, token, limits.max_waves, docs.is_empty())
             })?;
             if let Some(cells) = cells.filter(|_| !program.node_columns.is_empty()) {
-                set_aside(&**lease, program, cells.as_ref())?;
+                set_aside(lease, program, cells.as_ref())?;
             }
         }
         Ok(())
     })?;
-    put_back(&**lease, program)?;
+    put_back(lease, program)?;
     record(lease, graph, program, scope, inputs, outcome)
 }
 

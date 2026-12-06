@@ -86,7 +86,7 @@ rst_self_recv(r) :- attr_of(r, sv, _), kind(sv, "identifier"), text(sv, "self").
 .decl rst_bad(ct: symbol, ot: symbol)
 rst_bad(ct, ot) :- rst_site(ct, v, s, rt, a), rst_src(s, ot), !rst_safe_origin(ot), !rst_adapted(ot),
     !rst_cover_origin(ot, v), !rst_cover_local(rt, ot, v), !rst_cover_self(a, ot, v).
-.decl rst_example_doc(d: number)
+.decl rst_example_doc(d: doc)
 rst_example_doc(d) :- doc(d, _, _), (path_part(d, "examples") ; path_part(d, "example") ; path_part(d, "docs")).
 // rst_pos_timeout(c): `request(method, url, params, data, headers, cookies, files, auth, timeout, ...)`.
 .decl rst_pos_timeout(c: node)
@@ -101,16 +101,16 @@ rst_session_q("requests.sessions.session").
 .decl rst_origin(o: node, k: symbol)
 rst_origin(o, "requests.Session") :- kind(o, "call"), field(o, "function", f), sym_of(f, q), rst_session_q(q).
 rst_origin(o, k) :- kind(o, "call"), field(o, "function", f), sym_of(f, k), docof(o, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__ancestor(m, k, b), (b = "requests.Session" ; b = "requests.sessions.Session").
+    py_names__asked_at(p, k0), py_names__denotes(k0, k), py_names__ancestor(k, _, b), (b = "requests.Session" ; b = "requests.sessions.Session").
 // rst_origin_at(o, k, sc, p, l): the call whose term is o makes a Session of class k, in the scope whose term is sc,
 // at line l of path p. Stated in its file.
 .decl rst_origin_at(ot: symbol, k: symbol, st: symbol, p: symbol, l: number)
 rst_origin_at(ot, k, st, p, l) :- rst_origin(o, k), pt_tm(o, ot), scope_node(o, sc), pt_tm(sc, st), docof(o, d),
-    doc(d, p, _), line(o, l).
+    doc(d, p, _), node_line_number(o, l).
 // rst_safe_origin(o): o's class sets a default timeout itself: its method request or send (its own or a run
 // ancestor's) names `timeout` in its body.
 .decl rst_safe_origin(ot: symbol)
-rst_safe_origin(ot) :- rst_origin_at(ot, k, _, _, _), (x = "request" ; x = "send"), mro_method_sym(k, x, f),
+rst_safe_origin(ot) :- rst_origin_at(ot, k, _, _, _), (x = "request" ; x = "send"), mro_method_sym(_, k, x, f),
     rst_timeout_def(f).
 // rst_timeout_def(f): def f names `timeout` in its body. Stated in f's file.
 .decl rst_timeout_def(f: symbol)
@@ -174,13 +174,13 @@ rst_src(s, ot) :- rst_glob(q, s0), rst_src(s0, ot), s = cat("g:", q).
 rst_src(s, ot) :- rst_attr_of(k, a, ot), s = cat(cat(cat("a:", k), "|"), a).
 .decl rst_attr_of(k: symbol, a: symbol, ot: symbol)
 rst_attr_of(k, a, ot) :- rst_attr_src(k, a, s), rst_src(s, ot).
-rst_attr_of(k, a, ot) :- subclass(k, b), rst_attr_of(b, a, ot).
+rst_attr_of(k, a, ot) :- subclass(_, k, b), rst_attr_of(b, a, ot).
 
 // ---- adapters ----------------------------------------------------------------------------------------------------
 // rst_timeout_adapter(k): class k of the run derives from HTTPAdapter and its send() names `timeout`.
 .decl rst_timeout_adapter(k: symbol)
-rst_timeout_adapter(k) :- subclass(k, b), (b = "requests.adapters.HTTPAdapter" ; b = "requests.adapters.BaseAdapter"),
-    mro_method_sym(k, "send", f), rst_timeout_def(f).
+rst_timeout_adapter(k) :- subclass(_, k, b), (b = "requests.adapters.HTTPAdapter" ; b = "requests.adapters.BaseAdapter"),
+    mro_method_sym(_, k, "send", f), rst_timeout_def(f).
 // rst_mount(s, k): `<r>.mount(prefix, adapter)`, r from source s, installs a new adapter of class k: built in the
 // call, or a local name bound to one (rst_adapter_cls).
 .decl rst_mount(s: symbol, k: symbol)

@@ -97,6 +97,7 @@ impl<'a> Delta<'a> {
 
 /// A chain's member: a layer, or a delta (AD-004).
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)] // `Copy` value passed by value on hot probe paths; cannot box.
 pub enum Member<'a> {
     Layer(Layer<'a>),
     Delta(Delta<'a>),
@@ -883,6 +884,7 @@ pub struct ProbeIter<'a> {
 }
 
 /// A layer's candidates for a probe: a range of ids, or a list of them.
+#[allow(clippy::large_enum_variant)] // Stack-only iterator state on hot probe paths; avoid per-probe boxing.
 enum Candidates<'a> {
     Range(core::ops::Range<u32>),
     Listed(core::slice::Iter<'a, u32>),

@@ -4668,6 +4668,7 @@ dependencies = [
  "cranelift-module",
  "rerail-accel-gpu",
  "rerail-blocks",
+ "rerail-class-exec",
  "rerail-clif",
  "rerail-exec",
  "rerail-join-chunk",
@@ -5440,6 +5441,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rerail-blocks",
+ "rerail-exec",
  "rerail-join-forms",
  "rerail-jp-rowprog",
  "rerail-logic-core",
@@ -5706,6 +5708,7 @@ dependencies = [
  "rerail-jc-scan-keyed-text-2",
  "rerail-jc-scan-keyed-text-3",
  "rerail-jc-scan-keyed-text-4",
+ "rerail-jc-scan-nodes-1",
  "rerail-jc-scan-text-1",
 ]
 
@@ -5907,6 +5910,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jc-scan-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
 name = "rerail-jc-scan-text-1"
 version = "0.1.0"
 dependencies = [
@@ -5995,6 +6010,7 @@ dependencies = [
  "foldhash",
  "rerail-blocks",
  "rerail-join-chunk",
+ "rerail-join-site",
  "rerail-jp-chain",
  "rerail-jp-rowprog",
  "rerail-ukl-rust",
@@ -6008,6 +6024,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-join-chunk",
  "rerail-join-site",
+ "rerail-jp-agg",
  "rerail-jp-chain",
  "rerail-jp-keyed",
  "rerail-jp-rowprog",
@@ -6031,6 +6048,7 @@ dependencies = [
  "rerail-join-chunk",
  "rerail-join-site",
  "rerail-jp-chain",
+ "rerail-jp-emit",
  "rerail-jp-rowprog",
  "rerail-ukl-rust",
 ]
@@ -6044,6 +6062,7 @@ dependencies = [
  "rerail-join-chunk",
  "rerail-join-site",
  "rerail-jp-chain",
+ "rerail-jp-keyed",
  "rerail-jp-rowprog",
  "rerail-ukl-rust",
 ]
@@ -6057,6 +6076,7 @@ dependencies = [
  "rerail-join-chunk",
  "rerail-join-site",
  "rerail-jp-chain",
+ "rerail-jp-nodes",
  "rerail-jp-rowprog",
  "rerail-jp-text",
  "rerail-ukl-rust",
@@ -6070,6 +6090,7 @@ dependencies = [
  "rerail-jp-agg",
  "rerail-jp-keyed",
  "rerail-jp-nodes",
+ "rerail-jp-part",
  "rerail-jp-scan",
  "rerail-jp-text",
 ]
@@ -6091,6 +6112,7 @@ dependencies = [
  "rerail-join-site",
  "rerail-jp-chain",
  "rerail-jp-rowprog",
+ "rerail-jp-scan",
  "rerail-ukl-rust",
 ]
 
@@ -6104,6 +6126,7 @@ dependencies = [
  "rerail-join-site",
  "rerail-jp-chain",
  "rerail-jp-rowprog",
+ "rerail-jp-text",
  "rerail-ukl-rust",
 ]
 
@@ -10646,6 +10669,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
+ "cranelift-jit-wasm",
  "cranelift-module",
  "cranelift-native",
  "naga",

@@ -89,7 +89,7 @@ fn marks(names: &LinkNames, name: LinkId) -> [Option<LinkId>; 6] {
 }
 
 /// The name before marker `at` of `name`, and the text after it.
-fn split<'n>(names: &'n LinkNames, name: LinkId, at: Option<LinkId>) -> Option<(LinkId, &'n str)> {
+fn split(names: &LinkNames, name: LinkId, at: Option<LinkId>) -> Option<(LinkId, &str)> {
     let at = at?;
     Some((names.parent(at)?, &names.text(name)[names.text(at).len() + 1..]))
 }

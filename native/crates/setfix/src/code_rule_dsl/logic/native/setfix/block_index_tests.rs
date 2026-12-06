@@ -777,7 +777,7 @@ fn every_forms_make_and_probe_costs() {
 pub(super) fn runs_shaped_rows(n: usize) -> (Vector<i64>, Vec<Vec<usize>>) {
     let mut x = 0x2545_F491_4F6C_DD1Du64 ^ n as u64;
     let mut rand = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
-    let nodes: Vec<i64> = (0..n as i64 / 2).map(|_| ((rand() % 64) << 32 | rand() % 1_000_000) as i64).collect();
+    let nodes: Vec<i64> = (0..n as i64 / 2).map(|_| (((rand() % 64) << 32) | (rand() % 1_000_000)) as i64).collect();
     let mut rows: Vec<[i64; 4]> = (0..n).map(|i| {
         let node = nodes[(i / 2) % nodes.len()];
         [node, (rand() % 40) as i64, node + 7, i as i64]

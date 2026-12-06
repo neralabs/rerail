@@ -35,7 +35,9 @@ impl Name {
     /// The table is read through `with_shared`, not `shared`: a clone of its `Arc` a name (and a prefix) was one
     /// shared reference count that every worker linking references wrote, among the run's most sampled frames.
     pub fn new(family: Family, text: &str) -> Self {
-        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| names.intern(family, text))
+        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| {
+            names.intern(family, text)
+        })
     }
 
     /// Interns each of `texts` in `family`'s namespace, with their dotted prefixes, as `new` does one: a file's
@@ -45,7 +47,9 @@ impl Name {
     /// (0465, Q334). The names come back in `texts`' order.
     pub fn new_all<'t>(family: Family, texts: impl IntoIterator<Item = &'t str>) -> Vec<Self> {
         let texts = texts.into_iter().collect::<Vec<_>>();
-        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| Self::new_all_in(names, family, &texts))
+        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| {
+            Self::new_all_in(names, family, &texts)
+        })
     }
 
     /// `new_all` in the shared object's table `names`.
@@ -94,7 +98,9 @@ impl Name {
                     let table = shard.read();
                     for &text in group {
                         match table.get(family, text) {
-                            Some(name) => *wanted.get_mut(text).expect("a wanted name") = Some(name),
+                            Some(name) => {
+                                *wanted.get_mut(text).expect("a wanted name") = Some(name)
+                            }
                             None => missing.push(text),
                         }
                     }
@@ -111,7 +117,11 @@ impl Name {
                 let made = missing
                     .iter()
                     .map(|&text| {
-                        let parent = text.rfind('.').map(|dot| wanted[&text[..dot]].clone().expect("a prefix, made a depth before"));
+                        let parent = text.rfind('.').map(|dot| {
+                            wanted[&text[..dot]]
+                                .clone()
+                                .expect("a prefix, made a depth before")
+                        });
                         (text, Name::entry(family, text, parent))
                     })
                     .collect::<Vec<_>>();
@@ -125,13 +135,21 @@ impl Name {
                 }
             }
         }
-        texts.iter().map(|text| wanted[text].clone().expect("every wanted name made")).collect()
+        texts
+            .iter()
+            .map(|text| wanted[text].clone().expect("every wanted name made"))
+            .collect()
     }
 
     /// A new entry for `text`, not yet in the table.
     fn entry(family: Family, text: &str, parent: Option<Name>) -> Self {
         let root = parent.as_ref().map(|parent| parent.root().clone());
-        Name(Arc::new(Entry { family, text: text.into(), parent, root }))
+        Name(Arc::new(Entry {
+            family,
+            text: text.into(),
+            parent,
+            root,
+        }))
     }
 
     /// `text`'s name in `family`, if something interned it.
@@ -238,7 +256,10 @@ impl Table {
         if let Some(held) = self.get(name.family(), name.text()) {
             return held;
         }
-        self.names.entry(name.family()).or_default().insert(Key(name.clone()));
+        self.names
+            .entry(name.family())
+            .or_default()
+            .insert(Key(name.clone()));
         name
     }
 
@@ -307,7 +328,15 @@ impl Names {
     fn cached(&self, family: Family, text: &str) -> Option<Name> {
         CACHE.with(|cache| {
             let cache = cache.borrow();
-            (std::ptr::eq(cache.0.as_ptr(), Arc::as_ptr(&self.1))).then(|| cache.1.get(&family)?.get(text).map(|Key(name)| name.clone())).flatten()
+            (std::ptr::eq(cache.0.as_ptr(), Arc::as_ptr(&self.1)))
+                .then(|| {
+                    cache
+                        .1
+                        .get(&family)?
+                        .get(text)
+                        .map(|Key(name)| name.clone())
+                })
+                .flatten()
         })
     }
 
@@ -318,7 +347,12 @@ impl Names {
             if !std::ptr::eq(cache.0.as_ptr(), Arc::as_ptr(&self.1)) || cache.2 >= CACHED {
                 *cache = (Arc::downgrade(&self.1), HashMap::default(), 0);
             }
-            if cache.1.entry(name.family()).or_default().insert(Key(name.clone())) {
+            if cache
+                .1
+                .entry(name.family())
+                .or_default()
+                .insert(Key(name.clone()))
+            {
                 cache.2 += 1;
             }
         })

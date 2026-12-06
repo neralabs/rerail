@@ -13,7 +13,7 @@
 //   # TODOS                     not reported: not the whole word
 #include "python/misc-comments.rerail"
 
-.violation FIX002(at: span, d: symbol) code "FIX002"
+.violation FIX002(at: match, d: symbol) code "FIX002"
     "Do the work this `{d}` comment describes, then remove the `{d}` note; if the work belongs in a separate change or the note documents planned work on purpose, leave it."
     suppress ruff "FIX002"
-FIX002(D, d) :- fixme_tag(_, "todo", D), text(D, d).
+FIX002(D, d) :- fixme_tag(_, "todo", D), match_text(D, d).

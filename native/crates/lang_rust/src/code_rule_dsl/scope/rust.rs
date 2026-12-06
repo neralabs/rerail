@@ -1075,7 +1075,9 @@ impl Visitor<'_, '_> {
         }
         let name = pattern.text();
         let current = self.builder.current;
-        if let Some(binding) = self.builder.table
+        if let Some(binding) = self
+            .builder
+            .table
             .bindings
             .of_mut(current, name.as_ref())
             .and_then(|chain| chain.last_mut())

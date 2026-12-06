@@ -73,39 +73,40 @@ DebugFailsOpen(a) :- fo_setting(d, "DEBUG", v, a), fo_key(v, d, h), fo_truth(d, 
 
 .violation AllowedHostsFailsOpen(at: node, fallback: symbol) "When its environment variable is unset, ALLOWED_HOSTS falls back to {fallback}, which accepts any Host header. Drop \"*\" from the fallback; leave it if only development loads this module."
 AllowedHostsFailsOpen(a, t) :- fo_setting(d, "ALLOWED_HOSTS", v, a), (e = v ; within(e, v)), fo_key(e, d, h),
-    fo_fallback(d, h, fd, fh), fo_x_star(fd, fh), fo_x_text(fd, fh, t), !fo_guarded(a),
-    !fo_handled(d, "ALLOWED_HOSTS"), fo_django_run().
+    fo_fallback_star(d, h, t), !fo_guarded(a), !fo_handled(d, "ALLOWED_HOSTS"), fo_django_run().
 
 .violation SecretKeyFailsOpen(at: node, fallback: symbol) "When its environment variable is unset, SECRET_KEY falls back to the key {fallback}, readable in the source. Require the variable (no fallback); leave it if only development loads this module."
-SecretKeyFailsOpen(a, t) :- fo_setting(d, "SECRET_KEY", v, a), fo_key(v, d, h), fo_fallback(d, h, fd, fh),
-    fo_x_str(fd, fh, s), s != "", fo_x_text(fd, fh, t), !fo_guarded(a), !fo_handled(d, "SECRET_KEY"), fo_django_run().
+SecretKeyFailsOpen(a, t) :- fo_setting(d, "SECRET_KEY", v, a), fo_key(v, d, h), fo_fallback_str(d, h, t),
+    !fo_guarded(a), !fo_handled(d, "SECRET_KEY"), fo_django_run().
 
 // ---- settings modules ----------------------------------------------------------------------------------------------
 // fo_setting(d, x, v, a): module-level assignment a, `x = v`, of setting x in settings module d (not test or
 // development code).
-.decl fo_setting(d: number, x: symbol, v: node, a: node)
+.decl fo_setting(d: doc, x: symbol, v: node, a: node)
 fo_setting(d, x, v, a) :- fo_modasg(d, x, v, a), fo_reported(x), fo_settings_doc(d), !dj_test_doc(d), !fo_dev_doc(d).
 .decl fo_reported(x: symbol)
 fo_reported("DEBUG"). fo_reported("ALLOWED_HOSTS"). fo_reported("SECRET_KEY").
 // fo_modasg(d, x, v, a): `x = v` at module level of document d (an if, try or with at module level included).
-.decl fo_modasg(d: number, x: symbol, v: node, a: node)
+.decl fo_modasg(d: doc, x: symbol, v: node, a: node)
 fo_modasg(d, x, v, a) :- rasg(s, x, v, a), kind(s, "module"), docof(a, d).
 .decl fo_core(x: symbol)
 fo_core("DEBUG"). fo_core("ALLOWED_HOSTS"). fo_core("SECRET_KEY"). fo_core("DATABASES"). fo_core("INSTALLED_APPS").
 fo_core("MIDDLEWARE").
-.decl fo_core_in(d: number, x: symbol)
+.decl fo_core_in(d: doc, x: symbol)
 fo_core_in(d, x) :- fo_modasg(d, x, _, _), fo_core(x).
 // fo_django_run(): some module of the run imports Django (lib/django's dj_django_doc). A fact of the whole run, with no
 // column: only the outputs read it, so a module's own relations do not depend on another module's imports.
-.decl fo_django_run() cross_file
-fo_django_run() :- dj_django_doc(_).
+.decl fo_django_doc(d: doc) staged
+fo_django_doc(d) :- dj_django_doc(d).
+.decl fo_django_run() cross_file staged
+fo_django_run() :- fo_django_doc(_).
 // fo_settings_doc(d): document d is a settings module by its own path or assignments (the outputs add that the run
 // imports Django).
-.decl fo_settings_doc(d: number)
+.decl fo_settings_doc(d: doc)
 fo_settings_doc(d) :- doc(d, _, _), (file_name(d, "settings.py") ; path_part(d, "settings")).
 fo_settings_doc(d) :- fo_core_in(d, _), count : { fo_core_in(d, _) } >= 2.
 // fo_dev_doc(d): a development or test settings module, whose fallbacks never reach production.
-.decl fo_dev_doc(d: number)
+.decl fo_dev_doc(d: doc)
 fo_dev_doc(d) :- file_name(d, s), match("(?i)(dev|development|develop|local|test|tests|testing|ci|e2e|unittests?|(settings_)?(test|tests|testing|dev|local)(_settings)?|settings_(test|dev|local)_.*|(test|dev|local)_settings_.*)\\.py", s).
 fo_dev_doc(d) :- path_part(d, s), (s = "testutils" ; s = "dev" ; s = "development" ; s = "local"), !file_name(d, s).
 
@@ -134,16 +135,18 @@ fo_environ_local(c, m) :- kind(c, "call"), field(c, "function", e), attr_of(e, o
 fo_call_obj(c, "", q) :- kind(c, "call"), field(c, "function", e), sym_of(e, q).
 fo_call_obj(c, m, q) :- kind(c, "call"), field(c, "function", e), attr_of(e, o, m), fo_environ_method(m), sym_of(o, q).
 // fo_envobj(q, kd, kh): module-level name q (`<module>.<name>`) is bound to an Env built by the call of key (kd, kh).
-.decl fo_envobj(q: symbol, kd: number, kh: symbol)
+.decl fo_envobj(q: symbol, kd: doc, kh: symbol)
 fo_envobj(q, kd, kh) :- modname(mn, m), asg(mn, x, k, _), fo_env_ctor(k), q = @dot(m, x), fo_k(k, kd, kh).
 // fo_env_def(f): def f reads os.environ or os.getenv itself.
 .decl fo_env_def(f: node)
 fo_env_def(f) :- kind(f, "function_definition"), within(n, f), (sym_of(n, "os.environ") ; sym_of(n, "os.getenv")).
-// fo_calls(q, g): def q calls g, a def or class of the run (the phase py_names' defined, for a module q's file reads),
-// by symbol (sym_of).
-.decl fo_calls(q: symbol, g: symbol)
-fo_calls(q, g) :- kind(f, "function_definition"), qualname(f, q), within(c, f), kind(c, "call"), field(c, "function", e),
-    sym_of(e, g), g != q, docof(c, d), doc(d, p, _), py_names__reads_at(p, m), py_names__defined(m, g).
+.decl fo_env_def_q(d: doc, q: symbol) staged
+fo_env_def_q(d, q) :- fo_env_def(f), qualname(f, q), docof(f, d).
+// fo_calls(d, q, g): def q in document d calls g, a def or class of the run (the phase py_names' defined, for a module
+// q's file reads), by symbol (sym_of).
+.decl fo_calls(d: doc, q: symbol, g: symbol) staged
+fo_calls(d, q, g) :- kind(f, "function_definition"), qualname(f, q), within(c, f), kind(c, "call"), field(c, "function", e),
+    sym_of(e, g), g != q, docof(c, d), doc(d, p, _), py_names__reads_at(p, m), py_names__defined(g, m).
 // fo_param_at(f, x, i, c, j, y): parameter x (index i) of def f is the argument of call c in f at positional j (y = "")
 // or keyword y (j = -1).
 .decl fo_param_at(f: node, x: symbol, i: number, c: node, j: number, y: symbol)
@@ -151,28 +154,28 @@ fo_param_at(f, x, i, c, j, "") :- kind(f, "function_definition"), param(f, x, i)
     posarg(c, j, v), unparen(v, u), kind(u, "identifier"), text(u, x).
 fo_param_at(f, x, i, c, -1, y) :- kind(f, "function_definition"), param(f, x, i), within(c, f), kind(c, "call"),
     call_arg(c, -1, y, v), unparen(v, u), kind(u, "identifier"), text(u, x).
-// fo_pparam(q, x, i): parameter x (index i) of def q carries a fallback if q reads the environment: it is named like
+// fo_pparam(d, q, x, i): parameter x (index i) of def q carries a fallback if q reads the environment: it is named like
 // one, q returns it, or q passes it on as the default of os.environ.get, os.getenv, decouple's config or an Env of
-// its own module or scope. fo_pparam_obj(q, x, i, o): q passes it as the default of `o(...)`/`o.m(...)`, an Env read
-// if o is a module's Env instance. fo_pparam_call(q, x, i, g, j, y): q passes it to def g at positional j or keyword
+// its own module or scope. fo_pparam_obj(d, q, x, i, o): q passes it as the default of `o(...)`/`o.m(...)`, an Env read
+// if o is a module's Env instance. fo_pparam_call(d, q, x, i, g, j, y): q passes it to def g at positional j or keyword
 // y, carrying g's fallback if g's parameter there does.
-.decl fo_pparam(q: symbol, x: symbol, i: number)
-fo_pparam(q, x, i) :- kind(f, "function_definition"), qualname(f, q), param(f, x, i),
-    match("(?i).*(default|fallback).*", x).
-fo_pparam(q, x, i) :- kind(f, "function_definition"), qualname(f, q), param(f, x, i), within(r, f),
-    kind(r, "return_statement"), child(r, v, 0), unparen(v, u), kind(u, "identifier"), text(u, x).
-fo_pparam(q, x, i) :- fo_param_at(f, x, i, c, j, y), (fo_std_call(c) ; fo_decouple_call(c)), (j = 1 ; y = "default"),
-    qualname(f, q).
-fo_pparam(q, x, i) :- fo_param_at(f, x, i, c, j, y), fo_environ_local(c, m),
+.decl fo_pparam(d: doc, q: symbol, x: symbol, i: number)
+fo_pparam(d, q, x, i) :- kind(f, "function_definition"), qualname(f, q), param(f, x, i),
+    match("(?i).*(default|fallback).*", x), docof(f, d).
+fo_pparam(d, q, x, i) :- kind(f, "function_definition"), qualname(f, q), param(f, x, i), within(r, f),
+    kind(r, "return_statement"), child(r, v, 0), unparen(v, u), kind(u, "identifier"), text(u, x), docof(f, d).
+fo_pparam(d, q, x, i) :- fo_param_at(f, x, i, c, j, y), (fo_std_call(c) ; fo_decouple_call(c)), (j = 1 ; y = "default"),
+    qualname(f, q), docof(f, d).
+fo_pparam(d, q, x, i) :- fo_param_at(f, x, i, c, j, y), fo_environ_local(c, m),
     (y = "default" ; (m = "str" ; m = "bool" ; m = "int"), j = 1 ; (m = "" ; m = "list" ; m = "tuple"), j = 2),
-    qualname(f, q).
-.decl fo_pparam_obj(q: symbol, x: symbol, i: number, o: symbol)
-fo_pparam_obj(q, x, i, o) :- fo_param_at(f, x, i, c, j, y), fo_call_obj(c, m, o),
+    qualname(f, q), docof(f, d).
+.decl fo_pparam_obj(d: doc, q: symbol, x: symbol, i: number, o: symbol)
+fo_pparam_obj(d, q, x, i, o) :- fo_param_at(f, x, i, c, j, y), fo_call_obj(c, m, o),
     (y = "default" ; (m = "str" ; m = "bool" ; m = "int"), j = 1 ; (m = "" ; m = "list" ; m = "tuple"), j = 2),
-    qualname(f, q).
-.decl fo_pparam_call(q: symbol, x: symbol, i: number, g: symbol, j: number, y: symbol)
-fo_pparam_call(q, x, i, g, j, y) :- fo_param_at(f, x, i, c, j, y), field(c, "function", e), sym_of(e, g),
-    qualname(f, q).
+    qualname(f, q), docof(f, d).
+.decl fo_pparam_call(d: doc, q: symbol, x: symbol, i: number, g: symbol, j: number, y: symbol)
+fo_pparam_call(d, q, x, i, g, j, y) :- fo_param_at(f, x, i, c, j, y), field(c, "function", e), sym_of(e, g),
+    qualname(f, q), docof(f, d).
 // fo_pdefault(f, x, dv): parameter x of def f defaults to dv, a parameter that may carry a fallback (fo_pparam's
 // tests, the env read aside).
 .decl fo_pdefault(f: node, x: symbol, dv: node)
@@ -181,7 +184,7 @@ fo_pdefault(f, x, dv) :- kind(f, "function_definition"), field(f, "parameters", 
     field(p, "value", dv), (match("(?i).*(default|fallback).*", x) ; fo_param_at(f, x, _, _, _, _) ;
     within(r, f), kind(r, "return_statement"), child(r, v, 0), unparen(v, u), kind(u, "identifier"), text(u, x)).
 // fo_pdef(q, x, fd, fh): parameter x of def q defaults to the expression of key (fd, fh).
-.decl fo_pdef(q: symbol, x: symbol, fd: number, fh: symbol)
+.decl fo_pdef(q: symbol, x: symbol, fd: doc, fh: symbol)
 fo_pdef(q, x, fd, fh) :- fo_pdefault(f, x, dv), qualname(f, q), unparen(dv, w), fo_k(w, fd, fh).
 // fo_schema_node(k, x, dv): Env constructor k gives variable x the schema `x=(type, dv)`.
 .decl fo_schema_node(k: node, x: symbol, dv: node)
@@ -198,21 +201,21 @@ fo_node(n) :- fo_schema_node(_, _, dv), (n = dv ; within(n, dv)).
 fo_node(k) :- fo_env_ctor(k).
 // fo_k(u, d, h): node u has key (d, h): its document and tree digest. fo_key(e, d, h): expression e has the key of e
 // without its parentheses; every fo_x relation below is keyed so, and gives the keys of its parts so.
-.decl fo_k(u: node, d: number, h: symbol)
+.decl fo_k(u: node, d: doc, h: symbol)
 fo_k(u, d, h) :- fo_node(u), docof(u, d), h = @tree_digest(u).
-.decl fo_key(e: node, d: number, h: symbol)
+.decl fo_key(e: node, d: doc, h: symbol)
 fo_key(e, d, h) :- unparen(e, u), fo_k(u, d, h).
 // fo_x_lit(d, h, t, s): a literal of Python type t, text s (fo_lit). fo_x_str(d, h, s): a plain str s.
 // fo_x_text(d, h, t): of text t. fo_x_star(d, h): it allows every host (fo_star). fo_x_none(d, h): None.
-.decl fo_x_lit(d: number, h: symbol, t: symbol, s: symbol)
+.decl fo_x_lit(d: doc, h: symbol, t: symbol, s: symbol)
 fo_x_lit(d, h, t, s) :- fo_k(u, d, h), fo_lit(u, t, s).
-.decl fo_x_str(d: number, h: symbol, s: symbol)
+.decl fo_x_str(d: doc, h: symbol, s: symbol)
 fo_x_str(d, h, s) :- fo_k(u, d, h), plain_str(u, s).
-.decl fo_x_text(d: number, h: symbol, t: symbol)
+.decl fo_x_text(d: doc, h: symbol, t: symbol)
 fo_x_text(d, h, t) :- fo_k(u, d, h), text(u, t).
-.decl fo_x_star(d: number, h: symbol)
+.decl fo_x_star(d: doc, h: symbol)
 fo_x_star(d, h) :- fo_k(u, d, h), fo_star(u).
-.decl fo_x_none(d: number, h: symbol)
+.decl fo_x_none(d: doc, h: symbol)
 fo_x_none(d, h) :- fo_k(u, d, h), kind(u, "none").
 // Calls. fo_x_std(d, h): os.environ.get or os.getenv. fo_x_dec(d, h): decouple's config; fo_x_cast(d, h, b): with
 // cast= builtin b. fo_x_raw(d, h): one of them that returns its fallback as written (decouple without cast=).
@@ -220,55 +223,55 @@ fo_x_none(d, h) :- fo_k(u, d, h), kind(u, "none").
 // of key (kd, kh). fo_x_call(d, h, q): its callee resolves to q. fo_x_meth(d, h, m, q): it is `o.m(...)`, m an Env
 // read method, o resolving to q. fo_x_pos(d, h, i, a), fo_x_kw(d, h, y, a): its positional i, keyword y has key
 // (d, a).
-.decl fo_x_std(d: number, h: symbol)
+.decl fo_x_std(d: doc, h: symbol)
 fo_x_std(d, h) :- fo_k(u, d, h), fo_std_call(u).
-.decl fo_x_dec(d: number, h: symbol)
+.decl fo_x_dec(d: doc, h: symbol)
 fo_x_dec(d, h) :- fo_k(u, d, h), fo_decouple_call(u).
-.decl fo_x_cast(d: number, h: symbol, b: symbol)
+.decl fo_x_cast(d: doc, h: symbol, b: symbol)
 fo_x_cast(d, h, b) :- fo_k(u, d, h), fo_decouple_call(u), call_arg(u, -1, "cast", c), fo_builtin(c, b).
-.decl fo_x_raw(d: number, h: symbol)
+.decl fo_x_raw(d: doc, h: symbol)
 fo_x_raw(d, h) :- fo_k(u, d, h), fo_std_call(u).
 fo_x_raw(d, h) :- fo_k(u, d, h), fo_decouple_call(u), !call_arg(u, -1, "cast", _).
-.decl fo_x_env(d: number, h: symbol, m: symbol, kd: number, kh: symbol)
-fo_x_env(d, h, "", kd, kh) :- fo_k(u, d, h), kind(u, "call"), field(u, "function", e), fo_env_local(e, k),
-    fo_k(k, kd, kh).
-fo_x_env(d, h, m, kd, kh) :- fo_k(u, d, h), kind(u, "call"), field(u, "function", e), attr_of(e, o, m),
-    fo_environ_method(m), fo_env_local(o, k), fo_k(k, kd, kh).
-.decl fo_x_call(d: number, h: symbol, q: symbol)
+.decl fo_x_env(d: doc, h: symbol, m: symbol, kd: doc, kh: symbol)
+fo_x_env(d, h, "", d, kh) :- fo_k(u, d, h), kind(u, "call"), field(u, "function", e), fo_env_local(e, k),
+    fo_k(k, d, kh).
+fo_x_env(d, h, m, d, kh) :- fo_k(u, d, h), kind(u, "call"), field(u, "function", e), attr_of(e, o, m),
+    fo_environ_method(m), fo_env_local(o, k), fo_k(k, d, kh).
+.decl fo_x_call(d: doc, h: symbol, q: symbol)
 fo_x_call(d, h, q) :- fo_k(u, d, h), fo_call_obj(u, "", q).
-.decl fo_x_meth(d: number, h: symbol, m: symbol, q: symbol)
+.decl fo_x_meth(d: doc, h: symbol, m: symbol, q: symbol)
 fo_x_meth(d, h, m, q) :- fo_k(u, d, h), fo_call_obj(u, m, q), m != "".
-.decl fo_x_pos(d: number, h: symbol, i: number, a: symbol)
+.decl fo_x_pos(d: doc, h: symbol, i: number, a: symbol)
 fo_x_pos(d, h, i, a) :- fo_k(u, d, h), kind(u, "call"), posarg(u, i, v), unparen(v, w), fo_k(w, d, a).
-.decl fo_x_kw(d: number, h: symbol, y: symbol, a: symbol)
+.decl fo_x_kw(d: doc, h: symbol, y: symbol, a: symbol)
 fo_x_kw(d, h, y, a) :- fo_k(u, d, h), kind(u, "call"), call_arg(u, -1, y, v), unparen(v, w), fo_k(w, d, a).
 // fo_x_conv(d, h, f, a): the one-argument call `f(a)`, f "bool", "int", "str" (fo_builtin) or "parse" (a bool-named
 // converter, fo_bool_named). fo_x_strm(d, h, m, o): `o.m()`, m a str method (lower, casefold, upper, strip).
-.decl fo_x_conv(d: number, h: symbol, f: symbol, a: symbol)
+.decl fo_x_conv(d: doc, h: symbol, f: symbol, a: symbol)
 fo_x_conv(d, h, b, a) :- fo_k(u, d, h), fo_conv(u, f, v), fo_builtin(f, b), unparen(v, w), fo_k(w, d, a).
 fo_x_conv(d, h, "parse", a) :- fo_k(u, d, h), fo_conv(u, f, v), fo_bool_named(f), unparen(v, w), fo_k(w, d, a).
-.decl fo_x_strm(d: number, h: symbol, m: symbol, o: symbol)
+.decl fo_x_strm(d: doc, h: symbol, m: symbol, o: symbol)
 fo_x_strm(d, h, m, o) :- fo_k(u, d, h), kind(u, "call"), field(u, "function", f), attr_of(f, v, m),
     (m = "lower" ; m = "casefold" ; m = "upper" ; m = "strip"), !posarg(u, 0, _), unparen(v, w), fo_k(w, d, o).
 // Operators. fo_x_cmp(d, h, op, l, r): the comparison `l op r`. fo_x_coll(d, h): a tuple, list or set of literals
 // only; fo_x_in(d, h, kt, ks): one of them compares equal to the value with key kt, ks (fo_lkey). fo_x_not(d, h, a):
 // `not a`. fo_x_bop(d, h, o, l, r): `l and r`, `l or r`.
-.decl fo_x_cmp(d: number, h: symbol, op: symbol, l: symbol, r: symbol)
+.decl fo_x_cmp(d: doc, h: symbol, op: symbol, l: symbol, r: symbol)
 fo_x_cmp(d, h, op, l, r) :- fo_k(u, d, h), cmp(u, op, lv, rv), unparen(lv, lw), fo_k(lw, d, l), unparen(rv, rw),
     fo_k(rw, d, r).
-.decl fo_x_coll(d: number, h: symbol)
+.decl fo_x_coll(d: doc, h: symbol)
 fo_x_coll(d, h) :- fo_k(u, d, h), fo_lit_coll(u).
-.decl fo_x_in(d: number, h: symbol, kt: symbol, ks: symbol)
+.decl fo_x_in(d: doc, h: symbol, kt: symbol, ks: symbol)
 fo_x_in(d, h, kt, ks) :- fo_k(u, d, h), fo_lit_coll(u), child(u, el, _), fo_lkey(el, kt, ks).
-.decl fo_x_not(d: number, h: symbol, a: symbol)
+.decl fo_x_not(d: doc, h: symbol, a: symbol)
 fo_x_not(d, h, a) :- fo_k(u, d, h), kind(u, "not_operator"), field(u, "argument", v), unparen(v, w), fo_k(w, d, a).
-.decl fo_x_bop(d: number, h: symbol, o: symbol, l: symbol, r: symbol)
+.decl fo_x_bop(d: doc, h: symbol, o: symbol, l: symbol, r: symbol)
 fo_x_bop(d, h, o, l, r) :- fo_k(u, d, h), kind(u, "boolean_operator"), op(u, o), field(u, "left", lv), unparen(lv, lw),
     fo_k(lw, d, l), field(u, "right", rv), unparen(rv, rw), fo_k(rw, d, r).
 // fo_x_schema(kd, kh, x, fd, fh): the Env constructor of key (kd, kh) gives variable x the schema default of key
 // (fd, fh).
-.decl fo_x_schema(kd: number, kh: symbol, x: symbol, fd: number, fh: symbol)
-fo_x_schema(kd, kh, x, fd, fh) :- fo_schema_node(k, x, dv), fo_k(k, kd, kh), unparen(dv, w), fo_k(w, fd, fh).
+.decl fo_x_schema(kd: doc, kh: symbol, x: symbol, fd: doc, fh: symbol)
+fo_x_schema(kd, kh, x, kd, fh) :- fo_schema_node(k, x, dv), fo_k(k, kd, kh), unparen(dv, w), fo_k(w, kd, fh).
 // fo_conv(u, f, a): u is the one-argument call `f(a)`.
 .decl fo_conv(u: node, f: node, a: node)
 fo_conv(u, f, a) :- kind(u, "call"), field(u, "function", f), posarg(u, 0, a), !posarg(u, 1, _), !call_arg(u, -1, _, _).
@@ -303,39 +306,39 @@ fo_star(dv) :- (kind(dv, "list") ; kind(dv, "tuple") ; kind(dv, "set")), child(d
 
 // ---- env helpers and instances across modules, by symbol -----------------------------------------------------------
 // fo_env_sym(q): def q of the run reads os.environ or os.getenv, directly or through the defs it calls, in any module.
-// Cross-file on purpose: the closure of each module's defs (fo_env_def) over each module's calls (fo_calls), keyed by
+// Cross-file on purpose: the closure of each module's defs (fo_env_def_q) over each module's calls (fo_calls), keyed by
 // the defs' qualified names alone.
 .decl fo_env_sym(q: symbol) cross_file
-fo_env_sym(q) :- fo_env_def(f), qualname(f, q).
-fo_env_sym(q) :- fo_calls(q, g), fo_env_sym(g).
+fo_env_sym(q) :- fo_env_def_q(_, q).
+fo_env_sym(q) :- fo_calls(_, q, g), fo_env_sym(g).
 // fo_dparam(q, x, i): parameter x (index i) of env helper q carries the fallback: it is named like one, or q returns
 // it, or passes it on as an env read's default (an Env read by its instance's symbol, a helper's by its fallback
 // parameter, in any module).
-.decl fo_dparam(q: symbol, x: symbol, i: number)
-fo_dparam(q, x, i) :- fo_env_sym(q), fo_pparam(q, x, i).
-fo_dparam(q, x, i) :- fo_env_sym(q), fo_pparam_obj(q, x, i, o), fo_envobj(o, _, _).
-fo_dparam(q, x, i) :- fo_env_sym(q), fo_pparam_call(q, x, i, g, j, y), fo_dparam(g, y2, j2), (j = j2 ; y = y2).
+.decl fo_dparam(q: symbol, x: symbol, i: number) cross_file
+fo_dparam(q, x, i) :- fo_env_sym(q), fo_pparam(_, q, x, i).
+fo_dparam(q, x, i) :- fo_env_sym(q), fo_pparam_obj(_, q, x, i, o), fo_envobj(o, _, _).
+fo_dparam(q, x, i) :- fo_env_sym(q), fo_pparam_call(_, q, x, i, g, j, y), fo_dparam(g, y2, j2), (j = j2 ; y = y2).
 
 // ---- env reads and their fallbacks, by key -------------------------------------------------------------------------
 // fo_envread(d, h, m, kd, kh): the call of key (d, h) reads the Env built by the call (kd, kh) as `env(...)` (m = "")
 // or as method m (`env.bool(...)`): an Env of its own module or scope, or a module's Env instance it names by symbol.
 // Cross-file on purpose: the instance's module may be another than the read's; both are keys and symbols alone.
-.decl fo_envread(d: number, h: symbol, m: symbol, kd: number, kh: symbol) cross_file
+.decl fo_envread(d: doc, h: symbol, m: symbol, kd: doc, kh: symbol) cross_file
 fo_envread(d, h, m, kd, kh) :- fo_x_env(d, h, m, kd, kh).
 fo_envread(d, h, "", kd, kh) :- fo_x_call(d, h, q), fo_envobj(q, kd, kh).
 fo_envread(d, h, m, kd, kh) :- fo_x_meth(d, h, m, q), fo_envobj(q, kd, kh).
 // fo_hread(d, h, q): the call (d, h) calls env helper q.
-.decl fo_hread(d: number, h: symbol, q: symbol)
+.decl fo_hread(d: doc, h: symbol, q: symbol) cross_file
 fo_hread(d, h, q) :- fo_x_call(d, h, q), fo_env_sym(q).
 // fo_read(d, h): the call (d, h) reads an environment variable. fo_raw(d, h): it returns its fallback unconverted.
-.decl fo_read(d: number, h: symbol)
+.decl fo_read(d: doc, h: symbol) cross_file
 fo_read(d, h) :- fo_x_std(d, h) ; fo_x_dec(d, h) ; fo_envread(d, h, _, _, _) ; fo_hread(d, h, _).
-.decl fo_raw(d: number, h: symbol)
+.decl fo_raw(d: doc, h: symbol) cross_file
 fo_raw(d, h) :- fo_x_raw(d, h) ; fo_envread(d, h, _, _, _).
 // fo_darg(d, h, a): the argument of key (d, a) sits where env read (d, h) takes its default: `default=`, the second
 // positional of os.environ.get/os.getenv/config/env.bool/env.str/env.int, the third of `env(...)`/env.list/env.tuple,
 // a helper's fallback parameter by position or name.
-.decl fo_darg(d: number, h: symbol, a: symbol)
+.decl fo_darg(d: doc, h: symbol, a: symbol) cross_file
 fo_darg(d, h, a) :- (fo_x_std(d, h) ; fo_x_dec(d, h)), (fo_x_pos(d, h, 1, a) ; fo_x_kw(d, h, "default", a)).
 fo_darg(d, h, a) :- fo_envread(d, h, _, _, _), fo_x_kw(d, h, "default", a).
 fo_darg(d, h, a) :- fo_envread(d, h, m, _, _), (m = "str" ; m = "bool" ; m = "int"), fo_x_pos(d, h, 1, a).
@@ -344,13 +347,17 @@ fo_darg(d, h, a) :- fo_hread(d, h, q), fo_dparam(q, x, i), (fo_x_pos(d, h, i, a)
 // fo_fallback(d, h, fd, fh): when its variable is unset, env read (d, h) gives the expression (fd, fh): its default
 // argument, the helper parameter's own default, the Env schema's default, or the right side of `read or dv`. A
 // helper's or an Env's module, maybe another than the read's, gives the middle two.
-.decl fo_fallback(d: number, h: symbol, fd: number, fh: symbol)
+.decl fo_fallback(d: doc, h: symbol, fd: doc, fh: symbol) cross_file
 fo_fallback(d, h, d, a) :- fo_darg(d, h, a).
 fo_fallback(d, h, fd, fh) :- fo_hread(d, h, q), fo_dparam(q, x, i), !fo_x_pos(d, h, i, _), !fo_x_kw(d, h, x, _),
     fo_pdef(q, x, fd, fh).
 fo_fallback(d, h, fd, fh) :- fo_envread(d, h, "", kd, kh), !fo_darg(d, h, _), fo_x_pos(d, h, 0, n), fo_x_str(d, n, x),
     fo_x_schema(kd, kh, x, fd, fh).
 fo_fallback(d, h, d, r) :- fo_x_bop(d, h, "or", l, r), fo_read(d, l), !fo_darg(d, l, _).
+.decl fo_fallback_star(d: doc, h: symbol, t: symbol) cross_file staged
+fo_fallback_star(d, h, t) :- fo_fallback(d, h, fd, fh), fo_x_star(fd, fh), fo_x_text(fd, fh, t).
+.decl fo_fallback_str(d: doc, h: symbol, t: symbol) cross_file staged
+fo_fallback_str(d, h, t) :- fo_fallback(d, h, fd, fh), fo_x_str(fd, fh, s), s != "", fo_x_text(fd, fh, t).
 
 // ---- DEBUG when its variable is unset ------------------------------------------------------------------------------
 // DEBUG is evaluated, not matched by shape: fo_u gives the Python value each expression of a DEBUG value has, by key,
@@ -363,7 +370,7 @@ fo_fallback(d, h, d, r) :- fo_x_bop(d, h, "or", l, r), fo_read(d, l), !fo_darg(d
 // None, not, and, or apply Python's rules.
 // fo_u(d, h, t, s): with its variable unset, expression (d, h) is a value of Python type t ("str", "bool", "int",
 // "none"), text s.
-.decl fo_u(d: number, h: symbol, t: symbol, s: symbol)
+.decl fo_u(d: doc, h: symbol, t: symbol, s: symbol) cross_file
 fo_u(d, h, t, s) :- fo_x_lit(d, h, t, s).
 fo_u(d, h, t, s) :- fo_raw(d, h), fo_fallback(d, h, fd, fh), fo_u(fd, fh, t, s).
 fo_u(d, h, "none", "None") :- fo_x_std(d, h), !fo_darg(d, h, _).
@@ -408,36 +415,36 @@ fo_opres("not", "True", "False"). fo_opres("not", "False", "True").
 fo_opres("or", "True", "left"). fo_opres("or", "False", "right").
 fo_opres("and", "False", "left"). fo_opres("and", "True", "right").
 // fo_truth(d, h, b): bool() of expression (d, h) with the variable unset.
-.decl fo_truth(d: number, h: symbol, b: symbol)
+.decl fo_truth(d: doc, h: symbol, b: symbol) cross_file staged
 fo_truth(d, h, b) :- fo_u(d, h, t, s),
     (t = "none", b = "False" ; t = "str", s = "", b = "False" ; t = "str", s != "", b = "True" ;
      t = "bool", s = "True", b = "True" ; t = "bool", s = "False", b = "False" ;
      t = "int", s = "0", b = "False" ; t = "int", s != "0", b = "True").
 // fo_parsed(d, h, b): (d, h) read as a boolean flag ("true", "1", "yes", "on" true; other strings false), as
 // decouple's cast=bool, strtobool and project bool helpers do.
-.decl fo_parsed(d: number, h: symbol, b: symbol)
+.decl fo_parsed(d: doc, h: symbol, b: symbol) cross_file
 fo_parsed(d, h, b) :- fo_u(d, h, t, s),
     (t = "str", match("(?i)\\s*(true|1|yes|on|y|t)\\s*", s), b = "True" ;
      t = "str", !match("(?i)\\s*(true|1|yes|on|y|t)\\s*", s), b = "False" ; t != "str", fo_truth(d, h, b)).
 // fo_int(d, h, n): int() of (d, h) with the variable unset (no row: int() raises, and startup fails).
-.decl fo_int(d: number, h: symbol, n: symbol)
+.decl fo_int(d: doc, h: symbol, n: symbol) cross_file
 fo_int(d, h, n) :- fo_u(d, h, t, s),
     (t = "str", fo_tx(s, "strip", n), match("[0-9]+", n) ; t = "int", n = s ;
      t = "bool", s = "True", n = "1" ; t = "bool", s = "False", n = "0").
 // fo_cmpkey(d, h, kt, ks): the value of (d, h) as == compares it, kind kt and text ks: True == 1, "1" != 1.
-.decl fo_cmpkey(d: number, h: symbol, kt: symbol, ks: symbol)
+.decl fo_cmpkey(d: doc, h: symbol, kt: symbol, ks: symbol) cross_file
 fo_cmpkey(d, h, kt, ks) :- fo_u(d, h, t, s),
     (t = "str", kt = "str", ks = s ; t = "none", kt = "none", ks = s ; t = "int", kt = "num", ks = s ;
      t = "bool", s = "True", kt = "num", ks = "1" ; t = "bool", s = "False", kt = "num", ks = "0").
 // fo_tx(s, m, r): str method m (lower, casefold, upper, strip) turns s into r. Computed over the str literals of the
 // expressions read by key, in any module, and their transforms, two methods deep, so the evaluation above creates no
 // new values.
-.decl fo_sd0(s: symbol)
-fo_sd0(s) :- fo_k(u, _, _), plain_str(u, s).
-.decl fo_sd1(s: symbol)
-fo_sd1(r) :- fo_sd0(s), (r = @lower(s) ; r = @upper(s) ; r = @rx_replace(s, "^\\s+|\\s+$", "")).
-.decl fo_tx(s: symbol, m: symbol, r: symbol)
-fo_tx(s, m, r) :- (fo_sd0(s) ; fo_sd1(s)),
+.decl fo_sd0(d: doc, s: symbol)
+fo_sd0(d, s) :- fo_k(u, d, _), plain_str(u, s).
+.decl fo_sd1(s: symbol) cross_file
+fo_sd1(r) :- fo_sd0(_, s), (r = @lower(s) ; r = @upper(s) ; r = @rx_replace(s, "^\\s+|\\s+$", "")).
+.decl fo_tx(s: symbol, m: symbol, r: symbol) cross_file
+fo_tx(s, m, r) :- (fo_sd0(_, s) ; fo_sd1(s)),
     ((m = "lower" ; m = "casefold"), r = @lower(s) ; m = "upper", r = @upper(s) ;
      m = "strip", r = @rx_replace(s, "^\\s+|\\s+$", "")).
 
@@ -446,35 +453,40 @@ fo_tx(s, m, r) :- (fo_sd0(s) ; fo_sd1(s)),
 .decl fo_guarded(a: node)
 fo_guarded(a) :- fo_setting(_, _, _, a), within(a, i), kind(i, "if_statement"), field(i, "condition", t),
     (nameref(t, "DEBUG") ; within(n, t), nameref(n, "DEBUG")).
+// fo_setting_sym(d, x): settings module d assigns reported setting x.
+.decl fo_setting_sym(d: doc, x: symbol)
+fo_setting_sym(d, x) :- fo_setting(d, x, _, _).
+// fo_setting_path(d, p): settings module d sits at path p.
+.decl fo_setting_path(d: doc, p: symbol)
+fo_setting_path(d, p) :- fo_setting(d, _, _, _), doc(d, p, _).
 // fo_handled(d, x): setting x of module d never reaches production with its fallback: d itself refuses it (a
 // module-level if on x whose body raises), or d is a base that other modules star-import and every non-development
 // one of them assigns x again or refuses it the same way. The loaded module is the one that decides the value.
-.decl fo_handled(d: number, x: symbol)
-fo_handled(d, x) :- fo_setting(d, x, _, _), fo_refuses(d, x).
-fo_handled(d, x) :- fo_setting(d, x, _, _), fo_importer(d, _), count : { fo_importer(d, e), !fo_settles(e, x) } = 0.
+.decl fo_handled(d: doc, x: symbol) cross_file staged
+fo_handled(d, x) :- fo_setting_sym(d, x), fo_refuses(d, x).
+fo_handled(d, x) :- fo_setting_sym(d, x), fo_importer(d, _), count : { fo_importer(d, e), !fo_settles(e, x) } = 0.
 // fo_settles(e, x): module e assigns setting x at module level or refuses it.
-.decl fo_settles(e: number, x: symbol)
+.decl fo_settles(e: doc, x: symbol)
 fo_settles(e, x) :- fo_modasg(e, x, _, _), fo_reported(x).
 fo_settles(e, x) :- fo_refuses(e, x).
 // fo_refuses(e, x): module e tests setting x in a module-level if whose body raises
 // (`if SECRET_KEY == "change-me": raise ImproperlyConfigured(...)`).
-.decl fo_refuses(e: number, x: symbol)
+.decl fo_refuses(e: doc, x: symbol)
 fo_refuses(e, x) :- fo_reported(x), kind(i, "if_statement"), docof(i, e), nearest(i, s, scope), kind(s, "module"),
     field(i, "condition", t), (nameref(t, x) ; within(n, t), nameref(n, x)), field(i, "consequence", b),
     within(r, b), kind(r, "raise_statement").
 // fo_importer(d, e): non-development module e star-imports settings module d. Cross-file on purpose: it joins each
 // module's star imports (fo_star_into, by path) to the settings modules they name, keyed by documents alone.
-.decl fo_importer(d: number, e: number) cross_file
-fo_importer(d, e) :- fo_setting(d, _, _, _), doc(d, p, _), fo_star_into(e, p, _), e != d, !dj_test_doc(e),
-    !fo_dev_doc(e).
-fo_importer(d, e) :- fo_setting(d, _, _, _), doc(d, p, _), fo_star_into(e, q, "suffix"), suffix(cat("/", q), p), e != d,
+.decl fo_importer(d: doc, e: doc) cross_file
+fo_importer(d, e) :- fo_setting_path(d, p), fo_star_into(e, p, _), e != d, !dj_test_doc(e), !fo_dev_doc(e).
+fo_importer(d, e) :- fo_setting_path(d, p), fo_star_into(e, q, "suffix"), suffix(cat("/", q), p), e != d,
     !dj_test_doc(e), !fo_dev_doc(e).
 // fo_star_into(e, p, how): module e star-imports the module at path p. A relative import (`from .base import *`, one
 // or two dots) is resolved from e's own directory, so it names one file (how "exact"). An absolute one names p or any
 // path ending in `/p` (how "suffix"), `core.settings.base` a path ending in `core/settings/base.py`, since the import
 // may name the module from a source root other than the one its document's module name is taken from (label-studio's
 // `from core.settings.base import *` for `label_studio/core/settings/base.py`).
-.decl fo_star_into(e: number, p: symbol, how: symbol)
+.decl fo_star_into(e: doc, p: symbol, how: symbol)
 fo_star_into(e, p, "suffix") :- fo_star_import(i), field(i, "module_name", mn), kind(mn, "dotted_name"), text(mn, m),
     f = @replace_all(m, "\\.", "/"), (p = cat(f, ".py") ; p = cat(f, "/__init__.py")), docof(i, e).
 fo_star_into(e, p, "exact") :- fo_rel_dir(i, b), field(i, "module_name", mn), child(mn, dn, 1), text(dn, m),

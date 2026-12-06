@@ -417,7 +417,7 @@ pub fn opened_identity(path: &str, id: i64) {
     IDENTITY_CHANGES.fetch_add(1, Ordering::AcqRel);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     /// A test's step between a connection's read of its identity and the read's keeping (`Atoms::identity`): a store
     /// made at the path then, as another thread or process makes it.
@@ -853,7 +853,7 @@ impl Atoms {
             return Ok(*id);
         }
         let id = Self::identity_read(connection)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(step) = AFTER_IDENTITY_READ.with(|s| s.borrow_mut().take()) {
             step();
         }

@@ -39,8 +39,11 @@ pub struct ProbeSetup<'a, const S: usize, F: ProbeForm> {
     pub gathered: core::cell::RefCell<Vec<i64>>,
     /// A chunk's candidates tested a key column at a time (`holding`): their places, keys, a column's values at them,
     /// and whether each holds its key so far.
-    pub cands: core::cell::RefCell<(Vec<u32>, Vec<u16>, Vec<i64>, Vec<bool>)>,
+    pub cands: core::cell::RefCell<Cands>,
 }
+
+/// Candidate buffers tested a key column at a time: places, keys, a column's values, and whether each holds its key.
+pub type Cands = (Vec<u32>, Vec<u16>, Vec<i64>, Vec<bool>);
 
 /// A probe's chunk's live rows' places (`at`), each one's distinct key (`of`), and where each distinct key's matches
 /// begin among the held ones (`from`): only the first rows' and keys' are written and read. The thread's

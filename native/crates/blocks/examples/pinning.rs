@@ -6,6 +6,8 @@
 //! cargo run -p rerail-blocks --profile profiling --example pinning
 //! ```
 
+#![allow(clippy::disallowed_types)]
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn main() {
     use rerail_blocks::block::{Block, kind};

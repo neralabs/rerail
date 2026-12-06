@@ -431,8 +431,8 @@ drf_receiver(q) :- drf_fn_perm(_, q).
 .decl drf_cls_q(q0: symbol, q: symbol)
 drf_cls_q(q, q) :- drf_cls_ask(q), drf_qrun(q).
 drf_cls_q(q0, q) :- drf_cls_ask(q0), !drf_qrun(q0), split_dot(q0, _, x), drf_qrun_x(q, x), suffix(cat(".", q0), q).
-drf_cls_q(q0, q) :- drf_cls_ask(q0), !drf_qrun(q0), split_dot(q0, m, x), py_names__exports(m2, x, q), drf_qrun(q),
-    (m2 = m ; suffix(cat(".", m), m2)).
+drf_cls_q(q0, q) :- drf_cls_ask(q0), !drf_qrun(q0), split_dot(q0, m, x), py_names__resolved(k, q), split_dot(k, m2, x),
+    drf_qrun(q), (m2 = m ; suffix(cat(".", m), m2)).
 // drf_sup(q, b): class q lists class b of the run as a base, by any name the project imports it under. drf_anc: the
 // same at any depth. drf_has_sub(q): some class of the run lists q.
 .decl drf_sup(q: symbol, b: symbol)
@@ -569,8 +569,10 @@ drf_view_perm_q(v, s) :- drf_view_q(v), drf_attr_q(v, "permission_classes", h), 
 .decl drf_view_sets_perms_q(v: symbol)
 drf_view_sets_perms_q(v) :- drf_view_q(v), drf_has_attr_q(v, "permission_classes").
 drf_view_sets_perms_q(v) :- drf_view_q(v), drf_method_q(v, "get_permissions", _).
-.decl drf_perm_default_set()
-drf_perm_default_set() :- drf_setting("DEFAULT_PERMISSION_CLASSES", _).
+.decl drf_perm_default_set_at(d: doc) staged
+drf_perm_default_set_at(d) :- drf_setting("DEFAULT_PERMISSION_CLASSES", v), docof(v, d).
+.decl drf_perm_default_set() cross_file staged
+drf_perm_default_set() :- drf_perm_default_set_at(_).
 .decl drf_default_perm(s: symbol)
 drf_default_perm(s) :- drf_setting_class("DEFAULT_PERMISSION_CLASSES", s).
 .decl drf_effective_perm_q(v: symbol, s: symbol)
@@ -589,8 +591,10 @@ drf_settings_asg(a, v) :- kind(a, "assignment"), field(a, "left", l), kind(l, "i
     field(a, "right", r), unparen(r, v), docof(a, d), !dj_test_doc(d).
 .decl drf_settings_dict(m: node)
 drf_settings_dict(m) :- drf_settings_asg(_, m), kind(m, "dictionary").
-.decl drf_settings_known()
-drf_settings_known() :- drf_settings_asg(_, _).
+.decl drf_settings_known_at(d: doc) staged
+drf_settings_known_at(d) :- drf_settings_asg(a, _), docof(a, d).
+.decl drf_settings_known() cross_file staged
+drf_settings_known() :- drf_settings_known_at(_).
 .decl drf_setting(k: symbol, v: node)
 drf_setting(k, v) :- drf_settings_dict(m), child(m, p, _), kind(p, "pair"), field(p, "key", kn), str(kn, k),
     field(p, "value", v).

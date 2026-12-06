@@ -274,7 +274,8 @@ impl Lowerer {
     /// node); `None` where no positive atom of `lits` binds it to a node or span.
     fn target_columns(&self, target: &str, lits: &[Lit], written: &Written) -> Option<Columns> {
         let (ty, span) = self.typed(target, lits, written).filter(|(ty, _)| ty == "node")?;
-        let decl = vec![("target".to_owned(), ty), ("target_line".to_owned(), "number".to_owned()), ("target_col".to_owned(), "number".to_owned()), ("target_text".to_owned(), "symbol".to_owned())];
+        let decl_ty = if span { "place".to_owned() } else { ty };
+        let decl = vec![("target".to_owned(), decl_ty), ("target_line".to_owned(), "number".to_owned()), ("target_col".to_owned(), "number".to_owned()), ("target_text".to_owned(), "symbol".to_owned())];
         let (line, col, text) = ("rr_fix_line", "rr_fix_col", "rr_fix_text");
         let (at, lits) = if span {
             ([line, col, text].map(|v| STerm::Var(v.to_owned())), vec![atom("line", target, line), atom("col", target, col), atom("text", target, text)])

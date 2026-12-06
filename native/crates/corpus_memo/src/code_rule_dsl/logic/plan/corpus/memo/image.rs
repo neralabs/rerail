@@ -217,12 +217,11 @@ pub(super) fn atoms_of<'i>(image: &'i Image, keep: &dyn Fn(&str) -> bool, atoms:
     wanted.sort_unstable();
     wanted.dedup();
     let strings: Vec<&str> = wanted.iter().map(|&i| image.checked_string(i).map_err(bad)).collect::<StoreResult<_>>()?;
-    if let Some(made) = image.rel(IDS).map(|r| r.col(0)) {
-        if let Some(w_syms) = wanted.iter().map(|&i| made.get(i as usize).and_then(|&v| Sym::try_from(v).ok())).collect::<Option<Vec<Sym>>>()
-            && atoms.same_strs(&w_syms, &strings)
-        {
-            return Ok(Ids::Made(made));
-        }
+    if let Some(made) = image.rel(IDS).map(|r| r.col(0))
+        && let Some(w_syms) = wanted.iter().map(|&i| made.get(i as usize).and_then(|&v| Sym::try_from(v).ok())).collect::<Option<Vec<Sym>>>()
+        && atoms.same_strs(&w_syms, &strings)
+    {
+        return Ok(Ids::Made(made));
     }
     let got = atoms.intern_all(&strings)?;
     Ok(Ids::Found(wanted.into_iter().zip(got).map(|(i, a)| (i, i64::from(a))).collect()))

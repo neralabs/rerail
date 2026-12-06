@@ -106,7 +106,7 @@ pub fn plan(v: &Version, of: &dyn Of) -> Plan {
             let grouped: Vec<bool> = atom.args().map(|t| !matches!(t, TermRef::Wild)).collect();
             let k = (rel.to_owned(), grouped);
             if !placed.contains_key(&k) {
-                let rank = one_rule(v, rel).and_then(|h| shape(h, &k.1).map(|s| (h, s))).map(|(h, s)| {
+                let rank = one_rule(v, rel).and_then(|h| shape(v, of, h, &k.1).map(|s| (h, s))).map(|(h, s)| {
                     let names = ["rr_rankq", "rr_rankg", "rr_rankb", "rr_rank"].map(|stem| fresh(v, &plan.ranks, stem));
                     let head: Vec<Slot> = h.head().args().filter_map(TermRef::var).collect();
                     let at = s.group.iter().chain(&s.asked).map(|x| head.iter().position(|y| y == x).expect("a head variable")).collect();
@@ -135,8 +135,22 @@ fn fresh(v: &Version, ranks: &[Rank], stem: &str) -> String {
     (0..).map(|k| format!("{stem}{k}")).find(|n| v.decl_of(n).is_none() && !ranks.iter().any(|r| r.names.contains(n))).expect("a fresh name")
 }
 
+/// A variable's type in `h`: its column's in the head, else in an atom of the body; a key is a number otherwise.
+fn var_type(v: &Version, of: &dyn Of, h: RuleRef<'_>, x: Slot) -> String {
+    let atoms = std::iter::once(h.head()).chain(h.body().filter_map(|l| if let Lit::Atom(a) = l.view() { Some(a) } else { None }));
+    for a in atoms {
+        if let Some(cols) = of.types(v.rel_name(a.rel()))
+            && let Some(c) = a.args().position(|t| t.var() == Some(x))
+            && let Some(t) = cols.get(c)
+        {
+            return t.clone();
+        }
+    }
+    "int".to_owned()
+}
+
 /// The form in `h` (the counted relation's one rule) for a reader grouping by `grouped`, if it has it.
-fn shape(h: RuleRef<'_>, grouped: &[bool]) -> Option<Shape> {
+fn shape(v: &Version, of: &dyn Of, h: RuleRef<'_>, grouped: &[bool]) -> Option<Shape> {
     let head: Vec<Slot> = h.head().args().map(TermRef::var).collect::<Option<_>>()?;
     if head.iter().collect::<BTreeSet<_>>().len() != head.len() || head.len() != grouped.len() {
         return None;
@@ -162,6 +176,10 @@ fn shape(h: RuleRef<'_>, grouped: &[bool]) -> Option<Shape> {
     for (ci, l) in body.iter().enumerate() {
         let Lit::Cmp { l: TermRef::Var(a), op, r: TermRef::Var(b) } = l.view() else { continue };
         let Some(op) = Op::parse(op.as_str()) else { continue };
+        // The native rank orders keys as integers; symbols compare by their text (`@str_cmp`), not by atom id.
+        if matches!(var_type(v, of, h, a).as_str(), "sym" | "symbol") || matches!(var_type(v, of, h, b).as_str(), "sym" | "symbol") {
+            continue;
+        }
         for (ky, kx, op) in [(a, b, op), (b, a, op.flipped())] {
             if gv.contains(ky) {
                 continue;
@@ -213,19 +231,7 @@ pub fn write(v: &Version, of: &dyn Of, plan: &Plan, b: &mut Builder<'_>) -> Resu
     for rank in &plan.ranks {
         let h = v.rule(rank.h).expect("the counted rule");
         let s = &rank.shape;
-        // A variable's type: its column's in the head, else in an atom of the body; a key is a number otherwise.
-        let type_of = |x: Slot| -> String {
-            let atoms = std::iter::once(h.head()).chain(h.body().filter_map(|l| if let Lit::Atom(a) = l.view() { Some(a) } else { None }));
-            for a in atoms {
-                if let Some(cols) = of.types(v.rel_name(a.rel()))
-                    && let Some(c) = a.args().position(|t| t.var() == Some(x))
-                    && let Some(t) = cols.get(c)
-                {
-                    return t.clone();
-                }
-            }
-            "int".to_owned()
-        };
+        let type_of = |x: Slot| -> String { var_type(v, of, h, x) };
         let decl = |b: &mut Builder<'_>, rel: &str, vars: &[Slot], last: Option<(&str, String)>| {
             let mut cols: Vec<(String, String)> = vars.iter().enumerate().map(|(i, x)| (format!("c{i}"), type_of(*x))).collect();
             cols.extend(last.map(|(n, t)| (n.to_owned(), t)));

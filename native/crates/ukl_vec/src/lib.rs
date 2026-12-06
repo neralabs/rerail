@@ -9,6 +9,9 @@
 //!    threadgroup's storage and a kernel's entry are attributes (`ukl_local`, `ukl_kernel`).
 //! 2. **The C tape** (`c_tape`): tree-sitter-c's, by `rerail-c-lean`.
 
+#[cfg(target_family = "wasm")]
+extern crate cranelift_jit_wasm as cranelift_jit;
+
 use rerail_c_lean::{Dialect, Tape};
 
 pub mod cl;

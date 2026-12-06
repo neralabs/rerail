@@ -305,7 +305,8 @@ impl UtilScope<'_> {
         &self,
         source: crate::code_rule_dsl::language::PatternSource<'_>,
         language: crate::code_rule_dsl::language::GrammarDialect,
-    ) -> std::result::Result<ast_grep_core::matcher::Pattern, ast_grep_core::matcher::PatternError> {
+    ) -> std::result::Result<ast_grep_core::matcher::Pattern, ast_grep_core::matcher::PatternError>
+    {
         match self.patterns {
             Some(patterns) => patterns.get(source, language),
             None => crate::code_rule_dsl::language::rule_pattern(source, language),

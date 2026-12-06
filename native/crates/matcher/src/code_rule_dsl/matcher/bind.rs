@@ -83,7 +83,7 @@ pub struct Parents(Vec<u32>);
 impl Parents {
     /// `tape`'s parents, for the bindings of its roots (`Binder::bind`).
     pub fn of(tape: &TapeDoc) -> Self {
-        let mut parents = vec![u32::MAX; tape.transducer_len() as usize];
+        let mut parents = vec![u32::MAX; tape.transducer_len()];
         tape.transducer_each_parent(|n, p| parents[n as usize] = p.unwrap_or(u32::MAX));
         Parents(parents)
     }

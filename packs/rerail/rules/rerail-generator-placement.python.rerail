@@ -2,7 +2,7 @@
 .description "Keep scripts in packs or the engine sources that write committed files under scripts/generate, not beside their output; fixtures, upstream oracles and tests are exempt."
 .language python
 .mode steer
-.scope include "packs/**/*.py", "native/src/**/*.py"
+.scope include "packs/**/*.py", "native/src/**/*.py", "native/crates/*/src/code_rule_dsl/**/*.py", "native/crates/*/src/content_store/**/*.py", "native/crates/*/src/git_access/**/*.py", "native/crates/*/src/tree_watch/**/*.py"
 .scope exclude "packs/*/upstream/**", "**/fixtures/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.py"
 // rerail-generator-placement for Python scripts (the JavaScript policy, rerail-generator-placement.rerail, says
 // why). A write is reported at the call; the receiver may be any expression, parenthesised ones included:

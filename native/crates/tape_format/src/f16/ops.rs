@@ -1283,6 +1283,7 @@ impl Writer {
 
     /// `finish_by_phases`, 16z's LZ4 blocks by `encode` where given (a device's encoder: `lz4_greedy`), else the
     /// writer's own.
+    #[allow(clippy::type_complexity)]
     pub fn finish_by_phases_with(&mut self, order: crate::phases::Order<'_>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
         if self.g17.is_some() {
             return Err("format 17 is not finished by phases".into());
@@ -1385,6 +1386,7 @@ impl Writer {
     /// the first piece of a key by a min, a piece repeating it where their bytes are the same; ZP3 each piece's stored
     /// bytes, their prefix sum its place; ZP4 each piece stored there, each block's checkpoints at theirs; then the
     /// tail, each list's part starts by block from a prefix sum (Z1). No sort.
+    #[allow(clippy::type_complexity)]
     fn zfinish_by_phases(&mut self, order: crate::phases::Order<'_>, blocks: Vec<([u32; 4], bool)>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
         use crate::phases::{each, prefix};
         use crate::writer16 as z;

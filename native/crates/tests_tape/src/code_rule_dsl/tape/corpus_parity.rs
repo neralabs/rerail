@@ -144,7 +144,12 @@ fn persisted_tree_parity(source: &str, language: GrammarDialect) -> Result<usize
     if decoded.primary.to_bytes()? != bytes {
         return Err("serialized tape did not round-trip canonically".into());
     }
-    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &decoded, &|| false)?;
+    let tape = TapeDoc::restore(
+        Arc::new(source.to_owned().into()),
+        grammar,
+        &decoded,
+        &|| false,
+    )?;
     tree_parity(&native, source, &tape)
 }
 
@@ -181,7 +186,9 @@ fn tree_parity(
     let native_errors = SyntaxErrors::collect(native.tree.root_node()).regions;
     let tape_errors = SyntaxErrors::from_ranges(tape.syntax_error_ranges()).regions;
     if native_errors != tape_errors {
-        return Err(format!("syntax error regions: native {native_errors:?}, tape {tape_errors:?}"));
+        return Err(format!(
+            "syntax error regions: native {native_errors:?}, tape {tape_errors:?}"
+        ));
     }
     Ok(expected.len())
 }
@@ -378,7 +385,12 @@ fn blade_tape_parity(source: &str) -> Result<(usize, usize), String> {
     if decoded.primary.to_bytes()? != bytes {
         return Err("serialized tape did not round-trip canonically".into());
     }
-    let tape = TapeDoc::restore(Arc::new(source.to_owned().into()), grammar, &decoded, &|| false)?;
+    let tape = TapeDoc::restore(
+        Arc::new(source.to_owned().into()),
+        grammar,
+        &decoded,
+        &|| false,
+    )?;
     let tree = parse_tree(source.as_bytes()).map_err(|error| format!("{error:?}"))?;
     blade_tree_parity(&tree, source, &tape)
 }
@@ -1075,9 +1087,12 @@ fn worktree_oracle_parity(corpus: &OracleCorpus) {
             failures.push(json!({"path":path_name,"error":"nonCanonicalTape"}));
         }
         let t = Instant::now();
-        let tape = TapeDoc::restore(Arc::new(source.clone().into()), grammar.clone(), &decoded, &|| {
-            false
-        })
+        let tape = TapeDoc::restore(
+            Arc::new(source.clone().into()),
+            grammar.clone(),
+            &decoded,
+            &|| false,
+        )
         .unwrap();
         let file_restore_ms = t.elapsed().as_secs_f64() * 1000.0;
         restore_ms += file_restore_ms;

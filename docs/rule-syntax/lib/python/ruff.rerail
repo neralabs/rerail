@@ -66,7 +66,7 @@ call_q(c, q) :- kind(c, "call"), field(c, "function", f), ruff_qual(f, q).
 // The argument list as Ruff's Arguments: `args` (positional and `*xs`, in order) and `keywords` (`k=v`, `**kw`).
 // A lone generator argument, `f(x for x in y)`, is the arguments node itself in tree-sitter.
 .decl call_item(c: node, a: node, j: number)
-call_item(c, a, j) :- kind(c, "call"), field(c, "arguments", al), kind(al, "argument_list"), child(al, a, j),
+call_item(c, a, j) :- kind(c, "call"), field(c, "arguments", al), !kind(al, "generator_expression"), child(al, a, j),
     !kind(a, "comment"), !kind(a, "line_continuation").
 .decl pos_item(a: node)
 pos_item(a) :- call_item(_, a, _), !kind(a, "keyword_argument"), !kind(a, "dictionary_splat").

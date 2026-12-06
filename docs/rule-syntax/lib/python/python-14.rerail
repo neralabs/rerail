@@ -32,7 +32,7 @@
 c14_call(c) :- kind(c, "call"), c14_file(c).
 c14_call(c) :- typedef_node(c), kind(c, "call").
 .decl c14_file(n: node)
-c14_file(n) :- docof(n, d), doc_role(d, "primary").
+c14_file(n) :- docof(n, _), !host_node(n, _).
 .decl c14_fn(c: node, f: node)  // c's callee, parentheses removed as in Ruff's AST
 c14_fn(c, f) :- c14_call(c), field(c, "function", written), unparen(written, f).
 .decl c14_named(c: node, x: symbol)

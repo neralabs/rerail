@@ -118,7 +118,12 @@ fn snapshot_graph(directory: &Path, folder: &str, config: &Config) -> Option<BTr
             }
         }
     }
-    Some(server_graph(folder, &files, config, snapshot::is_dir(directory.join("app"))))
+    Some(server_graph(
+        folder,
+        &files,
+        config,
+        snapshot::is_dir(directory.join("app")),
+    ))
 }
 
 /// The summary of the ECMA source at `path`; `None` for a path of no ECMA dialect.
@@ -892,7 +897,10 @@ pub fn config_on_disk(root: &Path, folder: &str) -> Config {
         }
         let file = root.join(path);
         if crate::git_workspace::snapshot::contains(root) {
-            return String::from_utf8(crate::git_workspace::snapshot::read_bounded(&file, MAX_SOURCE_BYTES).ok()?).ok();
+            return String::from_utf8(
+                crate::git_workspace::snapshot::read_bounded(&file, MAX_SOURCE_BYTES).ok()?,
+            )
+            .ok();
         }
         let metadata = std::fs::metadata(&file).ok()?;
         if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES {

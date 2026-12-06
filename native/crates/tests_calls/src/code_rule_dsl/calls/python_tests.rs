@@ -15,7 +15,11 @@ fn oracle_dir() -> PathBuf {
 }
 
 fn line_of(source: &str, offset: usize) -> u64 {
-    crate::code_rule_dsl::lines::line_of(source, crate::code_rule_dsl::language::GrammarDialect::Python, offset) as u64
+    crate::code_rule_dsl::lines::line_of(
+        source,
+        crate::code_rule_dsl::language::GrammarDialect::Python,
+        offset,
+    ) as u64
 }
 
 /// A workspace file's module: `pkg/util.py` is `pkg.util`, `pkg/__init__.py` `pkg.__init__`.
@@ -100,7 +104,7 @@ fn answers(files: &[(String, String)]) -> BTreeMap<String, Vec<Site>> {
                 None => Answer::NoEdge,
                 Some(Callee::Open) => Answer::Unknown,
                 Some(Callee::Name(name)) => {
-                    let (defs, open) = graph.link_of(&Name::new(Family::Python, &name));
+                    let (defs, open) = graph.link_of(Name::new(Family::Python, &name));
                     if open {
                         Answer::Unknown
                     } else {
@@ -528,7 +532,7 @@ fn benchmark_python_calls_corpus() {
                     None => Answer::NoEdge,
                     Some(Callee::Open) => Answer::Unknown,
                     Some(Callee::Name(name)) => {
-                        let (defs, open) = graph.link_of(&Name::new(Family::Python, name));
+                        let (defs, open) = graph.link_of(Name::new(Family::Python, name));
                         if open {
                             Answer::Unknown
                         } else {
@@ -591,7 +595,7 @@ fn benchmark_python_calls_corpus() {
                         // late-bound `cls()` names subclasses' too; a class whose instantiation
                         // runs nothing of the workspace may name nothing.
                         classes.iter().all(|class| {
-                            let (defs, open) = graph.link_of(&Name::new(Family::Python, class));
+                            let (defs, open) = graph.link_of(Name::new(Family::Python, class));
                             open || defs.iter().all(|def| {
                                 let (file, start) = graph.def_site(*def);
                                 named.contains(&(

@@ -1,11 +1,13 @@
 //! Random reads of one column per frozen encoding (decision 0622), against the raw column: nanoseconds a read.
+#![allow(clippy::disallowed_types)]
 use rerail_blocks::block::{Block, kind};
 use rerail_blocks::rows::{Rows, RowsW};
 use std::sync::Mutex;
 
 fn main() {
+    type ColSpec = (&'static str, fn(i64) -> i64);
     let n = 1u32 << 20;
-    let cols: [(&str, fn(i64) -> i64); 6] = [
+    let cols: [ColSpec; 6] = [
         ("const", |_| 7),
         ("pack", |i| (i * 2_654_435_761) % 1000),
         ("runs", |i| i / 300 * 11),

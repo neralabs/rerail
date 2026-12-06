@@ -214,6 +214,7 @@ fn a_mask_of_64_bytes_has_each_lanes_bit() {
 
 /// Shifts of one-byte lanes by each amount, left and right, at 16, 32 and 64 lanes: each lane `std::simd`'s.
 #[test]
+#[allow(unused_comparisons)]
 fn byte_shifts_are_each_lanes() {
     let x: [u8; 64] = core::array::from_fn(|i| i as u8 * 3 + 1);
     macro_rules! at {

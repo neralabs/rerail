@@ -108,9 +108,9 @@ jsdoc_stop("pair"). jsdoc_stop("method_definition").
     .expect general_this_lines(12)
     .expect general_this_lines(13)
     .decl callback_this_lines(l: number)  // the lines whose message is the callback steer
-    callback_this_lines(l) :- no_invalid_this(t, m), match("`this` here is whatever the function[\\s\\S]*", m), line(t, l).
+    callback_this_lines(l) :- no_invalid_this(t, m), match("`this` here is whatever the function[\\s\\S]*", m), node_line_number(t, l).
     .decl general_this_lines(l: number)
-    general_this_lines(l) :- no_invalid_this(t, m), match("Pass the value in as a parameter[\\s\\S]*", m), line(t, l).
+    general_this_lines(l) :- no_invalid_this(t, m), match("Pass the value in as a parameter[\\s\\S]*", m), node_line_number(t, l).
     .expect count callback_this_lines = 5
     .expect count general_this_lines = 2
 .end

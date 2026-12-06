@@ -1,5 +1,6 @@
 use super::super::compile::compile_scope;
 use super::api::{CodeRuleDslWorkspace, StateLease, WorkspaceApplyTask};
+use super::fixtures::{WORKSPACE_TEST_SLOT, git, request_result_page, result_page};
 use super::ingest::{
     BINARY_REQUEST_MAGIC, Request, WireFile, apply_request, decode_buffer_request, make_file,
 };
@@ -9,7 +10,6 @@ use super::results::{
 };
 use super::storage::{ContentStores, StorageContext, index_stored_tapes, shared_content_store};
 use super::*;
-use super::fixtures::{WORKSPACE_TEST_SLOT, git, request_result_page, result_page};
 use crate::code_rule_dsl::CompiledCodeRuleDsl;
 use crate::content_store::{ContentStore, GitTree, HashKey};
 use napi::Task;
@@ -34,7 +34,11 @@ fn content_store_registry_shares_one_store_per_shared_object() {
     assert!(StdArc::ptr_eq(&first.1, &second.1));
     drop(first);
     drop(second);
-    crate::code_rule_dsl::logic::profile::shared::<ContentStores>().0.lock().unwrap().remove(&path);
+    crate::code_rule_dsl::logic::profile::shared::<ContentStores>()
+        .0
+        .lock()
+        .unwrap()
+        .remove(&path);
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
@@ -211,7 +215,8 @@ fn close_clears_poisoned_scope_metadata() {
 #[test]
 fn poisoned_state_rejections_and_close_release_resident_sources() {
     let _slot = WORKSPACE_TEST_SLOT.lock();
-    let compiled = crate::code_rule_dsl::rule_api::compile(&json!({
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": "poisoned-workspace", "revision": 1,
             "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] },
@@ -221,19 +226,24 @@ fn poisoned_state_rejections_and_close_release_resident_sources() {
                 "forbid": { "regex": { "pattern": "probe", "source": "file.content" } }
             }]
         })
-        .to_string(), "json", &json!({
+        .to_string(),
+        "json",
+        &json!({
             "ast": { "engine": "ast-grep-core", "engineVersion": "0.45",
                 "languages": { "python": "tree-sitter-python@0.23" } },
             "limits": { "maxAstPatternBytes": 16384, "maxRegexPatternBytes": 16384,
                 "maxFiles": 100, "maxGraphDepth": 16, "maxSourceBytes": 1000000,
                 "maxVisitedNodes": 100000, "maxWitnesses": 10000 }
         })
-        .to_string())
+        .to_string(),
+    )
     .unwrap();
     let request = json!({ "revision": 1, "files": [], "removed": [] }).to_string();
     for _ in 0..128 {
         let mut workspace = CodeRuleDslWorkspace::new();
-        let source = Arc::new(crate::code_rule_dsl::tape::Text::from("poisoned resident source"));
+        let source = Arc::new(crate::code_rule_dsl::tape::Text::from(
+            "poisoned resident source",
+        ));
         let retained = Arc::downgrade(&source);
         {
             let mut state = workspace.state.lock().unwrap();
@@ -275,7 +285,9 @@ fn poisoned_state_rejections_and_close_release_resident_sources() {
         assert!(!workspace.accepts_path("resident.py".into()));
         for rejected in [
             // A root absolute on every OS (`/` is not on Windows), so only the closing refuses it.
-            workspace.set_root(std::env::temp_dir().display().to_string()).unwrap_err(),
+            workspace
+                .set_root(std::env::temp_dir().display().to_string())
+                .unwrap_err(),
             workspace.evict_inactive().unwrap_err(),
             workspace.set_document_residency_limit(1024).unwrap_err(),
         ] {
@@ -430,7 +442,11 @@ fn tape_workspace_matches_native_after_edit_noop_and_invalid_revision() {
                 "rule": { "pattern": "print($ARG)" } } }
         }]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let mut workspace = CodeRuleDslWorkspace::new();
     workspace.add_code_rule(&compiled, None).unwrap();
@@ -650,7 +666,11 @@ fn deferred_global_flush_uses_complete_taped_evidence() {
             } }
         }]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let mut workspace = CodeRuleDslWorkspace::new();
     workspace.add_code_rule(&compiled, None).unwrap();
@@ -695,7 +715,8 @@ fn deferred_global_flush_uses_complete_taped_evidence() {
 }
 
 fn tape_test_code_rule() -> CompiledCodeRuleDsl {
-    crate::code_rule_dsl::rule_api::compile(&json!({
+    crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": "tape-lifecycle", "revision": 1,
             "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] },
@@ -714,7 +735,9 @@ fn tape_test_code_rule() -> CompiledCodeRuleDsl {
                 "rule": { "kind": "echo" } } } }
             ]
         })
-        .to_string(), "json", &json!({
+        .to_string(),
+        "json",
+        &json!({
             "ast": { "engine": "ast-grep-core", "engineVersion": "0.45",
                 "languages": { "python": "tree-sitter-python@0.23",
                     "typescript": "tree-sitter-typescript@0.23", "blade": "forte@1.1.0" } },
@@ -722,7 +745,8 @@ fn tape_test_code_rule() -> CompiledCodeRuleDsl {
                 "maxFiles": 100, "maxGraphDepth": 16, "maxSourceBytes": 1000000,
                 "maxVisitedNodes": 100000, "maxWitnesses": 10000 }
         })
-        .to_string())
+        .to_string(),
+    )
     .unwrap()
 }
 
@@ -1408,7 +1432,8 @@ fn workspace(scopes: &[&str], ast: bool) -> CodeRuleDslWorkspace {
         } else {
             json!({"regex": {"source": "file.content", "pattern": "forbidden"}})
         };
-        let code_rule = crate::code_rule_dsl::rule_api::compile(&json!({
+        let code_rule = crate::code_rule_dsl::rule_api::compile(
+            &json!({
                 "format": "rerail.policy/v1",
                 "id": format!("lifecycle-{index}"),
                 "revision": 1,
@@ -1423,7 +1448,9 @@ fn workspace(scopes: &[&str], ast: bool) -> CodeRuleDslWorkspace {
                     }
                 }]
             })
-            .to_string(), "json", &json!({
+            .to_string(),
+            "json",
+            &json!({
                 "format": "rerail.policy-capabilities/v1",
                 "ast": {
                     "engine": "ast-grep-core", "engineVersion": "0.45",
@@ -1436,7 +1463,8 @@ fn workspace(scopes: &[&str], ast: bool) -> CodeRuleDslWorkspace {
                     "maxVisitedNodes": 100000, "maxWitnesses": 10000
                 }
             })
-            .to_string())
+            .to_string(),
+        )
         .unwrap();
         workspace.add_code_rule(&code_rule, None).unwrap();
     }
@@ -1627,7 +1655,7 @@ fn clause(id: &str, rule: Value) -> Value {
 fn compile_clauses(clauses: Vec<Value>) -> CompiledCodeRuleDsl {
     let document = json!({ "format": "rerail.policy/v1", "id": "tolerant", "revision": 1, "mode": "steer", "clauses": clauses });
     crate::code_rule_dsl::rule_api::compile(&document.to_string(), "json", CAPABILITIES)
-    .unwrap_or_else(|error| panic!("policy compiles: {}", error.reason))
+        .unwrap_or_else(|error| panic!("policy compiles: {}", error.reason))
 }
 
 fn apply_clauses(clauses: Vec<Value>, files: Value) -> Value {
@@ -2061,7 +2089,11 @@ fn sibling_selection_matches_the_matcher_around_zero_width_nodes() {
             let files = json!([{ "language": "typescript", "path": "zero.ts", "source": source }]);
             let indexed = apply_clauses(vec![clause("sibling", rule.clone())], files.clone());
             let document = json!({ "format": "rerail.policy/v1", "id": "tolerant", "revision": 1, "mode": "steer", "clauses": [clause("sibling", rule.clone())] });
-            let compiled = crate::code_rule_dsl::rule_api::compile(&document.to_string(), "json", CAPABILITIES)
+            let compiled = crate::code_rule_dsl::rule_api::compile(
+                &document.to_string(),
+                "json",
+                CAPABILITIES,
+            )
             .unwrap_or_else(|error| panic!("policy compiles: {}", error.reason));
             let snapshot = json!({ "format": "rerail.repository-snapshot/v1", "revision": 0, "facts": [], "files": files });
             let stateless: Value = serde_json::from_str(
@@ -2367,7 +2399,11 @@ fn regex_group_transform_limit_is_local_to_its_clause_in_native_and_workspace_ev
             }
         ]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let file = json!({ "path": "a.py", "language": "python", "source": "x\n" });
     let snapshot = json!({
@@ -2428,7 +2464,11 @@ fn matching_stops_after_decision_or_witness_budget_in_native_and_workspace() {
                 "rule": { "pattern": "print($ARG)" } } }
         }]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let file = json!({
         "path": "sample.py", "language": "python",
@@ -2495,7 +2535,11 @@ fn suppressible_each_stops_at_the_witness_overflow_in_native_and_workspace() {
                 "rule": { "kind": "comment", "regex": "(?<X>a)" } } }
         }]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let file = json!({
         "path": "a.ts", "language": "typescript",
@@ -2564,7 +2608,11 @@ fn roots_past_max_visited_nodes_are_not_matched_in_native_and_workspace() {
                 "rule": { "pattern": "print($ARG)" } } }
         }]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     // 2,000 calls of seven nodes each: only the first ~140 lie within the node bound, and none
     // past it may be matched, including the `print` at the end.
@@ -2642,16 +2690,23 @@ fn a_clause_whose_root_kinds_the_presence_lacks_does_not_run() {
             "maxFiles": 100, "maxGraphDepth": 16, "maxSourceBytes": 1000000,
             "maxVisitedNodes": 100000, "maxWitnesses": 10000 }
     });
-    let clause = |id: &str, kind: &str| json!({
-        "id": id, "violation": { "anchor": "witness.span", "code": id.to_uppercase(), "message": id },
-        "forbid": { "ast": { "language": "python", "rule": { "kind": kind } } }
-    });
+    let clause = |id: &str, kind: &str| {
+        json!({
+            "id": id, "violation": { "anchor": "witness.span", "code": id.to_uppercase(), "message": id },
+            "forbid": { "ast": { "language": "python", "rule": { "kind": kind } } }
+        })
+    };
     let run = |clauses: Vec<Value>| {
         let code_rule = json!({
             "format": "rerail.policy/v1", "id": "presence", "revision": 1, "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] }, "clauses": clauses
         });
-        let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string()).unwrap();
+        let compiled = crate::code_rule_dsl::rule_api::compile(
+            &code_rule.to_string(),
+            "json",
+            &capabilities.to_string(),
+        )
+        .unwrap();
         let file = json!({ "path": "sample.py", "language": "python", "source": "x = f(1)\n" });
         let mut workspace = CodeRuleDslWorkspace::new();
         workspace.add_code_rule(&compiled, None).unwrap();
@@ -2665,14 +2720,34 @@ fn a_clause_whose_root_kinds_the_presence_lacks_does_not_run() {
             request_direct: None,
         };
         let out: Value = serde_json::from_str(&task.compute().unwrap()).unwrap();
-        let codes = out["evaluation"]["violations"].as_array().unwrap().iter().map(|v| v["code"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        (super::evaluate::take_presence_ruled_out(), codes, out["evaluation"]["metrics"]["visitedNodes"].clone())
+        let codes = out["evaluation"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        (
+            super::evaluate::take_presence_ruled_out(),
+            codes,
+            out["evaluation"]["metrics"]["visitedNodes"].clone(),
+        )
     };
-    let (ruled_out, codes, visited) = run(vec![clause("classes", "class_definition"), clause("calls", "call")]);
-    assert_eq!((ruled_out, codes), (1, vec!["CALLS".to_owned()]), "the class clause is ruled out, the call clause runs");
+    let (ruled_out, codes, visited) = run(vec![
+        clause("classes", "class_definition"),
+        clause("calls", "call"),
+    ]);
+    assert_eq!(
+        (ruled_out, codes),
+        (1, vec!["CALLS".to_owned()]),
+        "the class clause is ruled out, the call clause runs"
+    );
     assert_ne!(visited, json!(0));
     let (ruled_out, codes, visited) = run(vec![clause("classes", "class_definition")]);
-    assert_eq!((ruled_out, codes, visited), (1, vec![], json!(0)), "no clause runs: no index, no node visited");
+    assert_eq!(
+        (ruled_out, codes, visited),
+        (1, vec![], json!(0)),
+        "no clause runs: no index, no node visited"
+    );
 }
 
 #[test]
@@ -2698,7 +2773,11 @@ fn workspace_visits_grow_with_the_file_by_max_visits_per_node() {
                 "rule": { "pattern": "print($ARG)" } } }
         }]
     });
-    let compiled = crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+    let compiled = crate::code_rule_dsl::rule_api::compile(
+        &code_rule.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
     .unwrap();
     let file = json!({
         "path": "sample.py", "language": "python",
@@ -2759,7 +2838,11 @@ fn select_when_exists_leaf_decides_at_first_witness_in_native_and_workspace() {
         json!({ "ast": { "language": "python", "rule": { "pattern": "print($ARG)" } } }),
         json!({ "regex": { "source": "file.content", "pattern": "print" } }),
     ] {
-        let compiled = crate::code_rule_dsl::rule_api::compile(&gate(exists.clone()).to_string(), "json", &capabilities.to_string())
+        let compiled = crate::code_rule_dsl::rule_api::compile(
+            &gate(exists.clone()).to_string(),
+            "json",
+            &capabilities.to_string(),
+        )
         .unwrap();
         let snapshot = json!({
             "format": "rerail.repository-snapshot/v1", "revision": 1, "facts": [],
@@ -3200,9 +3283,9 @@ fn noqa_reads_the_statement_around_an_exported_capture() {
 fn refused(clauses: Vec<Value>) -> String {
     let document = json!({ "format": "rerail.policy/v1", "id": "strict", "revision": 1, "mode": "steer", "clauses": clauses });
     crate::code_rule_dsl::rule_api::compile(&document.to_string(), "json", CAPABILITIES)
-    .err()
-    .expect("compile is refused")
-    .reason
+        .err()
+        .expect("compile is refused")
+        .reason
 }
 
 /// M12c's `all` order check reads M12a's `layout`: an item holding a gap to `capture.C`, bare
@@ -3616,7 +3699,9 @@ fn host_rules_and_item_globals_agree_across_paths_and_revisions() {
 #[test]
 fn index_labels_a_basename_by_its_longest_listed_suffix_shorter_than_the_basename() {
     let registry = crate::git_workspace::snapshot::SourceLanguages {
-        suffixes: [(".php", "php"), (".blade.php", "blade")].map(|(suffix, label)| (suffix.to_owned(), label.to_owned())).into(),
+        suffixes: [(".php", "php"), (".blade.php", "blade")]
+            .map(|(suffix, label)| (suffix.to_owned(), label.to_owned()))
+            .into(),
         names: [(".npmignore".to_owned(), "text".to_owned())].into(),
     };
     let cases = [
@@ -3639,8 +3724,13 @@ fn index_labels_a_basename_by_its_longest_listed_suffix_shorter_than_the_basenam
     let paths: Vec<_> = cases.iter().map(|(path, _)| (*path).to_owned()).collect();
     let root = tempfile::tempdir().unwrap();
     let labels = crate::code_rule_dsl::logic::plan::corpus::source_languages::classify(
-        root.path(), std::path::Path::new(":memory:"), None, &paths, &registry,
-    ).unwrap();
+        root.path(),
+        std::path::Path::new(":memory:"),
+        None,
+        &paths,
+        &registry,
+    )
+    .unwrap();
     for (path, expected) in cases {
         assert_eq!(labels.get(path).map(String::as_str), expected, "{path}");
     }
@@ -3666,7 +3756,11 @@ fn reads_package_manifests_only_with_an_ast_clause_in_a_manifest_family() {
                 "forbid": { "ast": { "language": language, "rule": { "kind": kind } } }
             }]
         });
-        crate::code_rule_dsl::rule_api::compile(&code_rule.to_string(), "json", &capabilities.to_string())
+        crate::code_rule_dsl::rule_api::compile(
+            &code_rule.to_string(),
+            "json",
+            &capabilities.to_string(),
+        )
         .unwrap()
     };
     assert!(!CodeRuleDslWorkspace::new().reads_package_manifests());

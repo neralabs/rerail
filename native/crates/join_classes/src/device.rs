@@ -9,7 +9,7 @@ use crate::text::{Make, Opnd};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use rerail_blocks::block::Block;
 use rerail_blocks::relation::Relation;
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 use rerail_blocks::rows::RowsW;
 
 /// A part's record (`parts.uglykl`'s `ClassPart`): the fields of its setup a kernel reads.
@@ -241,7 +241,7 @@ pub(crate) const DOC: u32 = 1 << 29;
 /// A run's distinct phase's statistics from its control words `w` (its last phase of `phases` the distinct one): its
 /// rows in (its queue's), its key's firsts, those the head held, and its rows kept (its distinct phase's count, past
 /// its chain's `parts` and its emit's rows out).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn dedup_of(w: &[u32], phases: usize, parts: usize) -> [u32; 4] {
     use ctl::*;
     [w[CTL_QLEN + phases - 1], w[CTL_DFIRST], w[CTL_DHELD], w[CTL_COUNT + parts + 1]]
@@ -249,7 +249,7 @@ fn dedup_of(w: &[u32], phases: usize, parts: usize) -> [u32; 4] {
 
 /// A launch's queues' pool's header (`QP_*`) written for `items` items: its head at 1 (its first item the header),
 /// none wanted, not short.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn pool_header(queues: &rerail_accel_gpu::gpu::join::Held, items: usize) {
     use ctl::*;
     // SAFETY: the buffer holds the header's item at least, and no launch reads it now.
@@ -261,7 +261,7 @@ fn pool_header(queues: &rerail_accel_gpu::gpu::join::Held, items: usize) {
 }
 
 /// A launch's queues' pool's header, its work done.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn pool_read(queues: &rerail_accel_gpu::gpu::join::Held) -> [u32; 4] {
     // SAFETY: the buffer holds the header's item, and its launch is done.
     let w = unsafe { std::slice::from_raw_parts(queues.buffer.contents().cast::<u32>(), 4) };
@@ -270,8 +270,11 @@ fn pool_read(queues: &rerail_accel_gpu::gpu::join::Held) -> [u32; 4] {
 
 /// `words` words of `buffer` from its first zeroed on the device (`class_zero`), a dispatch chained by `go`: its
 /// words (its grid, then how many), held to the launch's end.
-#[cfg(feature = "device")]
-fn zero_on_device(buffer: &rerail_device::device::Buffer, words: usize, go: &mut dyn FnMut(&rerail_accel_gpu::gpu::join::Pipe, &[(&rerail_device::device::Buffer, u64)], &rerail_device::device::Buffer, &[u64])) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
+type DispatchFn<'a> = dyn FnMut(&rerail_accel_gpu::gpu::join::Pipe, &[(&rerail_device::device::Buffer, u64)], &rerail_device::device::Buffer, &[u64]) + 'a;
+
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
+fn zero_on_device(buffer: &rerail_device::device::Buffer, words: usize, go: &mut DispatchFn<'_>) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
     use rerail_accel_gpu::gpu::join::{Held, pipeline};
     let pipe = pipeline("class_zero", "class_zero", || round_source("CLASS_ZERO"))?;
     let n = u32::try_from(words).map_err(|_| "a table past 4 G words")?;
@@ -281,7 +284,7 @@ fn zero_on_device(buffer: &rerail_device::device::Buffer, words: usize, go: &mut
 }
 
 /// The control words (`parts.uglykl`'s `CTL_*`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 mod ctl {
     pub const CTL_QLEN: usize = 2;
     pub const CTL_TMASK: usize = 51;
@@ -308,7 +311,7 @@ mod ctl {
     /// A threadgroup's threads (`JOIN_TG`).
     pub const TG: usize = 256;
 }
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 use ctl::*;
 
 impl ClassPart {
@@ -801,7 +804,7 @@ pub fn reads_block(name: &str) -> bool {
 
 /// The device's kernel of chain `i` (`BUILT[i]`) alone: the joins' common part, the relation's reads written once,
 /// the parts, and the generated kernels with `CLASS_<i>` defined.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub fn source(i: usize, views: Option<&ViewBinds>) -> String {
     // A rule that reads views in place: the views' reads, and the program's walks of them (`<ukl/view_walks.h>`),
     // compiled for their tape format (`ViewBinds::prelude`).
@@ -818,7 +821,7 @@ pub fn source(i: usize, views: Option<&ViewBinds>) -> String {
 }
 
 /// Class `i`'s kernel, of a rule reading `views` in place or none: a library of its own a tape format.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn class_pipe(i: usize, views: Option<&ViewBinds>) -> Result<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
     let lib = views.map_or(format!("class{i}"), |v| format!("class{i}v{}", v.format));
     rerail_accel_gpu::gpu::join::pipeline(&lib, &format!("class_{i}"), || source(i, views))
@@ -843,7 +846,7 @@ pub struct Ran {
 /// `head` in `head_block`, whose rows it writes past those it has, distinct and none of those the head holds already
 /// (the relation in `held`, at the emit's record's `held`, by its `hindex`). A stratum of the one rule
 /// (`run_stratum`); `Ran::rows` counts its rows.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
     let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), fars: Vec::new(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
@@ -851,7 +854,7 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
 
 /// A rule of a stratum as the device runs it (`run_stratum`): its chain, its parts' records (the emit's last), the
 /// blocks its relation-reading parts read (in the chain's order), and its head (its place in the stratum's heads).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub struct RuleRun<'a> {
     pub chain: &'a [&'a str],
     pub parts: &'a [ClassPart],
@@ -880,7 +883,7 @@ pub struct RuleRun<'a> {
     pub screens: Vec<&'a Block>,
     /// The views its parts read in place (`ClassPart::viewed`): their reads' buffers, bound among its slots, and the
     /// tape format its kernel is compiled for. None where it reads none.
-    #[cfg(feature = "device")]
+    #[cfg(all(feature = "device", not(target_family = "wasm")))]
     pub views: Option<&'a ViewBinds>,
 }
 
@@ -888,7 +891,7 @@ pub struct RuleRun<'a> {
 /// directories, tapes and sources, the binary's own memory they read (the codes' directory), and their batches' caches,
 /// which their reads write; each bound among its slots (`Slots`). Its kernel is compiled for their tape format, with
 /// `prelude` before it (the program's `view_source`: 0, several, each view telling its own).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 #[derive(Default)]
 pub struct ViewBinds {
     pub format: u32,
@@ -901,7 +904,7 @@ pub struct ViewBinds {
     pub sets: Vec<(usize, rerail_accel_gpu::gpu::join::Held)>,
 }
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 impl ViewBinds {
     /// Part `part`'s `has` axis's set of kind atoms `kinds`, ascending (the program's `DevRel::has`): each a pair of
     /// words, low first, read by `<ukl/view_walks.h>`'s `vw_has_member`.
@@ -931,7 +934,7 @@ pub struct IndexBuild {
 }
 
 /// `parts.uglykl`'s `IW_*`: an index build's words.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 mod ix {
     pub const N: usize = 1;
     pub const BASE: usize = 2;
@@ -1003,8 +1006,8 @@ mod ix {
 /// The index builds of `rules` (`RuleRun::indexes`), chained into `pass` before anything else of the launch
 /// (`go`, which starts the chain): each its block bound as the rule binds it. Their words and buffers, held to the
 /// launch's end.
-#[cfg(feature = "device")]
-fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buffer>], go: &mut dyn FnMut(&rerail_accel_gpu::gpu::join::Pipe, &[(&rerail_device::device::Buffer, u64)], &rerail_device::device::Buffer, &[u64])) -> Result<Vec<rerail_accel_gpu::gpu::join::Held>, String> {
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
+fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buffer>], go: &mut DispatchFn<'_>) -> Result<Vec<rerail_accel_gpu::gpu::join::Held>, String> {
     use rerail_accel_gpu::gpu::join::{Held, pipeline};
     let mut held = Vec::new();
     if rules.iter().all(|r| r.indexes.is_empty()) {
@@ -1037,7 +1040,7 @@ fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buf
 /// the launch's slots (`UKL_BLOCKS`, with the rule's other blocks: `Slots`), which a kernel resolves a reference against
 /// in registers (`ukl/blocks.h`, decision 0749: no address in device memory, no table of bases). It holds the atoms
 /// below `end`, and its blocks while it is.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub struct Atoms {
     dir: rerail_device::device::Buffer,
     root: u64,
@@ -1047,10 +1050,10 @@ pub struct Atoms {
 }
 
 /// The blocks a class kernel binds (`UKL_BLOCKS`), its descriptors' row's slots (`UKL_BLOCK_SLOTS`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 const BLOCK_SLOTS: usize = rerail_blocks::descriptor::BLOCK_SLOTS;
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 impl Atoms {
     /// The directory of `runs` (a store's atoms' runs, each with its block), with its blocks bound for the device. A
     /// directory over more atoms blocks than a launch binds is an error, which names the count.
@@ -1081,11 +1084,11 @@ impl Atoms {
 }
 
 /// A launch's made texts' first room (bytes), where a rule makes one; past it, the launch runs again with it grown.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 const ARENA_ROOM: usize = 1 << 20;
 
 /// Whether a rule of `rules` makes a text (`MadeText`, a text function's `Func`): its launch's arena holds them.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn makes_text(rules: &[&RuleRun<'_>]) -> bool {
     rules.iter().any(|r| r.chain.contains(&"MadeText") || r.parts.iter().any(|p| p.tfn == CPF_TEXT))
 }
@@ -1093,7 +1096,7 @@ fn makes_text(rules: &[&RuleRun<'_>]) -> bool {
 /// `parts` of `chain` (a part a name, then the emit's), those that count their passed rows (`cp_passed`: a scan's, a
 /// probe's, a filter's) each given its first word past `CTL_PASSED` (`ClassPart::pbase`): its matches', then each
 /// passed bit's.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn number_passed(chain: &[&str], parts: &[ClassPart]) -> Result<Vec<ClassPart>, String> {
     let mut parts = parts.to_vec();
     let mut at = 0usize;
@@ -1113,7 +1116,7 @@ fn number_passed(chain: &[&str], parts: &[ClassPart]) -> Result<Vec<ClassPart>, 
 
 /// Each part's passed counts from a run's control words `w` (`number_passed`'s): its matches', then each passed
 /// bit's; none where it counts none.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn passed_of(parts: &[ClassPart], w: &[u32]) -> Vec<Vec<u32>> {
     parts.iter().map(|p| {
         if p.pbase == NONE {
@@ -1126,7 +1129,7 @@ fn passed_of(parts: &[ClassPart], w: &[u32]) -> Vec<Vec<u32>> {
 
 /// A launch's arena of `room` bytes (`parts.uglykl`'s: its count, its room, its canonical table's places, then the
 /// table, then its bytes).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn arena(room: usize) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
     let room = u32::try_from(room).map_err(|_| format!("an arena of {room} bytes"))?;
     let slots = arena_slots(room as usize);
@@ -1141,23 +1144,23 @@ fn arena(room: usize) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
 
 /// An arena's canonical table's places (`parts.uglykl`'s `cp_canon`): a place for every 64 bytes of its room, at
 /// least 1024, a power of two.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn arena_slots(room: usize) -> usize {
     (room / 64).max(1024).next_power_of_two()
 }
 
 /// A launch's arena, its launch done, which its made texts' values name (`ClassPart::head_texts`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub struct Arena(rerail_accel_gpu::gpu::join::Held);
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 impl std::fmt::Debug for Arena {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Arena")
     }
 }
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 impl Arena {
     /// The bytes of the made text of value `v` (`cp_made_value`'s), where it is one in the arena.
     pub fn text(&self, v: i64) -> Option<&[u8]> {
@@ -1177,14 +1180,14 @@ impl Arena {
 
 /// Whether a part of a launch read a node's text its node view does not hold (`parts.uglykl`'s `TX_HOST`), its launch
 /// done: its stratum's rows are the host's.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn arena_host(tx: &rerail_accel_gpu::gpu::join::Held) -> bool {
     // SAFETY: the launch is done; the buffer holds its four words.
     unsafe { *tx.buffer.contents().cast::<u32>().add(3) != 0 }
 }
 
 /// The bytes a launch's arena gave out, or wanted (`arena`'s count), its launch done.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn arena_wanted(tx: &rerail_accel_gpu::gpu::join::Held) -> usize {
     // SAFETY: the launch is done; the buffer holds its four words.
     unsafe { *tx.buffer.contents().cast::<u32>() as usize }
@@ -1195,13 +1198,13 @@ fn arena_wanted(tx: &rerail_accel_gpu::gpu::join::Held) -> usize {
 /// each by its descriptor (`ClassPart::blk` and the emit's, `named_blocks`) or by a reference into it: its relations'
 /// blocks, its head's and its held rows', its atoms' directory's and its runs', its automata's, its rolling cache's,
 /// its screens' (`RuleRun::screens`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 struct Slots {
     bufs: Vec<rerail_device::device::Buffer>,
     descs: rerail_accel_gpu::gpu::join::Held,
 }
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 impl Slots {
     /// Its binding as a kernel takes it (`UKL_BLOCKS`): each slot's buffer, its first's again in each it does not use
     /// (descriptor 0, which no reference names), then the row.
@@ -1213,13 +1216,13 @@ impl Slots {
 }
 
 /// The descriptor of `b` (decision 0740): the reference of its first byte's high word.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn desc_of(b: &Block) -> Result<u32, String> {
     rerail_blocks::descriptor::of_address(b.ptr::<u8>(0) as usize).map(|r| (r >> 32) as u32).ok_or_else(|| "a block of no descriptor (decision 0740)".to_owned())
 }
 
 /// The reference of byte `at` of `b` (decision 0740).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn ref_of(b: &Block, at: usize) -> Result<u64, String> {
     rerail_blocks::descriptor::of_address(b.ptr::<u8>(at) as usize).ok_or_else(|| "a block of no descriptor (decision 0740)".to_owned())
 }
@@ -1227,7 +1230,7 @@ fn ref_of(b: &Block, at: usize) -> Result<u64, String> {
 /// `parts` of rule `r` (its records, the emit's last), each block it reads named by its descriptor or a reference
 /// (`ClassPart::blk` and the emit's): its kernel finds each among its bound blocks (`Slots`). `held`: the block of the
 /// rows its head holds.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn named_blocks(parts: &mut [ClassPart], r: &RuleRun<'_>, head: &Block, held: &Block) -> Result<(), String> {
     let mut blocks = r.blocks.iter().enumerate();
     for (p, n) in parts.iter_mut().zip(r.chain) {
@@ -1255,7 +1258,7 @@ fn named_blocks(parts: &mut [ClassPart], r: &RuleRun<'_>, head: &Block, held: &B
 /// Each of `rules`' bound blocks (`Slots`), made resident for `pass`: of `heads`, its head's block and its held rows'
 /// (`HeadRun::held`, its head's where none are held). A rule reaching more blocks than a launch binds is refused: its
 /// stratum runs on the CPU.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn slots_of(rules: &[&RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_gpu::gpu::join::Pass) -> Result<Vec<Slots>, String> {
     let device = rerail_accel_gpu::gpu::join::device()?;
     rules.iter().map(|r| {
@@ -1306,7 +1309,7 @@ fn slots_of(rules: &[&RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_g
 
 /// A head of a stratum: its relation `rel` in `block`, whose rows its rules write past those it has, and the block of
 /// the rows it holds already (its rules' emits' `held`), if any.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub struct HeadRun<'a> {
     pub block: &'a Block,
     pub rel: &'a Relation,
@@ -1360,7 +1363,7 @@ pub struct StratumRan {
     /// key needs more than 64 bits.
     pub sorted: Vec<bool>,
     /// Its last launch's arena, where its rules make texts: the head's made texts' (`ClassPart::head_texts`).
-    #[cfg(feature = "device")]
+    #[cfg(all(feature = "device", not(target_family = "wasm")))]
     pub arena: Option<Arena>,
 }
 
@@ -1371,7 +1374,7 @@ pub struct StratumRan {
 /// head's rows are distinct across its rules, and none of those it holds (`HeadRun::held`). A launch whose pool, table
 /// or head ran past its room is launched again with that room grown to what it wanted, every head's rows from its own
 /// (its chunks reserved to what it claimed).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<StratumRan, String> {
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
     Launch::new(rules, heads)?.run(rules, heads)
@@ -1381,7 +1384,7 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
 /// launch sorts a head it makes), in a pass of its own: a head whose rules make texts, once the host has named them
 /// (`name_class_texts`), its launch having had no values of them to sort by. Whether they now lie in it: false where
 /// `order` is more columns than a sort's record holds, or its key needs more than 64 bits.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub fn sort_head(block: &Block, rel: &Relation, order: &[u32]) -> Result<bool, String> {
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
     if order.is_empty() || order.len() > sw::COLS {
@@ -1411,7 +1414,7 @@ pub fn sort_head(block: &Block, rel: &Relation, order: &[u32]) -> Result<bool, S
 /// kernel, its queues' room, the rows its heads had), and the buffers of the launch encoded last. A launch is encoded
 /// into a pass (`encode`, one of its own or a wave's, decision 0386), and read once that pass's work is done
 /// (`after`): the stratum's rows, or its rooms grown for another.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 pub struct Launch {
     preps: Vec<Prep>,
     /// Each rule's rows into its distinct phase, guessed (the planner's estimate, at least its scan's rows): its
@@ -1438,7 +1441,7 @@ pub struct Launch {
 
 /// A head's sort's buffers in its launch (`parts.uglykl`'s `class_sort`): its words, its bounds and its columns'
 /// least, the sort's keys and places twice, its histograms and its scan's sums.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 struct HeadSort {
     words: rerail_accel_gpu::gpu::join::Held,
     /// Held to the launch's end: no host reads them.
@@ -1446,7 +1449,7 @@ struct HeadSort {
 }
 
 /// `parts.uglykl`'s `SW_*`: a head's sort's words.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 mod sw {
     pub const SORTED: usize = 3;
     pub const ROWS: usize = 5;
@@ -1505,7 +1508,7 @@ mod sw {
     }
 }
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 struct Prep {
     phases: usize,
     rows: usize,
@@ -1515,7 +1518,7 @@ struct Prep {
     pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
 }
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 impl Launch {
     /// The stratum of `rules` and `heads` made ready: each rule's chain's kernel and records, its queues' first room.
     pub fn new(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Launch, String> {
@@ -1844,7 +1847,7 @@ pub struct RoundsRan {
 }
 
 /// The component's words (`parts.uglykl`'s `RND_*`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 mod rnd {
     pub const ROUND: usize = 0;
     pub const DONE: usize = 1;
@@ -1863,7 +1866,7 @@ mod rnd {
 }
 
 /// The rows a component's rule's queues and a head's room first hold (`run_rounds`).
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 const ROUND_ROOM: usize = 1 << 14;
 
 /// A guessed first room's rows at most (`RuleRun::guess`, a head's first room): a planner's estimate can be far past
@@ -1872,7 +1875,7 @@ const ROUND_ROOM: usize = 1 << 14;
 pub const GUESS_MOST: usize = 1 << 18;
 
 /// The kernel of a component's gate (`CLASS_GATE`) or its maps' making (`CLASS_MAPS`) alone.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn round_source(define: &str) -> String {
     format!("#define {define} 1\n{}{}{}", rerail_accel_gpu::gpu::join::COMMON, rerail_blocks::RELATION_READS, include_str!("parts.uglykl"))
 }
@@ -1892,8 +1895,11 @@ fn round_source(define: &str) -> String {
 /// (`name`), the arena is kept across a launch's rounds (`RND_KEEP`: their rows name its texts, read where they lie),
 /// and once each launch is done `name` names them in the heads' rows so far (each head's rows given), so the next
 /// launch starts from symbols and an arena of its own.
-#[cfg(feature = "device")]
-pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRun<'_>], maps: &[MapOf], first: usize, go_on: &mut dyn FnMut(&RoundsRan) -> bool, mut name: Option<&mut dyn FnMut(&Arena, &[u32]) -> Result<u64, String>>) -> Result<RoundsRan, String> {
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
+pub type NameFn<'a> = dyn FnMut(&Arena, &[u32]) -> Result<u64, String> + 'a;
+
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
+pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRun<'_>], maps: &[MapOf], first: usize, go_on: &mut dyn FnMut(&RoundsRan) -> bool, mut name: Option<&mut NameFn<'_>>) -> Result<RoundsRan, String> {
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
     use std::sync::atomic::Ordering::{Acquire, Release};
     let all: Vec<&RuleRun<'_>> = seeds.iter().chain(deltas).collect();
@@ -2093,7 +2099,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         for (h, head) in heads.iter().enumerate() {
             let mut p = ClassPart::empty();
             p.rel = offset(head.block, head.rel);
-            p.nslots = head.rel.arity as u32;
+            p.nslots = head.rel.arity;
             inserting(&mut p, h);
             makers.push(p);
         }
@@ -2119,13 +2125,13 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let mut tbase = Vec::with_capacity(nh);
         let mut tslots = Vec::with_capacity(nh);
         let mut twords = 0usize;
-        for h in 0..nh {
+        for (h, head) in heads.iter().enumerate().take(nh) {
             let of = |ks: std::ops::Range<usize>| ks.filter(|&k| all[k].head == h).map(|k| caps[k]).sum::<usize>();
             let slots = (2 * of(set(0)).max(of(set(1))).max(1)).next_power_of_two();
             tbase.push(twords);
             tslots.push(slots);
             // A lattice head's four words a slot (`cp_lat_group`).
-            twords += if heads[h].lat.is_some() { 4 } else { 1 } * slots;
+            twords += if head.lat.is_some() { 4 } else { 1 } * slots;
         }
         // Each lattice head's changed lists after the rounds' first rows: two halves, each a count and room for twice
         // its rows' room (a stopped round's carried rows are two rounds').
@@ -2240,7 +2246,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let hbufs: Vec<rerail_device::device::Buffer> = heads.iter().map(|h| h.block.device_buffer(device)).collect::<Result<_, _>>()?;
         let pass = Pass::new()?;
         let tx = arena(tx_room)?;
-        let none = Held::zeroed(64)?;
+        let _none = Held::zeroed(64)?;
         let slots = slots_of(&all, heads, &pass)?;
         let mut started = false;
         let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
@@ -2418,7 +2424,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
 
 /// The rows a first scan's grid covers: its relation's, or where it is keyed by constants (`scan_by`), their
 /// bucket's in its index.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn scanned(block: Option<&Block>, p: &ClassPart) -> usize {
     // A view's every row, a lane a row (`cp_scan`).
     if p.is_view() {
@@ -2435,7 +2441,7 @@ fn scanned(block: Option<&Block>, p: &ClassPart) -> usize {
 }
 
 /// The relation at offset `at` of `block`.
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_family = "wasm")))]
 fn rel_at(block: &Block, at: u64) -> &Relation {
     // SAFETY: `at` is a relation's offset in `block` (a record's `rel`, made from one), which outlives the borrow.
     unsafe { &*block.ptr::<Relation>(at as usize) }
@@ -2835,7 +2841,7 @@ mod tests {
         // The table of texts holding an `a` or an `x`, in two parts (`text::table::Table`): each its header (two
         // states, two classes, start 0, its size) and the automaton of texts holding its byte (it, any other byte).
         let mut table = Vec::new();
-        for b in [b'a', b'x'] {
+        for b in *b"ax" {
             let mut part = vec![0u8; 256];
             part[b as usize] = 1;
             part.extend([0, 1, 1, 1]);
@@ -2967,7 +2973,8 @@ mod tests {
         let k = |s: &str| Val::Const(id(s));
         // Each case: its chain, its made text (into slot 4, `found`), its comparison where it has one, and the head's
         // slots.
-        let cases: Vec<(&str, Opnd, Make, bool, Option<(Opnd, Opnd, u32, bool, bool)>, Vec<usize>)> = vec![
+        type Case = (&'static str, Opnd, Make, bool, Option<(Opnd, Opnd, u32, bool, bool)>, Vec<usize>);
+        let cases: Vec<Case> = vec![
             ("found cat", Opnd::Sym(x), Make::Cat { dot: false, y: Opnd::Sym(y) }, true, None, vec![0, 4]),
             ("dotted cat is a.b", Opnd::Sym(x), Make::Cat { dot: true, y: Opnd::Sym(y) }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(k("a.b")), 0, true, false)), vec![0, 1, 2]),
             ("digits are x", Opnd::Sym(x), Make::Digits { n: num, width: Some(Val::Const(3)) }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(x), 0, true, false)), vec![0, 1, 3]),

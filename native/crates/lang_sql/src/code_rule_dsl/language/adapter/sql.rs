@@ -17,12 +17,12 @@ use super::{
 use crate::code_rule_dsl::compile::config::Options;
 use crate::code_rule_dsl::compile::options;
 use crate::code_rule_dsl::language::Family;
+use crate::code_rule_dsl::language::adapter::value::SemanticText;
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use crate::code_rule_dsl::matcher::arguments_sql::{SQL_CALL_KINDS, SqlArguments as _};
-use crate::code_rule_dsl::scope::ScopeName;
-use crate::code_rule_dsl::language::adapter::value::SemanticText;
 use crate::code_rule_dsl::matcher::{Arguments, Passed, Unresolved, file_index};
 use crate::code_rule_dsl::module_path::ModulePath;
+use crate::code_rule_dsl::scope::ScopeName;
 use crate::code_rule_dsl::scope::options::{LanguageOptions, PythonOptions};
 use crate::code_rule_dsl::scope::usage::lang_sql::SqlUsage as _;
 use crate::code_rule_dsl::scope::usage::{Steps, Usage};
@@ -63,11 +63,12 @@ impl Adapter for Sql {
     const COMMENT_KINDS: &'static [&'static str] = &["comment"];
     // Node paths' tables (decision 0722): the slots generated into `sql_paths.rs` by `rerail-engine node-path-table`,
     // the kinds whose children are a list of statements, and the language's own labels.
-    const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables = rerail_lang::code_rule_dsl::path_tables::PathTables {
-        parents: include!("sql_paths.rs"),
-        lists: &["program"],
-        labels: &[],
-    };
+    const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables =
+        rerail_lang::code_rule_dsl::path_tables::PathTables {
+            parents: include!("sql_paths.rs"),
+            lists: &["program"],
+            labels: &[],
+        };
     const PREAMBLE_KINDS: &'static [&'static str] = &[];
     /// A `block` (`BEGIN … END`) starts at its `BEGIN`, which is no statement.
     const BODY_KINDS: &'static [&'static str] = &[];

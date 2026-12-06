@@ -147,19 +147,22 @@ fa_value(e, v) :- kind(e, "identifier"), text(e, x), look(e, x, s), fa_bind(s, x
 .decl fa_ext(e: node, q: symbol)
 fa_ext(e, q) :- (kind(e, "identifier") ; kind(e, "attribute")), sym_of(e, q), !fa_value(e, _).
 // fa_names(e, b): e names b (sym_of), or a class of the run that inherits from b, at any depth: the ancestors the
-// phase py_names hands on, read by a module e's file reads.
+// phase py_names hands on, read by what e's file asks.
+.decl py_names__own_def(q: symbol, m: symbol)
 .decl fa_names(e: node, b: symbol)
 fa_names(e, q) :- sym_of(e, q).
-fa_names(e, b) :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__reads_at(p, m), py_names__ancestor(m, q, b).
+fa_names(e, b) :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__ancestor(q, _, b).
 // fa_class_names(c, b): class c is b, or inherits from b.
 .decl fa_class_names(c: node, b: symbol)
 fa_class_names(c, q) :- class_def(c, q).
 fa_class_names(c, b) :- class_anc(c, b).
 // fa_defq(e, q, k): e names q, a def (k "def") or a class (k "class") of a module of the run e's file reads.
 .decl fa_defq(e: node, q: symbol, k: symbol)
-fa_defq(e, q, "class") :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q).
-fa_defq(e, q, "def") :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__reads_at(p, m), py_names__defined(m, q),
-    !py_names__class(m, q).
+fa_defq(e, q, "class") :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__class_named(q, _).
+fa_defq(e, q, "def") :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__own_def(q, m), !py_names__class_named(q, m).
 // fa_strip(e, m): e with parentheses and the annotation's `type` wrapper off.
 .decl fa_strip(e: node, m: node)
 fa_strip(e, m) :- unparen(e, b), !kind(b, "type"), m = b.
@@ -342,9 +345,9 @@ fa_dep_spec(c, "class", q) :- fa_depends(c), !fa_depends_arg(c, _), fa_annotated
 fa_spec(how, q) :- fa_dep_spec(_, how, q).
 .decl fa_spec_runs(how: symbol, q: symbol, g: symbol)
 fa_spec_runs("def", q, q) :- fa_spec("def", q).
-fa_spec_runs("class", q, g) :- fa_spec("class", q), mro_method_sym(q, "__init__", g).
-fa_spec_runs("inst", k, g) :- fa_spec("inst", k), mro_method_sym(k, "__call__", g).
-fa_spec_runs("var", q, g) :- fa_spec("var", q), fa_var_call(q, k), mro_method_sym(k, "__call__", g).
+fa_spec_runs("class", q, g) :- fa_spec("class", q), mro_method_sym(_, q, "__init__", g).
+fa_spec_runs("inst", k, g) :- fa_spec("inst", k), mro_method_sym(_, k, "__call__", g).
+fa_spec_runs("var", q, g) :- fa_spec("var", q), fa_var_call(q, k), mro_method_sym(_, k, "__call__", g).
 .decl fa_dependency(g: symbol)
 fa_dependency(g) :- fa_spec_runs(_, _, g).
 // fa_param's annotation and default are each unset or stripped (fa_strip). Each case is its own rule, so every row

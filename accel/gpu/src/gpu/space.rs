@@ -144,6 +144,7 @@ fn group(keys: &Keys) -> Result<Resident, String> {
 }
 
 /// One join of the batch, between its passes.
+#[allow(clippy::large_enum_variant)]
 enum Job {
     Probe { left: Vec<Column>, right: Arc<Keyed>, job: ProbeOne },
     Tile { left: Resident, right: Arc<Resident>, job: Box<TileJob> },

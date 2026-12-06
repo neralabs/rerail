@@ -106,7 +106,7 @@ ss_prop_edge(xq, kq, pp, m) :- ss_prop_site(c, kq, pp, m), nearest(c, x, ss_stop
 // the file moves nothing, at line l of path p, which only the message reads, whose condition holds).
 .decl ss_work_at(h: symbol, i: number, p: symbol, l: number, what: symbol, c1: symbol, c2: symbol, c3: symbol)
 ss_work_at(hq, i, p, l, what, c1, c2, c3) :- ss_work(o, h, what, c1, c2, c3), visit_index(o, v),
-    i = count : { ss_work(o2, h, _, _, _, _), visit_index(o2, v2), v2 < v }, pt_def(h, hq), line(o, l), docof(o, d),
+    i = count : { ss_work(o2, h, _, _, _, _), visit_index(o2, v2), v2 < v }, pt_def(h, hq), node_line_number(o, l), docof(o, d),
     doc(d, p, _).
 .decl ss_work_ok(h: symbol, i: number, p: symbol, l: number, what: symbol)
 ss_work_ok(hq, i, p, l, what) :- ss_work_at(hq, i, p, l, what, c1, c2, c3), ss_ok(c1, c2, c3).

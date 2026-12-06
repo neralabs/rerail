@@ -11,7 +11,7 @@
 //   # XXXS                     not reported: not the whole word
 #include "python/misc-comments.rerail"
 
-.violation FIX003(at: span, d: symbol) code "FIX003"
+.violation FIX003(at: match, d: symbol) code "FIX003"
     "Fix the issue this `{d}` comment flags, then remove the `{d}` note; if the fix belongs in a separate change, replace `{d}` with a more descriptive tag such as `TODO`."
     suppress ruff "FIX003"
-FIX003(D, d) :- fixme_tag(_, "xxx", D), text(D, d).
+FIX003(D, d) :- fixme_tag(_, "xxx", D), match_text(D, d).

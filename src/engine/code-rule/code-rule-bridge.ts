@@ -3120,7 +3120,7 @@ export class CodeRuleBridge {
       this.#claimElsewhere(discovery.root, toolCallId, at, call);
     }
     this.refreshCodeRules();
-    this.#auditor.refreshOwners?.();
+    this.#auditor.refreshOwners?.(paths);
     // The rules of a checkout no lane opened yet compile off the daemon's thread, before the capture asks for them.
     if (paths.length > 0) await this.#auditor.prepareRules?.(paths);
     // What the ignore files a tool is about to write hold now is the baseline its edit is compared with; one that may

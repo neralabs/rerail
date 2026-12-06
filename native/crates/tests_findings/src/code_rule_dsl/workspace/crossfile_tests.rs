@@ -2,11 +2,11 @@
 //! workspace's, eviction and restart change nothing, and incomplete evidence never proves absence.
 
 use super::api::{CodeRuleDslWorkspace, WorkspaceApplyTask};
+use super::fixtures::WORKSPACE_TEST_SLOT;
 use super::storage::StorageContext;
 use super::storage_tests::{
     BusyDeadline, BusyWindowClock, HeldWriter, UnpublishedBudget, spend_deadline_on_busy_attempts,
 };
-use super::fixtures::WORKSPACE_TEST_SLOT;
 use super::*;
 use crate::code_rule_dsl::CompiledCodeRuleDsl;
 use crate::content_store::{ContentStore, GitTree, HashKey};
@@ -31,13 +31,17 @@ fn compile(id: &str, clauses: Value) -> CompiledCodeRuleDsl {
 }
 
 fn compile_scoped(id: &str, include: &[&str], clauses: Value) -> CompiledCodeRuleDsl {
-    crate::code_rule_dsl::rule_api::compile(&json!({
+    crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": id, "revision": 1,
             "mode": "steer",
             "scope": { "include": include, "exclude": [] },
             "clauses": clauses,
         })
-        .to_string(), "json", CAPABILITIES)
+        .to_string(),
+        "json",
+        CAPABILITIES,
+    )
     .unwrap()
 }
 

@@ -772,7 +772,8 @@ pub fn manifest_in<'m>(
 fn manifest_on_disk(directory: &Path, folder: String) -> Option<Manifest> {
     let path = directory.join("package.json");
     if crate::git_workspace::snapshot::contains(&path) {
-        return match crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64) {
+        return match crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64)
+        {
             Ok(bytes) => Some(Manifest::parse(folder, &bytes).with_ignore_files(
                 ignore_file_on_disk(directory, NPMIGNORE),
                 ignore_file_on_disk(directory, GITIGNORE),
@@ -806,7 +807,8 @@ fn manifest_on_disk(directory: &Path, folder: String) -> Option<Manifest> {
 fn ignore_file_on_disk(directory: &Path, name: &str) -> Option<String> {
     let path = directory.join(name);
     if crate::git_workspace::snapshot::contains(&path) {
-        let bytes = crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64).ok()?;
+        let bytes =
+            crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64).ok()?;
         return Some(String::from_utf8_lossy(&bytes).into_owned());
     }
     let metadata = std::fs::symlink_metadata(&path).ok()?;
@@ -875,7 +877,8 @@ impl Manifests {
             }
             unknown.push(ancestor);
             let contained = self.canonical_root.as_ref().is_some_and(|root| {
-                crate::git_workspace::snapshot::canonicalize(ancestor).is_ok_and(|directory| directory.starts_with(root))
+                crate::git_workspace::snapshot::canonicalize(ancestor)
+                    .is_ok_and(|directory| directory.starts_with(root))
             });
             if let Some(manifest) = contained
                 .then(|| manifest_on_disk(ancestor, self.folder(ancestor)))

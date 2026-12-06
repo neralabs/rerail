@@ -22,8 +22,8 @@ rule made only of `ast` queries reads only its language's files, however wide it
 <details>
 <summary>Which files count as text</summary>
 
-- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, C,
-  C++, C#, Go, HTML, CSS, Markdown, JSON;
+- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, Kotlin,
+  Scala, Swift, C, C++, C#, Go, HTML, CSS, Markdown, JSON;
 - files read as text by suffix or name: `.yaml`, `.yml`, `.toml`, `.mdx`, `.rst`, `.txt`, `.sh`, `.bash`, `.zsh`,
   `.scss`, `.gitignore`, `.npmignore`;
 - any other file without a NUL byte, such as `Justfile`, `LICENSE`, `NOTICE`, `.gitattributes` or `Cargo.lock`, unless

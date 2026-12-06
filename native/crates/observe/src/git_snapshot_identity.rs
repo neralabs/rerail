@@ -68,15 +68,9 @@ impl PinnedDirectory {
         {
             Ok(same_file::Handle::from_path(&self.path)? == self.original)
         }
-        #[cfg(target_os = "wasi")]
+        #[cfg(target_family = "wasm")]
         {
-            use std::os::wasi::fs::MetadataExt as _;
-            let original = self.original.metadata()?;
-            let current = fs::metadata(&self.path)?;
-            Ok((original.dev(), original.ino()) == (current.dev(), current.ino()))
-        }
-        #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
-        {
+            let _ = &self.original;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the host cannot check a Git directory identity",
@@ -140,12 +134,7 @@ fn directory_seed(common: &Path) -> Option<String> {
     let (dev, ino) = super::storage::windows::read_metadata(common)
         .ok()?
         .directory_id();
-    #[cfg(target_os = "wasi")]
-    let (dev, ino) = {
-        use std::os::wasi::fs::MetadataExt as _;
-        (metadata.dev(), metadata.ino())
-    };
-    #[cfg(not(any(unix, windows, target_os = "wasi")))]
+    #[cfg(not(any(unix, windows)))]
     let (dev, ino) = (0u64, 0u64);
     let birth = metadata
         .created()

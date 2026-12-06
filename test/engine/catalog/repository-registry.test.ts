@@ -432,7 +432,7 @@ describe("the repository registry", () => {
   it("resolves the current linked checkout through moves, replacement, and restoration", async () => {
     const root = await temporary("rerail-resolver-replace-"), db = open(join(root, "home.sqlite"));
     const a = gitRepository(join(root, "a")), b = gitRepository(join(root, "b"));
-    const first = recordCheckout(db, a), second = recordCheckout(db, b);
+    const first = recordCheckout(db, a, "person"), second = recordCheckout(db, b, "person");
     const path = join(root, "linked"), moved = join(root, "moved");
     git(a, "worktree", "add", "--detach", path);
     const lookup = createCheckoutResolver(db);
@@ -450,8 +450,8 @@ describe("the repository registry", () => {
   it("observes changed, removed, and included origin URLs in a long-lived resolver", async () => {
     const root = await temporary("rerail-resolver-remote-"), db = open(join(root, "home.sqlite"));
     const a = "https://example.invalid/team/alpha", b = "https://example.invalid/team/beta";
-    const first = recordCheckout(db, gitRepository(join(root, "a"), a));
-    const second = recordCheckout(db, gitRepository(join(root, "b"), b));
+    const first = recordCheckout(db, gitRepository(join(root, "a"), a), "person");
+    const second = recordCheckout(db, gitRepository(join(root, "b"), b), "person");
     const clone = gitRepository(join(root, "clone"), a), lookup = createCheckoutResolver(db);
     expect(lookup(clone)?.repositoryKey).toBe(first.repositoryKey);
     git(clone, "remote", "set-url", "origin", b);
@@ -512,7 +512,7 @@ describe("the repository registry", () => {
       git(root, "clone", "--bare", source, bare);
       git(bare, "worktree", "add", "--detach", linked, "HEAD");
       const [a, b] = first === "bare" ? [bare, linked] : [linked, bare];
-      const one = recordCheckout(database, a), two = recordCheckout(database, b);
+      const one = recordCheckout(database, a, "person"), two = recordCheckout(database, b, "person");
       expect(two.cloneId).toBe(one.cloneId);
       expect(two.repositoryKey).toBe(one.repositoryKey);
       // A bare repository is a folder, as Git places it (no top level), and its id is its worktrees' one.
@@ -527,15 +527,15 @@ describe("the repository registry", () => {
       const bare = join(root, String(existing) + ".git"), linked = join(root, "linked-" + existing);
       // Earlier releases treated the bare path as a non-Git folder.
       mkdirSync(bare);
-      const old = recordCheckout(database, bare);
+      const old = recordCheckout(database, bare, "person");
       checkoutSetting(database, bare);
       git(root, "init", "--bare", bare);
       git(bare, "fetch", source, "HEAD:refs/heads/main");
       git(bare, "worktree", "add", "--detach", linked, "refs/heads/main");
       if (existing) writeFileSync(join(bare, "rerail-repository-id"), "git:previous-linked-id\n");
-      const worktree = recordCheckout(database, linked);
+      const worktree = recordCheckout(database, linked, "person");
       expect(worktree.cloneId).toBe(existing ? "git:previous-linked-id" : old.cloneId);
-      const upgraded = recordCheckout(database, bare);
+      const upgraded = recordCheckout(database, bare, "person");
       expect(upgraded.cloneId).toBe(worktree.cloneId);
       expect(upgraded.repositoryKey).toBe(worktree.repositoryKey);
       expect(settingOwners(database)).toContainEqual({ owner_kind: "checkout", owner_id: bare });
@@ -928,15 +928,15 @@ describe("the repository registry", () => {
     const root = await temporary("rerail-registry-catalog-adopt-");
     const first = open(join(root, "first.sqlite")), second = open(join(root, "second.sqlite"));
     const clone = gitRepository(join(root, "clone"));
-    const { repositoryKey } = recordCheckout(second, clone);
-    expect(recordCheckout(first, clone).repositoryKey).toBe(repositoryKey);
+    const { repositoryKey } = recordCheckout(second, clone, "person");
+    expect(recordCheckout(first, clone, "person").repositoryKey).toBe(repositoryKey);
     git(clone, "remote", "add", "origin", "https://example.com/acme/web.git");
     first.$client.exec("CREATE TRIGGER refuse_adoption BEFORE UPDATE OF repository_key ON repositories BEGIN SELECT RAISE(ABORT, 'fixture'); END");
-    expect(() => recordCheckout(first, clone)).toThrow(/fixture/u);
-    expect(recordCheckout(second, clone).repositoryKey).toBe("remote:example.com/acme/web");
+    expect(() => recordCheckout(first, clone, "person")).toThrow(/fixture/u);
+    expect(recordCheckout(second, clone, "person").repositoryKey).toBe("remote:example.com/acme/web");
     expect(listRepositories(first)[0]?.repositoryKey).toBe(repositoryKey);
     first.$client.exec("DROP TRIGGER refuse_adoption");
-    expect(recordCheckout(first, clone).repositoryKey).toBe("remote:example.com/acme/web");
+    expect(recordCheckout(first, clone, "person").repositoryKey).toBe("remote:example.com/acme/web");
   });
 
   it("gives an unconfigured target the clone repository's configuration, and moves only checkouts to a configured one", async () => {
@@ -1144,7 +1144,7 @@ describe("the repository registry", () => {
     git(checkout, "init", "--quiet", "--separate-git-dir", join(root, "metadata"));
     git(checkout, "worktree", "add", "-q", "--detach", linked);
     for (const dir of [checkout, linked]) {
-      recordCheckout(database, dir);
+      recordCheckout(database, dir, "person");
       checkoutSetting(database, dir);
     }
     expect(await pruneCheckouts(database)).toEqual([]);
@@ -1155,7 +1155,7 @@ describe("the repository registry", () => {
     const root = await temporary("rerail-registry-inaccessible-");
     const database = open(join(root, "rerail.sqlite"));
     const parent = join(root, "private"), dir = gitRepository(join(parent, "checkout"));
-    recordCheckout(database, dir);
+    recordCheckout(database, dir, "person");
     checkoutSetting(database, dir);
     chmodSync(parent, 0);
     try {
@@ -1175,8 +1175,8 @@ describe("the repository registry", () => {
     // checkout recorded.
     const main = gitRepository(join(root, "main")), dir = join(root, "checkout");
     git(main, "worktree", "add", "-q", "-b", "feature", dir);
-    recordCheckout(db, main);
-    const original = recordCheckout(db, dir);
+    recordCheckout(db, main, "person");
+    const original = recordCheckout(db, dir, "person");
     checkoutSetting(db, dir);
     git(main, "worktree", "move", dir, moved);
     const transaction = db.transaction.bind(db);
@@ -1184,20 +1184,20 @@ describe("the repository registry", () => {
       if (change === "restored") git(main, "worktree", "move", moved, dir);
       else {
         gitRepository(dir);
-        expect(recordCheckout(other, dir).cloneId).not.toBe(original.cloneId);
+        expect(recordCheckout(other, dir, "person").cloneId).not.toBe(original.cloneId);
         checkoutSetting(other, dir);
       }
       return transaction(run, options);
     });
     expect(await pruneCheckouts(db)).toEqual([]);
-    expect(lookupCheckout(db, dir)?.cloneId).toBe(recordCheckout(other, dir).cloneId);
+    expect(lookupCheckout(db, dir)?.cloneId).toBe(recordCheckout(other, dir, "person").cloneId);
     expect(settingOwners(db)).toEqual([{ owner_kind: "checkout", owner_id: dir }]);
   });
 
   it("requires a replacement directory's own identity before using the recorded checkout", async () => {
     const root = await temporary("rerail-registry-replaced-"), db = open(join(root, "catalog.sqlite"));
     const dir = gitRepository(join(root, "checkout")), moved = join(root, "moved");
-    const recorded = recordCheckout(db, dir);
+    const recorded = recordCheckout(db, dir, "person");
     renameSync(dir, moved);
     mkdirSync(dir);
     expect(lookupCheckout(db, dir)).toBeUndefined();
@@ -1430,7 +1430,7 @@ describe("the repository registry", () => {
     const path = gitRepository(join(root, "checkout")), moved = join(root, "moved");
     chmodSync(join(path, ".git"), 0o555);
     try {
-      const recorded = recordCheckout(database, path);
+      const recorded = recordCheckout(database, path, "person");
       expect(existsSync(repositoryIdentityLocation(path).identityPath)).toBe(false);
       renameSync(path, moved);
       gitRepository(path);

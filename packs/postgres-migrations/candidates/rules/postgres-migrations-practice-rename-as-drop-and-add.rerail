@@ -50,13 +50,9 @@
 .violation RenameAsDropAndAdd(at: node, old: symbol, tbl: symbol, new: symbol, ty: symbol) "This migration drops \"{old}\" from \"{tbl}\" and adds \"{new}\" of the same type ({ty}): that is how `prisma migrate dev` (and drizzle-kit, answered \"create column\") writes a renamed field, and deploying it deletes every value in \"{old}\". First decide whether \"{new}\" holds the same facts as \"{old}\": a new name for the same thing (a typo fixed, a clearer name) is a rename; a different meaning (another fact, a changed unit, or the opposite, as `enabled` replaced by `disabled`) is not, and then the old values would be wrong in \"{new}\", so keep the drop and the add as written (and fill \"{new}\" in a backfill if it needs values). Only for a rename, keep the data: either rename only the schema field and keep the database name (`{new} … @map(\"{old}\")` in schema.prisma, or the old SQL name in a Drizzle `pgTable`) and delete this migration, or replace the drop and add with `ALTER TABLE \"{tbl}\" RENAME COLUMN \"{old}\" TO \"{new}\";`."
 RenameAsDropAndAdd(dc, x, t, y, ty) :- rad_first(dc, a), rad_drop(dc, d, t, x), rad_add(a, d, t, y), rad_desc(a, ty).
 
-// ---- order: a node's place in its migrations directory (lib's pgm_mig) ----------------------------------------------
-// rad_pos(n, root, m, off): node n stands at byte off of migration m of root.
-.decl rad_at(n: node)
-rad_at(n) :- rad_def(n, _, _).
-rad_at(n) :- rad_drop(n, _, _, _).
-.decl rad_pos(n: node, root: symbol, m: symbol, off: number)
-rad_pos(n, r, m, o) :- rad_at(n), docof(n, d), pgm_mig(d, r, m), node(d, n, _, o, _).
+// ---- order: within a file by byte offset, across migrations of a directory by migration name ------------------------
+.decl rad_off(n: node, d: doc, off: number)
+rad_off(n, d, o) :- (rad_def(n, _, _) ; rad_drop(n, _, _, _)), docof(n, d), node(d, n, _, o, _).
 
 // ---- definitions, drops and adds --------------------------------------------------------------------------------------
 // Tables are lib's pgm_target (folded, the last name part), columns its pgm_ident.
@@ -67,23 +63,45 @@ rad_def(p, t, x) :- kind(p, "column_definition"), within(p, s), (kind(s, "create
 rad_def(a, t, x) :- kind(a, "alter_column"), child(a, k, _), kind(k, "keyword_type"), child(s, a, _),
     kind(s, "alter_table"), pgm_target(s, t), field(a, "name", n), pgm_ident(n, x), !routine_body(a).
 // rad_drop(dc, d, t, x): DROP COLUMN x of table t in document d.
-.decl rad_drop(dc: node, d: number, t: symbol, x: symbol)
+.decl rad_drop(dc: node, d: doc, t: symbol, x: symbol)
 rad_drop(dc, d, t, x) :- kind(dc, "drop_column"), child(s, dc, _), kind(s, "alter_table"), pgm_target(s, t),
     child(dc, n, _), kind(n, "identifier"), pgm_ident(n, x), docof(dc, d), !routine_body(dc).
 // rad_add(p, d, t, y): ADD COLUMN y to table t in document d; p is its column definition.
-.decl rad_add(p: node, d: number, t: symbol, y: symbol)
+.decl rad_add(p: node, d: doc, t: symbol, y: symbol)
 rad_add(p, d, t, y) :- kind(p, "column_definition"), child(ac, p, _), kind(ac, "add_column"), child(s, ac, _),
     kind(s, "alter_table"), pgm_target(s, t), field(p, "name", n), pgm_ident(n, y), docof(p, d), !routine_body(p).
 
-// rad_old(dc, od): od is the latest definition of dc's column before dc, in the same migrations directory.
-.decl rad_before(dc: node, b: node)
-rad_before(dc, b) :- rad_drop(dc, _, t, x), rad_def(b, t, x), rad_pos(dc, r, ma, oa), rad_pos(b, r, mb, ob),
-    (mb < ma ; mb = ma, ob < oa).
-.decl rad_later(dc: node, b: node)
-rad_later(dc, b) :- rad_before(dc, b), rad_before(dc, c), rad_pos(b, r, mb, ob), rad_pos(c, r, mc, oc),
-    (mb < mc ; mb = mc, ob < oc).
-.decl rad_old(dc: node, od: node)
-rad_old(dc, b) :- rad_before(dc, b), !rad_later(dc, b).
+// Same-file latest earlier definition of dc's column, else latest earlier migration in the same directory.
+.decl rad_local_before(dc: node, b: node)
+rad_local_before(dc, b) :- rad_drop(dc, d, t, x), rad_def(b, t, x), rad_off(dc, d, oa), rad_off(b, d, ob), ob < oa.
+.decl rad_local_later(dc: node, b: node)
+rad_local_later(dc, b) :- rad_local_before(dc, b), rad_local_before(dc, c), rad_off(b, d, ob), rad_off(c, d, oc), ob < oc.
+.decl rad_local_old(dc: node, od: node)
+rad_local_old(dc, b) :- rad_local_before(dc, b), !rad_local_later(dc, b).
+
+.decl rad_file_def_off(d: doc, t: symbol, x: symbol, o: number)
+rad_file_def_off(d, t, x, o) :- rad_def(b, t, x), rad_off(b, d, o).
+.decl rad_file_last_off(d: doc, t: symbol, x: symbol, o: number)
+rad_file_last_off(d, t, x, o) :- rad_file_def_off(d, t, x, _), o = max ob : { rad_file_def_off(d, t, x, ob) }.
+.decl rad_file_has_def(d: doc, root: symbol, m: symbol, t: symbol, x: symbol)
+rad_file_has_def(d, r, m, t, x) :- rad_file_def_off(d, t, x, _), pgm_mig(d, r, m).
+.decl rad_file_last_desc(d: doc, root: symbol, m: symbol, t: symbol, x: symbol, desc: symbol)
+rad_file_last_desc(d, r, m, t, x, s) :- rad_def(b, t, x), rad_off(b, d, o), rad_file_last_off(d, t, x, o),
+    pgm_mig(d, r, m), rad_desc(b, s).
+.decl rad_drop_need(d: doc, root: symbol, m: symbol, t: symbol, x: symbol)
+rad_drop_need(d, r, m, t, x) :- rad_drop(_, d, t, x), pgm_mig(d, r, m).
+.decl rad_prev_cand(root: symbol, m: symbol, t: symbol, x: symbol, mb: symbol) cross_file
+rad_prev_cand(r, m, t, x, mb) :- rad_drop_need(_, r, m, t, x), rad_file_has_def(_, r, mb, t, x), mb < m.
+.decl rad_prev_later(root: symbol, m: symbol, t: symbol, x: symbol, mb: symbol) cross_file
+rad_prev_later(r, m, t, x, mb) :- rad_prev_cand(r, m, t, x, mb), rad_prev_cand(r, m, t, x, mc), mb < mc.
+.decl rad_prev_mig(root: symbol, m: symbol, t: symbol, x: symbol, mb: symbol) cross_file
+rad_prev_mig(r, m, t, x, mb) :- rad_prev_cand(r, m, t, x, mb), !rad_prev_later(r, m, t, x, mb).
+.decl rad_prev_desc(root: symbol, m: symbol, t: symbol, x: symbol, desc: symbol) cross_file staged
+rad_prev_desc(r, m, t, x, s) :- rad_prev_mig(r, m, t, x, mb), rad_file_last_desc(_, r, mb, t, x, s).
+
+.decl rad_old_desc(dc: node, s: symbol)
+rad_old_desc(dc, s) :- rad_local_old(dc, od), rad_desc(od, s).
+rad_old_desc(dc, s) :- rad_drop(dc, d, t, x), !rad_local_old(dc, _), pgm_mig(d, r, m), rad_prev_desc(r, m, t, x, s).
 
 // ---- types ----------------------------------------------------------------------------------------------------------
 // rad_desc(p, s): the type p gives, from the source text: TEXT, VARCHAR(255), "PostState", INTEGER[].
@@ -95,17 +113,14 @@ rad_desc(p, s) :- rad_def(p, _, _), field(p, "custom_type", o), text(o, v), rad_
 .decl rad_arr(p: node, ar: number)
 rad_arr(p, 1) :- rad_def(p, _, _), child(p, c, _), kind(c, "array_size_definition").
 rad_arr(p, 0) :- rad_def(p, _, _), count : { child(p, c, _), kind(c, "array_size_definition") } = 0.
-// rad_same(a, b): definitions a and b give the same type, compared case-folded.
-.decl rad_same(a: node, b: node)
-rad_same(a, b) :- rad_desc(a, s), rad_desc(b, v), @lower(s) = @lower(v).
 
 // ---- pairs and exemptions -------------------------------------------------------------------------------------------
 // rad_pair(dc, a): the drop dc and the add a, of another column of the same table and of the dropped column's type,
 // stand in the same file, and none of the file's exemptions holds. Which pairs count is decided over all of these,
 // before the pair's own exemptions (rad_ok), so a pair left out does not make another one look unique.
 .decl rad_pair(dc: node, a: node)
-rad_pair(dc, a) :- rad_drop(dc, d, t, x), rad_add(a, d, t, y), y != x, rad_old(dc, od), rad_same(od, a),
-    !rad_readded(dc), !rad_copied(dc), rad_existing(dc, d).
+rad_pair(dc, a) :- rad_drop(dc, d, t, x), rad_add(a, d, t, y), y != x, rad_old_desc(dc, os), rad_desc(a, ns),
+    @lower(os) = @lower(ns), !rad_readded(dc), !rad_copied(dc), rad_existing(dc, d).
 // rad_ok(dc, a): the pair's own exemptions do not hold.
 .decl rad_ok(dc: node, a: node)
 rad_ok(dc, a) :- rad_pair(dc, a), rad_drop(dc, _, _, x), rad_add(a, _, _, y), !rad_retarget(dc, a), !rad_idkind(x, y).
@@ -116,25 +131,29 @@ rad_id(x) :- rad_key(x, _), match("^(id|.*[a-z0-9]Id|.*ID|.*_id)$", x).
 .decl rad_idkind(x: symbol, y: symbol)
 rad_idkind(x, y) :- rad_drop(_, d, t, x), rad_add(_, d, t, y), rad_id(x), !rad_id(y).
 rad_idkind(x, y) :- rad_drop(_, d, t, x), rad_add(_, d, t, y), !rad_id(x), rad_id(y).
-// rad_fk(d, t, c, r): document d adds a foreign key from column c of table t to table r (folded last name parts).
-.decl rad_fk(d: number, t: symbol, c: symbol, r: symbol)
-rad_fk(d, t, c, r) :- kind(ac, "add_constraint"), child(s, ac, _), kind(s, "alter_table"), pgm_target(s, t),
+// rad_fk_local(d, t, c, r): document d adds a foreign key from column c of table t to table r (folded last name parts).
+.decl rad_fk_local(d: doc, t: symbol, c: symbol, r: symbol)
+rad_fk_local(d, t, c, r) :- kind(ac, "add_constraint"), child(s, ac, _), kind(s, "alter_table"), pgm_target(s, t),
     child(ac, k, _), kind(k, "constraint"), child(k, kf, _), kind(kf, "keyword_foreign"), child(k, oc, _),
     kind(oc, "ordered_columns"), count : { child(oc, _, _) } = 1, child(oc, col, _), child(col, l, _), pgm_ident(l, c),
     child(k, o, _), kind(o, "object_reference"), field(o, "name", n), ident_pg(n, r), docof(ac, d).
-// rad_renamed(a, b): some migration renames table a to b.
-.decl rad_renamed(a: symbol, b: symbol)
-rad_renamed(a, b) :- kind(ro, "rename_object"), child(s, ro, _), kind(s, "alter_table"), pgm_target(s, a),
-    child(ro, o, _), kind(o, "object_reference"), field(o, "name", n), ident_pg(n, b).
+.decl rad_fk_any(d: doc, t: symbol, c: symbol, r: symbol) cross_file staged
+rad_fk_any(d, t, c, r) :- rad_fk_local(d, t, c, r).
+// rad_renamed_local(d, a, b): migration d renames table a to b.
+.decl rad_renamed_local(d: doc, a: symbol, b: symbol)
+rad_renamed_local(d, a, b) :- kind(ro, "rename_object"), child(s, ro, _), kind(s, "alter_table"), pgm_target(s, a),
+    child(ro, o, _), kind(o, "object_reference"), field(o, "name", n), ident_pg(n, b), docof(ro, d).
+.decl rad_renamed_any(d: doc, a: symbol, b: symbol) cross_file staged
+rad_renamed_any(d, a, b) :- rad_renamed_local(d, a, b).
 // rad_retarget(dc, a): the dropped column was a foreign key to one table and the added one, in the same file, is a
 // foreign key to another table (not the first one renamed), and the names are unrelated: the values cannot carry
 // over, so it is no rename. userId → user_id stays a rename even when "User" was rebuilt as "users".
 .decl rad_retarget(dc: node, a: node)
-rad_retarget(dc, a) :- rad_drop(dc, d, t, x), rad_add(a, d, t, y), rad_fk(_, t, x, _), rad_fk(d, t, y, _),
+rad_retarget(dc, a) :- rad_drop(dc, d, t, x), rad_add(a, d, t, y), rad_fk_any(_, t, x, _), rad_fk_local(d, t, y, _),
     !rad_sameref(dc, a), !rad_namelike(x, y).
 .decl rad_sameref(dc: node, a: node)
-rad_sameref(dc, a) :- rad_drop(dc, d, t, x), rad_add(a, d, t, y), rad_fk(_, t, x, r1), rad_fk(d, t, y, r2),
-    (r1 = r2 ; rad_renamed(r1, r2)).
+rad_sameref(dc, a) :- rad_drop(dc, d, t, x), rad_add(a, d, t, y), rad_fk_any(_, t, x, r1), rad_fk_local(d, t, y, r2),
+    (r1 = r2 ; rad_renamed_any(_, r1, r2)).
 // rad_namelike(x, y): one name holds the other, case-folded and without underscores, and the shorter has at least
 // three characters: expires and expiresAt, profileBio and bio, updatedAt and updated_at (not ip and zip).
 .decl rad_namelike(x: symbol, y: symbol)
@@ -170,7 +189,7 @@ rad_copied(dc) :- rad_drop(dc, d, t, _), kind(u, "update"), docof(u, d), child(u
 rad_copied(dc) :- rad_drop(dc, d, _, x), kind(f, "field"), docof(f, d), child(f, n, _), kind(n, "identifier"),
     pgm_ident(n, x).
 // rad_existing(dc, d): dc's migration d is pending and dc's table may hold rows.
-.decl rad_existing(dc: node, d: number)
+.decl rad_existing(dc: node, d: doc)
 rad_existing(dc, d) :- rad_drop(dc, d, t, _), child(s, dc, _), !pgm_empty_table(s, t), pgm_pending(d).
 
 // The cases, `upstream/postgres-migrations-practice/authored/rename-as-drop-and-add/`,

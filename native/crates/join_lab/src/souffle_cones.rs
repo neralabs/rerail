@@ -1452,6 +1452,7 @@ fn write_sym_sqlite(path: &Path, syms: &BTreeMap<i64, String>) -> Res<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_souffle(
     engine: &str,
     compiled: bool,

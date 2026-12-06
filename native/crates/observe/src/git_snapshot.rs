@@ -123,13 +123,24 @@ pub struct Inventory {
 /// scope. False when they are gone (collected): the inventory runs again, and records them.
 fn owned_again(inventory: &Inventory, store: Option<&Path>, owner: Option<&AnalysisOwner>) -> Result<bool, InventoryError> {
     let (Some(store), Some(owner)) = (store, owner) else { return Ok(true) };
-    if inventory.plans.is_empty() {
+    let Some((first, rest)) = inventory.plans.split_first() else {
         return Ok(true);
-    }
+    };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     // The store is above git (rerail-store over rerail-observe): reached through what it registers at load.
     let opened = crate::content_store::observer_store::base::STORE.get().map_err(|missing| InventoryError::Cache(crate::content_store::StoreError::Invalid(missing.to_string())))?;
-    Ok(opened.own_recorded_manifests(store, &inventory.manifest_root, &inventory.plans, owner, now).map_err(InventoryError::Cache)? > 0)
+    let own = opened
+        .own_recorded_manifests(store, &inventory.manifest_root, std::slice::from_ref(first), owner, now)
+        .map_err(InventoryError::Cache)?;
+    if own == 0 {
+        return Ok(false);
+    }
+    if !rest.is_empty() {
+        opened
+            .own_recorded_manifests(store, &inventory.manifest_root, rest, owner, now)
+            .map_err(InventoryError::Cache)?;
+    }
+    Ok(true)
 }
 
 #[derive(Clone, Debug)]

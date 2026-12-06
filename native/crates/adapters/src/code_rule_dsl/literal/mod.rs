@@ -28,11 +28,11 @@ use ast_grep_core::language::Language;
 use ast_grep_core::matcher::{Pattern, PatternBuilder, PatternError};
 use ast_grep_core::source::{Content, Doc, Edit, SgNode};
 
+use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use offsets::Decoded;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
-use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A sub-grammar `parse` can apply, as the crate that reads its host's literals declares it: the engine registers
@@ -423,7 +423,11 @@ impl SubTree {
         let tree = NEXT_TREE.fetch_add(1, Ordering::Relaxed) & TREE_MASK;
         Self {
             lang: SubLang(grammar),
-            source: SubSource { rows: Arc::new(LineTable::new(&text, Terminators::Lf)), text, offset },
+            source: SubSource {
+                rows: Arc::new(LineTable::new(&text, Terminators::Lf)),
+                text,
+                offset,
+            },
             nodes,
             values,
             map,

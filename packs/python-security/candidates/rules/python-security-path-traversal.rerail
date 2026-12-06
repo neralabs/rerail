@@ -147,14 +147,14 @@ ptr_name_attr("name"). ptr_name_attr("stem"). ptr_name_attr("suffix"). ptr_name_
 ptr_cut(e) :- attr_of(e, o, m), ptr_name_attr(m), ptr_pathy(o).
 ptr_cut(e) :- attr_of(e, _, "file").
 ptr_cut(c) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, m), ptr_clean_method(m).
-// ptr_model_checked0(q, fld): pydantic model q of this file validates field fld (`@field_validator("locale")`,
+// ptr_model_checked0(d, q, fld): pydantic model q of document d validates field fld (`@field_validator("locale")`,
 // `@validator(…)`, `Field(pattern=…)`): mealie's `registration.locale`, read off a parameter annotated with q.
-.decl ptr_model_checked0(q: symbol, fld: symbol)
-ptr_model_checked0(q, fld) :- class_def(c, q), sec_model_class(c), kind(g, "function_definition"), nearest(g, c, scope),
+.decl ptr_model_checked0(d: doc, q: symbol, fld: symbol) staged
+ptr_model_checked0(d, q, fld) :- class_def(c, q), sec_model_class(c), kind(g, "function_definition"), nearest(g, c, scope),
     dexpr(g, e), unparen(e, dc), kind(dc, "call"), call_name(dc, n), (n = "field_validator" ; n = "validator"),
-    posarg(dc, _, s), str(s, fld).
-ptr_model_checked0(q, fld) :- class_def(c, q), sec_model_class(c), asg(c, fld, v, _), unparen(v, fc), kind(fc, "call"),
-    call_name(fc, "Field"), (sec_arg(fc, -1, "pattern", _) ; sec_arg(fc, -1, "regex", _)).
+    posarg(dc, _, s), str(s, fld), docof(c, d).
+ptr_model_checked0(d, q, fld) :- class_def(c, q), sec_model_class(c), asg(c, fld, v, _), unparen(v, fc), kind(fc, "call"),
+    call_name(fc, "Field"), (sec_arg(fc, -1, "pattern", _) ; sec_arg(fc, -1, "regex", _)), docof(c, d).
 // ptr_clean(v): v is a sanitised value (ptr_cut, a sanitising library call, or a check call of lib/security).
 // ptr_clean_c(v, t): by what another file says (token t): a check call of the run, a pydantic field.
 .decl ptr_clean(v: node)
@@ -206,24 +206,24 @@ ptr_contain_c(h, a, cat("pc:", cat(ct, cat(":", cat(how, cat(":", cat(to_string(
     posarg(c, i, a), sec_call_how(c, how), pt_tm(c, ct), nearest(c, h, fscope).
 ptr_contain_c(h, a, cat("pc:", cat(ct, cat(":", cat(how, cat(":-1:", k)))))) :- call_target(c, _),
     call_arg(c, -1, k, a), sec_call_how(c, how), pt_tm(c, ct), nearest(c, h, fscope).
-// ptr_cparam_sure(g, x), ptr_cparam_tok(g, x, t): def g tests its parameter x stays in a base, surely, or by token t.
-.decl ptr_cparam_sure(g: symbol, x: symbol)
-ptr_cparam_sure(gq, x) :- pt_def(g, gq), param(g, x, _), ptr_contain(g, a), ptr_reads(a, x).
-.decl ptr_cparam_tok(g: symbol, x: symbol, t: symbol)
-ptr_cparam_tok(gq, x, t) :- pt_def(g, gq), param(g, x, _), ptr_contain_c(g, a, t), ptr_reads(a, x).
+// ptr_cparam_sure(d, g, x), ptr_cparam_tok(d, g, x, t): def g tests its parameter x stays in a base, surely, or by token t.
+.decl ptr_cparam_sure(d: doc, g: symbol, x: symbol) staged
+ptr_cparam_sure(d, gq, x) :- pt_def(g, gq), param(g, x, _), ptr_contain(g, a), ptr_reads(a, x), docof(g, d).
+.decl ptr_cparam_tok(d: doc, g: symbol, x: symbol, t: symbol) staged
+ptr_cparam_tok(d, gq, x, t) :- pt_def(g, gq), param(g, x, _), ptr_contain_c(g, a, t), ptr_reads(a, x), docof(g, d).
 // ptr_xcparam(g, x): the def whose symbol is g tests its parameter x so, across files (a helper calls another).
-.decl ptr_xcparam(g: symbol, x: symbol) cross_file
-ptr_xcparam(gq, x) :- ptr_cparam_sure(gq, x).
-ptr_xcparam(gq, x) :- ptr_cparam_tok(gq, x, t), sec_xchk(t).
+.decl ptr_xcparam(g: symbol, x: symbol) cross_file staged
+ptr_xcparam(gq, x) :- ptr_cparam_sure(_, gq, x).
+ptr_xcparam(gq, x) :- ptr_cparam_tok(_, gq, x, t), sec_xchk(t).
 // The tokens of this rule: `pc:` the callee tests the parameter the argument lands on (lib/security's mapping);
 // `pf:<q>:<f>` model q validates field f.
-.decl ptr_tok(t: symbol)
-ptr_tok(t) :- ptr_checked_c(_, _, t).
-ptr_tok(t) :- ptr_cparam_tok(_, _, t).
-sec_xchk(t) :- ptr_tok(t), match("pf:(?<q>[^:]*):(?<fld>.*)", t), ptr_model_checked0(q, fld).
-sec_xchk(t) :- ptr_tok(t), match("pc:(?<ct>[^:]*):(?<how>[^:]*):(?<is>[^:]*):(?<k>.*)", t), sec_site(ct, gq),
-    i = to_number(is), i >= 0, sec_def_pos(gq, how, i, x), ptr_xcparam(gq, x).
-sec_xchk(t) :- ptr_tok(t), match("pc:(?<ct>[^:]*):[^:]*:-1:(?<x>.*)", t), sec_site(ct, gq), sec_def_param(gq, x, _),
+.decl ptr_tok(d: doc, t: symbol) staged
+ptr_tok(d, t) :- ptr_checked_c(h, _, t), docof(h, d).
+ptr_tok(d, t) :- ptr_cparam_tok(d, _, _, t).
+sec_xchk(t) :- ptr_tok(_, t), match("pf:(?<q>[^:]*):(?<fld>.*)", t), ptr_model_checked0(_, q, fld).
+sec_xchk(t) :- ptr_tok(_, t), match("pc:(?<ct>[^:]*):(?<how>[^:]*):(?<is>[^:]*):(?<k>.*)", t), sec_site(_, ct, gq),
+    i = to_number(is), i >= 0, sec_def_pos(_, gq, how, i, x), ptr_xcparam(gq, x).
+sec_xchk(t) :- ptr_tok(_, t), match("pc:(?<ct>[^:]*):[^:]*:-1:(?<x>.*)", t), sec_site(_, ct, gq), sec_def_param(_, gq, x, _),
     ptr_xcparam(gq, x).
 // ptr_reads(a, x): expression a reads name x.
 .decl ptr_reads(a: node, x: symbol)
@@ -323,7 +323,7 @@ ptr_trans(e, a, "seg", "free") :- sec_step(e, a), !ptr_cut(e), !ptr_keeps_seg(e)
 ptr_fgate(e, m, cat("G|ptf:", cat(q, cat(":", cat(fld, cat("|", cat(m, cat("@", et)))))))) :- sec_typed_at(e, q, fld),
     pt_tm(e, et), ptr_shape_fl(m, _).
 sec_xcond(c) :- sec_xcondq(c), match("ptf:(?<q>[^:]*):(?<fld>.*)", c), !sec_xmodel_typed(q, fld),
-    !ptr_model_checked0(q, fld).
+    !ptr_model_checked0(_, q, fld).
 
 // ptr_val(e, o, m): e's value holds client text from origin o, of shape m: lib/security's propagation (sec_step)
 // with the sanitisers above cut; a parameter's is what the callers pass in that shape (`P|pt<m>|…`), a call's what
@@ -332,12 +332,12 @@ sec_xcond(c) :- sec_xcondq(c), match("ptf:(?<q>[^:]*):(?<fld>.*)", c), !sec_xmod
 ptr_val(e, o, "free") :- sec_start(e, o).
 ptr_val(e, o, m2) :- ptr_trans(e, a, m, m2), !sec_typed_at(e, _, _), ptr_val(a, o, m).
 ptr_val(e, g, m2) :- ptr_trans(e, a, m, m2), ptr_fgate(e, m2, g), ptr_val(a, _, m).
-sec_gin(g, o) :- ptr_trans(e, a, m, m2), ptr_fgate(e, m2, g), ptr_val(a, o, m).
+sec_gin(d, g, o) :- ptr_trans(e, a, m, m2), ptr_fgate(e, m2, g), ptr_val(a, o, m), docof(e, d).
 ptr_val(r, o, m) :- ptr_vin(r, h, x, o, m), !ptr_checked(h, x), !ptr_guarded(h, x, m), !sec_nchk_any("ptr", h, x).
 ptr_val(r, g, m) :- ptr_vin(r, h, x, _, m), !ptr_checked(h, x), !ptr_guarded(h, x, m), ptr_shape_fl(m, fl),
     sec_ngate("ptr", fl, h, x, g).
-sec_gin(g, o) :- ptr_vin(_, h, x, o, m), !ptr_checked(h, x), !ptr_guarded(h, x, m), ptr_shape_fl(m, fl),
-    sec_ngate("ptr", fl, h, x, g).
+sec_gin(d, g, o) :- ptr_vin(_, h, x, o, m), !ptr_checked(h, x), !ptr_guarded(h, x, m), ptr_shape_fl(m, fl),
+    sec_ngate("ptr", fl, h, x, g), docof(h, d).
 ptr_val(e, o, m) :- attr_of(e, b, a), sec_validated_attr(a), kind(b, "identifier"), text(b, x), look(b, x, h),
     sec_holder_call(h, x, c), call_arg(c, _, _, v), ptr_val(v, o, m).
 ptr_val(c, o, m) :- ptr_shape_fl(m, fl), sec_rorig(c, fl, o).
@@ -355,7 +355,7 @@ sec_fpass(fl, c, a, o) :- call_arg(c, _, _, a), ptr_val(a, o, m), ptr_shape_fl(m
 sec_fctx(fl, c, o) :- call_arg(c, _, _, a), ptr_val(a, o, _), ptr_shape_fl(_, fl).
 sec_fret(fl, g, o) :- ptr_ret(g, v), ptr_val(v, o, m), ptr_shape_fl(m, fl), !sec_echk_any("ptr", v).
 sec_fret(fl, g, eg) :- ptr_ret(g, v), ptr_val(v, _, m), ptr_shape_fl(m, fl), sec_egate("ptr", fl, v, eg).
-sec_gin(eg, o) :- ptr_ret(g, v), ptr_val(v, o, m), ptr_shape_fl(m, fl), sec_egate("ptr", fl, v, eg).
+sec_gin(d, eg, o) :- ptr_ret(g, v), ptr_val(v, o, m), ptr_shape_fl(m, fl), sec_egate("ptr", fl, v, eg), docof(v, d).
 .decl ptr_ret(g: node, v: node)
 ptr_ret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), !ptr_checked_expr(v).
 
@@ -412,10 +412,11 @@ ptr_sink_u(c, e, u) :- kind(c, "call"), field(c, "function", f), attr_of(f, u, "
     (sec_arg(c, 0, _, e) ; sec_arg(c, -1, "dst", e)).
 ptr_sink_u(c, e, u) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, "save"), sec_arg(c, 0, _, u),
     ptr_val(u, _, _), (sec_arg(c, -1, "name", e) ; sec_arg(c, -1, "folder", e)).
-.decl ptr_xupload(c: symbol) cross_file
-ptr_xupload(ct) :- ptr_sink_u(c, _, u), ptr_val(u, o, _), sec_xres(o, k), sec_src_info(k, "request.files", _, _),
-    pt_tm(c, ct).
-sec_xorig(o) :- ptr_sink_u(_, _, u), ptr_val(u, o, _).
+.decl ptr_upload_at(d: doc, c: symbol, o: symbol) staged
+ptr_upload_at(d, ct, o) :- ptr_sink_u(c, _, u), ptr_val(u, o, _), pt_tm(c, ct), docof(c, d).
+.decl ptr_xupload(c: symbol) cross_file staged
+ptr_xupload(ct) :- ptr_upload_at(_, ct, o), sec_xres(o, k), prefix("S|request.files|", k).
+sec_xorig(o) :- ptr_upload_at(_, _, o).
 // ptr_latent_sink(c): a sink that reaches a path whose prefixed segment does not exist: it creates the directories
 // (`os.makedirs`, `.mkdir(parents=True)`) or normalises the path first (Django `FileSystemStorage`).
 .decl ptr_latent_sink(c: node)
@@ -447,9 +448,11 @@ ptr_upload_obj(r) :- kind(r, "identifier"), text(r, x), look(r, x, h), asg(h, x,
 ptr_upload_obj(r) :- kind(r, "identifier"), text(r, x), look(r, x, g), sig_param(g, _, nm, _, _, a, _), text(nm, x),
     text(a, t), match("(?s)(Optional\\[)?([A-Za-z_.]*\\.)?(UploadFile|UploadedFile|InMemoryUploadedFile|FileStorage)\\b.*", t).
 // sec_sink_fn: a function holding one of these sinks is never a check (lib/security).
-sec_sink_fn(gq) :- sec_call_q(c, q), ptr_path_arg(q, _, _), nearest(c, g, fdef), pt_def(g, gq).
-sec_sink_fn(gq) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, m), ptr_fs_method(m), nearest(c, g, fdef),
-    pt_def(g, gq).
+.decl ptr_sink_fn_at(d: doc, g: symbol) staged
+ptr_sink_fn_at(d, gq) :- sec_call_q(c, q), ptr_path_arg(q, _, _), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+ptr_sink_fn_at(d, gq) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, m), ptr_fs_method(m), nearest(c, g, fdef),
+    pt_def(g, gq), docof(c, d).
+sec_sink_fn(gq) :- ptr_sink_fn_at(_, gq).
 
 // ptr_hit(c, o): sink c, outside test code, takes client text from o in a shape that escapes there (a latent one only
 // at a latent sink). ptr_hit_u(c, o): the same of an upload's save (sec_fhit "ptu", ptr_xupload).
@@ -468,24 +471,24 @@ sec_fhit("pt", c, o) :- ptr_hit(c, o).
 sec_fhit("ptu", c, o) :- ptr_hit_u(c, o).
 // An oracle is reported only where no full sink of the same function takes the same client data (ptr_xfn_hit).
 sec_fhit("ptp", c, o) :- ptr_probe(c, e), !ptr_filelike(e), ptr_val(e, o, m), m != "latent", ptr_live(c).
-// ptr_scope_at(c, h): sink or oracle c, by its term, sits in scope h (its term).
-.decl ptr_scope_at(c: symbol, h: symbol)
-ptr_scope_at(ct, ht) :- (ptr_sink(c, _) ; ptr_sink_u(c, _, _) ; ptr_probe(c, _)), nearest(c, h, fscope), pt_tm(c, ct),
-    pt_tm(h, ht).
+// ptr_scope_at(d, c, h): sink or oracle c, by its term, sits in scope h (its term).
+.decl ptr_scope_at(d: doc, c: symbol, h: symbol)
+ptr_scope_at(d, ct, ht) :- (ptr_sink(c, _) ; ptr_sink_u(c, _, _) ; ptr_probe(c, _)), nearest(c, h, fscope), pt_tm(c, ct),
+    pt_tm(h, ht), docof(c, d).
 // ptr_xhit(c, k): sink c takes source k; ptr_xfirst(c, k): the least such k. ptr_xprobe(c, k), ptr_xpfirst(c, k):
 // the same of an oracle whose scope's sinks take no k.
 .decl ptr_xhit(c: symbol, k: symbol) cross_file
 ptr_xhit(ct, k) :- sec_xhit("pt", ct, k).
 ptr_xhit(ct, k) :- sec_xhit("ptu", ct, k), ptr_xupload(ct).
 .decl ptr_xfn_hit(h: symbol, k: symbol) cross_file
-ptr_xfn_hit(ht, k) :- ptr_xhit(ct, k), ptr_scope_at(ct, ht).
-.decl ptr_xfirst(c: symbol, k: symbol) cross_file
+ptr_xfn_hit(ht, k) :- ptr_xhit(ct, k), ptr_scope_at(_, ct, ht).
+.decl ptr_xfirst(c: symbol, k: symbol) cross_file staged
 ptr_xfirst(ct, k) :- ptr_xhit(ct, k), !ptr_xlater(ct, k).
 .decl ptr_xlater(c: symbol, k: symbol) cross_file
 ptr_xlater(ct, k) :- ptr_xhit(ct, k), ptr_xhit(ct, k2), k2 < k.
 .decl ptr_xprobe(c: symbol, k: symbol) cross_file
-ptr_xprobe(ct, k) :- sec_xhit("ptp", ct, k), ptr_scope_at(ct, ht), !ptr_xfn_hit(ht, k).
-.decl ptr_xpfirst(c: symbol, k: symbol) cross_file
+ptr_xprobe(ct, k) :- sec_xhit("ptp", ct, k), ptr_scope_at(_, ct, ht), !ptr_xfn_hit(ht, k).
+.decl ptr_xpfirst(c: symbol, k: symbol) cross_file staged
 ptr_xpfirst(ct, k) :- ptr_xprobe(ct, k), !ptr_xplater(ct, k).
 .decl ptr_xplater(c: symbol, k: symbol) cross_file
 ptr_xplater(ct, k) :- ptr_xprobe(ct, k), ptr_xprobe(ct, k2), k2 < k.

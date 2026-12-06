@@ -159,13 +159,27 @@ pub(super) fn values(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
         .get_or_init(|| {
             batch.valued.get(doc)?.as_ref()?;
             let mut found: Vec<(u32, String)> = Vec::new();
-            if let (Some(reader), Some((tape, file))) = (crate::code_rule_dsl::facts::core::value_reader(), &batch.docs.input(doc).tape) {
-                reader.values(&super::in_batch(tape, batch.docs.cache()), file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
+            if let Some(reader) = crate::code_rule_dsl::facts::core::value_reader() {
+                let doc_in = batch.docs.input(doc);
+                let mut record = |followed: bool, ordinal: u32, v: Option<String>, _: &[&'static str]| {
                     let local = p.local_of_node(ordinal);
                     if !followed && local != NONE && let Some(v) = v {
                         found.push((local, v));
                     }
-                });
+                };
+                if let Some((tape, file)) = &doc_in.tape {
+                    reader.values(&super::in_batch(tape, batch.docs.cache()), file.as_ref(), true, false, &mut record);
+                } else if let (Some(tape), Some(grammar), Some(lang)) = (
+                    doc_in.facts.tape.as_ref(),
+                    doc_in.facts.grammar(),
+                    crate::code_rule_dsl::language::from_tape_tag(doc_in.facts.tag).and_then(crate::code_rule_dsl::language::label),
+                ) {
+                    // A tape value (decision 0431, e.g., a parsed annotation) keeps its tape on `facts.tape` rather
+                    // than eagerly storing a `TapeDoc` on `Document::tape`; view it on demand when `value()` asks.
+                    let td = crate::code_rule_dsl::tape::TapeDoc::over(Arc::clone(tape), Arc::clone(grammar), Arc::clone(&doc_in.facts.lines));
+                    let file = crate::code_rule_dsl::facts::core::Source { language: lang.to_owned(), source: Arc::clone(&doc_in.facts.source) };
+                    reader.values(&super::in_batch(&td, batch.docs.cache()), &file, true, false, &mut record);
+                }
             }
             let texts: Vec<&str> = found.iter().map(|(_, v)| v.as_str()).collect();
             let atoms = batch.atoms.intern_all(&texts).ok()?;
@@ -304,6 +318,7 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     }
     /// Its view's device code (`device_chunk::VIEW_*`), where the views' reads read its rows in place (decision 0353
     /// step 4), and whether document `doc`'s entry holds what they read: `None` where no read does.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_read(&self, _batch: &Batch, _doc: usize) -> Option<(u32, bool)> {
         None
     }
@@ -312,6 +327,7 @@ pub(super) trait TapeRows: Send + Sync + 'static {
 /// Whether every entry of `batch`'s documents holds what view `view`'s read reads of it (`TapeRows::device_read`):
 /// `doc`'s atoms where its program reads it. A reader over several batches' directory (`values::Layered`, its tape
 /// values') asks it of each: a batch whose projection reads no `doc` holds none.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(super) fn entries_hold(view: u32, batch: &Batch) -> bool {
     let read = |doc| match view {
         super::device_chunk::VIEW_DOC => DocRow.device_read(batch, doc),
@@ -678,7 +694,7 @@ pub(super) fn derive(batch: &Batch, doc: usize, device: bool) {
     if wants(NAMED) {
         NamedChild::places(&at);
     }
-    if wants(VISIT) {
+    if wants(VISIT) && batch.dialects.get(batch.docs.tag(doc)).is_some() {
         VisitIndex::places(&at);
     }
     // `text`'s rows, read in place (`view_text`): a node's or position's text interned, as a text test's scan interns
@@ -1044,6 +1060,7 @@ impl TapeRows for DocRow {
         }
     }
     /// `view_doc`, its atoms in the entry where its program reads it (`derive`); a tape value's entry holds no row.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_read(&self, batch: &Batch, doc: usize) -> Option<(u32, bool)> {
         let held = !Self::is_file(batch, doc) || batch.docs[doc].derived.doc().is_some();
         Some((super::device_chunk::VIEW_DOC, held))
@@ -1117,6 +1134,7 @@ impl TapeRows for VisitIndex {
     }
     /// `view_visit`, each node's place in its entry's `visits`, which `places` points it at where its program reads
     /// `visit_index` (`derive`); a document with no grammar has no row.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_read(&self, batch: &Batch, doc: usize) -> Option<(u32, bool)> {
         let held = batch.dialects.get(batch.docs.tag(doc)).is_none() || batch.docs[doc].derived.visits.get().is_some();
         Some((super::device_chunk::VIEW_VISIT, held))

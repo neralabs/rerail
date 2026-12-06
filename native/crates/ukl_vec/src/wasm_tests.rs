@@ -23,12 +23,12 @@ fn temp_file(tag: &str, ext: &str) -> PathBuf {
 }
 
 fn find_tool(name: &str) -> Option<PathBuf> {
-    if let Ok(out) = Command::new("which").arg(name).output() {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Some(PathBuf::from(p));
-            }
+    if let Ok(out) = Command::new("which").arg(name).output()
+        && out.status.success()
+    {
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !p.is_empty() {
+            return Some(PathBuf::from(p));
         }
     }
     let brew = PathBuf::from(format!("/opt/homebrew/bin/{name}"));

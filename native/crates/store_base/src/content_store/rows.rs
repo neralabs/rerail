@@ -45,11 +45,7 @@ pub fn intern_hash(transaction: &Connection, key: HashKey) -> StoreResult<i64> {
     Ok(transaction.last_insert_rowid())
 }
 
-pub fn intern_string(
-    transaction: &Connection,
-    domain: i64,
-    value: &str,
-) -> StoreResult<i64> {
+pub fn intern_string(transaction: &Connection, domain: i64, value: &str) -> StoreResult<i64> {
     intern_hashed_string(
         transaction,
         domain,

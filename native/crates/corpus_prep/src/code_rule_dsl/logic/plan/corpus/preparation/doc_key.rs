@@ -322,6 +322,10 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
     // roots, read by the pass's kept and fresh roots, decision 0597 rule 8) reads it at its own document, as before.
     let asked: BTreeSet<Slot> = r.body().filter_map(|l| match l.view() {
         L::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "docof" => var_at(a, 0),
+        L::Atom(a) if !a.neg() && !keyed.contains(v.rel_name(a.rel())) => {
+            crate::code_rule_dsl::typing::file_local::document_column(v.rel_name(a.rel())).and_then(|c| var_at(a, c))
+        }
+        L::Ast { document, .. } => Some(document),
         _ => None,
     }).collect();
     for l in r.body() {
@@ -532,13 +536,23 @@ impl ProgramPass for DocKey {
         }
         let names = |a: AtomRef<'_>| v.rel_name(a.rel()).to_owned();
         let docs = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(&**v);
-        let own: BTreeMap<String, usize> = keyed.iter().filter_map(|r| docs.get(r).and_then(|c| c.first()).map(|&c| (r.clone(), c))).collect();
+        let mut own: BTreeMap<String, usize> = keyed.iter().filter_map(|r| docs.get(r).and_then(|c| c.first()).map(|&c| (r.clone(), c))).collect();
         // The program's own type of a document (core's `doc`; a program in T's shape declares its own, `number`).
         let doc_type = f.column_type("doc", 0).or_else(|| f.column_type("node", 0)).or_else(|| f.column_type("docof", 1)).unwrap_or("int").to_owned();
         let node_type = f.column_type("node", 1).unwrap_or("node").to_owned();
         let sym_type = f.column_type("doc", 1).or_else(|| f.column_type("node", 2)).unwrap_or("sym").to_owned();
         let mut needs: BTreeSet<&str> = BTreeSet::new();
-        let far = far_columns(v, &f, &keyed, &own);
+        // A relation whose `doc` column holds a guest/value document (`far_columns`, e.g. `sql_guest(d)` from
+        // `tape_of(d, t)`) does not key its own host document: drop it from `own` so it is keyed by `rr_dk`.
+        let mut far = far_columns(v, &f, &keyed, &own);
+        loop {
+            let before = own.len();
+            own.retain(|r, c| !far.get(r).is_some_and(|cols| cols.contains(c)));
+            if own.len() == before {
+                break;
+            }
+            far = far_columns(v, &f, &keyed, &own);
+        }
         let mut made: Vec<(RuleRef<'_>, Ties)> = Vec::new();
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());

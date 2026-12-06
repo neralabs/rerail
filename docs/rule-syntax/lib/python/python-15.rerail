@@ -74,10 +74,9 @@ lookup_run(n, s) :- lookup_at(n), lookup_host(n, h), !nearest(n, _, lscope), loo
 lookup_at(h) :- lookup_chain(_, _, s), kind(s, k), comp_scope(k), lookup_host(s, h), !nearest(s, _, lscope).
 .decl lookup_outside(n: node, c: node)
 lookup_outside(n, c) :- first_for(c, fc), field(fc, "right", e), (n = e ; within(n, e)), nearest(n, c, lscope).
-lookup_outside(n, f) :- field(f, "parameters", ps), within(n, ps), nearest(n, f, lscope).
-lookup_outside(n, f) :- kind(f, "function_definition"), field(f, "return_type", t), (n = t ; within(n, t)),
-    nearest(n, f, lscope).
-lookup_outside(n, c) :- kind(c, "class_definition"), field(c, "superclasses", b), within(n, b), nearest(n, c, lscope).
+lookup_outside(n, f) :- nearest_in_field(n, f, lscope, "parameters").
+lookup_outside(n, f) :- kind(f, "function_definition"), nearest_in_field(n, f, lscope, "return_type").
+lookup_outside(n, c) :- kind(c, "class_definition"), nearest_in_field(n, c, lscope, "superclasses").
 .decl lookup_in_default(p: node, o: node)  // p is in a parameter default of o
 lookup_in_default(p, o) :- field(o, "parameters", ps), child(ps, q, _), field(q, "value", v), (p = v ; within(p, v)).
 // lookup_chain(n, x, s): the scopes the lookup of x from n visits: n's, then outwards, class bodies passed over.
@@ -135,8 +134,8 @@ lookup_sees(n, s, site, how) :- lookup_chain(n, x, s), lookup_bind(s, x, site, h
     !lookup_done(n, s), lookup_file(n, p), earlier(site, p), !within(p, site), !lookup_late(p, site).
 // lookup_late(p, t): Ruff binds target t after it evaluates p: the iterable of t's `for` loop, the value of t's walrus.
 .decl lookup_late(p: node, t: node)
-lookup_late(p, t) :- lookup_file(_, p), nearest(t, f, "for_statement"), field(f, "right", e), (p = e ; within(p, e)),
-    field(f, "left", l), (t = l ; within(t, l)).
+lookup_late(p, t) :- lookup_file(_, p), nearest_in_field(t, f, "for_statement", "left"),
+    field(f, "right", e), (p = e ; within(p, e)).
 lookup_late(p, t) :- lookup_file(_, p), kind(w, "named_expression"), field(w, "name", t), within(p, w).
 
 // ---- calls -------------------------------------------------------------------------------------------------------

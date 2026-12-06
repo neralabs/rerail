@@ -597,7 +597,6 @@ class ConfigurationResolver {
 
   rrMode(policy: RrPolicySource, path: string, packId: string | null): RuleMode | null {
     if (this.#decide(policy.id, packId, path, setting => setting.on)?.value === false) return null;
-    if (!this.#approvals.has(approvalKey(ruleSubject(policy.id, policy.payloadHash)))) return "log";
     return this.#decide(policy.id, packId, path, setting => setting.mode)?.value ?? policy.mode;
   }
 

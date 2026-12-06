@@ -952,10 +952,10 @@ fn core_rows_for(projection: &Projection) -> core_rr::CoreRows {
     c.skip = core_rr::Skip {
         comment: !projection.wants("comment"),
         name: !projection.wants("name"),
-        literal: !wants_any(&["str", "strprefix", "value", "static_value", "static_value_type_of", "value_type", "rr_value_lit"]),
+        literal: !wants_any(&["str", "strprefix", "value", "static_value", "static_value_type_of", "value_type_of", "value_type", "rr_value_lit"]),
         str: !projection.wants("str"),
-        literal_value: !wants_any(&["value", "static_value", "static_value_type_of", "value_type", "rr_value_lit"]),
-        literal_rows: !wants_any(&["str", "strprefix", "value", "static_value", "static_value_type_of", "value_type", "rr_value_lit"]),
+        literal_value: !wants_any(&["value", "static_value", "static_value_type_of", "value_type_of", "value_type", "rr_value_lit"]),
+        literal_rows: !wants_any(&["str", "strprefix", "value", "static_value", "static_value_type_of", "value_type_of", "value_type", "rr_value_lit"]),
     };
 
     c
@@ -2121,7 +2121,14 @@ fn batch_cache<'a>(prior: Option<&Arc<ZCache>>, tapes: impl IntoIterator<Item = 
     }
     // Its entries hold the prior batch's documents' blocks too: the device reads them all through this one.
     let entry = entry.max(prior.map_or(0, |c| c.entry_size()));
-    Some(Arc::new(device_chunk::batch_cache(blocks, entry)))
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        Some(Arc::new(device_chunk::batch_cache(blocks, entry)))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        Some(Arc::new(ZCache::host(blocks, entry)))
+    }
 }
 
 impl Projected {
@@ -4080,6 +4087,9 @@ impl Extra {
             if self.static_value_type_of {
                 self.static_value_types_of.push([n, t]);
             }
+            if self.value_type_of {
+                self.value_types_of.push([n, t]);
+            }
             if self.value_type {
                 self.value_types.insert([v, t]);
             }
@@ -4095,8 +4105,23 @@ impl Extra {
         // (`literal_values`).
         let follow = self.static_value || self.static_value_type_of;
         if (plain || follow) && dialect.is_some_and(|d| d.values) {
-            let Some((tape, file)) = &d.tape else {
-                return Err(StoreError::Invalid(format!("{}: W's values need the document's tape", d.path)));
+            let owned;
+            let (tape, file): (&crate::code_rule_dsl::tape::TapeDoc, &dyn crate::code_rule_dsl::facts::core::SourceFile) = match &d.tape {
+                Some((tape, file)) => (tape, file.as_ref()),
+                None => match (
+                    d.facts.tape.as_ref(),
+                    d.facts.grammar(),
+                    crate::code_rule_dsl::language::from_tape_tag(d.facts.tag).and_then(crate::code_rule_dsl::language::label),
+                ) {
+                    (Some(tape), Some(grammar), Some(lang)) => {
+                        owned = (
+                            crate::code_rule_dsl::tape::TapeDoc::over(Arc::clone(tape), Arc::clone(grammar), Arc::clone(&d.facts.lines)),
+                            crate::code_rule_dsl::facts::core::Source { language: lang.to_owned(), source: Arc::clone(&d.facts.source) },
+                        );
+                        (&owned.0, &owned.1)
+                    }
+                    _ => return Err(StoreError::Invalid(format!("{}: W's values need the document's tape", d.path))),
+                },
             };
             if tape.transducer_len() != f.len() {
                 return Err(StoreError::Invalid(format!("{}: the tape is not the one the facts were read off", d.path)));
@@ -4108,7 +4133,7 @@ impl Extra {
             let Some(reader) = crate::code_rule_dsl::facts::core::value_reader() else {
                 return Err(StoreError::Invalid(format!("{}: no reader of W's values is registered", d.path)));
             };
-            reader.values(tape, file.as_ref(), plain, follow, &mut |followed, ordinal, v, names| {
+            reader.values(tape, file, plain, follow, &mut |followed, ordinal, v, names| {
                 let local = p.local_of_node(ordinal);
                 if local == NONE {
                     return;
@@ -4215,14 +4240,11 @@ impl Extra {
             lines_at.end = made.len();
         }
         // Each regex's matches in each span, and their named groups, numbered through the document.
+        // A match keeps its own `ExtraSpan::Match` slot (as a line keeps `ExtraSpan::Line`, decision 0724 §3), so
+        // its id never collides with an AST node's id when a reader (`rr_host::spans`) inspects a finding's `at`.
         let mut next: usize = 0;
-        // A match's id is its number in its document where its reads are its own (decision 0724 §3), else a span's.
-        let own = self.match_reads.own;
         let mut id = |_: &Projected| -> StoreResult<i64> {
             next += 1;
-            if own {
-                return u32::try_from(next - 1).map(|i| rerail_blocks::located::Located::of(key, i).0).map_err(|_| StoreError::Invalid(format!("document {key} has more than 2^32 matches")));
-            }
             span(ExtraSpan::Match, next - 1)
         };
         // A piece of span `r` (`at` within it): placed by its bytes, as every span is.
@@ -4368,7 +4390,7 @@ impl Extra {
         if !rx.is_empty() {
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, scanned);
         }
-        if !own {
+        if !self.match_reads.own {
             self.later += next as u32;
         }
         Ok(())
@@ -4617,7 +4639,7 @@ impl Batch {
         metal: bool,
     ) -> StoreResult<(Arc<Self>, Vec<(&'static str, Relation)>, Vec<(String, Relation)>, (Vec<String>, Vec<u32>))> {
         let batch = Self::new(store, documents, projection, matches, markers, metal, None, &HashMap::new())?;
-        let made = batch.make_rows(&(0..batch.docs.len()).collect::<Vec<_>>(), true, &[])?;
+        let made = batch.make_rows(&(0..batch.docs.len()).collect::<Vec<_>>(), true, &[], None)?;
         let vocabulary = {
             let shared = batch.shared.lock();
             texts_of(&*batch.atoms, &shared.vocabulary)?
@@ -4802,7 +4824,11 @@ impl Batch {
         // block reserves address space, not memory.
         // A batch that grows (decision 0431 §6) projects its later documents into the same block: the gigabyte past
         // its first documents' needs is address space for them.
-        let block = Arc::clone(grown.block.get_or_insert_with(|| cells::block((documents.iter().map(|d| block_bytes(d.size())).sum::<usize>() + (1 << 20) + (1 << 30)).next_power_of_two())));
+        #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
+        const GROWTH_HEADROOM: usize = 1 << 30;
+        #[cfg(not(all(any(unix, windows), target_pointer_width = "64")))]
+        const GROWTH_HEADROOM: usize = 16 << 20;
+        let block = Arc::clone(grown.block.get_or_insert_with(|| cells::block((documents.iter().map(|d| block_bytes(d.size())).sum::<usize>() + (1 << 20) + GROWTH_HEADROOM).next_power_of_two())));
         // Decision 0055: each guest's host. A guest's key is past every file's (`corpus::guests`).
         grown.host.extend(documents.iter().filter_map(|d| d.guest().map(|g| (d.key(), g.host))));
         // The documents' 16z blocks' cache: the batch's, shared as its block is (`batch_cache`).
@@ -4969,7 +4995,7 @@ impl Batch {
             renewed: renew.is_some(),
         };
         // What a group makes: an empty group's relations, which answer what each is before its rows are made.
-        let empty = batch.make_rows(&[], true, &[])?;
+        let empty = batch.make_rows(&[], true, &[], None)?;
         grown.made.extend(empty.read.iter().copied());
         batch.made = grown.made.clone();
         let statics: Vec<&'static str> = empty.relations.iter().map(|(name, _)| *name).collect();
@@ -5020,7 +5046,7 @@ impl Batch {
                 places.push((&value.docs[at], d, *had..all.len(), *withheld));
             }
         }
-        let made = batch.make_rows(&(0..batch.docs.len()).collect::<Vec<_>>(), false, &places)?;
+        let made = batch.make_rows(&(0..batch.docs.len()).collect::<Vec<_>>(), false, &places, Some(&grown.values))?;
         let grew: Vec<(u32, usize)> = places.iter().map(|(_, d, at, _)| (d.key, at.end)).collect();
         drop(places);
         for (key, had) in grew {
@@ -5043,7 +5069,13 @@ impl Batch {
     /// strings are the batch's (`Shared`), the new ones interned. `first`: the batch's first rows, written into their
     /// block relations (else staged to go on in them). `held`: tape values the batch's growth holds, given more places
     /// (decision 0431 §6): each one's projection, document, new places and whether it is withheld.
-    fn make_rows(&self, group: &[usize], first: bool, held: &[(&Projected, &Document, std::ops::Range<usize>, bool)]) -> StoreResult<made::Made> {
+    fn make_rows(
+        &self,
+        group: &[usize],
+        first: bool,
+        held: &[(&Projected, &Document, std::ops::Range<usize>, bool)],
+        prior_values: Option<&std::collections::BTreeMap<u32, (Arc<Batch>, usize, bool)>>,
+    ) -> StoreResult<made::Made> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::BUILD);
         let projection = &*self.projection;
         let (shape, matches, markers, metal) = (projection.shape, &self.matches[..], &self.markers[..], self.metal);
@@ -5077,7 +5109,7 @@ impl Batch {
         // Node identity/ancestry and line views do not require scalar rows or text interning. `rr_value_lit` is
         // `value`'s eager half (`lower::ON_REQUEST`): with `name` and `comment` node reads (decision 0353 row 7), a
         // program may read no other relation of the walk's. `text` is a view and `op_at` a node read: no walk for either.
-        let scalar_nodes=!core || ["name","str","strprefix","value","value_type","static_value","static_value_type_of","rr_value_lit","comment","op_t","intval","str_part","str_part_start","str_part_word"]
+        let scalar_nodes=!core || ["name","str","strprefix","value","value_type","value_type_of","static_value","static_value_type_of","rr_value_lit","comment","op_t","intval","str_part","str_part_start","str_part_word"]
             .into_iter().any(|r|projection.wants(r));
         let wants_any = |rels: &[&str]| rels.iter().any(|r| projection.wants(r));
         let core_nodes = core && scalar_nodes;
@@ -5087,7 +5119,7 @@ impl Batch {
         // other relation reads a literal's value or rows, a document W values makes none, and its walk visits only the
         // nodes whose text a rule reads. Made for every node and dropped, hogql's literals had `node rows` visit all
         // 1.3 M nodes.
-        let value_lit_only = wants_any(&["rr_value_lit"]) && !wants_any(&["str", "strprefix", "value", "static_value", "static_value_type_of", "value_type"]);
+        let value_lit_only = wants_any(&["rr_value_lit"]) && !wants_any(&["str", "strprefix", "value", "static_value", "static_value_type_of", "value_type_of", "value_type"]);
         let wants_long_text_nodes = projection.wants("rr_long_text_node");
         let mut long_text_nodes = Vec::new();
         // Asked once for the batch, not per node (a lookup in the program's set of read relations).
@@ -5289,8 +5321,8 @@ impl Batch {
                 tree.document(p, dialect, &mut string);
             } else {
                 // A guest's nodes have their places in its file (`Locs::place`); W's values, f-string trees and CPython's
-                // verdicts are a file's, read off its tape; an embedded program keeps its own (decision 0222).
-                if d.tape.is_some() {
+                // verdicts are a file's, read off its tape; an embedded program or tape value keeps its own (decisions 0222, 0431).
+                if d.tape.is_some() || (d.facts.tape.is_some() && d.facts.grammar().is_some()) {
                     extra.values(p, d, dialect, &mut string)?;
                 }
                 extra.nodes(p, &mut string);
@@ -5310,7 +5342,7 @@ impl Batch {
         // The guests' rows, once every document is projected: a guest's host may be a guest after it. Either shape:
         // a program that declares its base relations itself (T's) reads guests as core.rerail's do. A tape value's hosts
         // are the chunk's (`outer`).
-        let hosts = guests::HostsOf { docs: &self.docs, outer: self.outer.as_ref().map(|b| &b.docs) };
+        let hosts = guests::HostsOf { docs: &self.docs, outer: self.outer.as_ref().map(|b| &b.docs), values: prior_values };
         let wants = [projection.wants("host_node"), projection.wants("unparse_of"), projection.wants("guest_of"), projection.wants("guest_place")];
         for (&i, d) in group.iter().zip(&documents) {
             let m = self.docs.made(i);
@@ -5405,12 +5437,31 @@ impl Batch {
         // The `ast` matchers' relations over the group's tapes (decision 0106).
         let waved = match &self.wave {
             Some((matchers, binding)) if !matchers.is_empty() => {
+                // Tape values (decision 0431, e.g. parsed annotations) hold their tape on `facts` with `d.tape == None`;
+                // open a `TapeDoc` on demand when a matcher accepts the document's grammar tag.
+                let has_tape = |d: &Document| d.tape.is_some() || (d.facts.tape.is_some() && d.facts.grammar().is_some());
                 let held: Vector<usize> = group.iter().copied().filter(|&i| {
                     let d = self.docs.input(i);
-                    d.tape.is_some() && matchers.accepts(crate::code_rule_dsl::facts::core::facts_tag(&d.facts))
+                    has_tape(d) && matchers.accepts(crate::code_rule_dsl::facts::core::facts_tag(&d.facts))
                 }).collect();
-                let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
-                    held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
+                let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> = held
+                    .iter()
+                    .map(|&i| self.docs.input(i))
+                    .filter_map(|d| {
+                        let tape = match &d.tape {
+                            Some((t, _)) => in_batch(t, self.docs.cache()),
+                            None => {
+                                let t = crate::code_rule_dsl::tape::TapeDoc::over(
+                                    Arc::clone(d.facts.tape.as_ref()?),
+                                    Arc::clone(d.facts.grammar()?),
+                                    Arc::clone(&d.facts.lines),
+                                );
+                                in_batch(&t, self.docs.cache())
+                            }
+                        };
+                        Some((Arc::clone(&d.facts), tape, d.path.clone()))
+                    })
+                    .collect();
                 let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
                 match &matchers.0 {
                     Some(wave) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
@@ -6174,8 +6225,6 @@ impl Source for Viewed {
         let home = self.home.get_or_init(|| crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, self.len(), rerail_blocks::relation::ADDED_INDEXES).ok()).clone()?;
         Some(crate::code_rule_dsl::facts::vtab::DeviceView { view, rows: self.len(), in_place, home })
     }
-    /// The `node` view's rows by kind (`Batch::kind_table`), where the view is read in place.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn has_value(&self, column: usize, value: i64) -> Option<bool> {
         if column == self.own() {
             return None;
@@ -6183,6 +6232,8 @@ impl Source for Viewed {
         let (mut memo, mut any) = (crate::code_rule_dsl::facts::vtab::NO_MEMO, false);
         self.lookup_runs(column, value, None, &mut memo, &mut |r| any |= !r.is_empty()).then_some(any)
     }
+    /// The `node` view's rows by kind (`Batch::kind_table`), where the view is read in place.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
         let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
         Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table()?, dir: v.host.dir, dir_at: v.at as u64 })
@@ -8067,6 +8118,17 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         let (doc, _) = self.cell_at(cell, &mut 0)?;
         Some(i64::from(self.docs.key(doc)))
     }
+    fn doc_file(&self, cell: i64) -> Option<i64> {
+        if cell < 0 {
+            return None;
+        }
+        if !rerail_blocks::located::is_based_cell(cell) {
+            let k = rerail_blocks::located::Located::key_of(cell)?;
+            return Some(i64::from(self.docs.position(k).map_or(k, |doc| Guest::file_key(self.docs.guest(doc), k))));
+        }
+        let (doc, _) = self.cell_at(cell, &mut 0)?;
+        Some(i64::from(Guest::file_key(self.docs.guest(doc), self.docs.key(doc))))
+    }
     fn located(&self, cell: i64) -> i64 {
         if !rerail_blocks::located::is_based_cell(cell) {
             return cell;
@@ -8268,8 +8330,9 @@ impl Grower {
         if let Some(m) = matchers {
             self.growth.wave = Some((m.clone(), binding));
         }
-        // A tape value alone is no file: the chunk's matchers' rows are the files'.
-        let wave = if alone { None } else { self.growth.wave.clone() };
+        // Run the chunk's `ast` matchers on admitted tape values too (`matchers.accepts` filters by dialect tag, so
+        // Python matchers run on Python annotation fragments and never on SQL value tapes).
+        let wave = self.growth.wave.clone();
         let (batch, made) = Batch::add(&mut self.growth, store, documents, projection, &tests.matches, &tests.markers, metal, wave, given, alone)?;
         drop(built);
         let Some(made) = made else {
@@ -8290,12 +8353,15 @@ impl Grower {
         };
         crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Node, batch.nodes().total() as u64);
         // An admitted value's relations are a part of the chunk's (`admitted`), never merged into its own.
-        let made::Made { relations, matched, waved: _, read: _, strings_from, used: _ } = made;
+        let made::Made { relations, matched, waved, read: _, strings_from, used: _ } = made;
         let mut out: Vec<(String, Arc<dyn Source>)> = Vec::new();
         for (name, r) in relations.into_iter().filter(|(name, _)| !projection.derived.contains(*name)) {
             out.push((name.to_owned(), self.admitted(name, r, &batch)));
         }
         for (name, r) in matched {
+            out.push((name.clone(), self.admitted(&name, r, &batch)));
+        }
+        for (name, r) in waved {
             out.push((name.clone(), self.admitted(&name, r, &batch)));
         }
         // The text tests' relations (decision 0037): the value's new strings that pass each.

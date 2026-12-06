@@ -126,10 +126,12 @@ pub fn tiers_rust(grammar: &str) -> Result<(String, String), String> {
     tiers_rust_given(grammar, shipped_answers()).map(|(t1, t2, _)| (t1, t2))
 }
 
+pub type TiersRust = (String, String, Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>);
+
 /// [`tiers_rust`] from the answers `known`, and the answers its compile made: the Rust's compile
 /// asks what the grammar's (`compile_timed`) does not, with the symbols and tier 2's shape, so
 /// the shipped answers hold both (`tests::the_shipped_answers_answer_the_grammar`).
-pub fn tiers_rust_given(grammar: &str, known: Proofs) -> Result<(String, String, Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>), String> {
+pub fn tiers_rust_given(grammar: &str, known: Proofs) -> Result<TiersRust, String> {
     let stmts = ::bitlex::syntax::parse(grammar)?;
     let own = std::cell::RefCell::new(std::collections::HashMap::<String, u16>::new());
     let kind = |name: &str| {

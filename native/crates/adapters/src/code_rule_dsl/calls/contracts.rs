@@ -27,7 +27,8 @@ struct Registry {
     keys: HashMap<String, Key>,
 }
 
-/// The shared object's registry (decision 0442): a key is its own object's.
+/// The machine's registry (decision 0442): rules compiled under the Node environment's shared object
+/// (`CodeRuleDslRuntime.compile`) are added to workspaces with their own `Shared` on the same `Machine`.
 struct Contracted(parking_lot::Mutex<Registry>);
 
 impl Default for Contracted {
@@ -44,7 +45,9 @@ impl Default for Contracted {
 }
 
 pub fn get(key: Key) -> Arc<Contracts> {
-    crate::code_rule_dsl::logic::profile::with_shared::<Contracted, _>(|r| Arc::clone(&r.0.lock().values[key as usize]))
+    let held = crate::code_rule_dsl::logic::profile::machine::<Contracted>();
+    let values = held.0.lock();
+    Arc::clone(&values.values[key as usize])
 }
 
 pub fn compile(
@@ -96,7 +99,7 @@ pub fn compile(
             by,
         });
     }
-    let held = crate::code_rule_dsl::logic::profile::shared::<Contracted>();
+    let held = crate::code_rule_dsl::logic::profile::machine::<Contracted>();
     let mut registry = held.0.lock();
     if let Some(key) = registry.keys.get(&canonical) {
         return Ok(*key);

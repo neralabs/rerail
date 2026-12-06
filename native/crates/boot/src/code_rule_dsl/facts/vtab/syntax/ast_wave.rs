@@ -387,6 +387,9 @@ fn matched(
     // on those tapes.
     use crate::code_rule_dsl::facts::vtab::syntax::matcher_roots;
     let kept_roots = matcher_roots::on();
+    // Only host files are keyed in `matcher_roots` by file path: guests and tape values share their host's `path`
+    // (`a.py`) and would otherwise read or overwrite the host file's cached roots.
+    let cacheable: Vec<bool> = held.iter().map(|&i| at[i].is_none_or(|p| p.key() < crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS)).collect();
     let keys: Vec<([i64; 2], u64)> = if kept_roots {
         let paths: Vec<u64> = held.iter().map(|&i| matcher_roots::path_key(&tapes[i].2)).collect();
         matchers.list.iter().flat_map(|m| {
@@ -404,7 +407,7 @@ fn matched(
         for (c, on) in active.iter_mut().enumerate() {
             for (t, on) in on.iter_mut().enumerate() {
                 let roots = got.next().expect("a key a matcher-tape");
-                if !*on {
+                if !*on || !cacheable[t] {
                     continue;
                 }
                 asked += 1;
@@ -460,7 +463,7 @@ fn matched(
     if kept_roots {
         let mut made = Vec::new();
         for (c, on) in active.iter().enumerate() {
-            for (t, _) in on.iter().enumerate().filter(|(_, on)| **on) {
+            for (t, _) in on.iter().enumerate().filter(|&(t, on)| *on && cacheable[t]) {
                 if !limited.contains(&(c, t)) {
                     made.push((keys[c * n_docs + t], found[c][t].iter().copied().collect::<Arc<[u32]>>()));
                 }

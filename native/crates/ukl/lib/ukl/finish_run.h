@@ -23,8 +23,6 @@
 
 #pragma once
 #include <ukl/writer_mid.h>
-// The fence between groups (`ukl_share_fence`): `<ukl/msg.h>`'s alone.
-#include <ukl/msg.h>
 #include <ukl/z16_pieces.h>
 #define UKL_PH_GROUP
 #define UKL_PH_FIELDS UKL_GLOBAL uint32_t* arrays; UKL_GLOBAL const uint8_t* t; UKL_GLOBAL uint8_t* z; UKL_LOCAL uint32_t* table; \
@@ -110,13 +108,11 @@ UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_PRIVATE uint32_t* out) {}
 // The first failure kept.
 UKL_INLINE void ukl_fin_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_ph_fail(r, code); }
 
-// A counter's arrival: whether it brought it to `target`.
+// A counter's arrival: whether it brought it to `target`. Only read in a later phase (`UKL_FIN_DONE` in ZKEY), so
+// the dispatch boundary orders every write before it.
 UKL_INLINE bool ukl_fin_arrive(UKL_PRIVATE UklPh* r, uint32_t at, uint32_t target)
 {
-    ukl_share_fence();
-    bool last = ukl_atomic_add(&r->m[at], 1u) + 1u == target;
-    ukl_share_fence();
-    return last;
+    return ukl_atomic_add(&r->m[at], 1u) + 1u == target;
 }
 
 UKL_INLINE uint32_t ukl_fin_nodes_blocks(uint32_t n)

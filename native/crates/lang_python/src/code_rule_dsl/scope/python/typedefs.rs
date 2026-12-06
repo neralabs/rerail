@@ -20,12 +20,12 @@ use super::super::{
     ScopeTable, annotation_offset,
 };
 use super::super::{Origin, ScopeKind};
-use super::{Visit, Visitor};
 use super::identifier as python_identifier;
-use rerail_lang::code_rule_dsl::tape::direct::Syntax;
+use super::{Visit, Visitor};
 use crate::code_rule_dsl::literal::{SubDoc, annotation, semantic};
 use crate::code_rule_dsl::module_path::ModulePath;
 use ast_grep_core::{AstGrep, Doc, Node};
+use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use std::sync::Arc;
 
 /// How deep strings nest in string type definitions before Rerail stops reading them.
@@ -132,7 +132,10 @@ pub use crate::code_rule_dsl::scope::{RootKind, TypeRoot};
 /// escape is decoded.
 pub(super) fn last_segment<'r, S: Syntax<'r>>(node: &S) -> std::borrow::Cow<'r, str> {
     match node.kind().as_ref() {
-        "attribute" => node.field("attribute").map(|attribute| python_identifier(&attribute)).unwrap_or_default(),
+        "attribute" => node
+            .field("attribute")
+            .map(|attribute| python_identifier(&attribute))
+            .unwrap_or_default(),
         _ => python_identifier(node),
     }
 }
@@ -495,12 +498,7 @@ impl Classifier<'_> {
     }
 
     /// Walks `node` with Ruff's flags, collecting the string type definitions in `found`.
-    fn walk<'r, S: Syntax<'r>>(
-        &mut self,
-        node: &S,
-        flags: Flags,
-        found: &mut Vec<S>,
-    ) -> Visit {
+    fn walk<'r, S: Syntax<'r>>(&mut self, node: &S, flags: Flags, found: &mut Vec<S>) -> Visit {
         self.enter()?;
         let kind = node.kind();
         match kind.as_ref() {
@@ -661,12 +659,7 @@ impl Classifier<'_> {
     }
 
     /// A dict display whose keys are not types and whose values are.
-    fn dict<'r, S: Syntax<'r>>(
-        &mut self,
-        dict: &S,
-        flags: Flags,
-        found: &mut Vec<S>,
-    ) -> Visit {
+    fn dict<'r, S: Syntax<'r>>(&mut self, dict: &S, flags: Flags, found: &mut Vec<S>) -> Visit {
         for entry in dict.named() {
             match entry.kind().as_ref() {
                 "pair" => {
@@ -684,12 +677,7 @@ impl Classifier<'_> {
         Ok(())
     }
 
-    fn call<'r, S: Syntax<'r>>(
-        &mut self,
-        node: &S,
-        flags: Flags,
-        found: &mut Vec<S>,
-    ) -> Visit {
+    fn call<'r, S: Syntax<'r>>(&mut self, node: &S, flags: Flags, found: &mut Vec<S>) -> Visit {
         let function = node.field("function");
         if let Some(function) = &function {
             self.walk(function, flags, found)?;
@@ -796,7 +784,8 @@ impl Classifier<'_> {
                     match display_elements::<S>(item) {
                         Some(elements) => {
                             for element in elements {
-                                match display_elements::<S>(&element).filter(|pair| pair.len() == 2) {
+                                match display_elements::<S>(&element).filter(|pair| pair.len() == 2)
+                                {
                                     Some(pair) => {
                                         self.walk::<S>(&pair[0], non, found)?;
                                         self.walk::<S>(&pair[1], def, found)?;
@@ -836,7 +825,8 @@ impl Classifier<'_> {
                     && match positional.as_slice() {
                         [_] => true,
                         [_, second] => {
-                            unparenthesized::<S>(second, &["parenthesized_expression"]).kind() == "none"
+                            unparenthesized::<S>(second, &["parenthesized_expression"]).kind()
+                                == "none"
                         }
                         _ => false,
                     };
@@ -898,8 +888,16 @@ pub fn string_type_definitions<'r, S: Syntax<'r>>(
             continue;
         }
         // By its number where the document's numbers address nodes (T4, V4), else by its span.
-        let (at, end, kind) = (type_root.node.start as usize, type_root.node.end as usize, type_root.node.kind);
-        let Some(node) = type_root.node.by_number(root).or_else(|| root.locate(at, end, kind)) else {
+        let (at, end, kind) = (
+            type_root.node.start as usize,
+            type_root.node.end as usize,
+            type_root.node.kind,
+        );
+        let Some(node) = type_root
+            .node
+            .by_number(root)
+            .or_else(|| root.locate(at, end, kind))
+        else {
             continue;
         };
         let definition = match &type_root.kind {
@@ -907,9 +905,13 @@ pub fn string_type_definitions<'r, S: Syntax<'r>>(
             RootKind::Candidate => false,
             RootKind::AliasValue(annotation) => {
                 let found = annotation.by_number(root);
-                let Some(annotation) =
-                    found.or_else(|| root.locate(annotation.start as usize, annotation.end as usize, annotation.kind))
-                else {
+                let Some(annotation) = found.or_else(|| {
+                    root.locate(
+                        annotation.start as usize,
+                        annotation.end as usize,
+                        annotation.kind,
+                    )
+                }) else {
                     continue;
                 };
                 qualified_name(&builder.table, builder.module.as_ref(), &annotation).is_some_and(

@@ -6,6 +6,8 @@
 //! cargo run -p rerail-blocks --profile profiling --example encodings
 //! ```
 
+#![allow(clippy::disallowed_types, clippy::disallowed_methods)]
+
 use rerail_blocks::relation::RelationW;
 use rerail_blocks::block::{Block, kind};
 // The device's columns (macOS, Linux and Windows, decision 0440 step C) are its only readers.

@@ -19,7 +19,12 @@ pub const CAPABILITIES: &str = include_str!("../../../../src/code_rule_dsl/capab
 
 /// A rule's document compiled against `capabilities_json`, for the host and the engine's glue (`compile_rule`).
 pub fn compile(source: &str, format: &str, capabilities_json: &str) -> Result<CompiledCodeRuleDsl> {
-    compile_rule(source, format, capabilities_json).map(|rule| CompiledCodeRuleDsl { inner: Arc::new(rule) })
+    let shared = crate::code_rule_dsl::logic::profile::shared_object().unwrap_or_default();
+    let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&shared));
+    compile_rule(source, format, capabilities_json).map(|rule| CompiledCodeRuleDsl {
+        inner: Arc::new(rule),
+        shared,
+    })
 }
 
 /// A rule's document compiled against `capabilities_json`: parsed as `format`, canonicalized, digested and compiled.
@@ -52,6 +57,9 @@ pub fn compile_rule(source: &str, format: &str, capabilities_json: &str) -> Resu
 #[napi]
 pub struct CompiledCodeRuleDsl {
     #[napi(skip)] pub inner: Arc<CompiledCodeRule>,
+    /// The shared run state under which this rule was compiled (contracts, regexes; decision 0442),
+    /// re-entered on direct `evaluate` and editor calls outside a workspace.
+    #[napi(skip)] pub shared: Arc<crate::code_rule_dsl::logic::profile::Shared>,
 }
 
 #[napi]
@@ -109,6 +117,7 @@ impl CompiledCodeRuleDsl {
 
     #[napi(catch_unwind)]
     pub fn evaluate(&self, snapshot_json: String, mode: String) -> Result<String> {
+        let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&self.shared));
         let (snapshot, _) = parse_snapshot(&snapshot_json, self.inner.reads_server_graph())?;
         let evaluation = evaluate_code_rule(&self.inner, &snapshot, &mode)?;
         serde_json::to_string(&evaluation_json(evaluation, None, &[], &[])).map_err(json_error)
@@ -116,9 +125,11 @@ impl CompiledCodeRuleDsl {
 
     #[napi(catch_unwind)]
     pub fn open_editor(&self, snapshot_json: String) -> Result<CodeRuleDslEditor> {
+        let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&self.shared));
         let (snapshot, derived) = parse_snapshot(&snapshot_json, self.inner.reads_server_graph())?;
         Ok(CodeRuleDslEditor {
             code_rule: Arc::clone(&self.inner),
+            shared: Arc::clone(&self.shared),
             snapshot,
             derived,
             previous_ids: BTreeSet::new(),
@@ -129,6 +140,7 @@ impl CompiledCodeRuleDsl {
 #[napi]
 pub struct CodeRuleDslEditor {
     pub(crate) code_rule: Arc<CompiledCodeRule>,
+    #[napi(skip)] pub shared: Arc<crate::code_rule_dsl::logic::profile::Shared>,
     #[napi(skip)] pub snapshot: Snapshot,
     /// The `package` the snapshot's `package.json` entries give the files the host sent none for:
     /// an edit gives them theirs again where it changes what they read (`DerivedPackages::edited`).
@@ -140,6 +152,7 @@ pub struct CodeRuleDslEditor {
 impl CodeRuleDslEditor {
     #[napi(catch_unwind)]
     pub fn evaluate(&mut self, mode: String) -> Result<String> {
+        let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&self.shared));
         let evaluation = evaluate_code_rule(&self.code_rule, &self.snapshot, &mode)?;
         let current = violation_ids(&evaluation.violations);
         let added = current

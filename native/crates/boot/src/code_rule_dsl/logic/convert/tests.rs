@@ -657,8 +657,8 @@ fn the_pack_holds_the_converters_run_over_every_authored_file() {
         if !file.exists() {
             continue;
         }
-        let declared: BTreeSet<String> = library_line(&crate::code_rule_dsl::logic::rr::parse_file(&file).unwrap()).unwrap_or_default();
-        let merged = crate::code_rule_dsl::logic::rr::parse(&c.program).unwrap();
+        let declared: BTreeSet<String> = library_line(&crate::code_rule_dsl::logic::rr::parse_file_version(&file).unwrap()).unwrap_or_default();
+        let merged = crate::code_rule_dsl::logic::rr::parse_version(&c.program).unwrap();
         let used = super::used_relations(&merged);
         let listed = library_line(&merged).unwrap_or_default();
         let unused: Vec<&String> = listed.difference(&used).collect();
@@ -677,12 +677,13 @@ fn the_pack_holds_the_converters_run_over_every_authored_file() {
 }
 
 /// A program's `.global library …` names, if it has the line.
-fn library_line(prog: &crate::code_rule_dsl::logic::front::Program) -> Option<BTreeSet<String>> {
+fn library_line(prog: &crate::code_rule_dsl::logic::program_image::Version) -> Option<BTreeSet<String>> {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
     let prefix = format!("{} ", crate::code_rule_dsl::logic::front::LIBRARY);
-    prog.settings
-        .iter()
+    ProgramFields::settings(prog)
+        .into_iter()
         .filter(|(key, _)| key == crate::code_rule_dsl::logic::front::GLOBAL)
-        .find_map(|(_, value)| value.strip_prefix(&prefix))
+        .find_map(|(_, value)| value.strip_prefix(&prefix).map(str::to_owned))
         .map(|names| names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect())
 }
 
@@ -2295,11 +2296,23 @@ violation("{TARGET_ID}", "required-contracts", "SPTA001", p, 1) :- in_scope(d), 
 /// the authored file listed every relation its includes declare, in their order, and the line went with any edit of them.
 #[test]
 fn a_merged_programs_library_line_names_only_the_relations_it_uses() {
+    use crate::code_rule_dsl::logic::program_facts::Field;
+    use crate::code_rule_dsl::logic::program_image::{Builder, fields::ProgramFields};
     let library = crate::code_rule_dsl::logic::front::LIBRARY;
-    let mut prog = crate::code_rule_dsl::logic::rr::parse(".decl a(x: symbol)\n.decl c(x: symbol)\n.decl v(x: symbol)\nv(x) :- a(x), c(x).\n.output v\n").unwrap();
-    prog.settings.push((crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), format!("{library} c, b, a")));
-    let kept = super::library_line_used(prog.clone());
-    assert_eq!(kept.settings.last(), Some(&(crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), format!("{library} a, c"))), "the used names, sorted");
-    prog.settings.last_mut().unwrap().1 = format!("{library} b, d");
-    assert_eq!(library_line(&super::library_line_used(prog)), None, "no library relation used: no line");
+    let base = crate::code_rule_dsl::logic::rr::parse_version(".decl a(x: symbol)\n.decl c(x: symbol)\n.decl v(x: symbol)\nv(x) :- a(x), c(x).\n.output v\n").unwrap();
+    let with_line = |line: String| {
+        let mut settings = ProgramFields::settings(&*base);
+        settings.push((crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), line));
+        let mut b = Builder::derive(&base);
+        for r in base.rules() {
+            b.copy(&base, r);
+        }
+        b.fields().set_field(Field::Settings(&settings));
+        b.finish().unwrap().0
+    };
+    let prog = with_line(format!("{library} c, b, a"));
+    let kept = super::library_line_used(&prog).unwrap();
+    assert_eq!(ProgramFields::settings(&*kept).last(), Some(&(crate::code_rule_dsl::logic::front::GLOBAL.to_owned(), format!("{library} a, c"))), "the used names, sorted");
+    let prog = with_line(format!("{library} b, d"));
+    assert_eq!(library_line(&super::library_line_used(&prog).unwrap()), None, "no library relation used: no line");
 }

@@ -543,12 +543,10 @@ pub fn tape_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>) ->
     module_into(src, finish, lex::lex_joined)
 }
 
+type LexFn = fn(&[u8], &[u32], rerail_tape_format::guard::Guard<'_>) -> Result<lex::Lexed, Refusal>;
+
 /// A module's tape, its text lexed by `lex` (a file's, or a pattern's with metavariables as names).
-fn module_into<T>(
-    src: &[u8],
-    finish: &mut dyn rerail_tape_format::Sink<T>,
-    lex: fn(&[u8], &[u32], rerail_tape_format::guard::Guard<'_>) -> Result<lex::Lexed, Refusal>,
-) -> Result<T, Refusal> {
+fn module_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>, lex: LexFn) -> Result<T, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
@@ -694,8 +692,8 @@ mod tests {
         }
     }
 
-    /// R3: a `type` fragment is read as if in parentheses: its line ends are blanks, and a trailing comment or a
-    /// stray closer is refused (one root, nothing after it).
+    /// R3: a `type` fragment is read as if in parentheses: its line ends are blanks, leading or trailing comments
+    /// sit outside its one root (skipped so one `type` root remains), and a stray closer is refused.
     #[test]
     fn a_type_fragment_joins_its_lines() {
         let shape = |t: String| t.lines().map(|l| l.rsplit_once(" [").unwrap().0.to_owned()).collect::<Vec<_>>();
@@ -703,7 +701,8 @@ mod tests {
         assert_eq!(shape(joined.clone()), shape(fragment("Dict[str, int]")));
         assert!(joined.starts_with("type [0..23]\n"), "{joined}");
         assert!(tape_from(b"int\n| None", "type").is_ok());
-        assert!(tape_from(b"int  # c", "type").is_err());
+        assert_eq!(shape(fragment("int  # c")), shape(fragment("int")));
+        assert_eq!(shape(fragment("\n    list[int] # Comment")), shape(fragment("list[int]")));
         assert!(tape_from(b"int)", "type").is_err());
         assert!(tape_from(b"", "type").is_err());
     }
@@ -721,13 +720,13 @@ mod tests {
             budget: &'a dyn Fn() -> bool,
         }
         impl<T, S: rerail_tape_format::Sink<T>> rerail_tape_format::Sink<T> for BudgetSink<'_, S> {
-            fn target(&self) -> rerail_tape_format::Target<'_> {
+            fn target(&self) -> rerail_tape_format::Target {
                 self.inner.target()
             }
-            fn omissions(&self) -> rerail_tape_format::Omissions<'_> {
+            fn omissions(&self) -> rerail_tape_format::Vector<[u32; 2]> {
                 self.inner.omissions()
             }
-            fn again(&self) -> bool {
+            fn again(&mut self) -> bool {
                 self.inner.again()
             }
             fn exhausted(&self) -> bool {

@@ -2862,11 +2862,12 @@ roots(k) :- kind(s, "string"), parsed(s, "annotation", r), kind(r, k).
     assert!(names.contains(&shown_row(&["int", "1", "9"])), "{names:?}");
     assert!(names.contains(&shown_row(&["Foo", "3", "20"])), "{names:?}");
     assert!(names.contains(&shown_row(&["Bar", "3", "31"])), "{names:?}");
-    // "A\x42" is AB: its normalized text, mapped (decision 0058 §3), so AB starts at the A.
-    assert!(names.contains(&shown_row(&["AB", "4", "4"])), "{names:?}");
-    // ("Li" "st"): each part is a string of its own, and the concatenation is List, from its first part's text.
+    // "A\x42" is AB: its normalized text, which is no copy of the string, so AB stands at the string (decision 0726).
+    assert!(names.contains(&shown_row(&["AB", "4", "3"])), "{names:?}");
+    // ("Li" "st"): each part is a string of its own, and the concatenation is List, from its first part's text, standing
+    // at the concatenation.
     assert!(names.contains(&shown_row(&["Li", "5", "5"])), "{names:?}");
-    assert_eq!(whole, [["List", "5", "5"]]);
+    assert_eq!(whole, [["List", "5", "4"]]);
     // Each root is a `type` (decision 0466 R5): what follows `x:` in a file.
     assert_eq!(roots, [["type"]]);
     // 'Baz' inside "Opt['Baz']": round 2, through the annotation; `ident` does not see inside it.
@@ -3347,7 +3348,7 @@ bydoc(x) :- kind(t, "raw_text"), parsed(t, "javascript", p), node(d, p, _, _, _)
     assert_eq!(calls, ["f(1)\t3", "g(2)\t6"]);
     assert_eq!(decls, ["color: red;\t9"]);
     assert_eq!(pairs, ["\"a\": 1\t7"]);
-    assert_eq!(guests, ["css", "javascript", "json"], "the template script has no program");
+    assert_eq!(guests, ["css", "javascript", "json", "raw-text"], "the template script has no program");
     // A program is named by its file and place (decision 0431 §4): its nodes' document is the file's, and a lookup by
     // the file finds every program's. A file's document is no one grammar's, so a kind read through it is qualified.
     assert_eq!(own, ["f(1)", "g(2)"], "a program's node is in its file's document");
@@ -3387,7 +3388,7 @@ hosts(g, k) :- parsed(h, g, _), kind(h, k).
             "strong_emphasis\t**b**\t6\t6",
         ]
     );
-    assert_eq!(hosts, ["markdown-inline\tinline", "markdown-inline\tpipe_table_cell"], "each program stands at its inline or cell");
+    assert_eq!(hosts, ["inline-content\tinline", "inline-content\tpipe_table_cell", "markdown-inline\tinline", "markdown-inline\tpipe_table_cell"], "each program stands at its inline or cell");
 }
 
 /// Tape operations (decision 0058 §4): `@parse(g, x)` makes a value document from a text (here a string's
@@ -5270,7 +5271,7 @@ fn walk_rr(dir: &Path) -> Vec<PathBuf> {
 /// library its programs include (`rules/lib`). With `phases`, the engine's phase programs as a pack.
 fn rule_packs(phases: bool) -> Vec<(String, Vec<PathBuf>)> {
     let lib = crate::code_rule_dsl::logic::rr::library();
-    let mut packs: Vec<(String, Vec<PathBuf>)> = std::fs::read_dir(lib.join("../packs")).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| (e.file_name().to_string_lossy().into_owned(), walk_rr(&e.path()))).collect();
+    let mut packs: Vec<(String, Vec<PathBuf>)> = std::fs::read_dir(lib.join("../packs")).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| (e.file_name().to_string_lossy().into_owned(), walk_rr(&e.path()))).filter(|(_, ps)| !ps.is_empty()).collect();
     for e in std::fs::read_dir(crate::source_tree::native().join("../packs")).unwrap().flatten() {
         let (name, rules) = (e.file_name().to_string_lossy().into_owned(), e.path().join("rules"));
         if rules.is_dir() && !packs.iter().any(|(n, _)| *n == name) {
@@ -7372,7 +7373,6 @@ p0_module_key(m, @sha256(cat(b, "|", m, "|", ds, "|", es))) :- p0_build(b), p0_c
 /// (Collisions 9).
 #[test]
 fn modules_named_by_content_link_to_the_whole_lowering() {
-    let lib = crate::code_rule_dsl::logic::rr::library();
     let no_includes = |s: from_tape::Statements| -> from_tape::Statements { s.into_iter().filter(|s| !matches!(s.what(), Some(from_tape::S::Include(_)))).collect() };
     // A rule's line, each module-named helper by its stem and each variable the walk numbered by its stem (a rule's
     // variables are by slot in its template: their names name nothing).
@@ -7393,11 +7393,13 @@ fn modules_named_by_content_link_to_the_whole_lowering() {
             .collect()
     };
     for pack in ["python", "rust"] {
-        let mut programs = walk_rr(&lib.join("../packs").join(pack));
+        let rules = crate::source_tree::native().join("../packs").join(pack).join("rules");
+        let own_lib = rules.join("lib");
+        let mut programs: Vec<PathBuf> = walk_rr(&rules).into_iter().filter(|p| !p.starts_with(&own_lib)).collect();
         programs.sort();
-        // The pack's first program that includes the library.
-        let srcs: Vec<String> = programs.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
-        let m = super::modules_of(&srcs.iter().map(String::as_str).collect::<Vec<_>>()).into_iter().find_map(|m| m.ok().flatten()).unwrap_or_else(|| panic!("{pack}: no program includes the library"));
+        // The pack's first program that includes the language library (not core alone, which has no content helpers).
+        let srcs: Vec<String> = program_srcs(programs).into_iter().map(|(_, s)| s).collect();
+        let m = super::modules_of(&srcs.iter().map(String::as_str).collect::<Vec<_>>()).into_iter().find_map(|m| m.ok().flatten().filter(|m| m.files.len() > 1)).unwrap_or_else(|| panic!("{pack}: no program includes the library"));
         let paths: Vec<PathBuf> = m.files.iter().map(|(p, _, _)| p.clone()).collect();
         let (modules, members, _) = super::library_modules_planned(&paths).unwrap();
         let whole: from_tape::Statements = members.iter().flatten().flat_map(|p| no_includes(read(p).unwrap().0)).collect();
@@ -7491,7 +7493,9 @@ fn a_program_linked_from_its_modules_is_its_whole_lowering() {
 /// library's modules make it once, and each is linked from it with only its own module added.
 #[test]
 fn programs_of_one_library_share_its_union() {
-    let mut programs = walk_rr(&crate::code_rule_dsl::logic::rr::library().join("../packs/python"));
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let own_lib = rules.join("lib");
+    let mut programs: Vec<PathBuf> = walk_rr(&rules).into_iter().filter(|p| !p.starts_with(&own_lib)).collect();
     programs.sort();
     let mut by_files: std::collections::BTreeMap<Vec<PathBuf>, Vec<String>> = Default::default();
     for (_, src) in program_srcs(programs) {
@@ -7553,12 +7557,14 @@ fn every_module_lowers_alike_against_its_scopes_headers() {
 /// it in a scope without its table ("relation stdlib_module is read by the rule for stdlib_known and not declared").
 #[test]
 fn every_library_file_a_pack_includes_is_a_planned_module() {
-    let lib = crate::code_rule_dsl::logic::rr::library();
     let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
     // A program that does not read is no evidence either way: named, with its error, where the tables are missed.
     let mut unread: Vec<String> = Vec::new();
-    for path in walk_rr(&lib.join("../packs/python")) {
-        let Ok(src) = std::fs::read_to_string(&path) else { continue };
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let own_lib = rules.join("lib");
+    let mut programs: Vec<PathBuf> = walk_rr(&rules).into_iter().filter(|p| !p.starts_with(&own_lib)).collect();
+    programs.sort();
+    for (path, src) in program_srcs(programs) {
         match super::modules(&src) {
             Ok(Some(m)) => paths.extend(m.files.into_iter().map(|(p, _, _)| p)),
             Ok(None) => {}
@@ -7585,7 +7591,9 @@ fn a_link_of_modules_that_clash_fails() {
     assert!(clash.to_string().contains("link_conflict") && clash.to_string().contains("shared"), "{clash}");
     // Two of the Python library's modules that make helpers: one's renamed to the other's name, they are two helpers
     // under one name.
-    let mut programs = walk_rr(&crate::code_rule_dsl::logic::rr::library().join("../packs/python"));
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let own_lib = rules.join("lib");
+    let mut programs: Vec<PathBuf> = walk_rr(&rules).into_iter().filter(|p| !p.starts_with(&own_lib)).collect();
     programs.sort();
     let m = programs.iter().find_map(|p| super::modules(&std::fs::read_to_string(p).ok()?).ok().flatten()).expect("a program that includes the library");
     let paths: Vec<PathBuf> = m.files.into_iter().map(|(p, _, _)| p).collect();
@@ -7606,7 +7614,9 @@ fn a_link_of_modules_that_clash_fails() {
 #[test]
 fn a_linked_library_is_a_union_over_its_modules_images() {
     use crate::code_rule_dsl::logic::program_image::Builder;
-    let mut programs = walk_rr(&crate::code_rule_dsl::logic::rr::library().join("../packs/python"));
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let own_lib = rules.join("lib");
+    let mut programs: Vec<PathBuf> = walk_rr(&rules).into_iter().filter(|p| !p.starts_with(&own_lib)).collect();
     programs.sort();
     let m = programs.iter().find_map(|p| super::modules(&std::fs::read_to_string(p).ok()?).ok().flatten()).expect("a program that includes the library");
     let paths: Vec<PathBuf> = m.files.into_iter().map(|(p, _, _)| p).collect();
@@ -7752,11 +7762,15 @@ fn libraries_before_kind_sets() -> Vec<(String, Arc<Version>, BTreeSet<String>)>
     let _store = crate::code_rule_dsl::logic::plan::corpus::use_store(crate::code_rule_dsl::logic::plan::corpus::tape_cache_path().expect("the test's store"));
     let libraries = tail_libraries();
     let at = super::TAIL.iter().position(|s| *s == super::TailStep::KindSets).unwrap();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     crate::code_rule_dsl::logic::profile::on_cores(|| {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
         use rayon::prelude::*;
         libraries
             .par_iter()
+            .carried()
             .map(|(pack, plan, _)| {
+                let _in = carry.enter();
                 let l = lower::link_library(plan.iter().map(|m| m.module().unwrap()).collect()).unwrap().with(None).unwrap();
                 let sets = l.lowered.sets.clone();
                 let input = super::tail_steps(l.version, false, l.lowered, None, &super::TAIL[..at]).unwrap_or_else(|e| panic!("{pack}: the tail before kind sets: {e}"));
@@ -7918,11 +7932,15 @@ fn kind_sets_on_the_module_path_take_out_what_the_fixed_point_took_out() {
     let at = super::program_steps().iter().position(|s| *s == super::TailStep::KindSets).unwrap();
     let before: Vec<super::TailStep> = super::program_steps()[..at].to_vec();
     let libraries = tail_libraries();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     let results: Vec<(String, usize, usize, usize, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
         use rayon::prelude::*;
         libraries
             .par_iter()
+            .carried()
             .map(|(pack, _, texts)| {
+                let _in = carry.enter();
                 let (mut programs, mut answered, mut idle, mut failures) = (0, 0, 0, Vec::new());
                 // One union a library, as `rr::LinkedLibraries` holds them.
                 let mut linked: std::collections::BTreeMap<Vec<PathBuf>, (Vec<lower::Module>, Vec<lower::Module>, lower::LinkedLibrary)> = std::collections::BTreeMap::new();
@@ -8186,9 +8204,12 @@ fn tailed_modules(plan: &[super::PlannedModule]) -> Vec<lower::Module> {
 #[test]
 fn modules_tailed_at_module_time_unite_to_the_librarys_tail() {
     let libraries = tail_libraries();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     let failures: Vec<String> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
         use rayon::prelude::*;
-        libraries.par_iter().flat_map(|(pack, plan, _)| {
+        libraries.par_iter().carried().flat_map(|(pack, plan, _)| {
+            let _in = carry.enter();
             let mut bad = Vec::new();
             let modules: Vec<lower::Module> = plan.iter().map(|m| m.module().unwrap()).collect();
             let linked = lower::link_library(modules).unwrap().with(None).unwrap();
@@ -8284,9 +8305,12 @@ fn programs_linked_from_tailed_modules_plan_as_whole_tails_do() {
     let libraries = tail_libraries();
     let seeds: Vec<crate::code_rule_dsl::logic::plan::corpus::phase0::Seed> = libraries.iter().flat_map(|(_, _, texts)| texts.iter().take(per)).filter_map(|(_, src, _)| super::text_seed(src).unwrap()).collect();
     crate::code_rule_dsl::logic::plan::corpus::phase0::graphs(&seeds).unwrap();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     let failures: Vec<String> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
         use rayon::prelude::*;
-        libraries.par_iter().flat_map(|(pack, _, texts)| texts.par_iter().take(per).filter_map(|(path, src, _)| {
+        libraries.par_iter().carried().flat_map(|(pack, _, texts)| texts.par_iter().take(per).carried().filter_map(|(path, src, _)| {
+            let _in = carry.enter();
             // Today's path over the product's own plan: its library's modules as lowered and its own module, linked,
             // then all of `TAIL`.
             let (plan, own) = match super::text_plan(src) {
@@ -8324,9 +8348,12 @@ fn the_steps_after_the_downward_ones_change_only_what_those_and_the_own_module_c
     // Planned on the test's thread, in its store, as T12's are.
     let _store = crate::code_rule_dsl::logic::plan::corpus::use_store(crate::code_rule_dsl::logic::plan::corpus::tape_cache_path().expect("the test's store"));
     let libraries = tail_libraries();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     let failures: Vec<String> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
         use rayon::prelude::*;
-        libraries.par_iter().flat_map(|(pack, _, texts)| texts.par_iter().take(per).filter_map(|(path, src, files)| {
+        libraries.par_iter().carried().flat_map(|(pack, _, texts)| texts.par_iter().take(per).carried().filter_map(|(path, src, files)| {
+            let _in = carry.enter();
             // The files' graphs are `tail_libraries`'s: planning them runs no phase 0 again.
             let ms = match super::library_modules_planned(files) {
                 Ok((ms, _, _)) => ms,
@@ -9089,12 +9116,12 @@ defs(t) :- kind(n, "function_definition"), pt_tm(n, t).
 "#.to_owned()),
         ("review-django-reexports", r#"
 #include "python/names.rerail"
-.decl dj_names__view_model(m: symbol, q: symbol, s: symbol) keyed
-.decl dj_names__deferred_task(m: symbol, f: symbol) keyed
+.decl dj_names__view_model(q: symbol, m: symbol, s: symbol)
+.decl dj_names__deferred_task(f: symbol, m: symbol)
 .decl models(q: symbol, s: symbol) cross_file
-models(q, s) :- dj_names__view_model(_, q, s).
+models(q, s) :- dj_names__view_model(q, _, s).
 .decl tasks(f: symbol) cross_file
-tasks(f) :- dj_names__deferred_task(_, f).
+tasks(f) :- dj_names__deferred_task(f, _).
 .test reexports
     .fixture "models/__init__.py" `from .real import Order`
     .fixture "models/real.py" `from django.db import models
@@ -9254,7 +9281,7 @@ fn tsconfig_inputs_are_the_repositorys() {
 #include "tsx/project.rerail"
 
 .violation Governed(at: node) code "governed" "a tsconfig governs this file"
-Governed(n) :- doc(d, p, _), tsconfig_for(p, _), doc_root(d, n).
+Governed(n) :- doc(d, p, _), tsconfig_for(p, _), kind(n, "program"), docof(n, d).
 
 .test configurations_are_read
     .fixture "web/tsconfig.base.json" ```
@@ -9368,7 +9395,7 @@ fn a_settings_placement_is_declared_on_its_decl() {
 /// A library's `.edit` relations expanded (`lower::edits`): the clauses of `f` in `text` once expanded, each one's body
 /// and edits, as written.
 fn edits_expanded(text: &str) -> Vec<(Vec<syntax::Lit>, Vec<syntax::Term>)> {
-    let statements = super::from_tape::statements(text, &super::nodes(text)).unwrap();
+    let statements = syntax::Parser::new(text).and_then(|mut p| p.statements()).unwrap();
     let rules = lower::edits::rules(&statements);
     let expanded = lower::edits::expand(statements, &rules).into_iter().filter_map(|(item, _)| match item {
         syntax::Item::Clause { heads, body, edits } if heads[0].rel == "f" => Some((body, edits)),

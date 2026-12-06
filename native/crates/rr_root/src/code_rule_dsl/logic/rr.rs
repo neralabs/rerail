@@ -1976,7 +1976,7 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                     p.program(&mut lowering_tail::DeclareAxes);
                 }
                 TailStep::TypedReads => {
-                    p.program(&mut lowering_tail::TypedReads);
+                    p.program(&mut lowering_tail::TypedReads::single_only());
                 }
                 TailStep::Checks => {
                     let v = p.current().map_err(Error::Syntax)?;
@@ -2412,17 +2412,22 @@ impl PlannedModule {
 fn plan_of(g: &super::plan::corpus::phase0::Graph) -> Result<Vec<PlannedModule>, Error> {
     use super::plan::corpus::phase0::PlanModule;
     let hex = |d: &[u8; 32]| rerail_prof::code_rule_dsl::prof::lower_hex(&d[..]);
-    // Each digest's files, by path: a module's name lists its files' digests.
-    let mut at: std::collections::BTreeMap<String, Vec<&Path>> = std::collections::BTreeMap::new();
+    // Each digest's file, by path: a module's name lists its files' digests. One path per digest, so two spellings of
+    // the same file (or two identical copies in one graph) never read its statements twice into one module.
+    let mut at: std::collections::BTreeMap<String, &Path> = std::collections::BTreeMap::new();
     for (p, d) in &g.digests {
-        at.entry(hex(d)).or_default().push(p.as_path());
+        at.entry(hex(d)).and_modify(|cur| {
+            if p.as_path() < *cur {
+                *cur = p.as_path();
+            }
+        }).or_insert(p.as_path());
     }
     let files_of = |name: &str| -> Result<Vec<(String, &Path)>, Error> {
         let digests: BTreeSet<&str> = PlanModule::members(name).collect();
         let mut out = Vec::new();
         for d in digests {
-            let paths = at.get(d).ok_or_else(|| Error::Syntax(format!("module {name}: no file of digest {d} in its graph")))?;
-            out.extend(paths.iter().map(|p| (d.to_owned(), *p)));
+            let path = at.get(d).ok_or_else(|| Error::Syntax(format!("module {name}: no file of digest {d} in its graph")))?;
+            out.push((d.to_owned(), *path));
         }
         Ok(out)
     };

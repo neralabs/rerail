@@ -28,7 +28,7 @@ pub fn instructions() -> Option<u64> {
 mod linux {
     unsafe extern "C" {
         fn syscall(n: i64, ...) -> i64;
-        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+        fn read(fd: i32, buf: *mut std::ffi::c_void, n: usize) -> isize;
     }
 
     /// `perf_event_open`'s number.
@@ -71,7 +71,7 @@ mod linux {
         }
         let mut v = 0u64;
         // SAFETY: the counter's file; its value is 8 bytes.
-        (unsafe { read(fd, (&raw mut v).cast::<u8>(), 8) } == 8).then_some(v)
+        (unsafe { read(fd, (&raw mut v).cast::<std::ffi::c_void>(), 8) } == 8).then_some(v)
     }
 }
 

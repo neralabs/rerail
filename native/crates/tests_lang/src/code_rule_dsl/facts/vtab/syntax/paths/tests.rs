@@ -707,7 +707,7 @@ fn measure_e_steps() {
             }
         }
     }
-    worst.sort_by(|a, b| b.0.cmp(&a.0));
+    worst.sort_by_key(|a| std::cmp::Reverse(a.0));
     let per = |ns: u128, n: u64| ns as f64 / n.max(1) as f64;
     eprintln!("files {}  path nodes {}  steps {}", t.files, t.nodes, t.steps);
     eprintln!("doc setup    {:>8.1} ms total, {:>8.1} us a file", t.ns_doc as f64 / 1e6, per(t.ns_doc, t.files as u64) / 1e3);

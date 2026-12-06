@@ -49,9 +49,15 @@ fn main() {
     }
     match only.as_str() {
         "rust" => {
+            #[cfg(target_arch = "aarch64")]
             for _ in 0..runs() {
                 let got = unsafe { label::run_parents(rerail_ukl_aot::label_parents_w8::label_parents_w8, &b) };
                 assert!(got[0] == want, "rust: not the host's parents");
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let _ = want;
+                panic!("rust label_parents_w8 is aarch64 only");
             }
         }
         "cpu" => {
@@ -80,6 +86,12 @@ fn main() {
 
 /// `LABEL_KERNEL=leaves`: `label_leaves` (the tests `label::leaf_tests`) instead, the device's run the c++ build
 /// whatever `RERAIL_CPU_RUST` (a text the Rust was not written from), checked against the Rust's.
+#[cfg(not(target_arch = "aarch64"))]
+fn leaves(_only: &str, _d: &Doc, _b: &Batch) {
+    panic!("label_leaves_w8 is aarch64 only");
+}
+
+#[cfg(target_arch = "aarch64")]
 fn leaves(only: &str, d: &Doc, b: &Batch) {
     // `LABEL_TESTS=codes`: the tests of a node's code alone (kind, class, field, flags); `walks`: those that walk the
     // tape (18, 19, 21, 22); a number: that test alone.

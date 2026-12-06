@@ -77,6 +77,12 @@ impl HeldRel {
         self.len() == 0
     }
 
+    /// Whether its view's source has grown since it was bound (e.g. tape values admitted into a `values::Layered`
+    /// source), making cached filtered row indices or layouts stale.
+    pub fn stale(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| v.stale())
+    }
+
     /// How its rows lie as ranges by value: its view's, or as its writers recorded them.
     pub fn lying(&self) -> Lying {
         match &self.view {
@@ -96,6 +102,7 @@ pub struct HeldView {
     pub eqs: Vec<(usize, i64)>,
     pub ids: Option<OnceLock<Vector<u32>>>,
     pub of: Option<Arc<str>>,
+    seen_gen: usize,
     laid: OnceLock<Laid>,
 }
 
@@ -103,7 +110,14 @@ impl HeldView {
     /// A view of `src`'s columns `cols`: every row (`ids` none), the rows `ids` names (made), or those its
     /// constants `eqs` choose (`OnceLock::new()`: found on first ask).
     pub fn new(src: Arc<dyn vtab::Source>, cols: Vector<usize>, ids: Option<OnceLock<Vector<u32>>>, eqs: Vec<(usize, i64)>, of: Option<Arc<str>>) -> HeldView {
-        HeldView { src, cols, eqs, ids, of, laid: OnceLock::new() }
+        let seen_gen = src.generation();
+        HeldView { src, cols, eqs, ids, of, seen_gen, laid: OnceLock::new() }
+    }
+
+    /// Whether the underlying source has grown since this view was constructed (e.g. a `values::Layered` source after
+    /// tape value admission), invalidating cached filtered row ids (`ids`) and layout (`laid`).
+    pub fn stale(&self) -> bool {
+        self.src.generation() != self.seen_gen
     }
 
     /// Its rows' places in the source, a view of some rows': found when first asked, for a filtered one.
@@ -129,7 +143,7 @@ impl HeldView {
     pub fn holds_none(&self) -> bool {
         match &self.ids {
             None => self.src.holds_none(),
-            Some(_) => self.len() == 0,
+            Some(_) => self.is_empty(),
         }
     }
 
@@ -271,10 +285,12 @@ pub struct Held {
     /// The versions given for a batch (`give_versions`), by table: old, minus, plus, now.
     given: RwLock<HashMap<String, [Arc<HeldRel>; 4]>>,
     /// A held relation's versions made from its start (`bind`), each with the record it was made from.
-    versions: Mutex<HashMap<(String, Ver), (usize, Arc<HeldRel>)>>,
+    versions: Mutex<VersionMap>,
     /// The path of the connection's main database (`""` in memory), found once: the stored tables' key.
     path: OnceLock<Arc<str>>,
 }
+
+type VersionMap = HashMap<(String, Ver), (usize, Arc<HeldRel>)>;
 
 impl Held {
     /// The connection's records.

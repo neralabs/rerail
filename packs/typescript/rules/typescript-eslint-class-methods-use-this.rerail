@@ -23,7 +23,7 @@
 //   ignoreClassesThatImplementAnInterface   true: skip classes with `implements`; "public-fields": only their
 //                                 members without `private` or `protected` (a #private one counts as public)
 // An unnamed function's words ("arrow function", "function") read "Make this class arrow function …".
-.violation class_methods_use_this(at: loc, lead: symbol, name: symbol) code "@typescript-eslint/class-methods-use-this"
+.violation class_methods_use_this(at: place, lead: symbol, name: symbol) code "@typescript-eslint/class-methods-use-this"
     "{lead} {name} static or a standalone function, since it never uses `this`."
     suppress eslint "@typescript-eslint/class-methods-use-this"
     suppress oxlint "class-methods-use-this"
@@ -36,7 +36,7 @@ class_methods_use_this(at, l, s) :- checked(h, f), !skipped(h), count : { uses_t
 // decorator. tree-sitter puts a method's decorators beside it in the class body, so the method itself starts there.
 //   class A { @dec() bar = () => {}; }        at `bar`, not at `@dec()`
 //   class A { @dec() qux() {} }               at `qux`
-.decl head(f: node, at: loc)
+.decl head(f: node, at: place)
 head(f, at) :- fn_head(f, at), !decorated_field(f, _), !decorated_method(f, _).
 head(f, at) :- decorated_field(f, h), member_head(h, at).
 head(f, h) :- decorated_method(f, h).

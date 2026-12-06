@@ -49,10 +49,9 @@ import { SOURCE_LANGUAGES, SOURCE_NAMES } from "../engine/code-rule/code-rule-la
 import { runGit, runGitBytes, runGitWithoutBlockingBytes } from "../engine/git.js";
 import { isUtf8 } from "node:buffer";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
-import { compareDeterministicStrings } from "../engine/stable-json.js";
+import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../engine/stable-json.js";
 import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, repositories } from "../engine/storage/schema.js";
-import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import type { PackStore } from "../setup/rule-pack-store.js";
@@ -252,61 +251,12 @@ interface RefRules {
   readonly rr?: { catalog: RuleCatalog; source: NativeGitRevisionSource };
 }
 
-/** An entry of `git ls-tree` below the rules folder at a ref: its mode, type, object and path in that folder. */
-interface RefEntry {
-  readonly mode: string;
-  readonly type: string;
-  readonly object: string;
-  readonly name: string;
-}
-
 /**
  * Whether `name`, a path in the rules folder at a ref in `/` form, stays inside that folder on every platform: it has
  * no empty, `.` or `..` part, and no part holding a `\` or a `:` (a separator or a drive on Windows).
  */
 export function staysInRulesFolder(name: string): boolean {
   return name.split("/").every(part => part !== "" && part !== "." && part !== ".." && !part.includes("\\") && !part.includes(":"));
-}
-
-/**
- * The entries of `.rerail/rules/` at the commit `resolved`, its subfolders' among them: the files a `.rerail` rule
- * includes from beside it (`lib/<name>.rerail`). `<mode> <type> <object>\t<name>`; a name that would leave the folder
- * on some platform is left out ({@link staysInRulesFolder}).
- */
-function refRuleEntries(root: string, resolved: string): RefEntry[] {
-  return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
-    const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
-    if (match === null) return [];
-    const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
-    return staysInRulesFolder(name) ? [{ mode, type, object, name }] : [];
-  });
-}
-
-/**
- * Writes `.rerail/rules/` at the commit `resolved` into `folder`: regular files as they are, anything else as what it
- * is, so the loader leaves it out as it would leave it out of a checkout.
- */
-async function writeRefRules(root: string, resolved: string, folder: string): Promise<void> {
-  const entries = refRuleEntries(root, resolved);
-  const blobs = await readGitBlobs(root, entries.filter(entry => entry.type === "blob").map(entry => entry.object), { maxBlobBytes: MAX_REF_RULE_BYTES });
-  for (const entry of entries) {
-    const target = join(folder, ...entry.name.split("/"));
-    const inside = relative(folder, target);
-    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) continue;
-    mkdirSync(dirname(target), { recursive: true });
-    writeRefEntry(target, entry, blobs.get(entry.object));
-  }
-}
-
-/** Writes `entry` at `target`, with `blob`, its bytes where they were read (undefined: larger than the loader reads). */
-function writeRefEntry(target: string, { mode, type }: RefEntry, blob: Buffer | undefined): void {
-  // A symlink entry becomes a folder, which the loader leaves out as it leaves out a link: Windows refuses to make a
-  // symlink without Developer Mode or admin rights, and the link's target never mattered.
-  if (type !== "blob" || mode === "120000") return void mkdirSync(target);
-  if (blob !== undefined) return writeFileSync(target, blob);
-  // Larger than the loader reads: a file of that size, which it leaves out as too large.
-  writeFileSync(target, "");
-  truncateSync(target, MAX_REF_RULE_BYTES + 1);
 }
 
 /**
@@ -355,6 +305,7 @@ function rulesAtRef(root: string, { ref, commit, source }: RulesRefTree, loadedR
       }
       return [];
     }
+    if (!staysInRulesFolder(name)) return [];
     return [{ name, path: `${WORKTREE_RULES_FOLDER}/${name}`, regular: mode === 0o100644 || mode === 0o100755, size: 0 }];
   }).sort((left, right) => compareDeterministicStrings(left.name, right.name));
   const jsonText = new Map<string, string>();
@@ -823,6 +774,33 @@ interface RrReport {
   readonly diagnostics: readonly { policy: string; clause: string; code: string; path: string | null; line: number | null; message: string; location?: GitCommitLocation; span?: { start: ScanPosition; end: ScanPosition; text: string } }[];
 }
 
+/**
+ * Content digest of a `.rerail` policy loaded from `--rules-ref`, matching `ruleDocumentDigest` of the same worktree
+ * rule (its id, UTF-8 text, and the sorted SHA-256s of every included file other than the policy file itself).
+ */
+function rerailRefPayloadHash(
+  policyId: string, policyPath: string, inputs: RrReport["programInputs"], source: NativeGitRevisionSource,
+): string | undefined {
+  const read = source.readSourceChecked(policyPath, MAX_RULE_DOCUMENT_BYTES);
+  if (read.status !== "ok" || !isUtf8(read.bytes)) return undefined;
+  const text = read.bytes.toString("utf8");
+  const selfSha = createHash("sha256").update(read.bytes).digest("hex");
+  const suffix = `/${policyPath}`;
+  let removedSelf = false;
+  const includes: string[] = [];
+  for (const input of inputs) {
+    if (input.sha256 === null) continue;
+    if (!removedSelf && input.sha256 === selfSha && (input.path === policyPath || input.path.replaceAll("\\", "/").endsWith(suffix))) {
+      removedSelf = true;
+      continue;
+    }
+    includes.push(input.sha256);
+  }
+  includes.sort(compareDeterministicStrings);
+  const canonical = stableJsonText({ kind: "rerail", rule: { id: policyId, source: text, includes } });
+  return canonical === undefined ? undefined : `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
+}
+
 async function scanRrRules(
   policies: readonly string[], root: string, store: string, output: string, analysisRun: NativeAnalysisScopeRun | undefined,
   paths: string[] | null, source: NativeGitRevisionSource | undefined,
@@ -841,23 +819,26 @@ async function scanRrRules(
       failures.push({ code: "adapter-error", path: policyPath, ruleId: report.ruleId, message: report.error });
       continue;
     }
-    const payloadHash = rrPayloadHash(report.programInputs);
+    const inputsHash = rrPayloadHash(report.programInputs);
     const provenance = refPolicy === undefined ? { kind: "rr", id: policyPath, packId: null }
       : { ...refPolicy.provenance, id: policyPath, packId: null };
+    const hashFor = (id: string): string =>
+      (refPolicy?.rr === undefined ? undefined : rerailRefPayloadHash(id, policyPath, report.programInputs, refPolicy.rr.source)) ?? inputsHash;
     const modeFor = (id: string, path: string): string | null => {
       if (configured === undefined) return "log";
       const policy = configured.policies.get(id);
-      if (policy === undefined || policy.payloadHash !== payloadHash) throw new Error(`${policyPath} changed during the scan`);
+      if (policy === undefined || policy.payloadHash !== inputsHash) throw new Error(`${policyPath} changed during the scan`);
       return configured.mode.at(policy, path);
     };
     for (const policy of report.metadata.policies) {
       const mode = modeFor(policy.id, "");
-      if (mode !== null) rules.push({ ruleId: policy.id, payloadHash, mode, source: provenance });
+      if (mode !== null) rules.push({ ruleId: policy.id, payloadHash: hashFor(policy.id), mode, source: provenance });
     }
     for (const finding of report.diagnostics) {
       const path = finding.path || null;
       const mode = modeFor(finding.policy, path ?? "");
       if (mode === null) continue;
+      const payloadHash = hashFor(finding.policy);
       if (!rules.some(rule => rule.ruleId === finding.policy)) {
         rules.push({ ruleId: finding.policy, payloadHash, mode, source: provenance });
       }
@@ -869,7 +850,7 @@ async function scanRrRules(
         : createHash("sha256").update(JSON.stringify([location.kind, finding.policy, finding.clause, finding.code,
           location.repository, location.commit, location.field])).digest("hex").slice(0, 32);
       violations.push({
-        ruleId: finding.policy, payloadHash, mode, code: finding.code, clauseId: finding.clause,
+        ruleId: finding.policy, payloadHash, mode: "log", code: finding.code, clauseId: finding.clause,
         path, start, end, message: finding.message, fingerprint, ...(location && { location }),
       });
     }

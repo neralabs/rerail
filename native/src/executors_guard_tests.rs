@@ -25,7 +25,7 @@ const MADE: [(&str, &str); 7] = [
 ];
 
 /// The sites allowed besides the owners, each with why: a file, the pattern, and how many times it may appear.
-const EXCEPTIONS: [(&str, &str, usize, &str); 13] = [
+const EXCEPTIONS: [(&str, &str, usize, &str); 18] = [
     ("native/crates/context/src/lib.rs", "ThreadPoolBuilder::new(", 1, "a machine's pool (decision 0442: `Cores`): every job of the machine's callers runs on it; two machines in a process have two"),
     ("native/crates/costs/src/code_rule_dsl/logic/costs.rs", "ThreadPoolBuilder::new(", 1, "the cost model trains at background QoS on two threads, beside the run; the machine's pool runs at the user's"),
     ("forest/src/mldb/plugins/jml/randomforest_procedure.rs", "ThreadPoolBuilder::new(", 2, "the forest's training bounds the bags trained at once; it runs inside the cost model's background pool"),
@@ -38,7 +38,12 @@ const EXCEPTIONS: [(&str, &str, usize, &str); 13] = [
     ("native/crates/context/src/mldb.rs", "thread::Builder::new(", 1, "MLDB's pool, ported whole to be measured against rayon's (`cores_map`): its root pool's own threads, the machine's (decision 0442); context sits below accel, so `exec::service` is out of its reach"),
     ("native/crates/join_lab/src/sample.rs", "thread::Builder::new(", 1, "the join lab's sampler of its own thread (a lab's binary, not the engine's process; the lab links no accel)"),
     ("native/crates/join_lab/src/sample.rs", "thread::spawn(", 1, "the join lab's writer of `atos`'s input while its output is read, so neither pipe fills (a lab's binary)"),
+    ("native/crates/join_lab/src/main.rs", "thread::scope(", 1, "the join lab's `--jobs N` benchmark worker threads (a lab's binary, not the engine's process; the lab links no accel)"),
     ("native/crates/observe/src/git_access/pool.rs", "thread::Builder::new(", 1, "a Git repository opens on a thread of its own under a time limit, so a disk that stops answering strands that thread and no pool's; opens are rare, no pool work"),
+    ("native/crates/prof/src/code_rule_dsl/prof.rs", "thread::Builder::new(", 1, "background allocator page purge (`rerail-release`): prof sits below accel, so `exec::service` is out of its reach"),
+    ("native/crates/class_exec/src/gpu.rs", "thread::scope(", 1, "hybrid CPU+GPU cone execution runs one GPU-submission thread alongside the CPU worker over the same frozen facts"),
+    ("native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/frame.rs", "thread::Builder::new(", 1, "asynchronous nested-phase frame write (`rerail-frame-put`), joined by `wait_pending` before draining the store"),
+    ("native/crates/ukl_vec/src/lib.rs", "thread::scope(", 1, "offline/CLI Rust kernel codegen across CPU cores (`ukl_vec` links no accel)"),
 ];
 
 /// Files that are test code as a whole (their parent declares them under `cfg(test)`).

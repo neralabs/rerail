@@ -12,12 +12,16 @@ pub mod label_leaves_w8;
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
 /// (`delta_wasm`, decision 0753).
 #[cfg(target_arch = "aarch64")]
+#[allow(unused_comparisons)]
 pub mod delta;
 #[cfg(target_arch = "x86_64")]
+#[allow(unused_comparisons)]
 pub mod delta_avx2;
 #[cfg(target_arch = "x86_64")]
+#[allow(unused_comparisons)]
 pub mod delta_avx512;
 #[cfg(target_arch = "wasm32")]
+#[allow(unused_comparisons)]
 pub mod delta_wasm;
 /// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
 /// (`x86::avx2`, `x86::avx512`).

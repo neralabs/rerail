@@ -25,9 +25,8 @@ pub use rerail_reads::packed;
 pub mod id_reads;
 #[cfg(feature = "ir")]
 pub mod inline;
-// The browser build has no JIT (`wasm/README.md`), so no JIT of the reads either: the manifest
-// leaves cranelift-jit out there.
-#[cfg(all(feature = "ir", not(target_family = "wasm")))]
+// On WASM, `cranelift_jit` is the tree's stand-in (`wasm/cranelift-jit`), whose `builder()` fails with no JIT.
+#[cfg(feature = "ir")]
 pub mod jit;
 /// The text tests' verdicts in the rolling cache (decision 0478 step 2d).
 #[cfg(feature = "ir")]

@@ -1,7 +1,6 @@
 //! Reporting: result serialization, the ordered result page index, and evicted files' states
 //! rebuilt from their stored results.
 
-use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::crossfile::CrossFileScheduler;
 use super::ingest::{candidate_dispatch, make_file};
 use super::persisted::{candidate_catalog, restore_complete_results};
@@ -10,6 +9,7 @@ use crate::code_rule_dsl::eval::{
     coverage, evaluation_json, failure, file_language, result_order, violation_from_witness,
 };
 use crate::code_rule_dsl::json::{invalid, json_error};
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::model::{ClauseKind, CompiledCodeRule, Evaluation, Metrics, Query};
 #[cfg(feature = "code-rule-profile")]
 use crate::code_rule_dsl::profile;
@@ -259,7 +259,9 @@ pub(super) fn evicted_file_states(
     // resident file: the stored results remain, so a later read answers them (O22).
     let results = match (!injected).then(|| storage.store.workspace_results(&keys, catalog)) {
         Some(Ok(results)) => Some(results),
-        Some(Err(error)) if state.scan_fingerprints.is_some() => return Err(super::api::store_unavailable(error)),
+        Some(Err(error)) if state.scan_fingerprints.is_some() => {
+            return Err(super::api::store_unavailable(error));
+        }
         _ => None,
     };
     let mut candidate_sets = CandidateSets::new();
@@ -480,7 +482,8 @@ fn build_result_page_index(state: &WorkspaceState) -> Result<ResultPageIndex> {
     // index never holds the violations as JSON values.
     let mut entries = crate::code_rule_dsl::logic::profile::on_cores(|| {
         witnesses
-            .par_iter().carried()
+            .par_iter()
+            .carried()
             .filter(|&&(rule, _, _)| allowed(rule))
             .map(|&(code_rule, clause, witness)| {
                 page_entry(&violation_from_witness(code_rule, clause, witness.clone()))

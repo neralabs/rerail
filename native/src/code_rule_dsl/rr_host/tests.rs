@@ -184,7 +184,7 @@ fn a_describe_keeps_its_images_in_a_few_transactions() {
     written.push(("lib/calls.rerail", CALLS));
     let root = folder("rr-host-describe-waves", &written);
     // Held through the describe, so its writer lives on: `written` waits for every wave the describe sealed.
-    let store = crate::code_rule_dsl::logic::rr::images::store().expect("the image store");
+    let store = crate::code_rule_dsl::logic::rr::image_store().expect("the image store");
     store.written().expect("the writes before");
     let before = store.written_so_far();
     let rows = describe::describe(&files.iter().map(|(name, _)| root.join(name)).collect::<Vec<_>>());
@@ -344,7 +344,7 @@ fn a_finding_in_a_blade_views_php_spans_its_node_in_the_template() {
 #[test]
 fn a_finding_in_a_string_annotation_spans_its_node_inside_the_string() {
     let text = "def f(x: \"shout(1)\"):\n    pass\ndef g(y: \"shout(\\\"a\\\")\"):\n    pass\n";
-    let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(p) :- kind(s, \"string\"), parsed(s, \"annotation\", p), kind(p, \"call\"), field(p, \"function\", f), text(f, \"shout\").\n";
+    let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(c) :- kind(s, \"string\"), parsed(s, \"annotation\", p), child(p, c, 0), kind(c, \"call\"), field(c, \"function\", f), text(f, \"shout\").\n";
     let root = folder("rr-host-annotation-guest", &[("a.py", text)]);
     let rules = folder("rr-host-annotation-guest-rules", &[("calls.rerail", calls)]);
     let result = run_over(&root, &[rules.join("calls.rerail")]);
@@ -398,7 +398,7 @@ fn keyword_policy(at: &str) -> String {
     format!(".policy \"rr-host-keyword-{at}\" revision 1\n.language typescript\n.mode log\n\
              .violation Kw(at: {at}, k: symbol) \"a '{{k}}' statement\"\n\
              Kw({head}, k) :- (kind(d, \"variable_declaration\") ; kind(d, \"lexical_declaration\")),\n    \
-             match(\"(?s)(?<t>[a-z]+)\\\\b.*\", d), text(t, k).\n")
+             match(\"(?s)(?<t>[a-z]+)\\\\b.*\", d), match_text(t, k).\n")
 }
 
 /// Each finding's span belongs to its message, as their rows pair them: several findings of a `.violation` on one
@@ -426,17 +426,17 @@ fn each_findings_span_is_the_one_of_its_message() {
 }
 
 /// A library whose text relation is `extensible`, and the look-alike `q`s of its words, at match spans in a word's span.
-const LOOK: &str = ".decl look_text(t: loc) extensible
-.decl look_word(t: loc, w: span)
-look_word(t, w) :- look_text(t), match_all(\"(?<w>[a-z]+)\", t).
-.decl look_char(t: loc, ch: span)
-look_char(t, ch) :- look_word(t, w), match_all(\"(?<ch>q)\", w).
+const LOOK: &str = ".decl look_text(t: node) extensible
+.decl look_word(t: node, w: match)
+look_word(t, w) :- look_text(t), node_regex_match(\"[a-z]+\", t, w).
+.decl look_char(t: node, ch: match)
+look_char(t, ch) :- look_word(t, w), match_regex_match(\"q\", w, ch).
 ";
 
 /// A policy that adds `rows` to the library's text relation and reports each `q` of them.
 fn look_policy(id: &str, rows: &str) -> String {
     format!(".policy \"{id}\" revision 1\n.language python\n.mode log\n#include \"lib/look.rerail\"\n\
-             .violation Look(at: span, ch: symbol) \"{{ch}} looks like q\"\nLook(c, x) :- look_text(p), look_char(p, c), text(c, x).\n{rows}\n")
+             .violation Look(at: span, ch: symbol) \"{{ch}} looks like q\"\nLook(c, x) :- look_text(p), look_char(p, c), match_text(c, x).\n{rows}\n")
 }
 
 /// Decision 0168: a batch's policies run as one pack find what each finds alone. Two policies that add different rows
@@ -1036,8 +1036,8 @@ const DIALECTS: &str = r#".policy "rr-host-dialects" revision 1
 .scope include "**/*.js", "**/*.ts"
 .violation P(at: span) code "p" "a no-break space"
 .violation Q(at: span) code "q" "a line"
-P(W) :- src_line(_, _, sp), match_all("(?<W>\\x{A0}+)", sp).
-Q(sp) :- src_line(_, _, sp).
+P(W) :- document_line(_, sp), line_regex_match("\\x{A0}+", sp, W).
+Q(sp) :- document_line(_, sp), line_text(sp, t), t != "".
 "#;
 
 /// A run given its files runs in the dialects they are of (`corpus::run_dialects`), and a run of one dialect reads a
@@ -1104,7 +1104,7 @@ fn a_match_span_is_on_eslints_line_and_column() {
         ("e.js", "a\rb\u{a0};\n"),
     ];
     let root = folder("rr-host-match-separator", &files);
-    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- source(_, sp), match_all(\"(?<W>[\\\\x{0B}\\\\x{A0}]+|[\\\\x{2028}\\\\x{2029}])\", sp).\n";
+    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- document_source(_, sp), line_regex_match(\"[\\\\x{0B}\\\\x{A0}]+|[\\\\x{2028}\\\\x{2029}]\", sp, W).\n";
     let rules = folder("rr-host-match-separator-rules", &[("p.rerail", policy)]);
     let result = run_over(&root, &[rules.join("p.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
@@ -1163,24 +1163,32 @@ fn a_run_given_secret_names_reads_no_file_so_named() {
     let quoted = r#".policy "rr-host-secret-quoted" revision 1
 .language json
 .mode steer
-.violation Leak(at: node, x: symbol) "Unused value {x}"
-Leak(n, x) :- kind(n, "document"), kind(s, "string"), text(s, x), prefix("\"-----BEGIN", x).
+.decl json_path(d: doc, p: symbol)
+json_path(d, p) :- doc(d, p, _).
+.decl secret_text(d: doc, x: symbol)
+secret_text(d, x) :- kind(s, "string"), docof(s, d), text(s, x), prefix("\"-----BEGIN", x).
+.violation Leak(at: place, x: symbol) cross_file "Unused value {x}"
+Leak(@place(p, 1), x) :- json_path(_, p), secret_text(_, x).
 "#;
     let input = r#".policy "rr-host-secret-input" revision 1
 .language json
 .mode steer
+.decl json_path(d: doc, p: symbol)
+json_path(d, p) :- doc(d, p, _).
 .decl key_line(n: number, e: symbol)
 .input key_line(IO=lines, filename="config/service-account.json")
-.violation Read(at: node, x: symbol) "Line {x}"
-Read(n, x) :- kind(n, "document"), key_line(_, x), contains("BEGIN", x).
+.violation Read(at: place, x: symbol) cross_file "Line {x}"
+Read(@place(p, 1), x) :- json_path(_, p), key_line(_, x), contains("BEGIN", x).
 "#;
     let linked = r#".policy "rr-host-secret-linked" revision 1
 .language json
 .mode steer
+.decl json_path(d: doc, p: symbol)
+json_path(d, p) :- doc(d, p, _).
 .decl kube_line(n: number, e: symbol)
 .input kube_line(IO=lines, filename="k/config")
-.violation ReadLinked(at: node, x: symbol) "Line {x}"
-ReadLinked(n, x) :- kind(n, "document"), kube_line(_, x), contains("BEGIN", x).
+.violation ReadLinked(at: place, x: symbol) cross_file "Line {x}"
+ReadLinked(@place(p, 1), x) :- json_path(_, p), kube_line(_, x), contains("BEGIN", x).
 "#;
     let rules = folder("rr-host-secret-files-rules", &[("quoted.rerail", quoted), ("input.rerail", input), ("linked.rerail", linked)]);
     let policies = [rules.join("quoted.rerail"), rules.join("input.rerail"), rules.join("linked.rerail")];

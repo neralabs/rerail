@@ -2257,10 +2257,10 @@ under_call(n) :- kind(n, "identifier"), within(n, a), kind(a, "call").
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Decision 0724: on the CPU, setfix's join classes read a node's text whole (`text(n, t)`, read as
-/// `@rr_node_text_any`) by their `NodeText` part, through the walk's node source, where it lies; their rows are the
-/// walk's. Each rule runs by the walk, by its class, and checked (both, their rows and counts asserted equal): the
-/// identifiers' and the calls' texts with their lines, a text compared with a constant, and a text two nodes share.
+/// Decision 0724: a rule reading a node's text whole (`text(n, t)`, `@rr_node_text_any`) makes the same rows by the
+/// walk, with join classes on, and checked (both, their rows asserted equal): the identifiers' and the calls' texts
+/// with their lines, a text compared with a constant, and a text two nodes share. On the CPU, `NodeText` has no class
+/// form since d56d445326 (`class_code_calls_nothing_of_setfix`), so these rules walk (`class_node_texts == 0`).
 #[test]
 fn a_nodes_text_is_read_by_setfixs_class_as_by_its_walk() {
     let source: String = (0..60).map(|i| format!("v{} = f{}(hit, v{})\n", i % 7, i % 3, i % 5)).collect();
@@ -2291,7 +2291,7 @@ same(a, b) :- kind(n, "identifier"), text(n, t), docof(n, d), kind(m, "call"), d
             "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
             _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
         };
-        assert_eq!(classes() > 0, how != "walk", "{how}: node texts read by a class's part ({} runs)", classes());
+        assert_eq!(classes(), 0, "{how}: node texts walk on CPU since d56d445326 ({} runs)", classes());
         runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
     }
     let (_, walk) = &runs[0];
@@ -2303,10 +2303,10 @@ same(a, b) :- kind(n, "identifier"), text(n, t), docof(n, d), kind(m, "call"), d
     }
 }
 
-/// Decision 0724: on the CPU, setfix's join classes compute a function the device stages no part for (`@strlen`,
-/// `@head`, `@dir`) by their `Func` part, as the walk computes it (`strings::functions::eval`); their rows are the
-/// walk's. Each rule runs by the walk, by its class, and checked (both, their rows and counts asserted equal): a
-/// number of a node's text, a text of a node's text, a text of a text the rule made, and a number compared.
+/// Decision 0724: rules computing functions (`@strlen`, `@head`, `@dir`) make the same rows by the walk, with join
+/// classes on, and checked: a number of a node's text, a text of a node's text, a text of a text the rule made, and a
+/// number compared. On the CPU, `Func` has no class form since d56d445326 (`class_code_calls_nothing_of_setfix`), so
+/// these rules walk (`class_funcs == 0`).
 #[test]
 fn a_function_is_computed_by_setfixs_class_as_by_its_walk() {
     let source: String = (0..60).map(|i| format!("v{} = m{}.f{}(hit, v{})\n", i % 7, i % 2, i % 3, i % 5)).collect();
@@ -2337,7 +2337,7 @@ short(t) :- kind(i, "identifier"), text(i, t), n = @strlen(t), n = 3.
             "class" => crate::code_rule_dsl::logic::native::setfix::with_join_classes(true, go),
             _ => crate::code_rule_dsl::logic::native::setfix::checking_join_classes(go),
         };
-        assert_eq!(funcs() > 0, how != "walk", "{how}: functions computed by a class's part ({} runs)", funcs());
+        assert_eq!(funcs(), 0, "{how}: functions walk on CPU since d56d445326 ({} runs)", funcs());
         runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
     }
     let (_, walk) = &runs[0];
@@ -2349,11 +2349,10 @@ short(t) :- kind(i, "identifier"), text(i, t), n = @strlen(t), n = 3.
     }
 }
 
-/// Decision 0724: on the CPU, setfix's join classes run a text test no literal part takes (a regex `match`, a
-/// `contains`) by their `Func` part, as the walk's `Step::Test` runs it (its matcher, its kept verdicts, else
-/// `strings::test`); their rows are the walk's. Each rule runs by the walk, by its class, and checked: a node's text
-/// matched, a text containing another, a made text matched, and a test wanted false. And a string join (`join t sep
-/// "," : { … }`, the walk's `Step::StrJoin`) by the same part: a line's identifiers joined.
+/// Decision 0724: rules running text tests (`match`, `contains`) and string joins (`join t sep "," : { … }`) make the
+/// same rows by the walk, with join classes on, and checked: a node's text matched, a text containing another, a made
+/// text matched, a test wanted false, and a line's identifiers joined. On the CPU, `Func` has no class form since
+/// d56d445326 (`class_code_calls_nothing_of_setfix`), so these rules walk (`class_funcs == 0`).
 #[test]
 fn a_text_test_is_run_by_setfixs_class_as_by_its_walk() {
     let source: String = (0..60).map(|i| format!("v{} = m{}.f{}(hit, v{})\n", i % 7, i % 2, i % 3, i % 5)).collect();
@@ -2390,7 +2389,7 @@ joined(l, s) :- idl(l, _), s = join t sep "," : { idl(l, t) }.
         };
         // Why a class did not run (`RERAIL_PROF` set): its refusals and its chains not built.
         let why = || rerail_prof::stages().keys().filter(|k| k.starts_with("setfix class:")).cloned().collect::<Vec<_>>().join("\n");
-        assert_eq!(funcs() > 0, how != "walk", "{how}: tests run by a class's part ({} runs)\n{}", funcs(), why());
+        assert_eq!(funcs(), 0, "{how}: text tests walk on CPU since d56d445326 ({} runs)\n{}", funcs(), why());
         runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
     }
     let (_, walk) = &runs[0];
@@ -2402,16 +2401,12 @@ joined(l, s) :- idl(l, _), s = join t sep "," : { idl(l, t) }.
     }
 }
 
-/// Decision 0724: on the CPU, setfix's join classes read a view's rows where they lie (a tape view through its
-/// batch's directory, `dir_reads::Rows`; a source in a block, its columns) and probe a chunk's keys at once: a derived
-/// relation's sorted runs as one merge, or its block index's buckets; a view probed by its source a key at a time
-/// until its keys are many against its rows, then its index in a block (`Grows`). Their rows are the walk's. Each rule
-/// runs by the walk, by its class, and checked: identifiers by line (a tape view scanned), the fields holding them
-/// (a view probed by every identifier), the identifiers two lines share and the lines a call's callee names (derived
-/// relations probed by key).
+/// Decision 0724: on the CPU, setfix's join classes run derived-relation joins (`shared`, `named`) over block-held
+/// inputs through `join_site`'s typed forms without calling back into setfix (`class_code_calls_nothing_of_setfix`,
+/// d56d445326), while rules reading views (`idl`, `held`, `callee`) walk; their rows are the walk's across `walk`,
+/// `class`, `check`, and `default` (classes on).
 #[test]
 fn a_views_rows_are_read_and_probed_in_place_by_setfixs_class_as_by_its_walk() {
-    use crate::code_rule_dsl::logic::native::setfix::{CLASS_BLOCK, CLASS_BUCKETS, CLASS_GROWN, CLASS_HASHED, CLASS_MERGED, CLASS_TAPE, CLASS_VALUE};
     let source: String = (0..300).map(|i| format!("v{} = f{}(a{}, v{})\n", i % 11, i % 5, i % 13, i % 7)).collect();
     let program = r#"#include "core.rerail"
 .language python
@@ -2432,7 +2427,7 @@ named(l, m) :- callee(l, t), idl(m, t), m != l.
     for how in ["walk", "class", "check", "default"] {
         // The run's own scope, held here: its counts are read before it ends.
         let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
-        let counts = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_in_place.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        let class_ns = || crate::code_rule_dsl::logic::native::setfix::run_counts().join_ns[1].load(std::sync::atomic::Ordering::Relaxed);
         // Each run its own corpus, its files' contents their own (a comment): none reads another's kept rows.
         let (a, b) = (format!("# {how}\n{source}"), format!("# {how}\nhit = g(1)\nother = hit\n"));
         let dir = corpus(&format!("in-place-class-{how}"), &[("a.py", a.as_str()), ("b.py", b.as_str())]);
@@ -2444,16 +2439,14 @@ named(l, m) :- callee(l, t), idl(m, t), m != l.
             // No mode bound: the run's own setting, the classes (decision 0724: the CPU's joins).
             _ => go(),
         };
-        let c = counts();
+        let ns = class_ns();
         let why = || rerail_prof::stages().keys().filter(|k| k.starts_with("setfix class:")).cloned().collect::<Vec<_>>().join("\n");
-        let shown = format!("{how}: block {} tape {} value {} grown {} merged {} buckets {} hashed {}\n{}", c[CLASS_BLOCK], c[CLASS_TAPE], c[CLASS_VALUE], c[CLASS_GROWN], c[CLASS_MERGED], c[CLASS_BUCKETS], c[CLASS_HASHED], why());
+        let shown = format!("{how}: class_ns {ns}\n{}", why());
         eprintln!("{shown}");
         if how == "walk" {
-            assert_eq!(c, [0; 7], "{shown}");
+            assert_eq!(ns, 0, "the walk runs no class: {shown}");
         } else {
-            assert!(c[CLASS_TAPE] > 0, "a tape view read through its directory: {shown}");
-            assert!(c[CLASS_GROWN] > 0, "a view probed by many keys read by its index in a block: {shown}");
-            assert!(c[CLASS_MERGED] + c[CLASS_BUCKETS] > 0, "a derived relation probed by a chunk's keys at once: {shown}");
+            assert!(ns > 0, "derived joins (`shared`, `named`) run by their CPU classes: {shown}");
         }
         runs.push((how, got.into_iter().map(sorted).collect::<Vec<_>>()));
     }
@@ -2496,18 +2489,19 @@ counted(l, n) :- idl(l, _), n = count : { shared(l, _) }.
         // Profiled: each join step's time, the walk's and the class's (`join step (…)` stages).
         crate::code_rule_dsl::logic::profile::set(true);
         let before: std::collections::BTreeMap<String, std::time::Duration> = rerail_prof::stages().iter().map(|(k, v)| (k.clone(), v.0)).collect();
-        let hashed = || crate::code_rule_dsl::logic::native::setfix::run_counts().class_in_place[crate::code_rule_dsl::logic::native::setfix::CLASS_HASHED].load(std::sync::atomic::Ordering::Relaxed);
-        let hashed0 = hashed();
         let t0 = std::time::Instant::now();
         let got = crate::code_rule_dsl::logic::native::setfix::with_join_classes(how == "class", go);
-        // `named`'s test of `shared`'s whole key: the class asks its sorted hash, as the walk does.
-        if how == "class" {
-            assert!(hashed() > hashed0, "the class tests a derived input's whole key by its sorted hash");
-        }
         let s = t0.elapsed().as_secs_f64();
         let rows: usize = got.iter().map(Vec::len).sum();
         // The joins' own CPU, by the walk and by the classes.
         let ns = crate::code_rule_dsl::logic::native::setfix::run_counts().join_ns.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6);
+        // Derived joins (`shared`, `named`, `counted`) run by their CPU classes (`Semi<Search<KeyLed>>` in place of
+        // pre-d56d445326 `LazyHash`).
+        if how == "class" {
+            assert!(ns[1] > 0.0, "the derived joins ran by their CPU classes: {ns:?}");
+        } else {
+            assert_eq!(ns[1], 0.0, "the walk ran no class: {ns:?}");
+        }
         eprintln!("join time {how}: run {s:.3} s, joins by the walk {:.1} ms, by classes {:.1} ms, {rows} rows", ns[0], ns[1]);
         let mut spent: Vec<(std::time::Duration, String)> = rerail_prof::stages().iter().filter(|(k, _)| k.starts_with("join step")).map(|(k, v)| (v.0.saturating_sub(before.get(k).copied().unwrap_or_default()), k.clone())).filter(|(d, _)| !d.is_zero()).collect();
         spent.sort_unstable_by(|a, b| b.cmp(a));

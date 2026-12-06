@@ -49,9 +49,7 @@ fn tokens(n: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
             t.extend([0, 0]);
         }
         t.extend([0, 1]);
-        for _ in 0..1 + rng.below(5) {
-            t.push(0);
-        }
+        t.extend(std::iter::repeat_n(0, 1 + rng.below(5) as usize));
         t.push(CLOSE);
         t.extend([0, 1]);
         for _ in 0..1 + rng.below(4) {

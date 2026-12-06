@@ -16,14 +16,15 @@ fn check(src: &[u8], cpp: bool) -> Result<bool, String> {
         });
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    {
-        let m = c.metal_images(&[src]).map_err(|e| format!("the device runs it: {e:?}"))?;
-        if m[0] != image {
+    match c.metal_images(&[src]) {
+        Ok(m) if m[0] != image => {
             return Err(match (&m[0], &image) {
                 (Some(d), Some(t)) => format!("Metal's tape differs: {}", crate::difference(d, t, c.lang())),
                 _ => format!("Metal's tape differs ({} / {})", m[0].is_some(), image.is_some()),
             });
         }
+        Ok(_) | Err(rerail_compiler::Error::UnsupportedBackend) => {}
+        Err(e) => return Err(format!("the device runs it: {e:?}")),
     }
     let Some(image) = image else { return Ok(false) };
     let lean = rerail_c_pp::tape::image(src, options(cpp));
@@ -97,10 +98,16 @@ fn the_corpus_pp_tapes() {
         for batch in files.chunks(64) {
             let images: Vec<_> = batch.iter().map(|(_, src)| c.tape(src)).collect();
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-            let metal = c.metal_images(&batch.iter().map(|(_, s)| s.as_slice()).collect::<Vec<_>>()).unwrap_or_else(|e| panic!("the device runs the batch: {e:?}"));
+            let metal = match c.metal_images(&batch.iter().map(|(_, s)| s.as_slice()).collect::<Vec<_>>()) {
+                Ok(m) => Some(m),
+                Err(rerail_compiler::Error::UnsupportedBackend) => None,
+                Err(e) => panic!("the device runs the batch: {e:?}"),
+            };
             for (k, ((p, src), image)) in batch.iter().zip(&images).enumerate() {
                 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-                if metal[k].as_ref() != image.as_ref().ok() {
+                if let Some(metal) = &metal
+                    && metal[k].as_ref() != image.as_ref().ok()
+                {
                     differ.push(format!("{}: Metal's tape differs", p.display()));
                     continue;
                 }

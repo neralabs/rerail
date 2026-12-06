@@ -1266,13 +1266,35 @@ impl Observer {
         }
         // Never listed: its answer was its kind alone, which holds.
         if let Some(was) = &e.listing {
+            let started = now_ns();
             let Some(listing) = self.read_listing(&path, false) else {
                 exact.push(path);
                 return;
             };
-            let was: BTreeSet<&str> = was.iter().map(|(n, _)| n.as_str()).collect();
-            let is: BTreeSet<&str> = listing.iter().map(|(n, _)| n.as_str()).collect();
-            exact.extend(was.symmetric_difference(&is).map(|n| path.join(n)));
+            let was_set: BTreeSet<&str> = was.iter().map(|(n, _)| n.as_str()).collect();
+            let is_set: BTreeSet<&str> = listing.iter().map(|(n, _)| n.as_str()).collect();
+            let mut diff = was_set.symmetric_difference(&is_set).peekable();
+            if diff.peek().is_none() {
+                // Recorded inside the racy window (or a transient entry created and removed): entries are unchanged,
+                // so re-record the directory rather than dropping it via `stale` (otherwise subsequent runs would no
+                // longer watch this directory for newly added entries).
+                if let Some((Kind::Dir, listed_stat)) = now {
+                    let fresh = if (Stat { size: e.stat.size, ..listed_stat }) == e.stat {
+                        Some(e.stat)
+                    } else {
+                        kind_and_stat(&path).and_then(|(k, s)| (k == Kind::Dir).then_some(s))
+                    };
+                    if let Some(fresh) = fresh
+                        && encode_listing(&listing).is_some()
+                    {
+                        self.counts.validated += 1;
+                        self.remember(&path, Entry { kind: Kind::Dir, stat: fresh, digest: listing_digest(&listing), listing: Some(listing), recorded_ns: started });
+                        return;
+                    }
+                }
+            } else {
+                exact.extend(diff.map(|n| path.join(n)));
+            }
         }
         stale.push(path);
     }

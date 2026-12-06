@@ -6,15 +6,16 @@
 
 use super::QueryWhen;
 use super::{
-    Adapter, Refusal, Refused, ScopeFeature, ScopeRules, SyntaxFeature, SyntaxRules, ValueFeature, ValueRules,
+    Adapter, Refusal, Refused, ScopeFeature, ScopeRules, SyntaxFeature, SyntaxRules, ValueFeature,
+    ValueRules,
 };
 use crate::code_rule_dsl::compile::config::Options;
 use crate::code_rule_dsl::compile::options;
 use crate::code_rule_dsl::language::Family;
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
-use crate::code_rule_dsl::scope::ScopeName;
 use crate::code_rule_dsl::matcher::Unresolved;
 use crate::code_rule_dsl::module_path::ModulePath;
+use crate::code_rule_dsl::scope::ScopeName;
 use crate::code_rule_dsl::scope::options::{LanguageOptions, PythonOptions};
 use crate::code_rule_dsl::scope::usage::{Steps, Usage};
 use crate::code_rule_dsl::scope::{
@@ -47,11 +48,18 @@ impl Adapter for Java {
     const COMMENT_KINDS: &'static [&'static str] = &["line_comment", "block_comment"];
     // Node paths' tables (decision 0722): the slots generated into `java_paths.rs` by `rerail-engine node-path-table`,
     // the kinds whose children are a list of statements, and the language's own labels.
-    const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables = rerail_lang::code_rule_dsl::path_tables::PathTables {
-        parents: include!("java_paths.rs"),
-        lists: &["program", "block", "class_body", "interface_body", "constructor_body"],
-        labels: &[],
-    };
+    const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables =
+        rerail_lang::code_rule_dsl::path_tables::PathTables {
+            parents: include!("java_paths.rs"),
+            lists: &[
+                "program",
+                "block",
+                "class_body",
+                "interface_body",
+                "constructor_body",
+            ],
+            labels: &[],
+        };
     const PREAMBLE_KINDS: &'static [&'static str] = &[];
     /// A `block` starts at its `{`, never at its first statement.
     const BODY_KINDS: &'static [&'static str] = &[];
@@ -130,11 +138,20 @@ impl ScopeRules for Java {
         None
     }
 
-    fn binding<'t>(_: &'t ScopeTable, _: &Reference, _: &str) -> Option<(&'t Binding, Option<NodeRef>)> {
+    fn binding<'t>(
+        _: &'t ScopeTable,
+        _: &Reference,
+        _: &str,
+    ) -> Option<(&'t Binding, Option<NodeRef>)> {
         None
     }
 
-    fn binding_by<'t>(_: &'t ScopeTable, _: &Reference, _: &str, _: Lookup) -> Option<(&'t Binding, Option<NodeRef>)> {
+    fn binding_by<'t>(
+        _: &'t ScopeTable,
+        _: &Reference,
+        _: &str,
+        _: Lookup,
+    ) -> Option<(&'t Binding, Option<NodeRef>)> {
         None
     }
 
@@ -171,7 +188,11 @@ impl ScopeRules for Java {
         None
     }
 
-    fn usage<D: Doc>(table: &ScopeTable, _: &Node<'_, D>, steps: &mut Steps<'_>) -> Result<Usage, BuildError> {
+    fn usage<D: Doc>(
+        table: &ScopeTable,
+        _: &Node<'_, D>,
+        steps: &mut Steps<'_>,
+    ) -> Result<Usage, BuildError> {
         Ok(Usage::unread(table, steps))
     }
 
@@ -253,11 +274,17 @@ impl ValueRules for Java {
         None
     }
 
-    fn key_name<'r, D: Doc>(_: &Node<'r, D>, _: &mut dyn FnMut(&Node<'r, D>) -> Value) -> Option<Vec<u16>> {
+    fn key_name<'r, D: Doc>(
+        _: &Node<'r, D>,
+        _: &mut dyn FnMut(&Node<'r, D>) -> Value,
+    ) -> Option<Vec<u16>> {
         None
     }
 
-    fn member_name<'r, D: Doc>(_: &Node<'r, D>, _: &mut dyn FnMut(&Node<'r, D>) -> Value) -> Option<Vec<u16>> {
+    fn member_name<'r, D: Doc>(
+        _: &Node<'r, D>,
+        _: &mut dyn FnMut(&Node<'r, D>) -> Value,
+    ) -> Option<Vec<u16>> {
         None
     }
 
@@ -277,12 +304,19 @@ impl SyntaxRules for Java {
 
     fn feature(feature: SyntaxFeature) -> Result<(), Refusal> {
         match feature {
-            SyntaxFeature::LanguageOptions => refused("`languageOptions` is not available for Java policies"),
-            SyntaxFeature::Parse(grammar) => refused(format!("`{}` parses {}", grammar.name(), grammar.host())),
+            SyntaxFeature::LanguageOptions => {
+                refused("`languageOptions` is not available for Java policies")
+            }
+            SyntaxFeature::Parse(grammar) => {
+                refused(format!("`{}` parses {}", grammar.name(), grammar.host()))
+            }
         }
     }
 
-    fn compile_language_options(_: &JsonValue, _: &str) -> napi::Result<(Option<Arc<LanguageOptions>>, Option<Arc<PythonOptions>>)> {
+    fn compile_language_options(
+        _: &JsonValue,
+        _: &str,
+    ) -> napi::Result<(Option<Arc<LanguageOptions>>, Option<Arc<PythonOptions>>)> {
         Ok((None, None))
     }
 
@@ -512,7 +546,10 @@ mod tests {
     #[test]
     fn every_suppression_kind_is_refused() {
         use crate::code_rule_dsl::suppress::Suppression;
-        assert!(!Suppression::all().is_empty(), "the engine registers its suppression kinds as it loads");
+        assert!(
+            !Suppression::all().is_empty(),
+            "the engine registers its suppression kinds as it loads"
+        );
         for kind in Suppression::all().iter().map(|kind| kind.key()) {
             let spec = match kind {
                 "eslint" => json!({ "rules": ["strict"] }),

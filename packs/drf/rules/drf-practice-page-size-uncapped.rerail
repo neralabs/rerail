@@ -127,7 +127,7 @@ psu_pag_sym(s) :- psu_pag_value(e), unparen(e, u), sym_of(u, s).
 drf_cls_ask(s) :- psu_pag_sym(s).
 .decl psu_called(q: symbol)
 psu_called(q) :- kind(k, "call"), field(k, "function", fn), sym_of(fn, q), docof(k, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__class(m, q).
+    py_names__asked_at(p, k0), py_names__denotes(k0, q), py_names__class_named(q, _).
 
 // The cases, `upstream/drf-practice/authored/drf-practice-page-size-uncapped/`, read as two repositories: each line
 // ending in `# caught` is reported, and no other line.

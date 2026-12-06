@@ -126,7 +126,8 @@ pub mod reads {
         pub what: usize,
     }
     #[cfg(feature = "test-hooks")]
-    pub(crate) static PER: std::sync::Mutex<Option<std::collections::HashMap<usize, Per>>> = std::sync::Mutex::new(None);
+    // state: bookkeeping
+    pub(crate) static PER: std::sync::Mutex<Option<std::collections::HashMap<(usize, usize), Per>>> = std::sync::Mutex::new(None);
     /// Census entries whose address was used again (a chunk freed, another sealed there): kept apart.
     #[cfg(feature = "test-hooks")]
     pub(crate) static RETIRED: std::sync::Mutex<Vec<Per>> = std::sync::Mutex::new(Vec::new());
@@ -145,7 +146,7 @@ pub mod reads {
             let mut per = PER.lock().unwrap();
             let per = per.get_or_insert_with(Default::default);
             for what in 0..4 {
-                if let Some(old) = per.remove(&(col ^ (what << 60))) {
+                if let Some(old) = per.remove(&(col, what)) {
                     RETIRED.lock().unwrap().push(old);
                 }
             }
@@ -240,7 +241,7 @@ pub mod reads {
             trace_sample(what * 16 + kind, n);
         }
         let mut per = PER.lock().unwrap();
-        let e = per.get_or_insert_with(Default::default).entry(at ^ (what << 60)).or_insert_with(|| {
+        let e = per.get_or_insert_with(Default::default).entry((at, what)).or_insert_with(|| {
             // A sealed chunk's column: the one it was just found through, else the one it was sealed in.
             let coldir = if stats_is_sealed(kind) { VIA.get() } else { 0 };
             let coldir = if coldir != 0 { coldir } else { SEALED.lock().unwrap().as_ref().and_then(|m| m.get(&at).copied()).unwrap_or(at) };

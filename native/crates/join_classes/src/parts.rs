@@ -8,7 +8,7 @@ pub use rerail_jp_emit::*;
 pub use rerail_jp_keyed::*;
 pub use rerail_jp_scan::*;
 pub use rerail_jp_text::{TextLen, TextLenSetup};
-pub use rerail_jp_part::{AggKeyed, Keyed, Part, Scans};
+pub use rerail_jp_part::{AggKeyed, Keyed, Part, Scans, Witnessed};
 #[cfg(test)]
 use crate::chunk::CHUNK;
 #[cfg(test)]

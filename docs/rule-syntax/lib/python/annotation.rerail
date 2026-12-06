@@ -76,12 +76,13 @@ annotated_head(v) :- (kind(v, "identifier") ; kind(v, "attribute")), text(v, t),
 // Equal texts share a tree (decision 0431): a tree is each of its strings', and its host nodes are each one's.
 .decl ann_parse(s: node, r: node)
 ann_parse(s, r) :- ann_ctx(s), ann_str(s), parsed(s, "annotation", r).
-ann_parse(s, r) :- string_annotation(s), host_node(s, h), ann_host(h, _), parsed(s, "annotation", r).
+ann_parse(s, r) :- string_annotation(s), !concat_part(s), !guest_of(s, _), parsed(s, "annotation", r).
+ann_parse(s, r) :- string_annotation(s), !concat_part(s), guest_of(s, outer), ann_parse(outer, _), parsed(s, "annotation", r).
 .decl ann_host(h: node, s: node)
-ann_host(h, s) :- ann_ctx(s), ann_parse(s, r), host_node(r, h), (h = s ; within(h, s)).
-ann_host(h, t) :- ann_parse(s, r), host_node(s, h0), ann_host(h0, t), host_node(r, h), h != h0.
+ann_host(h, s) :- ann_tree(r, s), host_node(r, h).
 .decl ann_tree(r: node, s: node)
-ann_tree(r, s) :- ann_parse(_, r), host_node(r, h), ann_host(h, s).
+ann_tree(r, s) :- (ann_ctx(s) ; string_annotation(s), !concat_part(s)), !guest_of(s, _), ann_parse(s, r).
+ann_tree(r, t) :- ann_parse(s, r), guest_of(s, outer), ann_parse(outer, r0), ann_tree(r0, t).
 .decl ann_in(n: node, s: node)
 ann_in(n, s) :- ann_tree(r, s), (n = r ; within(n, r)).
 .context annotation of python roots ann_tree exports ann_in
@@ -90,5 +91,6 @@ ann_in(n, s) :- ann_tree(r, s), (n = r ; within(n, r)).
 .from python ann_parse for annotation
 // Compatibility view for library files (python-03, python-10, python-12, python-21..23, airflow-bindings,
 // type-string-places) that read or extend `parsed_in(e, s)`.
+.from annotation ann_in
 .decl parsed_in(e: node, s: node) extensible
 parsed_in(e, s) :- ann_in(e, s).

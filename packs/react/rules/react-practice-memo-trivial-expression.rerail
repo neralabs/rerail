@@ -1,5 +1,4 @@
 .policy "react-practice-memo-trivial-expression" revision 2
-.guests off
 .description "Don't wrap a dependency, or a cheap operator or property-read expression over only the dependencies, in useMemo; use or compute it during render."
 .language typescript
 .mode steer

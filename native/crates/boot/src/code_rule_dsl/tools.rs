@@ -464,7 +464,7 @@ fn reported_rows(
         .filter(|r| super::logic::rr::is_diagnostic(r))
         .flat_map(|rel| outputs.rows(rel).into_iter().map(move |row| (rel.to_owned(), row)))
         .collect();
-    let rows: Vec<_> = named.iter().map(|(_, row)| row.clone()).collect();
+    let rows: Vec<_> = named.iter().map(|(_, row)| *row).collect();
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
     for ((rel, row), suppressed) in named.iter().zip(suppressions.suppressed(root, &rows)) {
         let mut finding = diagnostic(rel, row)?;
@@ -2085,13 +2085,13 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
             out += &format!("shipped  {}\n", store::shipped_dir().map_or("none".to_owned(), |d| d.display().to_string()));
             out += &format!("device   {} ({})\n", device().unwrap_or_else(|| "none".to_owned()), rerail_gpu::device::backend());
             out += &format!("fixed    {} kernels\n", kernels_ahead().len());
-            if let Some(s) = rerail_gpu::shared::get() {
-                if let rerail_gpu::device::Device::OpenCl(d) = &s.device {
-                    let (ext, synced) = d.describe();
-                    out += &format!("opencl   synced {synced}; extensions:\n");
-                    for x in ext.split_ascii_whitespace() {
-                        out += &format!("  {x}\n");
-                    }
+            if let Some(s) = rerail_gpu::shared::get()
+                && let rerail_gpu::device::Device::OpenCl(d) = &s.device
+            {
+                let (ext, synced) = d.describe();
+                out += &format!("opencl   synced {synced}; extensions:\n");
+                for x in ext.split_ascii_whitespace() {
+                    out += &format!("  {x}\n");
                 }
             }
             #[cfg(target_os = "macos")]
@@ -2888,7 +2888,7 @@ mod settings_tests {
             "a.pyi",
             ".policy \"annotation-comment\" revision 1\n.language python\n\
              .violation Parsed(at: node) code \"parsed\" \"parsed\"\n\
-             Parsed(s) :- kind(s, \"string\"), parsed(s, \"annotation\", r), kind(r, \"subscript\").\n",
+             Parsed(s) :- kind(s, \"string\"), parsed(s, \"annotation\", r), kind(r, \"type\"), child(r, e, 0), kind(e, \"generic_type\").\n",
         );
         assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1, "{report:#}");
     }
@@ -2900,7 +2900,7 @@ mod settings_tests {
             "a.py",
             ".policy \"annotation-args\" revision 1\n.language python\n\
              .violation Arg(at: node) code \"arg\" \"arg\"\n\
-             Arg(c) :- kind(s, \"string\"), parsed(s, \"annotation\", c), kind(c, \"call\"), field(c, \"arguments\", a), kind(a, \"argument_list\").\n\
+             Arg(c) :- kind(s, \"string\"), parsed(s, \"annotation\", r), kind(r, \"type\"), child(r, c, 0), kind(c, \"call\"), field(c, \"arguments\", a), kind(a, \"argument_list\").\n\
              .violation Host(at: node) code \"host\" \"host\"\n\
              Host(c) :- kind(c, \"call\"), field(c, \"arguments\", a), kind(a, \"argument_list\").\n",
         );
@@ -2957,13 +2957,13 @@ mod settings_tests {
             "a.py",
             r#".policy "foreign-grammar" revision 1
 .language python
-.decl sql_guest(d: number)
+.decl sql_guest(d: doc)
 sql_guest(d) :- kind(s, "string"), value(s, q), t = @parse("sql", q), tape_of(d, t).
-.violation Parsed(at: span) code "sql" "parsed"
+.violation Parsed(at: place) code "sql" "parsed"
 Parsed(@place("a.py", 1)) :- sql_guest(d), node(d, n, "identifier", _, _), text(n, "guest_only").
 .violation Host(at: node) code "host" "host"
 Host(n) :- ast(n, {"language":"python","rule":{"kind":"identifier"}}), text(n, "host_name").
-.violation Foreign(at: span) code "foreign" "foreign"
+.violation Foreign(at: place) code "foreign" "foreign"
 Foreign(@place("a.py", 1)) :- sql_guest(d), ast(d, n, {"language":"python","rule":{"kind":"identifier"}}).
 "#,
         );
@@ -3385,7 +3385,7 @@ Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
     fn a_packs_resolution_is_staged_beside_a_negated_conjunction() {
         // SAFETY: nextest runs each test in a process of its own.
         let found = findings_of_all(
-            &["packs/python/ruff-sim910-dict-get-with-none-default.rerail", "packs/python/ruff-d412-blank-lines-between-header-and-content.rerail"],
+            &["../../packs/python/rules/ruff-sim910-dict-get-with-none-default.rerail", "../../packs/python/rules/ruff-d412-blank-lines-between-header-and-content.rerail"],
             &[
                 ("pkg/__init__.py", "from pkg.m import f\n\n__all__ = [\"f\"]\n"),
                 ("pkg/m.py", "def f(k):\n    \"\"\"Do it.\n\n    Args:\n\n        k: the key.\n    \"\"\"\n    d = {}\n    return d.get(k, None)\n\n\ndef g():\n    \"\"\"Do it.\n\n    Notes:\n\n    .. note:: x\n    \"\"\"\n"),
@@ -3403,20 +3403,23 @@ Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
     #[test]
     fn the_django_practices_name_one_of_several_by_a_key_edits_elsewhere_do_not_move() {
         // SAFETY: nextest runs each test in a process of its own.
-        let found = findings_of_all(
+        let files = [
+            ("shop/__init__.py", ""),
+            ("shop/models.py", "from django.db import models\n\n\nclass Book(models.Model):\n    pass\n"),
+            ("shop/services.py", "from shop.models import Book\n\n\ndef record():\n    Book.objects.filter(a=1).update(b=2)\n    Book.objects.create(a=1)\n\n\ndef fetch():\n    x = 1\n    return Book.objects.get(pk=1)\n\n\ndef lock(pk):\n    return Book.objects.select_for_update().get(pk=pk)\n"),
+            ("shop/views.py", "from django.views.decorators.http import require_GET\nfrom shop.services import record, fetch, lock\n\n\n@require_GET\ndef detail(request):\n    record()\n\n\nasync def page(request):\n    return fetch()\n\n\ndef zed(request):\n    x = 1\n    lock(1)\n"),
+            ("shop/other.py", "from shop.services import lock\n\n\ndef alpha(request):\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    e = 5\n    f = 6\n    g = 7\n    h = 8\n    i = 9\n    j = 10\n    k = 11\n    l = 12\n    lock(2)\n"),
+        ];
+        // The shipped rules and the candidate rule each include their own directory's copy of `lib/django.rerail`.
+        let mut found = findings_of_all(
             &[
-                "../../packs/django/rules/django-practice-get-handler-writes.rerail",
                 "../../packs/django/rules/django-practice-sync-orm-reached-from-async.rerail",
                 "../../packs/django/rules/django-practice-select-for-update-outside-atomic.rerail",
             ],
-            &[
-                ("shop/__init__.py", ""),
-                ("shop/models.py", "from django.db import models\n\n\nclass Book(models.Model):\n    pass\n"),
-                ("shop/services.py", "from shop.models import Book\n\n\ndef record():\n    Book.objects.filter(a=1).update(b=2)\n    Book.objects.create(a=1)\n\n\ndef fetch():\n    x = 1\n    return Book.objects.get(pk=1)\n\n\ndef lock(pk):\n    return Book.objects.select_for_update().get(pk=pk)\n"),
-                ("shop/views.py", "from django.views.decorators.http import require_GET\nfrom shop.services import record, fetch, lock\n\n\n@require_GET\ndef detail(request):\n    record()\n\n\nasync def page(request):\n    return fetch()\n\n\ndef zed(request):\n    x = 1\n    lock(1)\n"),
-                ("shop/other.py", "from shop.services import lock\n\n\ndef alpha(request):\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    e = 5\n    f = 6\n    g = 7\n    h = 8\n    i = 9\n    j = 10\n    k = 11\n    l = 12\n    lock(2)\n"),
-            ],
+            &files,
         );
+        found.extend(findings_of_all(&["../../packs/django/candidates/rules/django-practice-get-handler-writes.rerail"], &files));
+        found.sort();
         let got: Vec<(&str, &str, i64, &str)> =
             found.iter().map(|(c, p, l, m)| (c.as_str(), p.as_str(), *l, m.split(". ").next().unwrap_or(""))).collect();
         // record's first write, fetch's query; lock's bare callers are views.py's zed (line 16) and other.py's alpha (line
@@ -3476,7 +3479,7 @@ Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
     #[test]
     fn a_format_strings_ranked_fields_are_per_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let pack = crate::source_tree::native().join("../docs/rule-syntax/packs/python");
+        let pack = crate::source_tree::native().join("../packs/python/rules");
         let policies: Vec<std::path::PathBuf> = ["ruff-f521-string-dot-format-invalid-format", "ruff-f522-string-dot-format-extra-named-arguments", "ruff-f524-string-dot-format-missing-arguments", "ruff-up030-format-literals", "ruff-up032-f-string", "ruff-pyi021-docstring-in-stub"]
             .iter()
             .map(|p| pack.join(format!("{p}.rerail")))
@@ -3516,19 +3519,19 @@ Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
 
     packs! {
         the_data_layer_is_split_with_no_node_crossing: "docs/rule-syntax/data-layer",
-        the_blade_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/blade",
-        the_complexity_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/complexity",
+        the_blade_pack_is_split_with_no_node_crossing: "packs/blade/rules",
+        the_complexity_pack_is_split_with_no_node_crossing: "packs/complexity/rules",
         the_django_pack_is_split_with_no_node_crossing: "packs/django/rules",
-        the_next_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/next",
-        the_node_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/node",
-        the_php_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/php",
-        the_react_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/react",
-        the_rerail_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/rerail",
+        the_next_pack_is_split_with_no_node_crossing: "packs/next/rules",
+        the_node_pack_is_split_with_no_node_crossing: "packs/node/rules",
+        the_php_pack_is_split_with_no_node_crossing: "packs/php/rules",
+        the_react_pack_is_split_with_no_node_crossing: "packs/react/rules",
+        the_rerail_pack_is_split_with_no_node_crossing: "packs/rerail/rules",
         the_rr_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/rr",
-        the_rust_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/rust",
-        the_sql_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/sql",
-        the_typescript_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/typescript",
-        the_vue_pack_is_split_with_no_node_crossing: "docs/rule-syntax/packs/vue",
+        the_rust_pack_is_split_with_no_node_crossing: "packs/rust/rules",
+        the_sql_pack_is_split_with_no_node_crossing: "packs/sql/rules",
+        the_typescript_pack_is_split_with_no_node_crossing: "packs/typescript/rules",
+        the_vue_pack_is_split_with_no_node_crossing: "packs/vue/rules",
     }
 
     #[test]
@@ -3559,13 +3562,13 @@ Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
     }
 
     shards! {
-        "docs/rule-syntax/packs/python", 2,
+        "packs/python/rules", 2,
         the_python_pack_is_split_with_no_node_crossing_0: 0,
         the_python_pack_is_split_with_no_node_crossing_1: 1,
     }
 
     shards! {
-        "docs/rule-syntax/packs/javascript", 3,
+        "packs/javascript/rules", 3,
         the_javascript_pack_is_split_with_no_node_crossing_0: 0,
         the_javascript_pack_is_split_with_no_node_crossing_1: 1,
         the_javascript_pack_is_split_with_no_node_crossing_2: 2,

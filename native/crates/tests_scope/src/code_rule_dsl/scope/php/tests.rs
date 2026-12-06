@@ -12,7 +12,11 @@ fn oracle_root() -> PathBuf {
 }
 
 fn line_of(source: &str, offset: usize) -> u64 {
-    crate::code_rule_dsl::lines::line_of(source, crate::code_rule_dsl::language::GrammarDialect::Php, offset) as u64
+    crate::code_rule_dsl::lines::line_of(
+        source,
+        crate::code_rule_dsl::language::GrammarDialect::Php,
+        offset,
+    ) as u64
 }
 
 fn try_table(source: &str) -> Result<ScopeTable, crate::code_rule_dsl::scope::BuildError> {
@@ -1137,7 +1141,8 @@ fn php_reference_uses_and_subscript_coalesces_keep_what_they_read_used() {
     let root = GrammarDialect::Php.ast_grep(source);
     let table = table(source);
     let usage = Usage::build(&table, &root.root(), usize::MAX, &|| false).expect("usage");
-    let function = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, "$exists").is_some())
+    let function = (0..table.scopes.len())
+        .position(|scope| table.bindings.of(scope as u32, "$exists").is_some())
         .expect("f's scope") as u32;
     let used = |name: &str, index: usize| {
         usage
@@ -1192,7 +1197,8 @@ fn php_eval_may_read_every_variable_of_its_scope() {
     let table = table(source);
     let usage = Usage::build(&table, &root.root(), usize::MAX, &|| false).expect("usage");
     let used = |name: &str| {
-        let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, name).is_some())
+        let scope = (0..table.scopes.len())
+            .position(|scope| table.bindings.of(scope as u32, name).is_some())
             .expect("a scope binding it") as u32;
         usage
             .facts(BindingId {
@@ -1220,7 +1226,8 @@ fn php_unseen_reads_leave_bindings_unknown() {
     let table = table(source);
     let usage = Usage::build(&table, &root.root(), usize::MAX, &|| false).expect("usage");
     let used = |name: &str| {
-        let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, name).is_some())
+        let scope = (0..table.scopes.len())
+            .position(|scope| table.bindings.of(scope as u32, name).is_some())
             .expect("a scope binding it") as u32;
         usage
             .facts(BindingId {
@@ -1249,7 +1256,8 @@ fn php_use_copy_of_an_array_is_unused_when_only_appended_to() {
         let root = GrammarDialect::Php.ast_grep(&source);
         let table = table(&source);
         let usage = Usage::build(&table, &root.root(), usize::MAX, &|| false).expect("usage");
-        let closure = (0..table.scopes.len()).rposition(|scope| table.bindings.of(scope as u32, "$data").is_some())
+        let closure = (0..table.scopes.len())
+            .rposition(|scope| table.bindings.of(scope as u32, "$data").is_some())
             .expect("the closure binds $data") as u32;
         usage
             .facts(BindingId {

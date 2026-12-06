@@ -130,13 +130,21 @@
 // kind nk. cel_is(q, k) closes them over the run. Its rows are symbols alone, and it spans files on purpose: a task's
 // decorator names an app another module binds, a model derives from a base another module declares. Declared
 // cross_file; each rule's output reads it for the needs of the nodes it reports, so no node leaves its file.
-.decl cel_is_if(q: symbol, k: symbol, nq: symbol, nk: symbol)
-.decl cel_is(q: symbol, k: symbol) cross_file
+.decl py_names__own_def(q: symbol, m: symbol)
+.decl cel_calls_at(d: doc, f: symbol, g: symbol) staged
+cel_calls_at(d, q, g) :- owner(c, f), docof(c, d), pt_scope_tm(f, q), call_target(c, g).
+.decl cel_reach(f: symbol, g: symbol) cross_file staged
+cel_reach(f, g) :- cel_calls_at(_, f, g).
+cel_reach(f, h) :- cel_reach(f, g), cel_calls_at(_, g, h).
+
+.decl cel_is_if(d: doc, q: symbol, k: symbol, nq: symbol, nk: symbol)
+.decl cel_is(q: symbol, k: symbol) cross_file staged
 cel_is("", "").
-cel_is(q, k) :- cel_is_if(q, k, nq, nk), cel_is(nq, nk).
+cel_is(q, "task_cls") :- cel_task_class_q(q).
+cel_is(q, k) :- cel_is_if(_, q, k, nq, nk), cel_is(nq, nk).
 // Some document of the run imports SQLAlchemy, SQLModel or Flask-SQLAlchemy: a repository fact, so a name guess
 // (sa_session_guess) holds through it.
-cel_is("", "sa_run") :- sa_lib_module(_).
+cel_is("", "sa_run") :- sa_lib_module(_, _).
 
 // ---- names -------------------------------------------------------------------------------------------------------
 // cel_sym(e, q): sym_of, plus a module-level variable read in its own module (`app = Celery()` then `@app.task` in the
@@ -149,10 +157,11 @@ cel_sym(e, @dot(q, a)) :- attr_of(e, o, a), unparen(o, u), cel_sym(u, q).
 // names). cel_run_var(e, q): q is a module variable of the run: `m.x` with m a module of the run that neither defines
 // nor imports x (the phase hands on no assignment). cel_run_sym(e, q): either.
 .decl cel_run_def(e: node, q: symbol)
-cel_run_def(e, q) :- cel_sym(e, q), docof(e, d), doc(d, p, _), py_names__reads_at(p, m), py_names__defined(m, q).
+cel_run_def(e, q) :- cel_sym(e, q), docof(e, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__own_def(q, _).
 .decl cel_run_var(e: node, q: symbol)
-cel_run_var(e, q) :- cel_sym(e, q), split_dot(q, m, x), docof(e, d), doc(d, p, _), py_names__reads_at(p, m),
-    !py_names__defined(m, q), !py_names__exports(m, x, _).
+cel_run_var(e, q) :- cel_sym(e, q), split_dot(q, m, _), docof(e, d), doc(d, p, _), py_names__reads_at(p, m),
+    !cel_run_def(e, q), !py_names__exported_name(q).
 .decl cel_run_sym(e: node, q: symbol)
 cel_run_sym(e, q) :- cel_run_def(e, q).
 cel_run_sym(e, q) :- cel_run_var(e, q).
@@ -166,7 +175,8 @@ cel_class_base(c, q) :- kind(c, "class_definition"), field(c, "superclasses", al
 // modules e's file names; bases resolved as class_base resolves them).
 .decl cel_derives(e: node, b: symbol)
 cel_derives(e, q) :- cel_sym(e, q).
-cel_derives(e, b) :- cel_sym(e, q), docof(e, d), doc(d, p, _), py_names__reads_at(p, m), py_names__ancestor(m, q, b).
+cel_derives(e, b) :- cel_sym(e, q), docof(e, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__ancestor(q, _, b).
 // cel_module_var(q, v): a module-level `x = v` binds the module attribute q.
 .decl cel_module_var(q: symbol, v: node)
 cel_module_var(@dot(mq, x), v) :- modnode(_, m), modname(m, mq), asg(m, x, v, _).
@@ -188,12 +198,12 @@ cel_app_value(v, fq, "app_factory") :- unparen(v, k), kind(k, "call"), field(k, 
 .decl cel_app_call(v: node)
 cel_app_call(v) :- unparen(v, k), kind(k, "call"), field(k, "function", f), cel_app_cls_ref(f).
 // A run function returns a Celery app (directly, or a local name bound to one).
-cel_is_if(gq, "app_factory", nq, nk) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef),
-    cel_app_value(v, nq, nk), qualname(g, gq).
-cel_is_if(gq, "app_factory", nq, nk) :- kind(r, "return_statement"), child(r, v, 0), unparen(v, u),
-    kind(u, "identifier"), text(u, x), nearest(r, g, fdef), asg(g, x, w, _), cel_app_value(w, nq, nk), qualname(g, gq).
+cel_is_if(d, gq, "app_factory", nq, nk) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef),
+    cel_app_value(v, nq, nk), qualname(g, gq), docof(g, d).
+cel_is_if(d, gq, "app_factory", nq, nk) :- kind(r, "return_statement"), child(r, v, 0), unparen(v, u),
+    kind(u, "identifier"), text(u, x), nearest(r, g, fdef), asg(g, x, w, _), cel_app_value(w, nq, nk), qualname(g, gq), docof(g, d).
 // A module-level Celery app: `app = Celery(...)` (or a subclass of Celery), in any module of the run.
-cel_is_if(q, "app", nq, nk) :- cel_module_var(q, v), cel_app_value(v, nq, nk).
+cel_is_if(d, q, "app", nq, nk) :- cel_module_var(q, v), cel_app_value(v, nq, nk), docof(v, d).
 // cel_run_bound(e): name e resolves to a definition of the run (a def, class or module variable, through imports),
 // or to an assignment in its own function: what it holds is known, so its spelling says nothing.
 .decl cel_run_bound(e: node)
@@ -234,8 +244,8 @@ cel_task_fn(e, "", "") :- sym_of(e, q), !cel_run_sym(e, q), !prefix("celery.", q
     (split_dot(q, _, "task") ; split_dot(q, _, "shared_task")), docof(e, d), cel_celery_doc(d).
 // A run function that applies a Celery task decorator in its body (`def task(**kw): return app.task(**kw)`), so
 // `@task(...)` registers a Celery task; a module name bound to a task decorator.
-cel_is_if(gq, "task_fn", nq, nk) :- cel_task_wrapper(g, nq, nk), qualname(g, gq).
-cel_is_if(q, "task_fn", nq, nk) :- cel_module_var(q, v), unparen(v, u), cel_task_fn(u, nq, nk).
+cel_is_if(d, gq, "task_fn", nq, nk) :- cel_task_wrapper(g, nq, nk), qualname(g, gq), docof(g, d).
+cel_is_if(d, q, "task_fn", nq, nk) :- cel_module_var(q, v), unparen(v, u), cel_task_fn(u, nq, nk), docof(v, d).
 .decl cel_task_wrapper(g: node, nq: symbol, nk: symbol)
 cel_task_wrapper(g, nq, nk) :- kind(g, "function_definition"), field(g, "body", b), within(n, b), kind(n, "call"),
     field(n, "function", f), cel_task_fn(f, nq, nk).
@@ -248,7 +258,7 @@ cel_task_decorator(f, m, nq, nk) :- kind(f, "function_definition"), decorator(f,
     field(m, "function", fn), cel_task_fn(fn, nq, nk).
 .decl cel_task(f: node, nq: symbol, nk: symbol)
 cel_task(f, nq, nk) :- cel_task_decorator(f, _, nq, nk).
-cel_is_if(fq, "task", nq, nk) :- cel_task(f, nq, nk), qualname(f, fq).
+cel_is_if(d, fq, "task", nq, nk) :- cel_task(f, nq, nk), qualname(f, fq), docof(f, d).
 .decl cel_task_option(f: node, k: symbol, v: node, nq: symbol, nk: symbol)
 cel_task_option(f, k, v, nq, nk) :- cel_task_decorator(f, m, nq, nk), kind(m, "call"), call_arg(m, -1, k, v).
 .decl cel_task_flag(f: node, k: symbol, nq: symbol, nk: symbol)
@@ -295,12 +305,11 @@ cel_task_obj(v, q, "task_cls") :- unparen(v, k), kind(k, "call"), field(k, "func
     (cel_task_class_q(q) ; cel_run_def(f, q)).
 cel_task_obj(v, nq, nk) :- unparen(v, k), cel_task_ref(k, nq, nk), kind(k, "call").
 // A module name bound to a task object.
-cel_is_if(q, "task", nq, nk) :- cel_module_var(q, v), cel_task_obj(v, nq, nk).
+cel_is_if(d, q, "task", nq, nk) :- cel_module_var(q, v), cel_task_obj(v, nq, nk), docof(v, d).
 // cel_task_class_q(q): celery's Task; "task_cls" also holds of a class of the run deriving from it.
 .decl cel_task_class_q(q: symbol)
 cel_task_class_q("celery.Task"). cel_task_class_q("celery.app.task.Task").
-cel_is_if(q, "task_cls", "", "") :- cel_task_class_q(q).
-cel_is_if(q, "task_cls", b, "task_cls") :- class_def(c, q), cel_class_base(c, b).
+cel_is_if(d, q, "task_cls", b, "task_cls") :- class_def(c, q), cel_class_base(c, b), docof(c, d).
 .decl cel_send_method(m: symbol)
 cel_send_method("delay"). cel_send_method("apply_async").
 .decl cel_send(c: node, m: symbol, nq: symbol, nk: symbol)
@@ -420,23 +429,23 @@ sa_model_lib("flask_appbuilder.Model"). sa_model_lib("flask_appbuilder.models.sq
 sa_declarative_fn("sqlalchemy.orm.declarative_base"). sa_declarative_fn("sqlalchemy.ext.declarative.declarative_base").
 // "sa_root": a declarative base of the run: a class deriving from a sa_decl_lib class, or a module name bound to
 // `declarative_base()` or to `registry().generate_base()`.
-cel_is_if(q, "sa_root", "", "") :- class_def(c, q), cel_class_base(c, b), sa_decl_lib(b).
-cel_is_if(q, "sa_root", "", "") :- cel_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
-    sym_of(f, fq), sa_declarative_fn(fq).
-cel_is_if(q, "sa_root", "", "") :- cel_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
-    attr_of(f, _, "generate_base").
+cel_is_if(d, q, "sa_root", "", "") :- class_def(c, q), cel_class_base(c, b), sa_decl_lib(b), docof(c, d).
+cel_is_if(d, q, "sa_root", "", "") :- cel_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
+    sym_of(f, fq), sa_declarative_fn(fq), docof(v, d).
+cel_is_if(d, q, "sa_root", "", "") :- cel_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
+    attr_of(f, _, "generate_base"), docof(v, d).
 // "sa_flask_db": a module-level Flask-SQLAlchemy object, `db = SQLAlchemy(...)`, whose `db.Model` is a model base.
-cel_is_if(q, "sa_flask_db", "", "") :- cel_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
-    sym_of(f, fq), (fq = "flask_sqlalchemy.SQLAlchemy" ; fq = "flask_sqlalchemy.extension.SQLAlchemy").
+cel_is_if(d, q, "sa_flask_db", "", "") :- cel_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
+    sym_of(f, fq), (fq = "flask_sqlalchemy.SQLAlchemy" ; fq = "flask_sqlalchemy.extension.SQLAlchemy"), docof(v, d).
 // "sa_model": a class of the run with a mapped base among its bases, through the run's classes (a linear closure
 // over symbols): a declarative base of the run, flask_appbuilder's Model, a Flask-SQLAlchemy `db.Model`, or a
 // SQLModel class declared `table=True`. "sa_model_conc": such a class that is not `__abstract__`.
-cel_is_if(q, "sa_model", b, "sa_root") :- class_def(c, q), cel_class_base(c, b).
-cel_is_if(q, "sa_model", "", "") :- class_def(c, q), cel_class_base(c, b), sa_model_lib(b).
-cel_is_if(q, "sa_model", dq, "sa_flask_db") :- class_def(c, q), cel_class_base(c, b), split_dot(b, dq, "Model").
-cel_is_if(q, "sa_model", b, "sa_model") :- class_def(c, q), cel_class_base(c, b).
-cel_is_if(q, "sa_model", "", "") :- class_def(c, q), class_base(c, "sqlmodel.SQLModel"), sa_table_kw(c).
-cel_is_if(q, "sa_model_conc", q, "sa_model") :- class_def(c, q), !sa_abstract(c).
+cel_is_if(d, q, "sa_model", b, "sa_root") :- class_def(c, q), cel_class_base(c, b), docof(c, d).
+cel_is_if(d, q, "sa_model", "", "") :- class_def(c, q), cel_class_base(c, b), sa_model_lib(b), docof(c, d).
+cel_is_if(d, q, "sa_model", dq, "sa_flask_db") :- class_def(c, q), cel_class_base(c, b), split_dot(b, dq, "Model"), docof(c, d).
+cel_is_if(d, q, "sa_model", b, "sa_model") :- class_def(c, q), cel_class_base(c, b), docof(c, d).
+cel_is_if(d, q, "sa_model", "", "") :- class_def(c, q), class_base(c, "sqlmodel.SQLModel"), sa_table_kw(c), docof(c, d).
+cel_is_if(d, q, "sa_model_conc", q, "sa_model") :- class_def(c, q), !sa_abstract(c), docof(c, d).
 .decl sa_table_kw(c: node)
 sa_table_kw(c) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, ka, _),
     kind(ka, "keyword_argument"), field(ka, "name", n), text(n, "table"), field(ka, "value", v), kind(v, "true").
@@ -478,9 +487,9 @@ sa_maker_fn("sqlalchemy.ext.asyncio.async_scoped_session").
 sa_maker_value(v) :- unparen(v, k), kind(k, "call"), field(k, "function", f), sym_of(f, q), sa_maker_fn(q).
 // "sa_maker": a module variable bound to a session factory; "sa_scoped": one bound to a scoped_session registry,
 // itself a session.
-cel_is_if(q, "sa_maker", "", "") :- cel_module_var(q, v), sa_maker_value(v).
-cel_is_if(q, "sa_scoped", "", "") :- cel_module_var(q, v), unparen(v, k), field(k, "function", f), sym_of(f, fq),
-    (fq = "sqlalchemy.orm.scoped_session" ; fq = "sqlalchemy.ext.asyncio.async_scoped_session").
+cel_is_if(d, q, "sa_maker", "", "") :- cel_module_var(q, v), sa_maker_value(v), docof(v, d).
+cel_is_if(d, q, "sa_scoped", "", "") :- cel_module_var(q, v), unparen(v, k), field(k, "function", f), sym_of(f, fq),
+    (fq = "sqlalchemy.orm.scoped_session" ; fq = "sqlalchemy.ext.asyncio.async_scoped_session"), docof(v, d).
 // sa_maker_ref(e, nq, nk): e names a session factory: a module variable or a local bound to one.
 .decl sa_maker_ref(e: node, nq: symbol, nk: symbol)
 sa_maker_ref(e, q, "sa_maker") :- cel_run_var(e, q).
@@ -500,15 +509,15 @@ sa_session_value(v, q, "sa_flask_db") :- unparen(v, k), attr_of(k, o, "session")
 sa_session_value(v, nq, nk) :- unparen(v, k), kind(k, "await"), child(k, c, 0), sa_session_value(c, nq, nk).
 sa_session_value(v, q, "sa_session_fn") :- unparen(v, k), kind(k, "call"), field(k, "function", f), cel_run_def(f, q).
 // "sa_session_fn": a run function that returns or yields a session (or a local name bound to one).
-cel_is_if(gq, "sa_session_fn", nq, nk) :- (kind(r, "return_statement") ; kind(r, "yield")), child(r, v, 0),
-    nearest(r, g, fdef), kind(g, "function_definition"), sa_session_value(v, nq, nk), qualname(g, gq).
-cel_is_if(gq, "sa_session_fn", nq, nk) :- (kind(r, "return_statement") ; kind(r, "yield")), child(r, v, 0),
+cel_is_if(d, gq, "sa_session_fn", nq, nk) :- (kind(r, "return_statement") ; kind(r, "yield")), child(r, v, 0),
+    nearest(r, g, fdef), kind(g, "function_definition"), sa_session_value(v, nq, nk), qualname(g, gq), docof(g, d).
+cel_is_if(d, gq, "sa_session_fn", nq, nk) :- (kind(r, "return_statement") ; kind(r, "yield")), child(r, v, 0),
     nearest(r, g, fdef), kind(g, "function_definition"), unparen(v, u), kind(u, "identifier"), text(u, x),
-    asg(g, x, w, _), sa_session_value(w, nq, nk), qualname(g, gq).
+    asg(g, x, w, _), sa_session_value(w, nq, nk), qualname(g, gq), docof(g, d).
 // "sa_session_var": a module variable bound to a session (`db_session = scoped_session(...)`); "sa_session_alias":
 // one bound to an annotation naming a session class (`SessionDep = Annotated[Session, Depends(get_db)]`).
-cel_is_if(q, "sa_session_var", nq, nk) :- cel_module_var(q, v), sa_session_value(v, nq, nk).
-cel_is_if(q, "sa_session_alias", "", "") :- cel_module_var(q, v), (n = v ; within(n, v)), sa_session_cls_ref(n).
+cel_is_if(d, q, "sa_session_var", nq, nk) :- cel_module_var(q, v), sa_session_value(v, nq, nk), docof(v, d).
+cel_is_if(d, q, "sa_session_alias", "", "") :- cel_module_var(q, v), (n = v ; within(n, v)), sa_session_cls_ref(n), docof(v, d).
 // sa_session_proven(e, nq, nk): e is a session by what binds it: a session value; a name its own scope binds to one
 // (an assignment, or `with <value> as name`); a module variable bound to one ("sa_session_var"); a parameter
 // annotated with a session class, directly, inside the annotation (`Annotated[Session, Depends(...)]`) or through a
@@ -547,10 +556,10 @@ sa_with_alias(e, v) :- kind(e, "identifier"), text(e, x), kind(wi, "with_item"),
 sa_session_guess(e) :- kind(e, "identifier"), text(e, x), (suffix("session", x) ; suffix("Session", x)),
     !sa_not_session(e).
 sa_session_guess(e) :- attr_of(e, _, x), (suffix("session", x) ; suffix("Session", x)), !sa_not_session(e).
-.decl sa_lib_module(m: symbol)
-sa_lib_module(m) :- import_alias(_, _, m, _, _), (m = "sqlalchemy" ; prefix("sqlalchemy.", m) ; m = "sqlmodel" ;
+.decl sa_lib_module(d: doc, m: symbol) staged
+sa_lib_module(d, m) :- import_alias(i, _, m, _, _), docof(i, d), (m = "sqlalchemy" ; prefix("sqlalchemy.", m) ; m = "sqlmodel" ;
     prefix("sqlmodel.", m) ; m = "flask_sqlalchemy" ; prefix("flask_sqlalchemy.", m)).
-sa_lib_module(m) :- kind(i, "import_from_statement"), module_text(i, m), (m = "sqlalchemy" ;
+sa_lib_module(d, m) :- kind(i, "import_from_statement"), docof(i, d), module_text(i, m), (m = "sqlalchemy" ;
     prefix("sqlalchemy.", m) ; m = "sqlmodel" ; prefix("sqlmodel.", m) ; m = "flask_sqlalchemy" ;
     prefix("flask_sqlalchemy.", m)).
 // sa_not_session(e): what binds e is known and is not a session: a parameter annotated with a type that names no
@@ -668,16 +677,16 @@ sa_select_model(s, nq, nk) :- unparen(s, e), kind(e, "call"), field(e, "function
     sa_query_method(m), sa_select_model(o, nq, nk).
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl cel_test_doc(d: number)
+.decl cel_test_doc(d: doc)
 cel_test_doc(d) :- doc(d, _, _), (path_part(d, "tests") ; path_part(d, "test") ; path_part(d, "testing") ;
     path_part(d, "unittests")).
 cel_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s) ; glob("*_test.py", s) ;
     s = "tests.py" ; s = "test.py" ; s = "conftest.py").
-.decl cel_django_doc(d: number)
+.decl cel_django_doc(d: doc)
 cel_django_doc(d) :- import_alias(i, _, m, _, _), (m = "django" ; prefix("django.", m)), docof(i, d).
 cel_django_doc(d) :- kind(i, "import_from_statement"), module_text(i, m), (m = "django" ; prefix("django.", m)),
     docof(i, d).
-.decl cel_celery_doc(d: number)
+.decl cel_celery_doc(d: doc)
 cel_celery_doc(d) :- import_alias(i, _, m, _, _), (m = "celery" ; prefix("celery.", m)), docof(i, d).
 cel_celery_doc(d) :- kind(i, "import_from_statement"), module_text(i, m), (m = "celery" ; prefix("celery.", m)),
     docof(i, d).

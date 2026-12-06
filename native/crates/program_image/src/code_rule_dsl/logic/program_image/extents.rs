@@ -2,12 +2,29 @@
 //! once placed, keeps its address while the region grows. An index is found in its extent with one count of leading
 //! zeros. A built image is laid out as one extent a region (`Writer`); this form is for regions growing in memory.
 
-#[derive(Clone)]
 pub struct Extents<T> {
     /// The first extent holds `1 << shift` items.
     shift: u32,
     ext: Vec<Vec<T>>,
     len: usize,
+}
+
+impl<T: Copy> Clone for Extents<T> {
+    fn clone(&self) -> Self {
+        // Each extent k holds `1 << (shift + k)` items: `Vec::clone` shrinks capacity to `len`, which would cause
+        // `push` to spill early into extent k+1 and disagree with `place(i)`. Preserve each extent's full capacity.
+        let ext = self
+            .ext
+            .iter()
+            .enumerate()
+            .map(|(k, e)| {
+                let mut copy = Vec::with_capacity(1usize << (self.shift as usize + k));
+                copy.extend_from_slice(e);
+                copy
+            })
+            .collect();
+        Extents { shift: self.shift, ext, len: self.len }
+    }
 }
 
 pub const MAX_EXTENTS: usize = 32;
@@ -22,13 +39,16 @@ impl<T: Copy> Extents<T> {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    fn last_cap(&self) -> usize {
+        1usize << (self.shift as usize + self.ext.len() - 1)
+    }
     fn grow(&mut self) {
         let k = self.ext.len();
         assert!(k < MAX_EXTENTS, "a region of more than {MAX_EXTENTS} extents");
         self.ext.push(Vec::with_capacity(1 << (self.shift as usize + k)));
     }
     pub fn push(&mut self, x: T) {
-        if self.ext.last().is_none_or(|e| e.len() == e.capacity()) {
+        if self.ext.is_empty() || self.ext.last().expect("an extent").len() == self.last_cap() {
             self.grow();
         }
         self.ext.last_mut().expect("an extent").push(x);
@@ -37,11 +57,12 @@ impl<T: Copy> Extents<T> {
     /// Appends `xs`, filling the last extent, then new ones: never a copy of what is held.
     pub fn extend(&mut self, mut xs: &[T]) {
         while !xs.is_empty() {
-            if self.ext.last().is_none_or(|e| e.len() == e.capacity()) {
+            if self.ext.is_empty() || self.ext.last().expect("an extent").len() == self.last_cap() {
                 self.grow();
             }
+            let cap = self.last_cap();
             let last = self.ext.last_mut().expect("an extent");
-            let n = (last.capacity() - last.len()).min(xs.len());
+            let n = (cap - last.len()).min(xs.len());
             last.extend_from_slice(&xs[..n]);
             xs = &xs[n..];
             self.len += n;

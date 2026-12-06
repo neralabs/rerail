@@ -79,7 +79,9 @@ impl StorageMaintenance {
         use rerail_accel::upkeep::register;
         let jobs = vec![
             register(Box::new(Collect::new(&store))),
-            register(Box::new(crate::content_store::upkeep::MemoSweep::new(store.database_path()))),
+            register(Box::new(crate::content_store::upkeep::MemoSweep::new(
+                store.database_path(),
+            ))),
             register(Box::new(SearchIndex::new(&store))),
             register(Box::new(SqliteFile::new(
                 store.database_path(),
@@ -323,15 +325,15 @@ fn decode_stored_tape(
     };
     let source = std::str::from_utf8(&unindexed.source).ok()?.to_owned();
     let image = tape::TapeImage::from_bytes(&unindexed.image, &grammar).ok()?;
-    let lines = Arc::new(image.lines(&source, crate::code_rule_dsl::lines::terminators(language), false));
+    let lines = Arc::new(image.lines(
+        &source,
+        crate::code_rule_dsl::lines::terminators(language),
+        false,
+    ));
     let image = tape::FileImage::single(image, &source);
-    tape::TapeDoc::restore_with_lines(
-        Arc::new(source.into()),
-        grammar,
-        &image,
-        lines,
-        &|| stop.load(Ordering::Acquire),
-    )
+    tape::TapeDoc::restore_with_lines(Arc::new(source.into()), grammar, &image, lines, &|| {
+        stop.load(Ordering::Acquire)
+    })
     .ok()
 }
 
@@ -444,9 +446,16 @@ pub(super) fn attach_storage(
     );
     let registered = if transient {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let invocation = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let invocation = format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
         owner.push_str(&invocation);
-        discovered.worktree_root.join("rerail-invocations").join(invocation)
+        discovered
+            .worktree_root
+            .join("rerail-invocations")
+            .join(invocation)
     } else {
         discovered.worktree_root.clone()
     };

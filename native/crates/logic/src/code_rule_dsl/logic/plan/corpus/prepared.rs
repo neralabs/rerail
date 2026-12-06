@@ -480,8 +480,7 @@ fn prepared_from(
         }
         false => {
             let _s = crate::code_rule_dsl::logic::profile::span(|| "split the lowered program".into());
-            let split = crate::code_rule_dsl::typing::file_local::programs_of(version.clone())?;
-            split
+            crate::code_rule_dsl::typing::file_local::programs_of(version.clone())?
         }
     };
     // The memo's strata, when the program was kept with them; else the first run makes them.

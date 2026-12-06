@@ -317,6 +317,7 @@ fn store_c_tile<T: Copy>(src: &[T; 256], c: &mut [T], ldc: usize, lc: Layout, ro
 }
 
 /// Level-2 64×64 GEMM tile (`ukl_gemm_tile_f32` equivalent): `C[64×64] += A[64×K] · B[K×64]` (row-major A/B).
+#[allow(clippy::too_many_arguments)] // Standard BLAS GEMM signature (c, ldc, layout, a, lda, b, ldb, k).
 pub fn gemm_tile_f32(c: &mut [f32], ldc: usize, lc: Layout, a: &[f32], lda: usize, b: &[f32], ldb: usize, k: usize) {
     let mut tile = [0.0f32; 256];
     for bi in 0..4 {
@@ -332,6 +333,7 @@ pub fn gemm_tile_f32(c: &mut [f32], ldc: usize, lc: Layout, a: &[f32], lda: usiz
 }
 
 /// Level-2 64×64 GEMM tile (`ukl_gemm_tile_f16` equivalent): `C[64×64 f32] += A[64×K f16] · B[K×64 f16]`.
+#[allow(clippy::too_many_arguments)] // Standard BLAS GEMM signature (c, ldc, layout, a, lda, b, ldb, k).
 pub fn gemm_tile_f16(c: &mut [f32], ldc: usize, lc: Layout, a: &[u16], lda: usize, b: &[u16], ldb: usize, k: usize) {
     let mut tile = [0.0f32; 256];
     for bi in 0..4 {
@@ -347,6 +349,7 @@ pub fn gemm_tile_f16(c: &mut [f32], ldc: usize, lc: Layout, a: &[u16], lda: usiz
 }
 
 /// Level-2 64×64 GEMM tile (`ukl_gemm_tile_bf16` equivalent): `C[64×64 f32] += A[64×K bf16] · B[K×64 bf16]`.
+#[allow(clippy::too_many_arguments)] // Standard BLAS GEMM signature (c, ldc, layout, a, lda, b, ldb, k).
 pub fn gemm_tile_bf16(c: &mut [f32], ldc: usize, lc: Layout, a: &[u16], lda: usize, b: &[u16], ldb: usize, k: usize) {
     let mut tile = [0.0f32; 256];
     for bi in 0..4 {
@@ -362,6 +365,7 @@ pub fn gemm_tile_bf16(c: &mut [f32], ldc: usize, lc: Layout, a: &[u16], lda: usi
 }
 
 /// Level-2 64×64 GEMM tile (`ukl_gemm_tile_i8` equivalent): `C[64×64 i32] += A[64×K i8] · B[K×64 i8]`.
+#[allow(clippy::too_many_arguments)] // Standard BLAS GEMM signature (c, ldc, layout, a, lda, b, ldb, k).
 pub fn gemm_tile_i8(c: &mut [i32], ldc: usize, lc: Layout, a: &[i8], lda: usize, b: &[i8], ldb: usize, k: usize) {
     let mut tile = [0i32; 256];
     for bi in 0..4 {
@@ -377,6 +381,7 @@ pub fn gemm_tile_i8(c: &mut [i32], ldc: usize, lc: Layout, a: &[i8], lda: usize,
 }
 
 /// Level-2 64×64 1-bit GEMM tile (`ukl_gemm_tile_b1` equivalent): `C[64×64 i32] += popcount(A[64×kw] & B[64×kw])`.
+#[allow(clippy::too_many_arguments)] // Standard BLAS GEMM signature (c, ldc, layout, a, lda, b, ldb, k_words).
 pub fn gemm_tile_b1(c: &mut [i32], ldc: usize, lc: Layout, a: &[u64], lda: usize, b: &[u64], ldb: usize, k_words: usize) {
     let mut tile = [0i32; 256];
     for bi in 0..4 {

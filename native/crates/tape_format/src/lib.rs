@@ -184,8 +184,8 @@ const KEY_LACKS: u32 = u32::MAX;
 fn any_lacks(numbers: &[u32]) -> bool {
     use rerail_simd::prelude::*;
     let lacks = u32x8::splat(KEY_LACKS);
-    let mut chunks = numbers.chunks_exact(8);
-    chunks.by_ref().any(|c| u32x8::from_slice(c).simd_eq(lacks).any()) || chunks.remainder().contains(&KEY_LACKS)
+    let (chunks, rem) = numbers.as_chunks::<8>();
+    chunks.iter().any(|c| u32x8::from_slice(c).simd_eq(lacks).any()) || rem.contains(&KEY_LACKS)
 }
 
 /// A thread's numbers of keys in a target's table, for the nodes its writers pass on (`Writer::pass`): at a key, its
@@ -647,7 +647,10 @@ impl Drop for Passing {
         let numbers = std::mem::replace(&mut self.numbers, ThreadNumbers { table: Vec::new(), asked: Vec::new(), by: None });
         let (mut window, mut sizes, mut ends, mut open) =
             (std::mem::take(&mut self.window), std::mem::take(&mut self.sizes), std::mem::take(&mut self.ends), std::mem::take(&mut self.open));
-        (window.clear(), sizes.clear(), ends.clear(), open.clear());
+        window.clear();
+        sizes.clear();
+        ends.clear();
+        open.clear();
         let _ = FREE.try_with(|f| {
             let mut f = f.borrow_mut();
             f.numbers = Some(numbers);
@@ -1295,7 +1298,8 @@ impl<L: Layout> Writer<L> {
     /// close: every node is closed before `finish_16`. Its code is written when it is committed.
     #[inline(always)]
     pub fn push(&mut self, key: u32, start: u32) -> usize {
-        debug_assert!((key as usize) < ID_SLOTS);
+        // Keys may carry supertype class bits above `CLASS_SHIFT` (decision 0698), beyond `ID_SLOTS`;
+        // `ThreadNumbers::of` / `ask` handles out-of-table keys directly.
         let node = self.n;
         let c = node - self.base;
         if c == self.cap {
@@ -1989,7 +1993,7 @@ mod tests {
                 w.commit();
             }
             w.close(root, source.len() as u32);
-            w.finish_16().ok().expect("a tape").expect("format 16").nodes.expect("the record").code
+            w.finish_16().expect("a tape").expect("format 16").nodes.expect("the record").code
         };
         for format in [Format::F17P, Format::F16] {
             for (number, flipped) in [(&same, false), (&other, true), (&same, false), (&same, false), (&other, true)] {
@@ -2043,7 +2047,7 @@ mod tests {
             node(&mut next, &mut nodes, &mut pos, 0);
             let len = pos as usize + 1;
             let every = [1, 3, 40, 1_000][round % 4] as u64;
-            let source: Vec<u8> = (0..len).map(|i| if (i as u64 * 2_654_435_761) % every.max(2) == 0 { b'\n' } else { b'x' }).collect();
+            let source: Vec<u8> = (0..len).map(|i| if (i as u64 * 2_654_435_761).is_multiple_of(every.max(2)) { b'\n' } else { b'x' }).collect();
             let commits: Vec<bool> = (0..nodes.len()).map(|_| next(8) == 0).collect();
             for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
                 let write = |node_at_a_time: bool| {

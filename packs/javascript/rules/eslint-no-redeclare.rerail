@@ -18,7 +18,7 @@
 //   var a; class C { static { var a; } }   fine: two scopes
 // In a module or CommonJS file the top level is not the global scope, so `var Object` there is fine.
 // Option builtinGlobals (default true). Items with the setting `off` declare nothing.
-.violation no_redeclare(at: node, msg: symbol) code "no-redeclare" "{msg}"
+.violation no_redeclare(at: place, msg: symbol) code "no-redeclare" "{msg}"
     suppress eslint "no-redeclare"
     suppress oxlint "no-redeclare"
     suppress biome "lint/suspicious/noRedeclare"
@@ -53,10 +53,10 @@ comment_redeclares(c, x, cat("Remove this duplicate '", x, "' from the global co
 // item_name(c, x, g): g is the first name x in comment c's list. A name is what follows white space or a comma up to
 // the next white space, comma, colon or the comment's end (`/*globals a,b: off*/`: a, b, off), as ESLint's
 // `[\s,]name(?:$|[\s,:])` finds it.
-.decl item_name(c: node, x: symbol, g: node)
-item_name(c, x, g) :- comment_redeclares(c, x, _), item_token(c, g), text(g, x), node_line_number(g, l), node_start_column(g, k),
-    l * 1000000 + k = min lo * 1000000 + ko : { item_token(c, o), text(o, x), node_line_number(o, lo), node_start_column(o, ko) }.
-.decl item_token(c: node, g: node)
+.decl item_name(c: node, x: symbol, g: match)
+item_name(c, x, g) :- comment_redeclares(c, x, _), item_token(c, g), match_text(g, x), match_line_number(g, l), match_start_column(g, k),
+    l * 1000000 + k = min lo * 1000000 + ko : { item_token(c, o), match_text(o, x), match_line_number(o, lo), match_start_column(o, ko) }.
+.decl item_token(c: node, g: match)
 item_token(c, N) :- kind(c, "comment"), global_item(c, _, _, _), match_all("[\\s,](?<N>[^\\s,:*/]+)", c).
 
 // builtin_doc(d, x): with builtinGlobals, x is a built-in global of document d. A `/* global x */` comment

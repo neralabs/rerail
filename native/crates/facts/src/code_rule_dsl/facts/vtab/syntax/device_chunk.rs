@@ -321,7 +321,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     let lines = lines && dev_lines && dir_on_device.is_some();
     let locs = locs && dev_locs && dir_on_device.is_some();
     let sources = sources && dir_on_device.is_some();
-    Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
+    Some(ViewsInPlace { at, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
 }
 
 /// The reference of the directory at `at` in `block` (decision 0740): the block's descriptor as a kernel binds it

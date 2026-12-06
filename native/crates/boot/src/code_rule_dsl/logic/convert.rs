@@ -1233,6 +1233,8 @@ pub(in crate::code_rule_dsl) fn used_relations(prog: &Version) -> BTreeSet<Strin
 /// text.
 #[cfg(test)]
 pub(in crate::code_rule_dsl) fn library_line_used(prog: &Arc<Version>) -> Result<Arc<Version>, String> {
+    use super::program_facts::Field;
+    use super::program_image::{Builder, fields::ProgramFields};
     let used = used_relations(prog);
     let library = format!("{} ", front::LIBRARY);
     let settings: Vec<(String, String)> = ProgramFields::settings(&**prog)

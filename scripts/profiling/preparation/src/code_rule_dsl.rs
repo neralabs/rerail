@@ -10,6 +10,9 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+pub(crate) mod logic {
+    pub(crate) use crate::rerail_prof::code_rule_dsl::logic::profile;
+}
 pub(crate) mod profile {
     pub(crate) use crate::clock::thread_cpu_ns;
     pub(crate) use crate::memory;

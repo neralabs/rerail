@@ -495,17 +495,20 @@ fn gone_file(store: &Path, space: &[u8; 32], keys: &[(String, [u8; 32], i64)], f
 /// misses a key whose entry the commit writes, and never waits for the writer's commits. Registered as the wave's
 /// gather's keys are queued (`KeptGather::reserve`), in that order; let go once its space is queued no more, after its
 /// commit (`ContentStore::when_written`): a reader then reads the committed chain, which names its files.
+type MadeWave = (Vec<(String, u64)>, Vec<Arc<std::fs::File>>);
+type PendingWaveMap = HashMap<(PathBuf, [u8; 32]), Vec<Arc<PendingWave>>>;
+
 pub(super) struct PendingWave {
     order: u64,
     /// Its stage job, which a reader runs where no one has yet (`StageTask`); set as its gather closes.
     stage: std::sync::OnceLock<StageTask>,
     /// `None` while its files are made; then the files (name, tag), oldest first, with their locks (a sweep keeps
     /// them while held), or `None` where they show the commit wrongly (the reader waits for the commit, as before).
-    made: std::sync::Mutex<Option<Option<(Vec<(String, u64)>, Vec<Arc<std::fs::File>>)>>>,
+    made: std::sync::Mutex<Option<Option<MadeWave>>>,
 }
 
 impl PendingWave {
-    fn made(&self, files: Option<(Vec<(String, u64)>, Vec<Arc<std::fs::File>>)>) {
+    fn made(&self, files: Option<MadeWave>) {
         *self.made.lock().expect("a pending wave") = Some(files);
     }
 
@@ -519,7 +522,7 @@ impl PendingWave {
 /// as its writers are.
 #[derive(Default)]
 struct PendingKept {
-    waves: std::sync::Mutex<HashMap<(PathBuf, [u8; 32]), Vec<Arc<PendingWave>>>>,
+    waves: std::sync::Mutex<PendingWaveMap>,
     next: std::sync::atomic::AtomicU64,
 }
 

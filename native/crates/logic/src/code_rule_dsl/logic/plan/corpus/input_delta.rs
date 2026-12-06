@@ -22,9 +22,7 @@ pub(super) fn rows_of_documents(now: &dyn crate::code_rule_dsl::facts::vtab::Sou
         }
         rows.extend(now.lookup(0, &docs.iter().copied().collect::<Vec<_>>())?.into_iter().map(|r| r as u32));
     } else {
-        if now.range_indexed(0).is_none() {
-            return None;
-        }
+        now.range_indexed(0)?;
         for d in docs {
             rows.extend(now.range_lookup(0, Some((rerail_blocks::located::Located::of(*d, 0).0, true)), Some((rerail_blocks::located::Located::of(*d + 1, 0).0, false)))?.into_iter().map(|r| r as u32));
         }

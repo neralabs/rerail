@@ -1,5 +1,6 @@
 use super::steps::{UNKNOWN, UTIL_EXCEEDED, UTIL_STEPS_LEFT, UtilLimit};
 use crate::code_rule_dsl::budget;
+use crate::code_rule_dsl::file_input::FileInput;
 use crate::code_rule_dsl::identifier::{name_in, python_identifier};
 use crate::code_rule_dsl::language::adapter::pack as language_pack;
 use crate::code_rule_dsl::language::{Family, GrammarDialect};
@@ -8,7 +9,6 @@ use crate::code_rule_dsl::language::{
 };
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use crate::code_rule_dsl::literal::{Grammar, SubTree};
-use crate::code_rule_dsl::file_input::FileInput;
 use crate::code_rule_dsl::module_path::ModulePath;
 use crate::code_rule_dsl::scope::options::{DEFAULT_PYTHON_MINOR, LanguageOptions, PythonOptions};
 use crate::code_rule_dsl::scope::usage::Usage;
@@ -708,9 +708,10 @@ pub fn unparenthesized<'r, D: Doc>(
     mut node: Node<'r, D>,
 ) -> Node<'r, D> {
     while paren_kinds.contains(&node.kind_id()) {
-        let mut inner = node
-            .children()
-            .filter(|child| child.is_named() && !crate::code_rule_dsl::language::adapter::is_comment_kind(&child.kind()));
+        let mut inner = node.children().filter(|child| {
+            child.is_named()
+                && !crate::code_rule_dsl::language::adapter::is_comment_kind(&child.kind())
+        });
         let (Some(expression), None) = (inner.next(), inner.next()) else {
             break;
         };
@@ -871,7 +872,16 @@ pub type ValueKey = (usize, usize);
 /// object's), never a process's.
 #[derive(Default)]
 pub struct BuiltTables {
-    tables: parking_lot::Mutex<rustc_hash::FxHashMap<u64, Vec<(Arc<crate::code_rule_dsl::tape::Text>, Option<Arc<ModulePath>>, Arc<ScopeTable>)>>>,
+    tables: parking_lot::Mutex<
+        rustc_hash::FxHashMap<
+            u64,
+            Vec<(
+                Arc<crate::code_rule_dsl::tape::Text>,
+                Option<Arc<ModulePath>>,
+                Arc<ScopeTable>,
+            )>,
+        >,
+    >,
 }
 
 /// Tables taken instead of built, in the process (tests: `BuiltTables::taken`).
@@ -885,20 +895,32 @@ impl BuiltTables {
     }
 
     /// Keeps `table`, built for `module`, for the file of `source`.
-    pub fn keep(source: &Arc<crate::code_rule_dsl::tape::Text>, module: Option<Arc<ModulePath>>, table: ScopeTable) {
+    pub fn keep(
+        source: &Arc<crate::code_rule_dsl::tape::Text>,
+        module: Option<Arc<ModulePath>>,
+        table: ScopeTable,
+    ) {
         let key = Self::key(source.as_str());
         crate::code_rule_dsl::logic::profile::with_shared::<Self, _>(|kept| {
-            kept.tables.lock().entry(key).or_default().push((Arc::clone(source), module, Arc::new(table)));
+            kept.tables.lock().entry(key).or_default().push((
+                Arc::clone(source),
+                module,
+                Arc::new(table),
+            ));
         });
     }
 
     /// A table kept for a file of `source`'s text, and the module it was built for, taken from the run's.
-    pub fn take(source: &Arc<crate::code_rule_dsl::tape::Text>) -> Option<(Option<Arc<ModulePath>>, Arc<ScopeTable>)> {
+    pub fn take(
+        source: &Arc<crate::code_rule_dsl::tape::Text>,
+    ) -> Option<(Option<Arc<ModulePath>>, Arc<ScopeTable>)> {
         let key = Self::key(source.as_str());
         crate::code_rule_dsl::logic::profile::with_shared::<Self, _>(|kept| {
             let mut tables = kept.tables.lock();
             let same = tables.get_mut(&key)?;
-            let at = same.iter().position(|(text, _, _)| text.as_str() == source.as_str())?;
+            let at = same
+                .iter()
+                .position(|(text, _, _)| text.as_str() == source.as_str())?;
             let (_, module, table) = same.swap_remove(at);
             if same.is_empty() {
                 tables.remove(&key);
@@ -1093,7 +1115,8 @@ impl<'a, 'r, D: Doc> FileGates<'a, 'r, D> {
 
     /// The file's JSX runtime, as a query's `file.jsxRuntime` reads it. Derived once.
     pub fn jsx_runtime(&self) -> &JsxRuntime {
-        self.jsx_runtime.get_or_init(|| jsx_runtime_of(&self.root, self.file.package.as_deref()))
+        self.jsx_runtime
+            .get_or_init(|| jsx_runtime_of(&self.root, self.file.package.as_deref()))
     }
 }
 
@@ -1373,10 +1396,7 @@ pub fn table_reading(options: Option<&LanguageOptions>, python: Option<&PythonOp
 /// The usage index of `table`, `node`'s file's, built on first use and charged to the current
 /// clause's `maxVisitedNodes` once per file. `None` means the clause failed for the file
 /// (`UTIL_EXCEEDED` is set): a missing index must not read as "unused".
-pub fn file_usage<D: Doc>(
-    node: &Node<'_, D>,
-    table: &Arc<ScopeTable>,
-) -> Option<Arc<Usage>> {
+pub fn file_usage<D: Doc>(node: &Node<'_, D>, table: &Arc<ScopeTable>) -> Option<Arc<Usage>> {
     file_binding_index(node, table, false)
 }
 

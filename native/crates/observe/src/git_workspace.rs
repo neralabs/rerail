@@ -1,8 +1,8 @@
 //! In-process Git and worktree discovery through `gix`.
 //! Production code in this module never executes an external Git process.
 
-use rerail_store::Canonical as _;
 use crate::content_store::{GitTree, GitTreeEntry, HashKey};
+use rerail_store::Canonical as _;
 #[path = "git_snapshot.rs"]
 pub mod snapshot;
 
@@ -12,9 +12,9 @@ use std::fmt;
 #[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 #[cfg(unix)]
 use std::{
     ffi::CString,
@@ -78,9 +78,9 @@ const SIZE_PRESERVING_CONVERSIONS: [&str; 3] = ["filter", "ident", "working-tree
 #[path = "git_workspace/worktree_stat.rs"]
 mod worktree_stat;
 
+pub use worktree_stat::VolumeAnswers;
 #[cfg(windows)]
 pub use worktree_stat::recalls_data;
-pub use worktree_stat::VolumeAnswers;
 use worktree_stat::{WorktreeStat, stat_decides};
 pub use worktree_stat::{changed_before, file_clock};
 
@@ -628,7 +628,9 @@ fn search_ignored_path(
             ignored = !found.pattern.is_negative();
         }
     }
-    if let Some(found) = search.pattern_matching_relative_path(bytes.as_bstr(), Some(directory), case) {
+    if let Some(found) =
+        search.pattern_matching_relative_path(bytes.as_bstr(), Some(directory), case)
+    {
         ignored = !found.pattern.is_negative();
     }
     ignored
@@ -868,8 +870,16 @@ impl GitWorkspace {
         const COMMIT: u16 = 0o160000;
         let mut files: BTreeSet<String> = BTreeSet::new();
         for tree in &self.trees {
-            for entry in tree.entries.iter().filter(|e| e.mode & 0o170000 != TREE && e.mode & 0o170000 != COMMIT) {
-                files.insert(if tree.prefix.is_empty() { entry.name.clone() } else { format!("{}/{}", tree.prefix, entry.name) });
+            for entry in tree
+                .entries
+                .iter()
+                .filter(|e| e.mode & 0o170000 != TREE && e.mode & 0o170000 != COMMIT)
+            {
+                files.insert(if tree.prefix.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{}/{}", tree.prefix, entry.name)
+                });
             }
         }
         for overlay in &self.overlays {
@@ -1037,7 +1047,11 @@ pub fn discover(root: &Path) -> Result<GitWorkspace, DiscoveryError> {
 pub fn locations(root: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     let repository = crate::git_access::opener::open(root).ok()?;
     let canonical = |p: &Path| p.canonical().ok();
-    Some((canonical(repository.workdir()?)?, canonical(repository.git_dir())?, canonical(repository.common_dir())?))
+    Some((
+        canonical(repository.workdir()?)?,
+        canonical(repository.git_dir())?,
+        canonical(repository.common_dir())?,
+    ))
 }
 
 pub fn discover_under(root: &Path) -> Result<GitWorkspace, DiscoveryError> {
@@ -1758,7 +1772,6 @@ mod tests {
         run_git(root, &["commit", "-m", "initial"]);
     }
 
-
     fn fixture_directory(name: &str) -> PathBuf {
         static NEXT_FIXTURE: std::sync::atomic::AtomicUsize =
             std::sync::atomic::AtomicUsize::new(0);
@@ -1768,7 +1781,6 @@ mod tests {
             NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ))
     }
-
 
     /// A clean file's stat proves it holds its blob's bytes until something writes it. A write
     /// that keeps the size and puts the modification time back (`touch -r`) ends that proof on

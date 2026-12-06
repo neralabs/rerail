@@ -24,6 +24,6 @@ no_array_constructor(n) :- (kind(n, "call_expression"), field(n, "function", f) 
 // The fix: `[` + the text between the call's parentheses, as written + `]`; `new Array` alone becomes `[]`. The
 // applier indents an inserted text's later lines to the call's line, so that line's indentation is taken off first.
 to_literal(n) :- no_array_constructor(n), field(n, "arguments", a), text(a, s), match("(?s)\\((?<inner>.*)\\)", s),
-    docof(n, d), line(n, l), split_line(d, l, t), match("(?s)(?<ind>[ \\t]*).*", t),
+    docof(n, d), node_line_number(n, l), document_line_by_number(d, l, ln), line_text(ln, t), match("(?s)(?<ind>[ \\t]*).*", t),
     u = @replace_all(inner, cat("\n", ind), "\n") => replace(n, `[$u]`).
 to_literal(n) :- no_array_constructor(n), !field(n, "arguments", _) => replace(n, `[]`).

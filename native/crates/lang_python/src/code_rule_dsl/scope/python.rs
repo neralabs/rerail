@@ -6,14 +6,14 @@ use super::{
     Reading, Reference, ScopeKind, ScopeTable, Site, VALUE,
 };
 use crate::code_rule_dsl::identifier::python_name;
-use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::tree::Tree;
 use ast_grep_core::{Doc, Node};
+use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use std::sync::OnceLock;
 
-pub mod typedefs;
 mod sweep;
+pub mod typedefs;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use sweep::frame_sizes;
 
@@ -228,7 +228,11 @@ type Visit = Result<(), BuildError>;
 /// The name a Python identifier node (or a dotted name's part, an attribute) denotes.
 /// An ASCII document's names are NFKC already (V3).
 pub(crate) fn identifier<'r, S: Syntax<'r>>(node: &S) -> std::borrow::Cow<'r, str> {
-    if node.ascii() { node.text() } else { python_name(node.text()) }
+    if node.ascii() {
+        node.text()
+    } else {
+        python_name(node.text())
+    }
 }
 
 pub(crate) fn fields() -> &'static Fields {
@@ -249,11 +253,20 @@ fn same<'r, S: Syntax<'r>>(left: &S, right: Option<&S>) -> bool {
 
 /// Builds a Python file's table: Ruff's visit of the module, then its string type definitions.
 pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading: Reading) -> Visit {
-    visit_with(builder, root, reading, &mut crate::code_rule_dsl::scope::sweep::Nothing::default())
+    visit_with(
+        builder,
+        root,
+        reading,
+        &mut crate::code_rule_dsl::scope::sweep::Nothing::default(),
+    )
 }
 
 /// `visit`, `extra`'s handlers on the same sweep (Python's summary: `CallRules::summarize`).
-pub(crate) fn visit_with<'r, S: Syntax<'r>, H: crate::code_rule_dsl::scope::sweep::Sweep<'r, S, Error = BuildError>>(
+pub(crate) fn visit_with<
+    'r,
+    S: Syntax<'r>,
+    H: crate::code_rule_dsl::scope::sweep::Sweep<'r, S, Error = BuildError>,
+>(
     builder: &mut Builder,
     root: &S,
     reading: Reading,
@@ -263,7 +276,6 @@ pub(crate) fn visit_with<'r, S: Syntax<'r>, H: crate::code_rule_dsl::scope::swee
     builder.table.sort_references();
     string_type_definitions(builder, root, reading)
 }
-
 
 /// Orders each name's bindings as Ruff adds them: the body in order, then what function bodies
 /// bind into the scope (`nonlocal`, placeholders). Marks what a nested `nonlocal` rebinds.
@@ -455,11 +467,16 @@ impl Visitor<'_, '_> {
             (scope, false)
         };
         // A name its scope declares `global` stays marked (Ruff copies the flag down the chain).
-        let global = self.builder.table.bindings.of(scope, text).is_some_and(|bindings| {
-            bindings
-                .iter()
-                .any(|earlier| earlier.origin == Origin::Global && earlier.offset <= binding.offset)
-        });
+        let global = self
+            .builder
+            .table
+            .bindings
+            .of(scope, text)
+            .is_some_and(|bindings| {
+                bindings.iter().any(|earlier| {
+                    earlier.origin == Origin::Global && earlier.offset <= binding.offset
+                })
+            });
         // A method's `nonlocal __class__` names the class cell (Ruff's `DunderClassCell` scope
         // binds it): the binding is `nonlocal`, though no enclosing function holds it.
         let cell = !redirected

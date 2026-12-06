@@ -91,10 +91,10 @@ dfo_default(d, m) :- dfo_pdc_default(d, m).
 // dfo_alias_use_q(g): a field of a model of this file (not a settings model) names g, a module-level alias of another
 // module, in its annotation (lib/pydantic's pd_ann_global). dfo_alias_used(g): some file's model does: the alias's
 // module reads it by g, on purpose across files, holding no node.
-.decl dfo_alias_use_q(g: symbol)
-dfo_alias_use_q(g) :- pd_field(c, _, _, t), !pd_settings(c), pd_ann_global(t, g).
-.decl dfo_alias_used(g: symbol) cross_file
-dfo_alias_used(g) :- dfo_alias_use_q(g).
+.decl dfo_alias_use_q(d: doc, g: symbol) staged
+dfo_alias_use_q(d, g) :- pd_field(c, _, _, t), !pd_settings(c), pd_ann_global(t, g), docof(c, d).
+.decl dfo_alias_used(g: symbol) cross_file staged
+dfo_alias_used(g) :- dfo_alias_use_q(_, g).
 
 // dfo_private(c, d): model c's private attribute gets default d: `_x: T = d`, or `PrivateAttr(d)` /
 // `PrivateAttr(default=d)` assigned to `_x`, annotated or not.
@@ -168,13 +168,13 @@ dfo_not_volatile("random.getstate"). dfo_not_volatile("random.setstate"). dfo_no
 // `def utcnow(): return datetime.now(timezone.utc)`, `def stamp(): return utcnow().isoformat()`. Each def's file says
 // what its returns call, by symbol (dfo_ret_volatile_q, dfo_ret_callee_q); the chain joins the defs' modules by
 // symbol, on purpose, holding no node.
-.decl dfo_helper(q: symbol, q2: symbol) cross_file
-dfo_helper(q, q2) :- dfo_ret_volatile_q(q, q2).
-dfo_helper(q, q2) :- dfo_ret_callee_q(q, q1), q1 != q, dfo_helper(q1, q2).
-.decl dfo_ret_volatile_q(q: symbol, q2: symbol)
-dfo_ret_volatile_q(q, q2) :- dfo_return_call(q, k), dfo_volatile_call(k, q2).
-.decl dfo_ret_callee_q(q: symbol, q1: symbol)
-dfo_ret_callee_q(q, q1) :- dfo_return_call(q, k), dfo_callee(k, q1).
+.decl dfo_helper(q: symbol, q2: symbol) cross_file staged
+dfo_helper(q, q2) :- dfo_ret_volatile_q(_, q, q2).
+dfo_helper(q, q2) :- dfo_ret_callee_q(_, q, q1), q1 != q, dfo_helper(q1, q2).
+.decl dfo_ret_volatile_q(d: doc, q: symbol, q2: symbol) staged
+dfo_ret_volatile_q(d, q, q2) :- dfo_return_call(q, k), dfo_volatile_call(k, q2), docof(k, d).
+.decl dfo_ret_callee_q(d: doc, q: symbol, q1: symbol)
+dfo_ret_callee_q(d, q, q1) :- dfo_return_call(q, k), dfo_callee(k, q1), docof(k, d).
 // dfo_return_call(q, k): call k sits in a `return` value of def q of this file.
 .decl dfo_return_call(q: symbol, k: node)
 dfo_return_call(q, k) :- kind(g, "function_definition"), qualname(g, q), kind(r, "return_statement"),

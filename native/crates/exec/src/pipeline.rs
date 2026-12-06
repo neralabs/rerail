@@ -896,7 +896,7 @@ impl ConePlan {
                             first_atom = false;
                             let scan_src = match src {
                                 Src::In(n) => {
-                                    let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                    let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or(Unfit::Form {
                                         rule: rp.rule,
                                         unfit: rerail_join_forms::Unfit { step: i, part: "Scan", why: "missing input source" },
                                     })?;
@@ -928,7 +928,7 @@ impl ConePlan {
                             first_atom = false;
                             let probe_src = match src {
                                 Src::In(n) => {
-                                    let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                    let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or(Unfit::Form {
                                         rule: rp.rule,
                                         unfit: rerail_join_forms::Unfit { step: i, part: "Probe", why: "missing input source" },
                                     })?;
@@ -992,7 +992,7 @@ impl ConePlan {
                     Step::Scalar { src, keys, tests, col, kind, out, bind, bound, .. } => {
                         let probe_src = match src {
                             Src::In(n) => {
-                                let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or(Unfit::Form {
                                     rule: rp.rule,
                                     unfit: rerail_join_forms::Unfit { step: i, part: "Agg", why: "missing input source" },
                                 })?;
@@ -1017,7 +1017,7 @@ impl ConePlan {
                     Step::StrJoin { src, keys, tests, x, by, sep, out, bind } => {
                         let probe_src = match src {
                             Src::In(n) => {
-                                let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or_else(|| Unfit::Form {
+                                let s = rp.srcs.get(*n).and_then(Option::as_ref).ok_or(Unfit::Form {
                                     rule: rp.rule,
                                     unfit: rerail_join_forms::Unfit { step: i, part: "StrJoin", why: "missing input source" },
                                 })?;
@@ -1061,12 +1061,12 @@ impl ConePlan {
         // Wire `HeadRole::Streamed` internal heads: eligible iff non-recursive, has exactly one consumer pipeline
         // whose first op is an unkeyed `Scan` of `HeadFull(h)` with no range, and no other probe/agg reads `h`.
         let mut streamed_consumers: Vec<bool> = vec![false; pipelines.len()];
-        for h in 0..heads.len() {
-            if heads[h].role != HeadRole::Streamed {
+        for (h, head_plan) in heads.iter_mut().enumerate() {
+            if head_plan.role != HeadRole::Streamed {
                 continue;
             }
             if cp.recursive.get(h).copied().unwrap_or(false) {
-                heads[h].role = HeadRole::Local;
+                head_plan.role = HeadRole::Local;
                 continue;
             }
             let mut scan_consumers: Vec<usize> = Vec::new();
@@ -1119,7 +1119,7 @@ impl ConePlan {
                     }
                 }
             } else {
-                heads[h].role = HeadRole::Local;
+                head_plan.role = HeadRole::Local;
             }
         }
 
@@ -1457,10 +1457,10 @@ fn inline_stream_consumer(
         let TermPlan::Slot(p_slot) = *out.get(col)? else {
             return None;
         };
-        if let Some(prev) = slot_map.get(c_slot).copied().flatten() {
-            if prev != p_slot {
-                return None;
-            }
+        if let Some(prev) = slot_map.get(c_slot).copied().flatten()
+            && prev != p_slot
+        {
+            return None;
         }
         if c_slot >= slot_map.len() {
             return None;

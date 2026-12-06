@@ -3888,7 +3888,7 @@ impl<'a> G<'a> {
                 let mut main_seq: Option<&[Vec<TokenElem>]> = None;
                 if let Some((before, seq)) = def.tokens.filter(|(b, _)| b.is_empty()) {
                     let _ = before;
-                    main_seq = Some(&seq[..]);
+                    main_seq = Some(seq);
                 } else if let Some((before, seq)) = def.tokens {
                     let pat = format!("pat_{n}_{d}");
                     self.run(seq, &pat, &mut fns)?;
@@ -6293,7 +6293,7 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
     let mut helpers: Vec<String> = Vec::new();
     loop {
         // The sources: the lines, then the helpers (a pseudo-line `if BODY {`).
-        let mut src: Vec<String> = lines.iter().cloned().collect();
+        let mut src: Vec<String> = lines.to_vec();
         src.extend(helpers.iter().map(|h| format!("if {h} {{")));
         let mut ids: HashMap<String, usize> = HashMap::new();
         let mut slots: Vec<Vec<usize>> = Vec::new();

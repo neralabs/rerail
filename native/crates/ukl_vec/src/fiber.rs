@@ -112,6 +112,11 @@ pub unsafe fn prepare(ctx: &mut Ctx, stack: &mut Stack, f: Start, arg: u64) {
         w(48, trampoline as *const () as u64); // the return address
         ctx.sp = sp;
     }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let _ = (ctx, top, f, arg);
+        unimplemented!("fibers require aarch64 or x86_64");
+    }
 }
 
 /// Saves the running fiber's registers in `from` and runs the one `to` holds.
@@ -164,6 +169,11 @@ pub unsafe extern "C" fn switch(from: *mut Ctx, to: *const Ctx) {
     core::arch::naked_asm!(
         "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15", "mov [rdi], rsp", "mov rsp, [rsi]", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
     )
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+pub unsafe extern "C" fn switch(_from: *mut Ctx, _to: *const Ctx) {
+    unimplemented!("fibers require aarch64 or x86_64")
 }
 
 /// A new fiber's first instructions: its start called with its argument.

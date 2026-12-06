@@ -60,8 +60,6 @@ export interface RuleFile {
   readonly size: number;
 }
 
-type RuleFileEntry = Omit<RuleFile, "stamp">;
-
 /** A file's stamp: it changes when the file is edited, replaced or becomes something other than a regular file. */
 export const fileStamp = (info: Stats): string => `${info.mtimeMs}:${info.size}:${info.mode}`;
 
@@ -435,8 +433,8 @@ export function rrPayloadHash(inputs: RrPolicySource["inputs"]): string {
 
 /** The worktree catalog including its relational policies for headless scans. */
 export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRef?: {
-  json: readonly RuleFileEntry[];
-  rr: readonly RuleFileEntry[];
+  json: readonly RuleFile[];
+  rr: readonly RuleFile[];
   readJson(path: string): unknown;
 }, inspect = (path: string) => loadNativeBinding().inspectRrPolicy(path)): RuleCatalog {
   const base = (() => {
@@ -456,7 +454,7 @@ export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRe
     const fileOf = new Map<string, string>();
     let compile = true;
     for (const file of fromRef.json) {
-      const unread = fileProblem({ ...file, stamp: "" });
+      const unread = fileProblem(file);
       if (unread !== undefined) {
         leaveOut(file.path, unread);
         continue;
@@ -498,7 +496,11 @@ export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRe
     return withFolderPack(installed, loaded, skipped);
   })();
   const dir = rulesFolder(root);
-  const files = fromRef?.rr ?? (dir === undefined ? undefined : ruleFilesIn(dir)?.filter(file => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION)));
+  const loadedRerailPaths = new Set(
+    [...base.documents.values()].flatMap(document => document.kind === "rerail" ? [document.rule.path] : []),
+  );
+  const files = (fromRef?.rr ?? (dir === undefined ? undefined : ruleFilesIn(dir)?.filter(file => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION))))
+    ?.filter(file => !loadedRerailPaths.has(file.path));
   if (!files?.length) return base;
   const rrPolicies: RrPolicySource[] = [];
   // The checkout's catalog leaves its `.rerail` files out (`leftOutRerailFiles`); a scan runs them, so each is

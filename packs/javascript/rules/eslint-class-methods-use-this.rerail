@@ -20,7 +20,7 @@
 //   ignoreOverrideMethods         skip `override` methods (TypeScript)
 //   ignoreClassesWithImplements   "all": skip classes with `implements`; "public-fields": only their public members
 // fn is the function the finding is about (a member's own, or its computed key's), so two at one head stay two.
-.violation class_methods_use_this(at: node, name: symbol, fn: node) code "class-methods-use-this"
+.violation class_methods_use_this(at: place, name: symbol, fn: node) code "class-methods-use-this"
     "Make {name} static or move it out of the class, since it never uses this."
     suppress eslint "class-methods-use-this"
     suppress oxlint "class-methods-use-this"

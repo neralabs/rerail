@@ -104,7 +104,7 @@ impl Suppressions {
             code: row.get(2).text().unwrap_or(violation),
             line: place.line,
             at: place.at,
-            lines: lines.iter().map(|line| (&line.suppress, line.over.as_deref().and_then(&parameter).and_then(|value| file_node(value, place.path)))).collect(),
+            lines: lines.iter().map(|line| (&line.suppress, line.over.as_deref().and_then(parameter).and_then(|value| file_node(value, place.path)))).collect(),
         })
     }
 }

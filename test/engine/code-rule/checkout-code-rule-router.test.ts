@@ -189,8 +189,8 @@ describe("CheckoutCodeRuleRouter", () => {
     await mkdir(other);
     const db = openRerailDatabase(databasePath);
     try {
-      recordCheckout(db, parent);
-      recordCheckout(db, nested);
+      recordCheckout(db, parent, "person");
+      recordCheckout(db, nested, "person");
     } finally { db.$client.close(); }
     const auditor = router(parent, databasePath, recordingAudits().recorder);
     // Each lookup after a point (`refreshOwners`, a tool call's start and result): the disk as it was then.

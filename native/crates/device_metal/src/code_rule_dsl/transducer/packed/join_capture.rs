@@ -281,8 +281,6 @@ fn write_run(cfg: &Config) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// An atoms directory's entry's bytes, and its run's reference's offset in it (`rerail_blocks::atoms::DirEntry`).
-
 /// The block or lease `p` holds as region `r<n>`: a lease's written pages as its own runs,
 /// a block mapped from a file by its path, any other block's used bytes as a block file (counted in `written`).
 fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {

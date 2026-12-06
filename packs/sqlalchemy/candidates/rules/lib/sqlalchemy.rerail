@@ -167,54 +167,56 @@ sa_declarative_fn("sqlalchemy.orm.declarative_base"). sa_declarative_fn("sqlalch
 sa_declarative_fn("sqlalchemy.orm.decl_api.declarative_base").
 .decl sa_flask_db_class(q: symbol)
 sa_flask_db_class("flask_sqlalchemy.SQLAlchemy"). sa_flask_db_class("flask_sqlalchemy.extension.SQLAlchemy").
-// sa_flask_db_q(q): module attribute q holds a Flask-SQLAlchemy extension: `db = SQLAlchemy(...)`. Stated in q's file.
-.decl sa_flask_db_q(q: symbol)
-sa_flask_db_q(q) :- sa_module_var(q, v), sa_call_of(v, fq), sa_flask_db_class(fq).
-// sa_root_q(q): q names a mapped base. Each row is stated in q's own file (a library's by its name).
-.decl sa_root_q(q: symbol)
+// sa_flask_db_q(d, q): module attribute q holds a Flask-SQLAlchemy extension: `db = SQLAlchemy(...)`. Stated in q's file.
+.decl sa_flask_db_q(d: doc, q: symbol) staged
+sa_flask_db_q(d, q) :- sa_module_var(q, v), sa_call_of(v, fq), sa_flask_db_class(fq), docof(v, d).
+// sa_root_at(d, q): document d defines mapped base q. sa_root_q(q): q names a mapped base (library or run's).
+.decl sa_root_at(d: doc, q: symbol) staged
+sa_root_at(d, q) :- class_def(c, q), class_base(c, b), sa_base_lib(b), docof(c, d).
+sa_root_at(d, q) :- sa_module_var(q, v), sa_call_of(v, fq), sa_declarative_fn(fq), docof(v, d).
+sa_root_at(d, q) :- sa_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
+    attr_of(f, _, "generate_base"), docof(v, d).
+sa_root_at(d, @dot(q, "Model")) :- sa_flask_db_q(d, q).
+.decl sa_root_q(q: symbol) cross_file staged
 sa_root_q(q) :- sa_mapped_lib(q).
-sa_root_q(q) :- class_def(c, q), class_base(c, b), sa_base_lib(b).
-sa_root_q(q) :- sa_module_var(q, v), sa_call_of(v, fq), sa_declarative_fn(fq).
-sa_root_q(q) :- sa_module_var(q, v), unparen(v, k), kind(k, "call"), field(k, "function", f),
-    attr_of(f, _, "generate_base").
-sa_root_q(@dot(q, "Model")) :- sa_flask_db_q(q).
-// sa_class_base_q(q, b): class q of the run lists base b (python/scopes' class_base), stated in q's file.
+sa_root_q(q) :- sa_root_at(_, q).
+// sa_class_base_q(d, q, b): class q of document d lists base b (python/scopes' class_base), stated in q's file.
 // sa_run_class_q(q): q is a class of the run.
-.decl sa_class_base_q(q: symbol, b: symbol)
-sa_class_base_q(q, b) :- class_def(c, q), class_base(c, b).
+.decl sa_class_base_q(d: doc, q: symbol, b: symbol) staged
+sa_class_base_q(d, q, b) :- class_def(c, q), class_base(c, b), docof(c, d).
 .decl sa_run_class_q(q: symbol)
 sa_run_class_q(q) :- class_def(_, q).
 // sa_model_q(q): a class of the run with a mapped base among its bases, through the run's classes (a linear
 // closure, as lib/django's dj_model_q). SQLModel counts only with `table=True`. It spans files on purpose (a model's
 // base, and the module variable that makes it, sit in other modules), keyed by qualified names alone.
-.decl sa_model_q(q: symbol) cross_file
-sa_model_q(q) :- sa_class_base_q(q, b), sa_root_q(b).
-sa_model_q(q) :- sa_class_base_q(q, b), sa_model_q(b).
-sa_model_q(q) :- sa_class_base_q(q, b), (b = "sqlmodel.SQLModel" ; b = "sqlmodel.main.SQLModel" ; sa_sqlmodel_q(b)),
-    sa_table_kw_q(q).
+.decl sa_model_q(q: symbol) cross_file staged
+sa_model_q(q) :- sa_class_base_q(_, q, b), sa_root_q(b).
+sa_model_q(q) :- sa_class_base_q(_, q, b), sa_model_q(b).
+sa_model_q(q) :- sa_class_base_q(_, q, b), (b = "sqlmodel.SQLModel" ; b = "sqlmodel.main.SQLModel" ; sa_sqlmodel_q(b)),
+    sa_table_kw_q(_, q).
 // sa_sqlmodel_q(q): a class of the run deriving from SQLModel (a table or not), across files as sa_model_q.
-.decl sa_sqlmodel_q(q: symbol) cross_file
-sa_sqlmodel_q(q) :- sa_class_base_q(q, b), (b = "sqlmodel.SQLModel" ; b = "sqlmodel.main.SQLModel").
-sa_sqlmodel_q(q) :- sa_class_base_q(q, b), sa_sqlmodel_q(b).
+.decl sa_sqlmodel_q(q: symbol) cross_file staged
+sa_sqlmodel_q(q) :- sa_class_base_q(_, q, b), (b = "sqlmodel.SQLModel" ; b = "sqlmodel.main.SQLModel").
+sa_sqlmodel_q(q) :- sa_class_base_q(_, q, b), sa_sqlmodel_q(b).
 .decl sa_table_kw(c: node)
 sa_table_kw(c) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, ka, _),
     kind(ka, "keyword_argument"), field(ka, "name", n), text(n, "table"), field(ka, "value", v), kind(v, "true").
-.decl sa_table_kw_q(q: symbol)
-sa_table_kw_q(q) :- class_def(c, q), sa_table_kw(c).
+.decl sa_table_kw_q(d: doc, q: symbol)
+sa_table_kw_q(d, q) :- class_def(c, q), sa_table_kw(c), docof(c, d).
 // `__abstract__ = True` in the body: a base that maps no table.
 .decl sa_abstract(c: node)
 sa_abstract(c) :- kind(c, "class_definition"), field(c, "body", b), body_stmt(b, s, _), kind(s, "expression_statement"),
     child(s, a, 0), kind(a, "assignment"), field(a, "left", l), text(l, "__abstract__"), field(a, "right", v),
     kind(v, "true").
-.decl sa_abstract_q(q: symbol)
-sa_abstract_q(q) :- class_def(c, q), sa_abstract(c).
-.decl sa_mapped_q(q: symbol)
-sa_mapped_q(q) :- sa_model_q(q), !sa_abstract_q(q).
+.decl sa_abstract_q(d: doc, q: symbol) staged
+sa_abstract_q(d, q) :- class_def(c, q), sa_abstract(c), docof(c, d).
+.decl sa_mapped_q(q: symbol) cross_file staged
+sa_mapped_q(q) :- sa_model_q(q), !sa_abstract_q(_, q).
 // sa_model_super_q(cq, bq): class bq of the run is among mapped model cq's bases, directly or through other classes
 // of the run.
 .decl sa_model_super_q(cq: symbol, bq: symbol)
-sa_model_super_q(cq, bq) :- sa_mapped_q(cq), sa_class_base_q(cq, bq), sa_run_class_q(bq).
-sa_model_super_q(cq, bq) :- sa_model_super_q(cq, mq), sa_class_base_q(mq, bq), sa_run_class_q(bq).
+sa_model_super_q(cq, bq) :- sa_mapped_q(cq), sa_class_base_q(_, cq, bq), sa_run_class_q(bq).
+sa_model_super_q(cq, bq) :- sa_model_super_q(cq, mq), sa_class_base_q(_, mq, bq), sa_run_class_q(bq).
 // sa_model_named(n, mq): n is the class name (last dotted part) of model mq, or mq itself.
 .decl sa_model_named(n: symbol, mq: symbol)
 sa_model_named(n, mq) :- sa_model_q(mq), split_dot(mq, _, n).
@@ -229,7 +231,7 @@ sa_model_of(mr, mq) :- sa_self_ref_q(mr, kq, x), sa_subclass_q(kq, sq), sa_class
 // sa_self_ref_q names only).
 .decl sa_subclass_q(kq: symbol, sq: symbol)
 sa_subclass_q(kq, kq) :- sa_self_ref_q(_, kq, _).
-sa_subclass_q(kq, sq) :- sa_subclass_q(kq, mq), sa_class_base_q(sq, mq).
+sa_subclass_q(kq, sq) :- sa_subclass_q(kq, mq), sa_class_base_q(_, sq, mq).
 // sa_class_ref_q(sq, x, q): class sq's body has `x = <name>`, the name resolving to q.
 .decl sa_class_ref_q(sq: symbol, x: symbol, q: symbol)
 sa_class_ref_q(sq, x, q) :- class_def(s, sq), sa_class_attr(s, x, v, _), sym_of(v, q).
@@ -382,7 +384,7 @@ sa_backref_uselist(bc, "") :- kind(bc, "call"), !call_arg(bc, -1, "uselist", _).
 // Flask-SQLAlchemy extension.
 .decl sa_rel_ok_q(cq: symbol, x: symbol)
 sa_rel_ok_q(cq, x) :- sa_rel_q(cq, x, "").
-sa_rel_ok_q(cq, x) :- sa_rel_q(cq, x, q), sa_flask_db_q(q).
+sa_rel_ok_q(cq, x) :- sa_rel_q(cq, x, q), sa_flask_db_q(_, q).
 // sa_rel_target_q(cq, x, mq): the model class relationship x of cq targets: its first argument (a class or a string
 // naming one, matched by class name among the run's models), or the class inside the `Mapped[...]` annotation.
 .decl sa_rel_target_q(cq: symbol, x: symbol, mq: symbol)
@@ -482,14 +484,14 @@ sa_fk_table(v, tb) :- sa_class_attr(_, _, v, _), (k = v ; within(k, v)), kind(k,
     str(a, s), tb = @replace_all(s, "^(?:.*\\.)?([^.]+)\\.[^.]+$", "$1").
 // sa_table_named(mq, tb): model mq maps table tb: its `__tablename__` literal, or, without one, its class name in
 // lower or snake case (Flask-SQLAlchemy's default, and declared_attr bases that derive it).
-.decl sa_table_named(mq: symbol, tb: symbol)
-sa_table_named(mq, tb) :- sa_mapped_q(mq), sa_tablename_q(mq, tb).
-sa_table_named(mq, tb) :- sa_mapped_q(mq), !sa_has_tablename_q(mq), split_dot(mq, _, n),
+.decl sa_table_named(mq: symbol, tb: symbol) cross_file staged
+sa_table_named(mq, tb) :- sa_mapped_q(mq), sa_tablename_q(_, mq, tb).
+sa_table_named(mq, tb) :- sa_mapped_q(mq), !sa_has_tablename_q(_, mq), split_dot(mq, _, n),
     (tb = @lower(n) ; tb = @lower(@replace_all(n, "([a-z0-9])([A-Z])", "${1}_${2}"))).
-.decl sa_tablename_q(cq: symbol, tb: symbol)
-sa_tablename_q(cq, tb) :- class_def(c, cq), sa_class_attr(c, "__tablename__", v, _), str(v, tb).
-.decl sa_has_tablename_q(cq: symbol)
-sa_has_tablename_q(cq) :- class_def(c, cq), sa_class_attr(c, "__tablename__", _, _).
+.decl sa_tablename_q(d: doc, cq: symbol, tb: symbol) staged
+sa_tablename_q(d, cq, tb) :- class_def(c, cq), sa_class_attr(c, "__tablename__", v, _), str(v, tb), docof(c, d).
+.decl sa_has_tablename_q(d: doc, cq: symbol) staged
+sa_has_tablename_q(d, cq) :- class_def(c, cq), sa_class_attr(c, "__tablename__", _, _), docof(c, d).
 
 // ---- statements --------------------------------------------------------------------------------------------------
 // A statement's class mq is the symbol its argument resolves to; a rule's output asks sa_model_q whether it is a
@@ -632,16 +634,18 @@ sa_callee_q(c, g) :- call_target(c, g).
 // sa_returns(g, v): def g returns v.
 .decl sa_returns(g: node, v: node)
 sa_returns(g, v) :- kind(ret, "return_statement"), nearest(ret, g, fdef), child(ret, v, _), !kind(v, "comment").
-// sa_param_q(g, i, x): def g (its symbol, pt_def) has parameter x at position i. Stated in g's file.
-.decl sa_param_q(g: symbol, i: number, x: symbol)
-sa_param_q(gq, i, x) :- kind(g, "function_definition"), pt_def(g, gq), sig_param(g, _, nm, i, _, _, _), text(nm, x).
-// sa_param_for(g, i, b, x): positional argument i of a call of g fills g's parameter x: one further when the call is
-// `obj.m(...)` (b "attr") and g's first parameter is self or cls (a bound method).
-.decl sa_param_for(g: symbol, i: number, b: symbol, x: symbol)
-sa_param_for(gq, i, "", x) :- sa_param_q(gq, i, x).
-sa_param_for(gq, i, "attr", x) :- sa_param_q(gq, 0, s), (s = "self" ; s = "cls"), sa_param_q(gq, i1, x), i = i1 - 1,
+// sa_param_q(d, g, i, x): def g (its symbol, pt_def) of document d has parameter x at position i. Stated in g's file.
+.decl sa_param_q(d: doc, g: symbol, i: number, x: symbol)
+sa_param_q(d, gq, i, x) :- kind(g, "function_definition"), docof(g, d), pt_def(g, gq), sig_param(g, _, nm, i, _, _, _), text(nm, x).
+// sa_param_for_at(d, g, i, b, x), sa_param_for(g, i, b, x): positional argument i of a call of g fills g's parameter x:
+// one further when the call is `obj.m(...)` (b "attr") and g's first parameter is self or cls (a bound method).
+.decl sa_param_for_at(d: doc, g: symbol, i: number, b: symbol, x: symbol) staged
+sa_param_for_at(d, gq, i, "", x) :- sa_param_q(d, gq, i, x).
+sa_param_for_at(d, gq, i, "attr", x) :- sa_param_q(d, gq, 0, s), (s = "self" ; s = "cls"), sa_param_q(d, gq, i1, x), i = i1 - 1,
     i >= 0.
-sa_param_for(gq, i, "attr", x) :- sa_param_q(gq, 0, s), s != "self", s != "cls", sa_param_q(gq, i, x).
+sa_param_for_at(d, gq, i, "attr", x) :- sa_param_q(d, gq, 0, s), s != "self", s != "cls", sa_param_q(d, gq, i, x).
+.decl sa_param_for(g: symbol, i: number, b: symbol, x: symbol) cross_file staged
+sa_param_for(gq, i, b, x) :- sa_param_for_at(_, gq, i, b, x).
 // sa_call_form(c, b): call c's function is an attribute (`obj.m(...)`, b "attr") or not (b "").
 .decl sa_call_form(c: node, b: symbol)
 sa_call_form(c, "attr") :- kind(c, "call"), field(c, "function", f), kind(f, "attribute").
@@ -664,8 +668,8 @@ sa_class_kind(q, "sync") :- sa_session_class(q), !sa_async_class(q).
 // ancestors read through the phase py_names (by a module e's file reads, so the class may sit in another module).
 .decl sa_session_cls(e: node, q: symbol, a: symbol)
 sa_session_cls(e, q, a) :- sym_of(e, q), sa_class_kind(q, a).
-sa_session_cls(e, q, a) :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__reads_at(p, m),
-    py_names__ancestor(m, q, b), sa_class_kind(b, a).
+sa_session_cls(e, q, a) :- sym_of(e, q), docof(e, d), doc(d, p, _), py_names__asked_at(p, k),
+    py_names__denotes(k, q), py_names__ancestor(q, _, b), sa_class_kind(b, a).
 .decl sa_factory_fn(q: symbol, a: symbol)
 sa_factory_fn("sqlalchemy.orm.sessionmaker", "sync"). sa_factory_fn("sqlalchemy.orm.session.sessionmaker", "sync").
 sa_factory_fn("sqlalchemy.orm.scoped_session", "sync"). sa_factory_fn("sqlalchemy.orm.scoping.scoped_session", "sync").
@@ -679,13 +683,13 @@ sa_factory_call(v, a) :- sa_call_of(v, fq), sa_factory_fn(fq, a), !sa_class_kw_a
 sa_factory_call(v, "async") :- sa_call_of(v, fq), sa_factory_fn(fq, _), sa_class_kw_async(v).
 .decl sa_class_kw_async(v: node)
 sa_class_kw_async(v) :- unparen(v, k), call_arg(k, -1, "class_", c), sa_session_cls(c, _, "async").
-// sa_factory_q(q, a): module attribute q holds a session factory. Stated in q's file.
-.decl sa_factory_q(q: symbol, a: symbol)
-sa_factory_q(q, a) :- sa_module_var(q, v), sa_factory_call(v, a).
-// sa_scoped_var_q(q): module attribute q holds a scoped_session (`Session = scoped_session(...)`), used as a session
+// sa_factory_q(d, q, a): module attribute q of document d holds a session factory. Stated in q's file.
+.decl sa_factory_q(d: doc, q: symbol, a: symbol) staged
+sa_factory_q(d, q, a) :- sa_module_var(q, v), sa_factory_call(v, a), docof(v, d).
+// sa_scoped_var_q(d, q): module attribute q of document d holds a scoped_session (`Session = scoped_session(...)`), used as a session
 // itself (`Session.add(...)`). Stated in q's file.
-.decl sa_scoped_var_q(q: symbol)
-sa_scoped_var_q(q) :- sa_module_var(q, v), unparen(v, k), sa_call_of(k, fq), sa_scoped_q(fq), sa_factory_call(k, _).
+.decl sa_scoped_var_q(d: doc, q: symbol) staged
+sa_scoped_var_q(d, q) :- sa_module_var(q, v), unparen(v, k), sa_call_of(k, fq), sa_scoped_q(fq), sa_factory_call(k, _), docof(v, d).
 // sa_session_new(c, k): call c makes a new session under condition k: a session class of the run or SQLAlchemy's, an
 // inline factory, or a name the same scope binds to a factory (`maker = sessionmaker(...); s = maker()`), k ""; a
 // call of a name resolving to q, no def of the run (python/calls finds no target), k "factory q": a session when q
@@ -749,22 +753,22 @@ sa_param_recv(e, g, x) :- kind(c, "call"), field(c, "function", f), attr_of(f, o
 // What each file's calls pass for a parameter, by the callee's symbol: sa_pass_kw_q(g, x, k), a call of g passes a
 // session (under condition k) for its parameter x by keyword; sa_pass_pos_q(g, i, b, k), as its positional argument i,
 // in call form b (sa_call_form).
-.decl sa_pass_kw_q(g: symbol, x: symbol, k: symbol)
-sa_pass_kw_q(gq, x, k) :- kind(c, "call"), sa_callee_q(c, gq), call_arg(c, -1, x, a), sa_session(a, k).
-.decl sa_pass_pos_q(g: symbol, i: number, b: symbol, k: symbol)
-sa_pass_pos_q(gq, i, b, k) :- kind(c, "call"), sa_callee_q(c, gq), posarg(c, i, a), sa_session(a, k), sa_call_form(c, b).
+.decl sa_pass_kw_q(d: doc, g: symbol, x: symbol, k: symbol)
+sa_pass_kw_q(d, gq, x, k) :- kind(c, "call"), docof(c, d), sa_callee_q(c, gq), call_arg(c, -1, x, a), sa_session(a, k).
+.decl sa_pass_pos_q(d: doc, g: symbol, i: number, b: symbol, k: symbol)
+sa_pass_pos_q(d, gq, i, b, k) :- kind(c, "call"), docof(c, d), sa_callee_q(c, gq), posarg(c, i, a), sa_session(a, k), sa_call_form(c, b).
 // sa_session_key(k): condition k holds: "" always; "factory q", module attribute q holds a session factory; "flask
 // q", it holds a Flask-SQLAlchemy extension; "scoped q", a scoped_session; "param g x", a call of def g in the run
 // passes a session for its parameter x (by keyword or position; a session under a condition that holds). It spans
 // files on purpose (a factory, an extension and a caller sit in other modules than the session's use), keyed by
 // symbols alone.
-.decl sa_session_key(k: symbol) cross_file
+.decl sa_session_key(k: symbol) cross_file staged
 sa_session_key("").
-sa_session_key(cat("factory ", q)) :- sa_factory_q(q, _).
-sa_session_key(cat("flask ", q)) :- sa_flask_db_q(q).
-sa_session_key(cat("scoped ", q)) :- sa_scoped_var_q(q).
-sa_session_key(cat("param ", gq, " ", x)) :- sa_pass_kw_q(gq, x, k), sa_session_key(k).
-sa_session_key(cat("param ", gq, " ", x)) :- sa_pass_pos_q(gq, i, b, k), sa_param_for(gq, i, b, x), sa_session_key(k).
+sa_session_key(cat("factory ", q)) :- sa_factory_q(_, q, _).
+sa_session_key(cat("flask ", q)) :- sa_flask_db_q(_, q).
+sa_session_key(cat("scoped ", q)) :- sa_scoped_var_q(_, q).
+sa_session_key(cat("param ", gq, " ", x)) :- sa_pass_kw_q(_, gq, x, k), sa_session_key(k).
+sa_session_key(cat("param ", gq, " ", x)) :- sa_pass_pos_q(_, gq, i, b, k), sa_param_for(gq, i, b, x), sa_session_key(k).
 .decl sa_session_name(x: symbol)
 sa_session_name(x) :- match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", x).
 .decl sa_session_call(c: node, s: node, m: symbol, k: symbol)

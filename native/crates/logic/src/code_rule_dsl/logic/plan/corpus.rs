@@ -134,10 +134,8 @@ pub const PREPARING: &[&str] = &[
     "RERAIL_AST_PART_CAPTURES",
     "RERAIL_AST_PART_PARENTS",
     "RERAIL_RULE_ORDER",
-    // Refusals must also run after a non-strict preparation was cached.
-    "RERAIL_STRICT_CROSSINGS",
-    "RERAIL_STRICT_NODES",
-    "RERAIL_STRICT_POSITIONS",
+    // Cone capture disables simplification/inlining so every relation is stored for the lab.
+    "RERAIL_CONE_CAPTURE",
 ];
 
 pub mod owner {
@@ -2203,10 +2201,7 @@ fn run_observed_within(
     // The texts as the run's keys read them, messages masked (`texts_digest`, decision 0225 §3), each masked once.
     let masked_texts = masked_of(programs, &given.files);
     let masked: &[&str] = &masked_texts.iter().map(|t| t.as_ref()).collect::<Vec<_>>();
-    let (settings, metadata_without_env) = run_settings(programs, masked, &given.graphs, read, root, options)?;
-    if !metadata_without_env {
-        git::prime_root(root)?;
-    }
+    let (settings, _metadata_without_env, mut git_plans) = run_settings(programs, masked, &given.graphs, read, root, options)?;
     let mut added = added::Added::of(&settings, options);
     drop(setting);
     // What the run is of, whichever build runs it: its manifest's lane (`record_corpus_run_lane`).
@@ -2401,7 +2396,7 @@ fn run_observed_within(
             let label = corpus_language(language.as_deref(), typing, &found);
             let mut of_label = found.by_label.get(label).cloned().unwrap_or_default();
             let mut files = found.of(label);
-            git::verify_sources(root, &mut files, &mut source_checks)?;
+            git_plans.extend(git::verify_sources(root, &mut files, &mut source_checks)?);
             of_label.retain(|path| files.binary_search(path).is_ok());
             // The observer's facts: each source file of the run's grammar, its module, and its content's digest (read
             // only where the observer cannot vouch for it).
@@ -2472,7 +2467,7 @@ fn run_observed_within(
         phased.extend(rows);
         source_checks.push((analysis_history::INPUT.to_owned(), history.key().to_owned(), digest));
     }
-    let language_rows = source_languages::inputs(&*v, root, options);
+    let language_rows = source_languages::inputs(&*v, root, options, &mut source_checks);
     beside_phases.extend(language_rows.keys().cloned());
     phased.extend(language_rows);
     let mut phase_one_run = phase_one_run;
@@ -2576,7 +2571,7 @@ fn run_observed_within(
             // Keyed once the store is open (`doc_keys`, below).
             let mut files = files;
             if !already_checked {
-                git::verify_sources(root, &mut files, &mut source_checks)?;
+                git_plans.extend(git::verify_sources(root, &mut files, &mut source_checks)?);
             }
             files.extend(libraries.iter().map(|(p, _)| p.clone()));
             (files.into_iter().map(|f| (0, f)).collect(), HashMap::new(), label)
@@ -2835,7 +2830,7 @@ fn run_observed_within(
     // A phase's program prepared ahead, while the phases it reads ran (decision 0734): waited for, if under way.
     // Where that one's preparation found it (`origin`, the report's): kept by this process, read from the store, or
     // prepared.
-    let ahead = phases::Ahead::take(&prepared_key, &holds);
+    let ahead = phases::Ahead::take(&prepared_key, holds);
     let ahead_from: Option<&'static str> = ahead.as_ref().map(|(_, from)| *from);
     let kept = ahead.map(|(p, _)| p).or_else(|| with_prepared(|kept| kept.get(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned())));
     // Kept across processes in the persistent store, under the programs' text (decision 0073); T's run keeps it in
@@ -3399,10 +3394,11 @@ fn run_observed_within(
         phase_runs = runs;
     }
     phase_runs.splice(0..0, phase_one_run.take());
-    // The plans of the runs nested in this one (`Report::plans`): its phases', its constants' and phase 0's.
+    // The plans of the runs nested in this one (`Report::plans`): its phases', its constants', Git's helper runs and phase 0's.
     let nested_plans: Vector<[u8; 32]> = {
         let mut p: Vector<[u8; 32]> = phase_runs.iter().flat_map(|r| r.report.plans.iter().copied())
             .chain(constants_plans)
+            .chain(git_plans)
             .chain(given.derived.iter().flat_map(|g| g.plans.iter().copied()))
             .collect();
         p.sort();
@@ -3639,7 +3635,7 @@ fn run_observed_within(
         if let Some(sh) = &stage_shared {
             // Each relation below the stage it does not hold, and why.
             let derives: BTreeSet<&str> = local_v.rules().map(|q| local_v.rel_name(q.head().rel())).collect();
-            let held = sh.inner.lock().held.iter().map(|(r, _)| r.clone()).collect::<BTreeSet<_>>();
+            let held = sh.inner.lock().held.keys().cloned().collect::<BTreeSet<_>>();
             let left: Vec<String> = sh.rels.iter().map(|r| prepared_name(r)).filter(|r| !held.contains(r)).map(|r| {
                 let r = &r;
                 let why = if !split.file_local.contains(r) { "not file-local here" } else if !per_file(r) { "no location here" } else if !same_ids(r) { "ids of its run" } else if split.exports.contains(r) { "an export" } else if !derives.contains(r.as_str()) { "not derived here" } else if shared_taken.contains(r) { "taken from an earlier stage" } else if partial.contains(r.as_str()) { "its run's demand restricts it" } else { "?" };
@@ -3744,7 +3740,7 @@ fn run_observed_within(
     // (`w_references`). Not memoised: the graph needs every file's tape, which a memo hit does not build.
     let w_graph = if label == "python" {
         let paths: Vec<String> = docs.iter().map(|(_, p)| p.clone()).filter(|p| !text_document(root, p, label)).collect();
-        w_references::Files::new(&head_settings, &read, &paths)?
+        w_references::Files::new(&head_settings, &read, &paths, &package_markers)?
     } else {
         None
     };
@@ -3864,12 +3860,30 @@ fn run_observed_within(
     // programs (`programs_counts`). A text not loaded yet (a new file, an edit, an empty store) may have some. The
     // guest relations are then empty in both parts, so the rules no row can reach go, and what only they read.
     let embeds = may_embed(&docs, &consulted, store, &|path| source_texts.text(&root.join(path), false).or_else(|| crate::code_rule_dsl::tape::placed::read_text(&root.join(path)).ok().map(Arc::new)));
-    let (local_version, cross_version, unfillable) = if !parsing && !embeds && !embedded_on(&*local_version) {
-        let (local, l) = preparation::unfillable(local_version, "file-local", &split.exports).map_err(Error::Plan)?;
+    let (local_version, cross_version, unfillable, asked_held_rels) = if !parsing && !embeds && !embedded_on(&*local_version) {
+        let keep_local: Vec<String> = split.exports.iter().chain(asked_held_rels.iter()).cloned().collect();
+        let (local, l) = preparation::unfillable(local_version, "file-local", &keep_local).map_err(Error::Plan)?;
         let (cross, c) = preparation::unfillable(cross_version, "cross-file", &[]).map_err(Error::Plan)?;
-        (local, cross, l + c)
+        let asked_held_rels = if l > 0 && !asked_held_rels.is_empty() {
+            let derived_now: BTreeSet<&str> = local.rules().map(|r| local.rel_name(r.head().rel())).collect();
+            let dropped: BTreeSet<String> = asked_held_rels.iter().filter(|r| !shared_taken.contains(*r) && !derived_now.contains(r.as_str())).cloned().collect();
+            if dropped.is_empty() {
+                asked_held_rels
+            } else {
+                if let Some(sh) = &stage_shared {
+                    let mut inner = sh.inner.lock();
+                    for r in &dropped {
+                        inner.held.remove(r);
+                    }
+                }
+                Arc::new(asked_held_rels.iter().filter(|r| !dropped.contains(*r)).cloned().collect())
+            }
+        } else {
+            asked_held_rels
+        };
+        (local, cross, l + c, asked_held_rels)
     } else {
-        (local_version, cross_version, 0)
+        (local_version, cross_version, 0, asked_held_rels)
     };
     let local_version = if parsing {
         let answers: BTreeMap<String, Vec<String>> = answering.iter().map(|(r, (produced, _))| (r.clone(), produced.clone())).collect();
@@ -7062,18 +7076,18 @@ fn run_observed_within(
             let counts = cross_bound
                 .iter()
                 .filter(|(rel, _)| !unions.iter().any(|(u, _)| u == rel))
-                .filter_map(|(rel, source)| {
+                .map(|(rel, source)| {
                     // Counted where it lies: handed on, its columns' orders read by the run's count (`placed_stats`).
                     if let Some(placed) = source.placed() {
                         let columns = source.columns();
                         let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
                         let from: Vec<usize> = (0..columns.len()).filter(|&c| names.contains(&columns[c])).collect();
                         let names = from.iter().map(|&c| columns[c].clone()).collect();
-                        return Some((rel.clone(), Some(Counted::Placed(Placed { rel: placed, names, from, mine: Arc::clone(&mine), own: Arc::clone(&counting) }))));
+                        return (rel.clone(), Some(Counted::Placed(Placed { rel: placed, names, from, mine: Arc::clone(&mine), own: Arc::clone(&counting) })));
                     }
                     let _s = crate::code_rule_dsl::logic::profile::span(|| format!("count {rel}"));
                     let names = stored.iter().find(|(r, _)| r == rel).map(|(_, n)| n.clone()).unwrap_or_default();
-                    Some((rel.clone(), chunk_base_count(source.as_ref(), &names, &mine, &counting).map(Counted::Kept)))
+                    (rel.clone(), chunk_base_count(source.as_ref(), &names, &mine, &counting).map(Counted::Kept))
                 })
                 .collect();
             ChunkCounted { files: own_files.len(), counts, unions }
@@ -7207,7 +7221,7 @@ fn run_observed_within(
                         note_hit_guests(e);
                     }
                     // A hit whose file asked tape values made guests when it was evaluated, as an admission here would.
-                    if hits.iter().any(|(_, e, ..)| e.outputs.get(memo::VALUES).is_some_and(|(_, rows)| rows.len() > 0)) {
+                    if hits.iter().any(|(_, e, ..)| e.outputs.get(memo::VALUES).is_some_and(|(_, rows)| !rows.is_empty())) {
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     // `RERAIL_DUMP_MEMO=<file>`: each file read from the memo, one per line, appended (a debugging aid).
@@ -7234,7 +7248,7 @@ fn run_observed_within(
                             }
                         }
                         let mut v: Vec<(&str, usize)> = by.into_iter().collect();
-                        v.sort_by(|a, b| b.1.cmp(&a.1));
+                        v.sort_by_key(|a| std::cmp::Reverse(a.1));
                         v.iter().take(8).map(|(r, n)| format!("{r} {:.1} {}{}{}", *n as f64 * 8.0 / 1e6, if split.exports.iter().any(|x| x == r) { "e" } else { "" }, if call_reads.contains(*r) { "c" } else { "" }, if asked_held_rels.contains(*r) { "h" } else { "" })).collect::<Vec<_>>().join(", ")
                     });
                     // Each accepted frame contains its own statistics. Do not also add a scaled chunk estimate:
@@ -13418,7 +13432,7 @@ pub mod tests {
     fn an_unchanged_evaluated_owners_kept_rows_are_not_read() {
         use super::*;
         let doc = 7i64;
-        let rows = vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2]];
+        let rows = [rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2]];
         let sum = rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
         let docs: retain::DocDigests = [(doc, (sum, 2))].into_iter().collect();
         let ranges: retain::Ranges = [(doc, (0u32, 2u32))].into_iter().collect();
@@ -13430,7 +13444,7 @@ pub mod tests {
         let patch = patch_owners("defs", &other, 0, &holders, &evaluated, &[], &rows.concat(), &cells, None, &|_| false).unwrap();
         assert!(patch.changed.is_empty() && patch.docs.is_none(), "its rows are its kept digest's: {:?}", patch.changed);
         // Held once: this run's rows, a row twice among them, are its kept set.
-        let twice = vec![rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2]];
+        let twice = [rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2]];
         let patch = patch_owners("defs", &other, 0, &holders, &evaluated, &[], &twice.concat(), &cells, None, &|_| false).unwrap();
         assert!(patch.changed.is_empty() && patch.docs.is_none(), "an export's rows are its kept set: {:?}", patch.changed);
         let kept = kept_of(rerail_blocks::vector![1, 2]);
@@ -13448,7 +13462,7 @@ pub mod tests {
     fn a_documents_rows_held_by_several_files_are_patched_as_their_union() {
         use super::*;
         let doc = 7i64;
-        let kept_rows = vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 3]];
+        let kept_rows = [rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 3]];
         let sum = kept_rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
         let docs: retain::DocDigests = [(doc, (sum, 3))].into_iter().collect();
         let ranges: retain::Ranges = [(doc, (0u32, 3u32))].into_iter().collect();
@@ -13911,7 +13925,7 @@ fn patch_owners(rel: &str, kept: &retain::KeptInput, g: usize, holders: &rustc_h
         // A relation of no columns is its rows' count (`write_kept`): none of its rows names an owner.
         return if old.iter().all(|v| v.is_empty()) && new.is_empty() { Ok(OwnerPatch { changed: Vec::new(), plus: rerail_blocks::vector::Vector::new(), minus: rerail_blocks::vector::Vector::new(), docs: None, digest: kept.digest, read: (0, 0, 0) }) } else { Err(format!("{rel}: a relation of no columns changed")) };
     }
-    if old.iter().any(|v| v.len() % width != 0) || new.len() % width != 0 {
+    if old.iter().any(|v| !v.len().is_multiple_of(width)) || !new.len().is_multiple_of(width) {
         return Err(format!("{rel}: rows not {width} wide"));
     }
     let mut by_old: BTreeMap<i64, Vec<Vec<&[i64]>>> = BTreeMap::new();
@@ -14205,13 +14219,27 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // python.refs' `rf_member_import` in the stage that makes it) is no input here: it reads the cone. Cut there, the
         // exits it reads looked unread, and the cone took their inputs in and dropped their rules.
         let own: std::collections::BTreeSet<RelId> = e.relations().iter().filter_map(|(n, _)| v.find(n).and_then(|a| v.rel_of(a))).collect();
+        let parsed_id = v.find("parsed").and_then(|a| v.rel_of(a));
         let mut downstream: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
         loop {
-            let more: Vec<RelId> = v.rules().filter(|r| !downstream.contains(&r.head().rel()) && !own.contains(&r.head().rel()) && r.reads().any(|a| own.contains(&a.rel()) || downstream.contains(&a.rel()))).map(|r| r.head().rel()).collect();
+            let mut more: Vec<RelId> = v.rules().filter(|r| !downstream.contains(&r.head().rel()) && !own.contains(&r.head().rel()) && r.reads().any(|a| own.contains(&a.rel()) || downstream.contains(&a.rel()))).map(|r| r.head().rel()).collect();
+            // A rule downstream of the executor that asks `parsed(...)` puts every tape-reading relation and `parsed`'s
+            // readers (`ann_host`, ...) into one recursive stratum with the request (`answers::gate`), where a Rust
+            // form may not run (decision 0766 / `plan.rs`).
+            if let Some(pid) = parsed_id
+                && !downstream.contains(&pid)
+                && v.rules().any(|r| r.reads().any(|a| a.rel() == pid) && r.reads().any(|a| own.contains(&a.rel()) || downstream.contains(&a.rel())))
+            {
+                more.push(pid);
+            }
             if more.is_empty() {
                 break;
             }
             downstream.extend(more);
+        }
+        if !e.cross() && parsed_id.is_some_and(|pid| downstream.contains(&pid)) {
+            crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || format!("{}: downstream asks parsed(...) (recursive guest stratum)", e.name()));
+            continue;
         }
         let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
         // A read of the executor's the program derives from its relations leaves the cone, as an output does: never in

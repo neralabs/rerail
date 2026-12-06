@@ -57,8 +57,8 @@
 
 #include "tsx/names.rerail"
 
-.violation SameKeyDifferentQueryFn(at: node, key: symbol, other: symbol, oline: number) "Another query in this package uses the key {key} with a different queryFn ({other}:{oline}). TanStack Query caches by key alone, so whichever runs first fills the entry and the other component gets that function's data, of the wrong shape. Give one of them its own key by appending an element (such as 'with-invoices'), so invalidations of the shared prefix still reach it, or share one queryOptions and derive the difference with `select`. Leave it if both functions return the same data for the same key values; then call one shared fetcher from both."
-SameKeyDifferentQueryFn(f, t, b, lb) :- skd_at(a, p, la), skd_other(p, la, b, lb), skd_prop(a, "queryFn", f),
+.violation SameKeyDifferentQueryFn(at: node, key: symbol, other: symbol, ow: node_path) "Another query in this package uses the key {key} with a different queryFn ({other}:{ow.line}). TanStack Query caches by key alone, so whichever runs first fills the entry and the other component gets that function's data, of the wrong shape. Give one of them its own key by appending an element (such as 'with-invoices'), so invalidations of the shared prefix still reach it, or share one queryOptions and derive the difference with `select`. Leave it if both functions return the same data for the same key values; then call one shared fetcher from both."
+SameKeyDifferentQueryFn(f, t, b, wb) :- skd_at(a, p, wa), skd_other(p, wa, b, wb), skd_prop(a, "queryFn", f),
     skd_key(a, t).
 
 // ---- query definitions -------------------------------------------------------------------------------------------
@@ -282,7 +282,7 @@ skd_hydrating(o) :- skd_site(o), child(al, o, _), kind(al, "arguments"), field(c
     field(c, "function", g), kind(g, "member_expression"), field(g, "property", pr), text(pr, x),
     (x = "fetchQuery" ; x = "prefetchQuery" ; x = "ensureQueryData" ; x = "fetchInfiniteQuery" ;
     x = "prefetchInfiniteQuery" ; x = "ensureInfiniteQueryData"), docof(o, d), skd_dehydrates(d).
-.decl skd_dehydrates(d: number)
+.decl skd_dehydrates(d: doc)
 skd_dehydrates(d) :- kind(c, "call_expression"), field(c, "function", g), kind(g, "identifier"), ref_site(g, sp),
     import_binding(sp, _, m, "dehydrate"), glob("{@tanstack/*query*,react-query}", m), docof(c, d).
 skd_dehydrates(d) :- kind(c, "call_expression"), field(c, "function", g), kind(g, "member_expression"),
@@ -293,36 +293,37 @@ skd_dehydrates(d) :- kind(c, "call_expression"), field(c, "function", g), kind(g
 .decl skd_tq_dep(dir: symbol)
 skd_tq_dep(dir) :- package_field(dir, k, _),
     match("(dependencies|devDependencies|peerDependencies)/(@tanstack~1[a-z0-9-]*query[a-z0-9-]*|react-query|@trpc~1(react-query|tanstack-react-query|next))", k).
-// skd_at(o, p, l): definition o is the one at path p whose queryFn starts on line l, the name the pairing knows it
+// skd_at(o, p, w): definition o is the one at path p whose queryFn is at site w, the name the pairing knows it
 // by. skd_def, skd_fetcher_at, skd_arg_at and skd_open_at state what the pairing reads of it under that name.
-.decl skd_at(o: node, p: symbol, l: number)
-skd_at(o, p, l) :- skd_ready(o, _, _, _), skd_prop(o, "queryFn", f), line(f, l), docof(o, d), doc(d, p, _).
-.decl skd_def(p: symbol, l: number, t: symbol, k: symbol, pk: symbol)
-skd_def(p, l, t, k, pk) :- skd_ready(o, t, k, pk), skd_at(o, p, l).
-.decl skd_fetcher_at(p: symbol, l: number, h: symbol)
-skd_fetcher_at(p, l, h) :- skd_at(o, p, l), skd_fetcher(o, h).
-.decl skd_arg_at(p: symbol, l: number, h: symbol, u: symbol)
-skd_arg_at(p, l, h, u) :- skd_at(o, p, l), skd_arg(o, h, u).
-.decl skd_open_at(p: symbol, l: number, h: symbol)
-skd_open_at(p, l, h) :- skd_at(o, p, l), skd_open(o, h).
-// skd_pair(a, la, b, lb): two definitions of one package with one template and kind, in two files or on two lines.
-.decl skd_pair(a: symbol, la: number, b: symbol, lb: number) cross_file
-skd_pair(a, la, b, lb) :- skd_def(a, la, t, k, pk), skd_def(b, lb, t, k, pk), a != b.
-skd_pair(a, la, a, lb) :- skd_def(a, la, t, k, pk), skd_def(a, lb, t, k, pk), la != lb.
-// skd_shared(a, la, b, lb): a and b reach a common fetcher, and do not call it with different strings only.
-.decl skd_shared(a: symbol, la: number, b: symbol, lb: number) cross_file
-skd_shared(a, la, b, lb) :- skd_pair(a, la, b, lb), skd_fetcher_at(a, la, h), skd_fetcher_at(b, lb, h),
-    !skd_apart(a, la, b, lb, h).
-.decl skd_apart(a: symbol, la: number, b: symbol, lb: number, h: symbol) cross_file
-skd_apart(a, la, b, lb, h) :- skd_pair(a, la, b, lb), skd_fetcher_at(a, la, h), skd_fetcher_at(b, lb, h),
-    !skd_open_at(a, la, h), !skd_open_at(b, lb, h), count : { skd_arg_at(a, la, h, u), skd_arg_at(b, lb, h, u) } = 0.
-.decl skd_conflict(a: symbol, la: number, b: symbol, lb: number)
-skd_conflict(a, la, b, lb) :- skd_pair(a, la, b, lb), !skd_shared(a, la, b, lb).
-// skd_other(a, la, b, lb): the conflict a's finding names: the first by path, then by line.
-.decl skd_other(a: symbol, la: number, b: symbol, lb: number)
-skd_other(a, la, b, lb) :- skd_conflict(a, la, b, lb), !skd_later(a, la, b, lb).
-.decl skd_later(a: symbol, la: number, b: symbol, lb: number)
-skd_later(a, la, b, lb) :- skd_conflict(a, la, b, lb), skd_conflict(a, la, b2, lb2), (b2 < b ; b2 = b, lb2 < lb).
+.decl skd_at(o: node, p: symbol, w: node_path)
+skd_at(o, p, w) :- skd_ready(o, _, _, _), skd_prop(o, "queryFn", f), w = @node_path(f), docof(o, d), doc(d, p, _).
+.decl skd_def(d: doc, p: symbol, w: node_path, t: symbol, k: symbol, pk: symbol)
+skd_def(d, p, w, t, k, pk) :- skd_ready(o, t, k, pk), skd_at(o, p, w), docof(o, d).
+.decl skd_fetcher_at(d: doc, p: symbol, w: node_path, h: symbol)
+skd_fetcher_at(d, p, w, h) :- skd_at(o, p, w), skd_fetcher(o, h), docof(o, d).
+.decl skd_arg_at(d: doc, p: symbol, w: node_path, h: symbol, u: symbol)
+skd_arg_at(d, p, w, h, u) :- skd_at(o, p, w), skd_arg(o, h, u), docof(o, d).
+.decl skd_open_at(d: doc, p: symbol, w: node_path, h: symbol)
+skd_open_at(d, p, w, h) :- skd_at(o, p, w), skd_open(o, h), docof(o, d).
+// skd_pair(a, wa, b, wb): two definitions of one package with one template and kind, in two files or at two sites.
+.decl skd_pair(a: symbol, wa: node_path, b: symbol, wb: node_path) cross_file
+skd_pair(a, wa, b, wb) :- skd_def(_, a, wa, t, k, pk), skd_def(_, b, wb, t, k, pk), a != b.
+skd_pair(a, wa, a, wb) :- skd_def(_, a, wa, t, k, pk), skd_def(_, a, wb, t, k, pk), wa != wb.
+// skd_shared(a, wa, b, wb): a and b reach a common fetcher, and do not call it with different strings only.
+.decl skd_shared(a: symbol, wa: node_path, b: symbol, wb: node_path) cross_file
+skd_shared(a, wa, b, wb) :- skd_pair(a, wa, b, wb), skd_fetcher_at(_, a, wa, h), skd_fetcher_at(_, b, wb, h),
+    !skd_apart(a, wa, b, wb, h).
+.decl skd_apart(a: symbol, wa: node_path, b: symbol, wb: node_path, h: symbol) cross_file
+skd_apart(a, wa, b, wb, h) :- skd_pair(a, wa, b, wb), skd_fetcher_at(_, a, wa, h), skd_fetcher_at(_, b, wb, h),
+    !skd_open_at(_, a, wa, h), !skd_open_at(_, b, wb, h),
+    count : { skd_arg_at(_, a, wa, h, u), skd_arg_at(_, b, wb, h, u) } = 0.
+.decl skd_conflict(a: symbol, wa: node_path, b: symbol, wb: node_path) cross_file
+skd_conflict(a, wa, b, wb) :- skd_pair(a, wa, b, wb), !skd_shared(a, wa, b, wb).
+// skd_other(a, wa, b, wb): the conflict a's finding names: the first by path, then by node path.
+.decl skd_other(a: symbol, wa: node_path, b: symbol, wb: node_path) cross_file staged
+skd_other(a, wa, b, wb) :- skd_conflict(a, wa, b, wb), !skd_later(a, wa, b, wb).
+.decl skd_later(a: symbol, wa: node_path, b: symbol, wb: node_path) cross_file
+skd_later(a, wa, b, wb) :- skd_conflict(a, wa, b, wb), skd_conflict(a, wa, b2, wb2), (b2 < b ; b2 = b, wb2 < wb).
 
 // The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-same-key-different-query-fn/`, read as
 // one repository: each line ending in `// caught` is reported, and no other line.

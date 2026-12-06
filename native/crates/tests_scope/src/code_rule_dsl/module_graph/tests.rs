@@ -1,6 +1,5 @@
-use super::*;
 use super::fixtures::{HOOK, NEXT_MANIFEST, disk_graph, graph, temp_root, write_file};
-
+use super::*;
 
 #[test]
 fn a_summary_reads_the_directive_prologue_and_every_import_form() {
@@ -501,7 +500,6 @@ fn on_disk_decodes_a_source_lossily() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
-
 
 /// Past the walk's byte budget a package has no graph, as past its file bound; a source over
 /// 1 MiB, which it does not read, counts nothing.

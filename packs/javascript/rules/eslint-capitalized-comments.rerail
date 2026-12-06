@@ -54,9 +54,9 @@ pattern(t, p) :- option("ignorePattern", p), (t = "Line", !option("line.ignorePa
 // replaces the comment from that letter to the end of its line (T), so the new letter is not padded apart from the
 // rest of its word nor later lines re-indented. A letter whose case does not change (`// ĸ`) gets no fix.
 recase(c, _) :- match("(?://|/\\*)[\\s*]*(?<T>[^\\s*][^\\r\\n]*)[\\s\\S]*", c), !option("option", "never"),
-    text(T, t), upper(c, u), w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
+    match_text(T, t), upper(c, u), w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
 recase(c, _) :- match("(?://|/\\*)[\\s*]*(?<T>[^\\s*][^\\r\\n]*)[\\s\\S]*", c), option("option", "never"),
-    text(T, t), x = @slice(t, 0, 1), u = @lower(x), u != x, w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
+    match_text(T, t), x = @slice(t, 0, 1), u = @lower(x), u != x, w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
 
 // upper_char(x, u): u is JavaScript's x.toLocaleUpperCase() for each lower-case or title-case letter x (Ll, Lt) it
 // changes, generated from Node's ICU data.

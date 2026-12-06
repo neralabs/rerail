@@ -1,7 +1,6 @@
 //! The N-API surface: the `CodeRuleDslWorkspace` class, the lease that guards its state, and the
 //! storage, apply, completion and result page async tasks.
 
-use rerail_store::Canonical as _;
 use super::crossfile::{ConsumerRefresh, CrossFileScheduler};
 use super::documents;
 use super::evaluate::{Job, JobContext, evaluate_file, run_jobs};
@@ -36,12 +35,13 @@ use crate::code_rule_dsl::prof::release_allocator_memory;
 use crate::code_rule_dsl::rule_api::CompiledCodeRuleDsl;
 #[cfg(feature = "code-rule-profile")]
 use crate::code_rule_dsl::{matcher::GrammarMatcher, profile};
+use crate::content_store::analysis_scope::{self, AnalysisOwner, AnalysisRun};
 use crate::content_store::secret_names::SecretNames;
 use crate::content_store::{OperationDeadline, StoreError};
-use crate::content_store::analysis_scope::{self, AnalysisOwner, AnalysisRun};
 use napi::bindgen_prelude::{AsyncTask, Buffer};
 use napi::{Env, Result, Task};
 use napi_derive::napi;
+use rerail_store::Canonical as _;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -67,10 +67,12 @@ pub struct CodeRuleDslWorkspace {
     /// Whether a code rule has an AST clause in a family whose files read their nearest
     /// `package.json`, answered without the state lock.
     pub(super) package_manifests: AtomicBool,
-    #[napi(skip)] pub closed: Arc<AtomicBool>,
+    #[napi(skip)]
+    pub closed: Arc<AtomicBool>,
     /// What the workspace's runs share by design (decision 0442): its own, as apart from another workspace's as one
     /// in another process.
-    #[napi(skip)] pub shared: Arc<crate::code_rule_dsl::logic::profile::Shared>,
+    #[napi(skip)]
+    pub shared: Arc<crate::code_rule_dsl::logic::profile::Shared>,
 }
 
 impl Default for CodeRuleDslWorkspace {
@@ -126,7 +128,9 @@ pub struct GitPathStatus {
 #[cfg(not(feature = "headless"))]
 fn file_byte_limit(limit: f64) -> Result<u64> {
     if !(0.0..=f64::from(u32::MAX)).contains(&limit) || limit.fract() != 0.0 {
-        return Err(invalid("file byte limit must be an integer between 0 and 4294967295"));
+        return Err(invalid(
+            "file byte limit must be an integer between 0 and 4294967295",
+        ));
     }
     Ok(limit as u64)
 }
@@ -142,12 +146,22 @@ impl GitRevisionSource {
 #[napi]
 impl GitRevisionSource {
     #[napi(constructor)]
-    pub fn new(root: String, revision: String, analysis_scope: String, invocation: Option<String>) -> Result<Self> {
+    pub fn new(
+        root: String,
+        revision: String,
+        analysis_scope: String,
+        invocation: Option<String>,
+    ) -> Result<Self> {
         let snapshot = crate::git_workspace::snapshot::Snapshot::scoped_from(
-            Path::new(&root), &revision, &analysis_scope, Path::new(invocation.as_deref().unwrap_or(&root)),
+            Path::new(&root),
+            &revision,
+            &analysis_scope,
+            Path::new(invocation.as_deref().unwrap_or(&root)),
         )
-            .map_err(invalid)?;
-        Ok(Self { snapshot: Arc::new(snapshot) })
+        .map_err(invalid)?;
+        Ok(Self {
+            snapshot: Arc::new(snapshot),
+        })
     }
 
     #[napi(getter)]
@@ -168,38 +182,67 @@ impl GitRevisionSource {
     #[napi]
     pub fn source_failures(&self) -> Vec<GitSourceFailure> {
         use crate::git_workspace::snapshot::PathIdentity;
-        self.snapshot.source_failures().into_iter().map(|failure| {
-            let (encoding, value) = match failure.path_identity {
-                PathIdentity::Utf8(path) => ("utf8", path),
-                PathIdentity::Hex(bytes) => ("hex", bytes),
-            };
-            GitSourceFailure { path: failure.path, message: failure.message, path_identity: GitPathIdentity { encoding: encoding.into(), value } }
-        }).collect()
+        self.snapshot
+            .source_failures()
+            .into_iter()
+            .map(|failure| {
+                let (encoding, value) = match failure.path_identity {
+                    PathIdentity::Utf8(path) => ("utf8", path),
+                    PathIdentity::Hex(bytes) => ("hex", bytes),
+                };
+                GitSourceFailure {
+                    path: failure.path,
+                    message: failure.message,
+                    path_identity: GitPathIdentity {
+                        encoding: encoding.into(),
+                        value,
+                    },
+                }
+            })
+            .collect()
     }
 
     #[napi]
     pub fn contains_path(&self, path: String) -> Result<bool> {
-        self.snapshot.contains_path(Path::new(&path)).map_err(|err| invalid(err.to_string()))
+        self.snapshot
+            .contains_path(Path::new(&path))
+            .map_err(|err| invalid(err.to_string()))
     }
 
     #[napi]
     pub fn path_status(&self, path: String) -> Result<GitPathStatus> {
-        let (status, mode) = self.snapshot.path_status(Path::new(&path)).map_err(|err| invalid(err.to_string()))?;
-        Ok(GitPathStatus { status: status.to_owned(), mode: mode.map(u32::from) })
+        let (status, mode) = self
+            .snapshot
+            .path_status(Path::new(&path))
+            .map_err(|err| invalid(err.to_string()))?;
+        Ok(GitPathStatus {
+            status: status.to_owned(),
+            mode: mode.map(u32::from),
+        })
     }
 
     #[napi]
     pub fn read_directory(&self, path: String) -> Result<Option<Vec<GitDirectoryEntry>>> {
-        let entries = self.snapshot.directory_entries(&path).map_err(|err| invalid(err.to_string()))?;
-        Ok(entries.map(|entries| entries.into_iter()
-            .map(|(name, mode)| {
-                let (name, name_bytes) = match String::from_utf8(name) {
-                    Ok(name) => (Some(name), None),
-                    Err(error) => (None, Some(error.into_bytes().into())),
-                };
-                GitDirectoryEntry { name, name_bytes, mode: u32::from(mode) }
-            })
-            .collect()))
+        let entries = self
+            .snapshot
+            .directory_entries(&path)
+            .map_err(|err| invalid(err.to_string()))?;
+        Ok(entries.map(|entries| {
+            entries
+                .into_iter()
+                .map(|(name, mode)| {
+                    let (name, name_bytes) = match String::from_utf8(name) {
+                        Ok(name) => (Some(name), None),
+                        Err(error) => (None, Some(error.into_bytes().into())),
+                    };
+                    GitDirectoryEntry {
+                        name,
+                        name_bytes,
+                        mode: u32::from(mode),
+                    }
+                })
+                .collect()
+        }))
     }
 
     /// An oversized file has no result. A read failure is an error.
@@ -220,22 +263,31 @@ impl GitRevisionSource {
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => ("too-large", None),
             Err(err) => return Err(invalid(format!("cannot read {path}: {err}"))),
         };
-        Ok(GitSourceRead { status: status.to_owned(), bytes })
+        Ok(GitSourceRead {
+            status: status.to_owned(),
+            bytes,
+        })
     }
 
     #[napi]
     pub fn read_source(&self, path: String) -> Option<napi::bindgen_prelude::Buffer> {
-        self.snapshot.read_source(&path, 32_000_000).ok().map(Into::into)
+        self.snapshot
+            .read_source(&path, 32_000_000)
+            .ok()
+            .map(Into::into)
     }
 
     #[napi]
     pub fn restrict_paths(&self, paths: Vec<String>) -> Result<()> {
-        self.snapshot.restrict_paths(paths).map_err(|err| invalid(err.to_string()))
+        self.snapshot
+            .restrict_paths(paths)
+            .map_err(|err| invalid(err.to_string()))
     }
 
     #[napi]
     pub fn set_source_languages(&self, json: String) -> Result<()> {
-        self.snapshot.set_source_languages(serde_json::from_str(&json).map_err(json_error)?);
+        self.snapshot
+            .set_source_languages(serde_json::from_str(&json).map_err(json_error)?);
         Ok(())
     }
 }
@@ -245,7 +297,9 @@ pub struct AnalysisScopeRun(Mutex<AnalysisRun>);
 
 fn analysis_generation(value: f64) -> Result<i64> {
     if !(0.0..=analysis_scope::MAX_GENERATION as f64).contains(&value) || value.fract() != 0.0 {
-        return Err(invalid("analysis generation must be a nonnegative safe integer"));
+        return Err(invalid(
+            "analysis generation must be a nonnegative safe integer",
+        ));
     }
     Ok(value as i64)
 }
@@ -253,22 +307,46 @@ fn analysis_generation(value: f64) -> Result<i64> {
 #[napi]
 impl AnalysisScopeRun {
     #[napi(constructor)]
-    pub fn new(store_path: String, value: String, directory: bool, id: String, generation: f64, home: Option<String>, expected_store: Option<String>) -> Result<Self> {
+    pub fn new(
+        store_path: String,
+        value: String,
+        directory: bool,
+        id: String,
+        generation: f64,
+        home: Option<String>,
+        expected_store: Option<String>,
+    ) -> Result<Self> {
         let generation = analysis_generation(generation)?;
-        let scope = if directory { analysis_scope::directory_in(Path::new(&value), home.as_deref()) }
-            else { analysis_scope::named(&value).ok_or_else(|| invalid("analysis scope name must not be empty"))? };
-        let store = crate::content_store::ContentStore::open(Path::new(&store_path)).map_err(|e| invalid(e.to_string()))?;
-        check_store_identity(&store, expected_store.as_deref()).map_err(|err| invalid(err.to_string()))?;
-        let mut run = AnalysisRun::begin_at(store, &scope, &id, generation).map_err(|e| invalid(e.to_string()))?;
-        if directory { run.set_directory_scope(Path::new(&value)); }
+        let scope = if directory {
+            analysis_scope::directory_in(Path::new(&value), home.as_deref())
+        } else {
+            analysis_scope::named(&value)
+                .ok_or_else(|| invalid("analysis scope name must not be empty"))?
+        };
+        let store = crate::content_store::ContentStore::open(Path::new(&store_path))
+            .map_err(|e| invalid(e.to_string()))?;
+        check_store_identity(&store, expected_store.as_deref())
+            .map_err(|err| invalid(err.to_string()))?;
+        let mut run = AnalysisRun::begin_at(store, &scope, &id, generation)
+            .map_err(|e| invalid(e.to_string()))?;
+        if directory {
+            run.set_directory_scope(Path::new(&value));
+        }
         Ok(Self(Mutex::new(run)))
     }
 
     #[cfg(not(feature = "headless"))]
     #[napi]
     pub fn select_source(&self, root: String, source: Option<&GitRevisionSource>) -> Result<()> {
-        let selected = source.map_or_else(|| analysis_scope::RunSource::directory(Path::new(&root)), |view| view.snapshot.run_source());
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).select_source(selected).map_err(|e| invalid(e.to_string()))
+        let selected = source.map_or_else(
+            || analysis_scope::RunSource::directory(Path::new(&root)),
+            |view| view.snapshot.run_source(),
+        );
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .select_source(selected)
+            .map_err(|e| invalid(e.to_string()))
     }
 
     #[napi]
@@ -280,45 +358,83 @@ impl AnalysisScopeRun {
 
     #[napi(getter)]
     pub fn publication(&self) -> Option<String> {
-        self.0.lock().unwrap_or_else(|err| err.into_inner()).publication.map(|p| p.as_str().to_owned())
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .publication
+            .map(|p| p.as_str().to_owned())
     }
 
     #[napi(getter)]
     pub fn store_identity(&self) -> String {
-        self.0.lock().unwrap_or_else(|err| err.into_inner()).store_identity().to_string()
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .store_identity()
+            .to_string()
     }
 
     #[napi(getter)]
     pub fn acquisition(&self) -> String {
-        self.0.lock().unwrap_or_else(|err| err.into_inner()).acquisition().to_string()
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .acquisition()
+            .to_string()
     }
 
     #[napi]
     pub fn warn(&self, message: String) {
-        self.0.lock().unwrap_or_else(|err| err.into_inner()).owner.warn(message);
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .owner
+            .warn(message);
     }
 }
 
 #[cfg(not(feature = "headless"))]
 impl AnalysisScopeRun {
-    pub fn owner_for(&self, store: &Path, root: &Path, source: Option<&GitRevisionSource>) -> Result<AnalysisOwner> {
+    pub fn owner_for(
+        &self,
+        store: &Path,
+        root: &Path,
+        source: Option<&GitRevisionSource>,
+    ) -> Result<AnalysisOwner> {
         let mut run = self.0.lock().unwrap_or_else(|err| err.into_inner());
         if !run.is_open() {
             return Err(invalid("analysis scope run has finished"));
         }
-        if store != run.store_path() && !store.canonical().ok().zip(run.store_path().canonical().ok())
-            .is_some_and(|(requested, owned)| requested == owned) {
-            return Err(invalid("analysis scope run belongs to another content store"));
+        if store != run.store_path()
+            && !store
+                .canonical()
+                .ok()
+                .zip(run.store_path().canonical().ok())
+                .is_some_and(|(requested, owned)| requested == owned)
+        {
+            return Err(invalid(
+                "analysis scope run belongs to another content store",
+            ));
         }
-        let selected = source.map_or_else(|| analysis_scope::RunSource::directory(root), |s| s.snapshot.run_source());
-        run.select_source(selected).map_err(|e| invalid(e.to_string()))?;
+        let selected = source.map_or_else(
+            || analysis_scope::RunSource::directory(root),
+            |s| s.snapshot.run_source(),
+        );
+        run.select_source(selected)
+            .map_err(|e| invalid(e.to_string()))?;
         Ok(run.owner.clone())
     }
 }
 
-fn check_store_identity(store: &crate::content_store::ContentStore, expected: Option<&str>) -> std::result::Result<(), StoreError> {
+fn check_store_identity(
+    store: &crate::content_store::ContentStore,
+    expected: Option<&str>,
+) -> std::result::Result<(), StoreError> {
     if expected.is_some_and(|id| id.parse::<i64>().ok() != Some(store.identity())) {
-        return Err(StoreError::Invalid(format!("analysis store identity changed at {}", store.database_path().display())));
+        return Err(StoreError::Invalid(format!(
+            "analysis store identity changed at {}",
+            store.database_path().display()
+        )));
     }
     Ok(())
 }
@@ -329,7 +445,9 @@ fn check_store_identity(store: &crate::content_store::ContentStore, expected: Op
 /// threads are all its own, the loading thread none of them: JavaScript may park that thread waiting on a background
 /// call, so even a pool of one thread has its own worker (98c76de865; the CLI's `main` alone takes its thread,
 /// `Machine::here`).
-fn environment_machine(env: &napi::Env) -> Result<Arc<crate::code_rule_dsl::logic::profile::Machine>> {
+fn environment_machine(
+    env: &napi::Env,
+) -> Result<Arc<crate::code_rule_dsl::logic::profile::Machine>> {
     Ok(Arc::clone(&environment(env)?.machine))
 }
 
@@ -384,7 +502,9 @@ impl CodeRuleDslWorkspace {
     /// A workspace on a shared object of its own, on the environment's machine (`environment_machine`).
     #[napi(constructor)]
     pub fn construct(env: napi::Env) -> Result<Self> {
-        Ok(Self::on(crate::code_rule_dsl::logic::profile::Shared::on(&environment_machine(&env)?)))
+        Ok(Self::on(crate::code_rule_dsl::logic::profile::Shared::on(
+            &environment_machine(&env)?,
+        )))
     }
 
     /// Attaches the content store file at `store_path` to the Git repository containing `root`.
@@ -405,7 +525,9 @@ impl CodeRuleDslWorkspace {
         expected_store: Option<String>,
     ) -> Result<AsyncTask<WorkspaceStorageTask>> {
         let generation = analysis_generation(generation.unwrap_or_default())?;
-        let owner = analysis.map(|run| run.owner_for(Path::new(&store_path), Path::new(&root), None)).transpose()?;
+        let owner = analysis
+            .map(|run| run.owner_for(Path::new(&store_path), Path::new(&root), None))
+            .transpose()?;
         let mut task = self.storage_task(root, store_path, &secret_names)?;
         task.analysis_owner = owner;
         task.analysis_generation = generation;
@@ -423,7 +545,9 @@ impl CodeRuleDslWorkspace {
         secret_names: SecretNamePatterns,
         analysis: Option<&AnalysisScopeRun>,
     ) -> Result<AsyncTask<WorkspaceStorageTask>> {
-        let owner = analysis.map(|run| run.owner_for(Path::new(&store_path), source.snapshot.root(), Some(source))).transpose()?;
+        let owner = analysis
+            .map(|run| run.owner_for(Path::new(&store_path), source.snapshot.root(), Some(source)))
+            .transpose()?;
         let mut task = self.storage_task(
             source.snapshot.root().to_string_lossy().into_owned(),
             store_path,
@@ -1211,11 +1335,18 @@ impl Task for WorkspaceStorageTask {
             };
             // The revision is the workspace's from here (decision 0442): this task's reads under its root go to it,
             // and the workspace's state keeps the pin once storage is attached.
-            let pinned = self.snapshot.as_ref().map(|snapshot| snapshot.pin(&self.shared));
+            let pinned = self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.pin(&self.shared));
             let deferred = self.snapshot.is_some() || self.analysis_owner.is_some();
             let (scope_root, scope_home) = (self.root.clone(), self.analysis_home.clone());
-            let scope = || crate::git_workspace::snapshot::analysis_scope(Path::new(&scope_root))
-                .unwrap_or_else(|| analysis_scope::directory_in(Path::new(&scope_root), scope_home.as_deref()));
+            let scope = || {
+                crate::git_workspace::snapshot::analysis_scope(Path::new(&scope_root))
+                    .unwrap_or_else(|| {
+                        analysis_scope::directory_in(Path::new(&scope_root), scope_home.as_deref())
+                    })
+            };
             // A pinned revision's inventory is read under its owner, so its scope begins first, on the store it
             // names. A working tree's begins on the store the attach opens, once Git has described the root: a root
             // outside any repository makes no store, and a busy store is waited for once, under the attach's
@@ -1229,18 +1360,24 @@ impl Task for WorkspaceStorageTask {
                     Ok(store) => store,
                     Err(error) => return Ok(cache_failed(error)),
                 };
-                if let Err(error) = check_store_identity(&store, self.expected_store.as_deref()) { return Ok(cache_failed(error)); }
+                if let Err(error) = check_store_identity(&store, self.expected_store.as_deref()) {
+                    return Ok(cache_failed(error));
+                }
                 match store.begin_analysis_scope_at(&scope(), self.analysis_generation) {
                     Ok(owner) => Some(owner),
                     Err(error) => return Ok(cache_failed(error)),
                 }
             };
-            let scoped_after = owner.is_none() && self.snapshot.is_none() && self.store_path != Path::new(":memory:");
+            let scoped_after = owner.is_none()
+                && self.snapshot.is_none()
+                && self.store_path != Path::new(":memory:");
             let discovered = if let Some(snapshot) = &self.snapshot {
                 use crate::git_workspace::snapshot::InventoryError;
                 match snapshot.workspace(&self.store_path, owner.as_ref()) {
                     Ok(discovered) => Ok(discovered),
-                    Err(InventoryError::Source(error)) => Err(crate::git_workspace::DiscoveryError::Failed(error)),
+                    Err(InventoryError::Source(error)) => {
+                        Err(crate::git_workspace::DiscoveryError::Failed(error))
+                    }
                     Err(InventoryError::Cache(error)) => return Ok(cache_failed(error)),
                 }
             } else {
@@ -1283,8 +1420,15 @@ impl Task for WorkspaceStorageTask {
                 Attached::Unavailable(reason) => return Ok(unavailable(reason)),
             };
             let owner = if scoped_after {
-                if let Err(error) = check_store_identity(&context.store, self.expected_store.as_deref()) { return Ok(cache_failed(error)); }
-                match context.store.begin_analysis_scope_at(&scope(), self.analysis_generation) {
+                if let Err(error) =
+                    check_store_identity(&context.store, self.expected_store.as_deref())
+                {
+                    return Ok(cache_failed(error));
+                }
+                match context
+                    .store
+                    .begin_analysis_scope_at(&scope(), self.analysis_generation)
+                {
                     Ok(owner) => Some(owner),
                     Err(error) => return Ok(cache_failed(error)),
                 }
@@ -1322,7 +1466,9 @@ impl Task for WorkspaceStorageTask {
                 if deferred {
                     state.pending_analysis = Some((owner, self.root.clone()));
                 } else {
-                    context.store.own_analysis_snapshot(&owner, &self.root, context.snapshot_id)
+                    context
+                        .store
+                        .own_analysis_snapshot(&owner, &self.root, context.snapshot_id)
                         .map_err(|err| invalid(err.to_string()))?;
                 }
             }
@@ -1889,7 +2035,12 @@ impl Task for WorkspaceResultPageTask {
                 closed: &self.closed,
             };
             check_closed(&self.closed)?;
-            serialize_result_page(&mut state, self.cursor, self.maximum_bytes, self.include_fingerprints)
+            serialize_result_page(
+                &mut state,
+                self.cursor,
+                self.maximum_bytes,
+                self.include_fingerprints,
+            )
         })
     }
 
@@ -2020,8 +2171,14 @@ impl Task for WorkspaceCompletionTask {
             if self.retain_scope {
                 let state = self.lock_state()?;
                 if let Some((owner, workspace)) = &state.pending_analysis {
-                    let storage = state.storage.as_ref().ok_or_else(|| invalid("Repository storage did not attach"))?;
-                    storage.store.own_analysis_snapshot(owner, workspace, storage.snapshot_id).map_err(|err| invalid(err.to_string()))?;
+                    let storage = state
+                        .storage
+                        .as_ref()
+                        .ok_or_else(|| invalid("Repository storage did not attach"))?;
+                    storage
+                        .store
+                        .own_analysis_snapshot(owner, workspace, storage.snapshot_id)
+                        .map_err(|err| invalid(err.to_string()))?;
                 }
                 return Ok(());
             }

@@ -34,10 +34,12 @@ rest_pat(p, r) :- (kind(p, "tuple_pattern") ; kind(p, "tuple_struct_pattern") ; 
 
 // A `_` element is `_` written as a whole element: `(_,`, `, _,`, `, _)`. `&_`, `x @ _` and `_ | 0` are other
 // patterns. Elements are p's named children (comments aside) and its own `_` tokens, in source order (elem_*).
-.decl wild_before(x: place, w: token)
-wild_before(x, w) :- elem_loc(p, i, x), elem_wild(p, i - 1, w).
-.decl wild_after(x: place, w: token)
-wild_after(x, w) :- elem_loc(p, i, x), elem_wild(p, i + 1, w).
+.decl wild_before_node(x: node, w: token)
+wild_before_node(x, w) :- elem_node(p, i, x), elem_wild(p, i - 1, w).
+.decl wild_before_wild(x: token, w: token)
+wild_before_wild(x, w) :- elem_wild(p, i, x), elem_wild(p, i - 1, w).
+.decl wild_after_node(x: node, w: token)
+wild_after_node(x, w) :- elem_node(p, i, x), elem_wild(p, i + 1, w).
 
 // `c: _` has a name and no pattern node: its `_` is no node, and the tape keeps it nowhere.
 .decl wild_field(f: node)
@@ -85,9 +87,6 @@ elem_is_wild(p, i) :- (kind(p, "tuple_pattern") ; kind(p, "slice_pattern") ; kin
 elem_wild(p, 0, w) :- elem_is_wild(p, 0), seq_pat(p, o), token_next(o, w).
 elem_wild(p, i, w) :- elem_is_wild(p, i), i > 0, elem_node(p, i - 1, x), node_to_token_after(x, k), token_next(k, w).
 elem_wild(p, i, w) :- elem_is_wild(p, i), i > 0, elem_wild(p, i - 1, x), token_next(x, k), token_next(k, w).
-.decl elem_loc(p: node, i: number, x: place)
-elem_loc(p, i, c) :- elem_node(p, i, c).
-elem_loc(p, i, w) :- elem_wild(p, i, w).
 .decl elem_key(p: node, i: number, k: symbol, rest: number)
 elem_key(p, i, k, r) :- elem_node(p, i, c), unparen(c, q), text(q, s), k = @replace_all(s, "\\s+", ""),
     (kind(q, "remaining_field_pattern"), r = 1 ; !kind(q, "remaining_field_pattern"), r = 0).

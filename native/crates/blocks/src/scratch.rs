@@ -52,7 +52,7 @@ const GIVE_STEP: usize = 1 << 20;
 /// before it and itself; and its state.
 const HEAD: usize = 16;
 const PREV_BITS: u32 = 32;
-const _: () = assert!(ANON <= 1 << PREV_BITS, "a header's offsets fit its bits");
+const _: () = assert!((ANON as u64) <= 1u64 << PREV_BITS, "a header's offsets fit its bits");
 /// The bytes freed under a live region, and not popped, past which the owner's settle coalesces them (`coalesce`).
 const STRAND: usize = 8 << 20;
 /// The least gap whose pages go back (`coalesce`): smaller gaps are linked past, and keep theirs.

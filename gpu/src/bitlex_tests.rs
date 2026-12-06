@@ -502,16 +502,16 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, lx: &Lexer, kept: &mut Kep
         let mut each = [0.0; LEX_PHASES as usize];
         let apart = round % 2 == 1;
         let mut together = f64::MAX;
-        for phase in 0..LEX_PHASES as usize {
+        for (phase, slot) in each.iter_mut().enumerate().take(LEX_PHASES as usize) {
             let g = crate::device::gpu_seconds_awaited();
             all.launch(q, lx, phase as u32);
             if !apart && phase == LEX_TOKENS as usize {
                 continue;
             }
             q.flush().await_().unwrap();
-            each[phase] = crate::device::gpu_seconds_awaited() - g;
+            *slot = crate::device::gpu_seconds_awaited() - g;
             if !apart && phase == LEX_TOKENS as usize + 1 {
-                together = each[phase];
+                together = *slot;
             }
         }
         let (w, g) = (t.elapsed().as_secs_f64(), crate::device::gpu_seconds_awaited() - g0);
@@ -837,14 +837,16 @@ UKL_DEFINE_KERNEL(tier2, json_t2_test_levels,
 /// word's kinds (its anti-opens', then its opens': the closers it cannot match in
 /// itself, the opens it leaves open), and the first byte a bracket refuses the file at: a closer of another kind than the open it meets,
 /// one with none open, an open past `depth` levels, or the end with a level open.
-fn brackets_serial(src: &[u8], starts: &[u32], n: usize, run: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>) {
+type SerialBrackets = (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>);
+
+fn brackets_serial(src: &[u8], starts: &[u32], n: usize, run: usize, spans: usize, depth: usize) -> SerialBrackets {
     let code = |r: usize| rerail_json_aot::BRACKET[src[starts[r] as usize] as usize];
     let (mut stack, mut at, mut words, mut bad) = (Vec::new(), Vec::new(), vec![(0, Vec::new(), Vec::new()); spans], None);
     let mut r = 0;
-    for s in 0..spans {
+    for (s, word) in words.iter_mut().enumerate().take(spans) {
         let hi = ((s + 1) * run).min(starts.len());
         at.push(stack.clone());
-        words[s].0 = r;
+        word.0 = r;
         let mut own: Vec<u8> = Vec::new();
         while r < hi {
             let (c, pos) = (code(r), starts[r]);
@@ -867,10 +869,10 @@ fn brackets_serial(src: &[u8], starts: &[u32], n: usize, run: usize, spans: usiz
                 _ => {}
             }
             if own.pop().is_none() {
-                words[s].1.push(kind);
+                word.1.push(kind);
             }
         }
-        words[s].2 = own;
+        word.2 = own;
     }
     if !stack.is_empty() {
         bad = bad.or(Some(n as u32));
@@ -959,7 +961,7 @@ fn json_tier2_brackets() {
             let rows = kept.get("B's row", 24);
             // SAFETY: no launch runs on these buffers while the host reads or writes them here.
             unsafe { crate::lex::words_of(&rows, 6) }.copy_from_slice(&unsafe { crate::lex::words_of(&lex.table, 6 * (lex.row + 1)) }[6 * lex.row..]);
-            crate::kernels::launch(&mut q, p.function("json_t2_test_levels").unwrap()).buffer("blk", &lex.src).buffer("files", &rows).buffer("q", &qb).run(&[want.len().div_ceil(64) as u64], &[64]).unwrap();
+            crate::kernels::launch(&q, p.function("json_t2_test_levels").unwrap()).buffer("blk", &lex.src).buffer("files", &rows).buffer("q", &qb).run(&[want.len().div_ceil(64) as u64], &[64]).unwrap();
             q.flush().await_().unwrap();
             // SAFETY: no launch runs on these buffers while the host reads or writes them here.
             let got = unsafe { crate::lex::words_of(&qb, qs.len()) };
@@ -1432,7 +1434,7 @@ fn json_tier2_part1() {
                     let frow = kept.get("the frame walk's row", 24);
                     // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
                     unsafe { crate::lex::words_of(&frow, 6).copy_from_slice(&crate::lex::words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]) };
-                    crate::kernels::launch(&mut q, fw.function("json_t2_test_frame_walk").unwrap()).buffer("blk", &lex.src).buffer("files", &frow).buffer("q", &qb).run(&[wanted.len().div_ceil(64) as u64], &[64]).unwrap();
+                    crate::kernels::launch(&q, fw.function("json_t2_test_frame_walk").unwrap()).buffer("blk", &lex.src).buffer("files", &frow).buffer("q", &qb).run(&[wanted.len().div_ceil(64) as u64], &[64]).unwrap();
                     q.flush().await_().unwrap();
                     // SAFETY: no launch runs on these buffers while the test writes or reads them, and no other slice of them is live.
                     let got = unsafe { crate::lex::words_of(&qb, qs.len()) };
@@ -1454,18 +1456,18 @@ fn json_tier2_part1() {
                     {
                         use rerail_tape_format::tape::Tape;
                         let (tg, tw) = (rerail_tape_format::f16::Tape16::from_bytes(rerail_tape_format::Vector::from(&got[..])), rerail_tape_format::f16::Tape16::from_bytes(rerail_tape_format::Vector::from(&want[..])));
-                        if let (Ok(tg), Ok(tw)) = (tg, tw) {
-                            if let (Ok(g), Ok(w)) = (tg.reader(&lang), tw.reader(&lang)) {
-                                fn node<T: Tape>(t: &T, i: usize) -> (u32, u64, u64, Option<usize>, usize) {  (t.code(i), t.start(i), t.end(i), t.parent(i), t.subtree_end(i)) }
-                                let first = (0..g.len().min(w.len())).find(|&i| node(&g, i) != node(&w, i));
-                                if w.len() < 64 {
-                                    for i in 0..g.len().max(w.len()) {
-                                        eprintln!("  {i}: got {:?} want {:?}", (i < g.len()).then(|| node(&g, i)), (i < w.len()).then(|| node(&w, i)));
-                                    }
+                        if let (Ok(tg), Ok(tw)) = (tg, tw)
+                            && let (Ok(g), Ok(w)) = (tg.reader(&lang), tw.reader(&lang))
+                        {
+                            fn node<T: Tape>(t: &T, i: usize) -> (u32, u64, u64, Option<usize>, usize) {  (t.code(i), t.start(i), t.end(i), t.parent(i), t.subtree_end(i)) }
+                            let first = (0..g.len().min(w.len())).find(|&i| node(&g, i) != node(&w, i));
+                            if w.len() < 64 {
+                                for i in 0..g.len().max(w.len()) {
+                                    eprintln!("  {i}: got {:?} want {:?}", (i < g.len()).then(|| node(&g, i)), (i < w.len()).then(|| node(&w, i)));
                                 }
-                                if let Some(i) = first {
-                                    eprintln!("node {i} of {} (code, start, end, parent, subtree end): got {:?}, want {:?}; before: {:?}", w.len(), node(&g, i), node(&w, i), (i.saturating_sub(3)..i).map(|k| node(&w, k)).collect::<Vec<_>>());
-                                }
+                            }
+                            if let Some(i) = first {
+                                eprintln!("node {i} of {} (code, start, end, parent, subtree end): got {:?}, want {:?}; before: {:?}", w.len(), node(&g, i), node(&w, i), (i.saturating_sub(3)..i).map(|k| node(&w, k)).collect::<Vec<_>>());
                             }
                         }
                     }
@@ -1519,8 +1521,8 @@ pub(crate) fn json_of(bytes: usize, seed: usize) -> Vec<u8> {
     let mut i = 0usize;
     while f.len() < bytes {
         let k = i + seed;
-        let nest = if i % 50 == 0 { format!(", \"deep\": [[{{\"x\": [1, [2, {{\"y\": [{k}]}}]]}}]]") } else { String::new() };
-        f.extend_from_slice(format!("{}{{\"id\": {k}, \"name\": \"item number {k}\", \"tags\": [\"a\", \"b{}\"], \"v\": {}.25, \"ok\": {}{nest}}}\n", if i == 0 { "" } else { "," }, k % 7, k * 3, k % 2 == 0).as_bytes());
+        let nest = if i.is_multiple_of(50) { format!(", \"deep\": [[{{\"x\": [1, [2, {{\"y\": [{k}]}}]]}}]]") } else { String::new() };
+        f.extend_from_slice(format!("{}{{\"id\": {k}, \"name\": \"item number {k}\", \"tags\": [\"a\", \"b{}\"], \"v\": {}.25, \"ok\": {}{nest}}}\n", if i == 0 { "" } else { "," }, k % 7, k * 3, k.is_multiple_of(2)).as_bytes());
         i += 1;
     }
     f.push(b']');
@@ -1640,7 +1642,8 @@ fn json_16z_match_finders() {
         }
     };
     eprintln!("a tape of {} bytes ({} bytes of JSON) as 16z:", t.len(), f.len());
-    let encoders: [(&str, Box<dyn Fn(&[u8]) -> Vec<u8>>); 4] = [("the device's greedy parse", Box::new(rerail_tape_format::f16::lz4_greedy)), ("LZ4's fast parse", Box::new(lz4(0))), ("LZ4 HC, level 9", Box::new(lz4(9))), ("LZ4 HC, level 12 (optimal)", Box::new(lz4(12)))];
+    type Encoder = (&'static str, Box<dyn Fn(&[u8]) -> Vec<u8>>);
+    let encoders: [Encoder; 4] = [("the device's greedy parse", Box::new(rerail_tape_format::f16::lz4_greedy)), ("LZ4's fast parse", Box::new(lz4(0))), ("LZ4 HC, level 9", Box::new(lz4(9))), ("LZ4 HC, level 12 (optimal)", Box::new(lz4(12)))];
     for (name, e) in &encoders {
         let t0 = std::time::Instant::now();
         let z = rerail_tape_format::f16::z_of(&t, e.as_ref()).unwrap();

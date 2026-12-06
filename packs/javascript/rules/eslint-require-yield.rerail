@@ -12,7 +12,7 @@
 //   function* f() { return 1; }               → reported
 //   function* f() { yield 1; }                fine
 //   ({ *m() { function* g() { yield; } } })   m is reported, g is fine
-.violation require_yield(at: node) code "require-yield" "This generator function does not have 'yield'."
+.violation require_yield(at: place) code "require-yield" "This generator function does not have 'yield'."
     suppress eslint "require-yield"
     suppress oxlint "require-yield"
     suppress biome "lint/correctness/useYield"

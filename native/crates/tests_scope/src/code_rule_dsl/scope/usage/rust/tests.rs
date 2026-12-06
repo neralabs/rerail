@@ -126,7 +126,11 @@ fn rust_usedness_agrees_with_rustc_unused_lints() {
                         continue;
                     }
                     judged += 1;
-                    let line = crate::code_rule_dsl::lines::line_of(text, crate::code_rule_dsl::language::GrammarDialect::Rust, name_node.start as usize);
+                    let line = crate::code_rule_dsl::lines::line_of(
+                        text,
+                        crate::code_rule_dsl::language::GrammarDialect::Rust,
+                        name_node.start as usize,
+                    );
                     let unused = reported.iter().any(|(at, message)| {
                         *at == line
                             && (message.contains(&format!("`{name}`"))
@@ -219,7 +223,7 @@ fn usage_of(text: &str) -> (crate::code_rule_dsl::scope::ScopeTable, Usage) {
 /// Whether the file-level binding `name` of `text` is used.
 fn module_binding_used(text: &str, name: &str) -> Option<bool> {
     let (table, usage) = usage_of(text);
-    let index = table.bindings.of(0 as u32, name).unwrap().len() - 1;
+    let index = table.bindings.of(0, name).unwrap().len() - 1;
     usage
         .facts(BindingId {
             scope: 0,

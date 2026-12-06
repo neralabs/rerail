@@ -229,40 +229,6 @@ fn other_ledger() -> Option<std::sync::Arc<std::sync::atomic::AtomicUsize>> {
 }
 
 
-#[cfg(test)]
-thread_local! {
-    /// A test's live leases, on its thread alone, once it counts them (`count_own_leases`): tests run side by side
-    /// and `LIVE` is the process's, so a test that reads it sees other tests' leases come and go.
-    static OWN_LIVE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-/// From now on, the budget on this test's thread counts this thread's leases and releases alone (from zero).
-#[cfg(test)]
-fn count_own_leases() {
-    OWN_LIVE.with(|c| c.set(Some(0)));
-}
-
-/// The bytes leased now: `LIVE`, or a test's own (`count_own_leases`).
-fn live() -> usize {
-    #[cfg(test)]
-    if let Some(own) = OWN_LIVE.with(std::cell::Cell::get) {
-        return own;
-    }
-    dev().live.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn live_add(bytes: usize) {
-    dev().live.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(test)]
-    OWN_LIVE.with(|c| c.set(c.get().map(|own| own + bytes)));
-}
-
-fn live_sub(bytes: usize) {
-    dev().live.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(test)]
-    OWN_LIVE.with(|c| c.set(c.get().map(|own| own - bytes)));
-}
-
 /// A profiler's hook (`set_lease_hook`): told each lease's buffer address and length when it is leased, and its address
 /// with length 0 when it is dropped.
 static LEASE_HOOK: OnceLock<fn(usize, usize)> = OnceLock::new();

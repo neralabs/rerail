@@ -146,12 +146,12 @@ rpl_saved(u, h) :- kind(asg, "assignment"), nearest(asg, h, fdef), field(asg, "r
 // rpl_site_before(h, u, v): in def h, use u comes before use v (by line, then `earlier`): compared in the file, as no
 // position crosses (decision 0649).
 .decl rpl_site(h: symbol, u: symbol, q: symbol, p: symbol, l: number)
-rpl_site(hq, ut, q, p, l) :- rpl_model_site(h, u, _, q), pt_def(h, hq), pt_tm(u, ut), line(u, l), docof(u, d),
+rpl_site(hq, ut, q, p, l) :- rpl_model_site(h, u, _, q), pt_def(h, hq), pt_tm(u, ut), node_line_number(u, l), docof(u, d),
     doc(d, p, _).
 .decl rpl_site_k(h: symbol, u: symbol, q: symbol)
 rpl_site_k(hq, ut, q) :- rpl_model_site(h, u, _, q), pt_def(h, hq), pt_tm(u, ut).
 .decl rpl_site_before(h: symbol, u: symbol, v: symbol)
-rpl_site_before(hq, ut, vt) :- rpl_model_site(h, u, _, _), rpl_model_site(h, v, _, _), line(u, l), line(v, k),
+rpl_site_before(hq, ut, vt) :- rpl_model_site(h, u, _, _), rpl_model_site(h, v, _, _), node_line_number(u, l), node_line_number(v, k),
     (l < k ; l = k, earlier(u, v)), pt_def(h, hq), pt_tm(u, ut), pt_tm(v, vt).
 // rpl_live_model(q, x): class q (its qualified name), a model of the run defined outside migrations and tests, is
 // named x.

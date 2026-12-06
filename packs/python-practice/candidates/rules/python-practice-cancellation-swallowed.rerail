@@ -336,7 +336,7 @@ pcs_home_of(f, cat("file:", p)) :- kind(f, "function_definition"), !pp_frame(f, 
 pcs_home(gq, h) :- pcs_home_of(g, h), pt_def(g, gq).
 .decl pcs_home_ok(h: symbol, hg: symbol)
 pcs_home_ok(h, h) :- pcs_home(_, h).
-pcs_home_ok(h, hg) :- pcs_home(_, h), subclass(h, hg), pcs_home(_, hg).
+pcs_home_ok(h, hg) :- pcs_home(_, h), subclass(_, h, hg), pcs_home(_, hg).
 
 // pcs_checks_cancelling(x): handler x asks the current task whether it is being cancelled, and has a raise.
 .decl pcs_checks_cancelling(x: node)
@@ -499,7 +499,7 @@ pcs_ref_used(k, x) :- pcs_runner_ref(k, x).
 pcs_ref_used(k, x) :- pcs_arg_ref(_, k, x).
 .decl pcs_ref_def(k: symbol, x: symbol, f: symbol)
 pcs_ref_def("", q, f) :- pcs_ref_used("", q), pp_def_q(q, f), pp_async_sym(f).
-pcs_ref_def(cq, m, f) :- pcs_ref_used(cq, m), cq != "", mro_method_sym(cq, m, f), pp_async_sym(f).
+pcs_ref_def(cq, m, f) :- pcs_ref_used(cq, m), cq != "", mro_method_sym(_, cq, m, f), pp_async_sym(f).
 // pcs_consumed(f): a call of f outside test code is awaited by its caller (anything but a spawn or a hand-off).
 .decl pcs_consumed(f: symbol)
 pcs_consumed(f) :- pcs_handed_off(f), pp_target_at(ct, f), pcs_live_call(ct), !pcs_spawn_arg(ct), !pcs_handoff(ct).

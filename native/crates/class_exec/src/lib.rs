@@ -145,10 +145,10 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         }
         // Check that any declared lattice has a built-in fold op.
         for (h, lat) in c.lattice.iter().enumerate() {
-            if let Some(l) = lat {
-                if rerail_exec::local::LatticeOp::from_name(&l.name).is_none() {
-                    return Err(Unfit::Unbuilt { rule: h, names: format!("lattice:{}", l.name) });
-                }
+            if let Some(l) = lat
+                && rerail_exec::local::LatticeOp::from_name(&l.name).is_none()
+            {
+                return Err(Unfit::Unbuilt { rule: h, names: format!("lattice:{}", l.name) });
             }
         }
         if !self.allow_generic {
@@ -223,10 +223,10 @@ mod tests {
                     let rest = &t[idx + 8..];
                     if let Some(end) = rest.find('"') {
                         let dep_dir = dir.join(&rest[..end]);
-                        if let Ok(canon) = dep_dir.canonicalize() {
-                            if canon.join("Cargo.toml").exists() {
-                                queue.push_back(canon);
-                            }
+                        if let Ok(canon) = dep_dir.canonicalize()
+                            && canon.join("Cargo.toml").exists()
+                        {
+                            queue.push_back(canon);
                         }
                     }
                 }

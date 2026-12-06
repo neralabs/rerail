@@ -818,10 +818,7 @@ impl Visitor<'_, '_> {
                 let plain = matches!(self.tag(name), Tag::Identifier | Tag::Undefined);
                 let value = field(&declarator, fields.value);
                 let site = Site {
-                    value: value
-                        .as_ref()
-                        .filter(|_| plain)
-                        .map(NodeRef::of),
+                    value: value.as_ref().filter(|_| plain).map(NodeRef::of),
                     annotation: self.annotation(&declarator),
                     ..site(Form::Assignment, &declarator)
                 };

@@ -683,7 +683,7 @@ pub fn lower_with(policies: &[(String, CompiledCodeRuleDsl)], authored: &Arc<Ver
         crate::code_rule_dsl::rule_api::compile(&document.to_string(), "json", crate::code_rule_dsl::rule_api::CAPABILITIES).map_err(|e| invalid(e.reason))
     };
     let authored_policies = authored.policies().map_err(invalid)?;
-    let mut owned: Vec<(String, CompiledCodeRuleDsl)> = policies.iter().map(|(name, compiled)| (name.clone(), CompiledCodeRuleDsl { inner: Arc::clone(&compiled.inner) })).collect();
+    let mut owned: Vec<(String, CompiledCodeRuleDsl)> = policies.iter().map(|(name, compiled)| (name.clone(), CompiledCodeRuleDsl { inner: Arc::clone(&compiled.inner), shared: Arc::clone(&compiled.shared) })).collect();
     for document in &authored_policies {
         let id = document.get("id").and_then(|id| id.as_str()).ok_or_else(|| invalid("an authored .policy has no id"))?;
         owned.push((id.to_owned(), compile(document)?));

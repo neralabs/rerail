@@ -52,7 +52,12 @@ impl<'p, P: ProgramFields + ?Sized> Leaves<'p, P> {
             "doc" | "phase_doc" | "rule" => super::world::bytes_digest(&root.join(path)),
             // A directory of rule files, by its entries (a command's: the files it runs are those listed).
             "rule_dir" => super::observe(|o| o.listing_digest(&root.join(path))).map(|d| crate::content_store::observe::hex(&d)).unwrap_or_default(),
-            "package_marker" => crate::git_workspace::snapshot::is_file(root.join(path).join("__init__.py")).to_string(),
+            "package_marker" => {
+                if crate::git_workspace::snapshot::contains(root) {
+                    return Some(Now::Still(true));
+                }
+                crate::git_workspace::snapshot::is_file(root.join(path).join("__init__.py")).to_string()
+            }
             "input" => inputs::of_result(&inputs::read_repository_file(root, path)),
             "input_dir" => inputs::listing(root, path),
             "artifact" => {
@@ -66,6 +71,7 @@ impl<'p, P: ProgramFields + ?Sized> Leaves<'p, P> {
                 inputs::of_result(&inputs::base_reader(root, (!rev.is_empty()).then_some(rev))(file))
             }
             super::git::SELECTED_DIRECTORY => super::git::selection_stamp(root),
+            super::source_languages::REGISTRY_LEAF => super::source_languages::current_version(root),
             "git_object_predicate" => return Some(Now::Still(crate::code_rule_dsl::logic::strings::git::predicate_still(root, path, digest))),
             "git_root_repo" => return Some(Now::Still(super::git::still(root, path, digest))),
             "git_rev" | "git_index" | "git_tracking_index" | "git_revision_rows" => return Some(Now::Still(crate::code_rule_dsl::logic::strings::git::still(root, kind, path, digest))),

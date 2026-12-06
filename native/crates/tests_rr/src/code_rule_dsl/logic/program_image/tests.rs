@@ -399,11 +399,12 @@ fn a_part_is_a_view_with_its_fields_overlaid() {
 #[test]
 fn a_view_may_have_a_quarter_of_its_parents_rules_as_ranges() {
     let v0 = big();
-    let n = v0.rule_end();
+    let ids: Vec<RuleId> = v0.rules().map(|r| r.id()).collect();
+    let n = ids.len() as u32;
     let edit = |every: u32| {
         let mut b = v0.builder();
-        for g in (0..n).step_by(every as usize) {
-            b.remove(RuleId(g));
+        for &g in ids.iter().step_by(every as usize) {
+            b.remove(g);
         }
         b.finish().unwrap().1
     };
@@ -681,9 +682,10 @@ fn normalizable_on(b: &mut Builder<'_>) {
 /// everywhere; and a `top` of two domains is refused.
 #[test]
 fn the_planners_passes_over_a_version_hold() {
+    use crate::code_rule_dsl::logic::profile::CarriedExt;
     use rayon::prelude::*;
     let programs = pack_programs();
-    on_cores(|| programs.par_iter().for_each(|(_, prog)| passes_hold(prog)));
+    on_cores(|| programs.par_iter().carried().for_each(|(_, prog)| passes_hold(prog)));
     let n = programs.len();
     assert!(n > 50, "{n}");
     let p = {
@@ -967,9 +969,10 @@ fn fields_agree(v: &Arc<Version>) {
 /// pack programs, and on programs with a field of every kind.
 #[test]
 fn a_versions_fields_say_what_its_readers_say() {
+    use crate::code_rule_dsl::logic::profile::CarriedExt;
     use rayon::prelude::*;
     let programs = pack_programs();
-    on_cores(|| programs.par_iter().for_each(|(_, prog)| fields_agree(prog)));
+    on_cores(|| programs.par_iter().carried().for_each(|(_, prog)| fields_agree(prog)));
     let n = programs.len();
     assert!(n > 50, "{n}");
     fields_agree(&every_part());

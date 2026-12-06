@@ -631,8 +631,8 @@ impl LocalRel {
             let mut at = 0usize;
             while at < total && !self.capped {
                 let len = (total - at).min(B);
-                for c in 0..k {
-                    other.rows.read_range(c, at as u32, &mut bufs[c][..len]);
+                for (c, buf) in bufs.iter_mut().enumerate().take(k) {
+                    other.rows.read_range(c, at as u32, &mut buf[..len]);
                 }
                 let slices: Vec<&[i64]> = bufs.iter().map(|b| &b[..len]).collect();
                 added += self.push_dense_unique(&slices, len);
@@ -734,10 +734,10 @@ impl LocalRel {
                 self.rows.extend_from_slice(&updated);
                 self.n += 1;
                 let lat = self.lattice.as_mut().unwrap();
-                if let Some(bucket) = lat.by_key.get_mut(&kh) {
-                    if let Some(slot) = bucket.iter_mut().find(|id| **id == old_id) {
-                        *slot = new_id;
-                    }
+                if let Some(bucket) = lat.by_key.get_mut(&kh)
+                    && let Some(slot) = bucket.iter_mut().find(|id| **id == old_id)
+                {
+                    *slot = new_id;
                 }
                 lat.changes.push(count);
                 Some(new_id)
@@ -896,8 +896,7 @@ impl LocalRel {
         match k {
             1 => {
                 let c0 = cols[0];
-                for r in 0..len {
-                    let v0 = c0[r];
+                for &v0 in c0.iter().take(len) {
                     let h = rerail_blocks::mix(rerail_blocks::SEED, v0);
                     let id = base_n + added;
                     if id >= self.row_cap {

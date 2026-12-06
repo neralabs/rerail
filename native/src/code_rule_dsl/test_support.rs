@@ -1,8 +1,8 @@
 //! Helpers shared by the code-rule DSL's unit tests.
 
+use super::CompiledCodeRuleDsl;
 use super::matcher::GrammarMatcher;
 use super::model::{ClauseKind, Query};
-use super::CompiledCodeRuleDsl;
 use napi::Result;
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
@@ -19,9 +19,7 @@ pub(super) fn pack_test_data(relative: &str) -> PathBuf {
         !relative.starts_with("packs/data-layer/"),
         "{relative}: the data-layer packs are disabled and not run (packs/data-layer/DISABLED.md)"
     );
-    let path = crate::source_tree::native()
-    .join("..")
-    .join(relative);
+    let path = crate::source_tree::native().join("..").join(relative);
     assert!(
         path.exists(),
         "{relative} is missing: pack test data is not in git: run `npm run fixtures:pull` (each \
@@ -33,7 +31,7 @@ pub(super) fn pack_test_data(relative: &str) -> PathBuf {
 
 /// The repository's root, above the engine's crate.
 pub(super) fn repository() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("..")
+    crate::source_tree::native().join("..")
 }
 
 /// The rules directories (`packs/<pack>/rules`) of the packs whose rules are translations of JSON
@@ -206,7 +204,11 @@ pub(super) fn compile_document_with(
     document: Value,
     capabilities: &Value,
 ) -> Result<CompiledCodeRuleDsl> {
-    crate::code_rule_dsl::rule_api::compile(&document.to_string(), "json", &capabilities.to_string())
+    crate::code_rule_dsl::rule_api::compile(
+        &document.to_string(),
+        "json",
+        &capabilities.to_string(),
+    )
 }
 
 pub(super) fn clause_document(clause: Value) -> Value {
@@ -563,7 +565,9 @@ pub(crate) fn niced_self() -> std::process::Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS};
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+        };
         let mut c = std::process::Command::new(exe);
         // Windows' classes are strict where Unix's nice is a share: a child in a class below the tests beside it
         // (the farm runs them below normal) gets no core while they run (a 15 s graph took 37 s under the quick

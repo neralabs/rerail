@@ -2,7 +2,7 @@
 .description "Keep scripts in packs or the engine sources that write committed files under scripts/generate, not beside their output; fixtures, upstream oracles and tests are exempt."
 .language php
 .mode steer
-.scope include "packs/**/*.php", "native/src/**/*.php"
+.scope include "packs/**/*.php", "native/src/**/*.php", "native/crates/*/src/code_rule_dsl/**/*.php", "native/crates/*/src/content_store/**/*.php", "native/crates/*/src/git_access/**/*.php", "native/crates/*/src/tree_watch/**/*.php"
 .scope exclude "packs/*/upstream/**", "**/fixtures/**", "**/*.test.*", "**/*.spec.*", "**/*Test.php"
 // rerail-generator-placement for PHP scripts (the JavaScript policy, rerail-generator-placement.rerail, says why).
 // A write is reported at the call:

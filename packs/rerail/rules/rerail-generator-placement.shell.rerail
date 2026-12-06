@@ -1,8 +1,8 @@
 .policy "rerail-generator-placement" revision 2
 .description "Keep scripts in packs or the engine sources that write committed files under scripts/generate, not beside their output; fixtures, upstream oracles and tests are exempt."
 .mode steer
-.scope include "packs/**/*.sh", "native/src/**/*.sh"
-.scope text "packs/**/*.sh", "native/src/**/*.sh"
+.scope include "packs/**/*.sh", "native/src/**/*.sh", "native/crates/*/src/code_rule_dsl/**/*.sh", "native/crates/*/src/content_store/**/*.sh", "native/crates/*/src/git_access/**/*.sh", "native/crates/*/src/tree_watch/**/*.sh"
+.scope text "packs/**/*.sh", "native/src/**/*.sh", "native/crates/*/src/code_rule_dsl/**/*.sh", "native/crates/*/src/content_store/**/*.sh", "native/crates/*/src/git_access/**/*.sh", "native/crates/*/src/tree_watch/**/*.sh"
 .scope exclude "packs/*/upstream/**", "**/fixtures/**", "**/*.test.*", "**/*.spec.*"
 // rerail-generator-placement for shell scripts (the JavaScript policy, rerail-generator-placement.rerail, says
 // why), read as text: no grammar reads shell. In a file starting with a sh, bash, zsh, dash or ksh shebang, the

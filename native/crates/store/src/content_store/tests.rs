@@ -1,3 +1,4 @@
+use super::object_segments::CODEC_RAW;
 use super::publication::{AFTER_PUBLICATION_READ_HOOK, BEFORE_RELATIONSHIP_WRITE_HOOK};
 use super::reclamation::{
     EXECUTED_COLLECT_SQL, STORE_ABSOLUTE_LIMIT, STORE_HARD_LIMIT, STORE_SOFT_LIMIT, capacity_state,
@@ -9,10 +10,9 @@ use super::*;
 use rusqlite::params;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::time::Duration;
-use super::object_segments::CODEC_RAW;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 fn temporary_database(label: &str) -> TemporaryDatabase {
     TemporaryDatabase::new(&format!("rerail-content-store-{label}"))
@@ -25,7 +25,10 @@ fn temporary_database(label: &str) -> TemporaryDatabase {
 pub(super) fn store(label: &str) -> (TemporaryDatabase, ContentStore) {
     let path = temporary_database(label);
     let store = ContentStore::open(&path).unwrap();
-    store.set_session_ageing(super::Ageing { bytes: 0, backstop_secs: 0 });
+    store.set_session_ageing(super::Ageing {
+        bytes: 0,
+        backstop_secs: 0,
+    });
     (path, store)
 }
 
@@ -158,7 +161,9 @@ fn correlated_scans(connection: &Connection, sql: &str) -> Vec<String> {
     plan.iter()
         .filter(|(_, parent, detail)| {
             let mut ancestor = *parent;
-            let keyed = detail.split_once("VIRTUAL TABLE INDEX ").is_some_and(|(_, n)| !n.starts_with("0:"));
+            let keyed = detail
+                .split_once("VIRTUAL TABLE INDEX ")
+                .is_some_and(|(_, n)| !n.starts_with("0:"));
             detail.starts_with("SCAN ")
                 && !keyed
                 && std::iter::from_fn(|| {
@@ -460,23 +465,55 @@ fn bulk_removal_is_scoped_and_idempotent() {
 #[test]
 fn the_store_counts_its_files_bytes_by_their_rows() {
     let (path, store) = store("store-bytes");
-    let (a, b) = (b"the first source".to_vec(), b"the second, longer source".to_vec());
-    store.put_sources_placed(&[(&a, HashKey::sha256(&a), &[])]).unwrap();
-    store.put_sources_placed(&[(&b, HashKey::sha256(&b), &[])]).unwrap();
+    let (a, b) = (
+        b"the first source".to_vec(),
+        b"the second, longer source".to_vec(),
+    );
+    store
+        .put_sources_placed(&[(&a, HashKey::sha256(&a), &[])])
+        .unwrap();
+    store
+        .put_sources_placed(&[(&b, HashKey::sha256(&b), &[])])
+        .unwrap();
     store.intern_atoms(&["alpha", "beta", "gamma"]).unwrap();
     fn walk(dir: &std::path::Path) -> u64 {
-        let Ok(entries) = fs::read_dir(dir) else { return 0 };
-        entries.flatten().map(|e| if e.path().is_dir() { walk(&e.path()) } else { super::segments::file_bytes(&e.path()) }).sum()
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|e| {
+                if e.path().is_dir() {
+                    walk(&e.path())
+                } else {
+                    super::segments::file_bytes(&e.path())
+                }
+            })
+            .sum()
     }
-    let on_disk = || -> u64 { [".objects", ".memo", ".atoms", ".facts"].iter().map(|s| walk(std::path::Path::new(&format!("{}{s}", path.display())))).sum() };
-    let total = || -> i64 { rusqlite::Connection::open(&*path).unwrap().query_row("SELECT bytes FROM store_bytes", [], |r| r.get(0)).unwrap() };
+    let on_disk = || -> u64 {
+        [".objects", ".memo", ".atoms", ".facts"]
+            .iter()
+            .map(|s| walk(std::path::Path::new(&format!("{}{s}", path.display()))))
+            .sum()
+    };
+    let total = || -> i64 {
+        rusqlite::Connection::open(&*path)
+            .unwrap()
+            .query_row("SELECT bytes FROM store_bytes", [], |r| r.get(0))
+            .unwrap()
+    };
     assert!(on_disk() > 0);
     assert_eq!(total() as u64, on_disk());
-    let files: u64 = ["", "-wal", "-shm"].iter().map(|s| fs::metadata(format!("{}{s}", path.display())).map_or(0, |m| m.len())).sum();
+    let files: u64 = ["", "-wal", "-shm"]
+        .iter()
+        .map(|s| fs::metadata(format!("{}{s}", path.display())).map_or(0, |m| m.len()))
+        .sum();
     assert_eq!(store.capacity().unwrap().bytes, files + on_disk());
     // An older binary's rows: not counted, until an open counts their files.
     let raw = rusqlite::Connection::open(&*path).unwrap();
-    raw.execute_batch("UPDATE object_segments SET bytes = -1; UPDATE atom_blocks SET bytes = -1;").unwrap();
+    raw.execute_batch("UPDATE object_segments SET bytes = -1; UPDATE atom_blocks SET bytes = -1;")
+        .unwrap();
     drop(raw);
     assert_eq!(total(), 0);
     drop(store);
@@ -556,8 +593,15 @@ fn source_and_tape_objects_deduplicate_and_round_trip() {
     {
         let connection = store.connection.lock().unwrap();
         // No row holds an object's bytes: each names its range in a segment, raw (floor 7).
-        for (table, id, len) in [("source_objects", first.0, 15), ("tape_objects", tape.0, 12)] {
-            let key = if table == "source_objects" { "source_id" } else { "tape_id" };
+        for (table, id, len) in [
+            ("source_objects", first.0, 15),
+            ("tape_objects", tape.0, 12),
+        ] {
+            let key = if table == "source_objects" {
+                "source_id"
+            } else {
+                "tape_id"
+            };
             let (codec, frame, seg, seg_len): (i64, Vec<u8>, i64, i64) = connection
                 .query_row(
                     &format!("SELECT codec_id,frame,seg,seg_len FROM {table} WHERE {key}=?1"),
@@ -565,13 +609,20 @@ fn source_and_tape_objects_deduplicate_and_round_trip() {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .unwrap();
-            assert_eq!((codec, frame.len(), seg_len), (CODEC_RAW, 0, len), "{table}");
+            assert_eq!(
+                (codec, frame.len(), seg_len),
+                (CODEC_RAW, 0, len),
+                "{table}"
+            );
             assert!(seg > 0, "{table}: in a segment");
         }
     }
     // A tape's identity is what made it (its source, grammar and format; `HashKey::tape_identity`), not its bytes: a
     // second put under the same is the tape stored already, its bytes as first written.
-    assert_eq!(store.put_tape(first, 1, 45, 1, b"different tape").unwrap(), tape);
+    assert_eq!(
+        store.put_tape(first, 1, 45, 1, b"different tape").unwrap(),
+        tape
+    );
     assert_eq!(&**store.get_tape(tape).unwrap(), b"compact tape");
 }
 
@@ -755,16 +806,33 @@ fn file_results(source: &[u8], context: &[u8], results: &[(&str, &[u8])]) -> Wor
         context: HashKey::sha256(context),
         results: results
             .iter()
-            .map(|(clause, bytes)| (CandidateClause { rule: HashKey::sha256(b"policy"), clause: (*clause).to_owned() }, bytes.to_vec()))
+            .map(|(clause, bytes)| {
+                (
+                    CandidateClause {
+                        rule: HashKey::sha256(b"policy"),
+                        clause: (*clause).to_owned(),
+                    },
+                    bytes.to_vec(),
+                )
+            })
             .collect(),
     }
 }
 
 /// The clauses and bytes kept for `source` under `context`, sorted; `None` when none are.
-fn kept_results(store: &ContentStore, catalog: CandidateCatalogIdentity, source: &[u8], context: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+fn kept_results(
+    store: &ContentStore,
+    catalog: CandidateCatalogIdentity,
+    source: &[u8],
+    context: &[u8],
+) -> Option<Vec<(String, Vec<u8>)>> {
     let key = (HashKey::sha256(source), HashKey::sha256(context));
     let found = store.workspace_results(&[key], catalog).unwrap();
-    let mut got: Vec<_> = found.get(&key)?.iter().map(|r| (r.candidate.clause.clone(), r.bytes.to_vec())).collect();
+    let mut got: Vec<_> = found
+        .get(&key)?
+        .iter()
+        .map(|r| (r.candidate.clause.clone(), r.bytes.to_vec()))
+        .collect();
     got.sort();
     Some(got)
 }
@@ -779,28 +847,72 @@ fn workspace_results_are_one_entry_per_content_and_context() {
         .put_workspace_results(
             catalog,
             &[
-                file_results(b"pass\n", b"alpha/x.py", &[("check", b"alpha"), ("other", b"one")]),
+                file_results(
+                    b"pass\n",
+                    b"alpha/x.py",
+                    &[("check", b"alpha"), ("other", b"one")],
+                ),
                 file_results(b"pass\n", b"beta/x.py", &[("check", b"beta")]),
             ],
         )
         .unwrap();
     assert_eq!(
         kept_results(&store, catalog, b"pass\n", b"alpha/x.py"),
-        Some(vec![("check".to_owned(), b"alpha".to_vec()), ("other".to_owned(), b"one".to_vec())])
+        Some(vec![
+            ("check".to_owned(), b"alpha".to_vec()),
+            ("other".to_owned(), b"one".to_vec())
+        ])
     );
-    assert_eq!(kept_results(&store, catalog, b"pass\n", b"beta/x.py"), Some(vec![("check".to_owned(), b"beta".to_vec())]));
-    assert_eq!(kept_results(&store, catalog, b"pass\n", b"gamma/x.py"), None);
-    assert_eq!(kept_results(&store, candidate_catalog("another"), b"pass\n", b"alpha/x.py"), None);
+    assert_eq!(
+        kept_results(&store, catalog, b"pass\n", b"beta/x.py"),
+        Some(vec![("check".to_owned(), b"beta".to_vec())])
+    );
+    assert_eq!(
+        kept_results(&store, catalog, b"pass\n", b"gamma/x.py"),
+        None
+    );
+    assert_eq!(
+        kept_results(
+            &store,
+            candidate_catalog("another"),
+            b"pass\n",
+            b"alpha/x.py"
+        ),
+        None
+    );
     let key = (HashKey::sha256(b"pass\n"), HashKey::sha256(b"alpha/x.py"));
-    assert!(store.workspace_results(&[key], catalog).unwrap()[&key].iter().all(|r| r.bytes.in_place()), "read in place");
+    assert!(
+        store.workspace_results(&[key], catalog).unwrap()[&key]
+            .iter()
+            .all(|r| r.bytes.in_place()),
+        "read in place"
+    );
 
     // An entry is written whole: a later put replaces it, and leaves the other context's alone.
-    store.put_workspace_results(catalog, &[file_results(b"pass\n", b"alpha/x.py", &[("check", b"again")])]).unwrap();
-    assert_eq!(kept_results(&store, catalog, b"pass\n", b"alpha/x.py"), Some(vec![("check".to_owned(), b"again".to_vec())]));
-    assert_eq!(kept_results(&store, catalog, b"pass\n", b"beta/x.py"), Some(vec![("check".to_owned(), b"beta".to_vec())]));
+    store
+        .put_workspace_results(
+            catalog,
+            &[file_results(
+                b"pass\n",
+                b"alpha/x.py",
+                &[("check", b"again")],
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        kept_results(&store, catalog, b"pass\n", b"alpha/x.py"),
+        Some(vec![("check".to_owned(), b"again".to_vec())])
+    );
+    assert_eq!(
+        kept_results(&store, catalog, b"pass\n", b"beta/x.py"),
+        Some(vec![("check".to_owned(), b"beta".to_vec())])
+    );
     // A reopened store reads them too.
     let reopened = ContentStore::open(&_path).unwrap();
-    assert_eq!(kept_results(&reopened, catalog, b"pass\n", b"beta/x.py"), Some(vec![("check".to_owned(), b"beta".to_vec())]));
+    assert_eq!(
+        kept_results(&reopened, catalog, b"pass\n", b"beta/x.py"),
+        Some(vec![("check".to_owned(), b"beta".to_vec())])
+    );
 }
 
 /// Collection drops a content's results once the store keeps no source of it, and a catalog's completed directories
@@ -812,32 +924,64 @@ fn workspace_results_go_with_their_source() {
     store
         .publish_overlay_file(
             workspace,
-            OverlayFilePublication { path: "x.py", state_id: 1, source: b"kept\n", aliases: &[], tape: None },
+            OverlayFilePublication {
+                path: "x.py",
+                state_id: 1,
+                source: b"kept\n",
+                aliases: &[],
+                tape: None,
+            },
         )
         .unwrap();
     store
         .put_workspace_results(
             catalog,
-            &[file_results(b"kept\n", b"x.py", &[("check", b"kept")]), file_results(b"gone\n", b"y.py", &[("check", b"gone")])],
+            &[
+                file_results(b"kept\n", b"x.py", &[("check", b"kept")]),
+                file_results(b"gone\n", b"y.py", &[("check", b"gone")]),
+            ],
         )
         .unwrap();
     let other = candidate_catalog("only-gone");
-    store.put_workspace_results(other, &[file_results(b"gone\n", b"y.py", &[("check", b"gone")])]).unwrap();
+    store
+        .put_workspace_results(
+            other,
+            &[file_results(b"gone\n", b"y.py", &[("check", b"gone")])],
+        )
+        .unwrap();
     let tree = HashKey::git_sha1([17; 20]);
-    let directory = DirectoryReuse { prefix: "src".to_owned(), tree, package_markers: HashKey::sha256(b"markers") };
-    store.complete_directories(catalog, std::slice::from_ref(&directory)).unwrap();
-    store.complete_directories(other, std::slice::from_ref(&directory)).unwrap();
+    let directory = DirectoryReuse {
+        prefix: "src".to_owned(),
+        tree,
+        package_markers: HashKey::sha256(b"markers"),
+    };
+    store
+        .complete_directories(catalog, std::slice::from_ref(&directory))
+        .unwrap();
+    store
+        .complete_directories(other, std::slice::from_ref(&directory))
+        .unwrap();
     assert_eq!(store.completed_directory_count().unwrap(), 2);
 
     ContentStore::open(&path).unwrap().collect(0, 100).unwrap();
-    assert_eq!(kept_results(&store, catalog, b"kept\n", b"x.py"), Some(vec![("check".to_owned(), b"kept".to_vec())]));
+    assert_eq!(
+        kept_results(&store, catalog, b"kept\n", b"x.py"),
+        Some(vec![("check".to_owned(), b"kept".to_vec())])
+    );
     assert_eq!(kept_results(&store, catalog, b"gone\n", b"y.py"), None);
     assert_eq!(kept_results(&store, other, b"gone\n", b"y.py"), None);
     assert_eq!(
-        store.reusable_directory_prefixes(catalog, std::slice::from_ref(&directory)).unwrap(),
+        store
+            .reusable_directory_prefixes(catalog, std::slice::from_ref(&directory))
+            .unwrap(),
         HashSet::from(["src".to_owned()])
     );
-    assert!(store.reusable_directory_prefixes(other, std::slice::from_ref(&directory)).unwrap().is_empty());
+    assert!(
+        store
+            .reusable_directory_prefixes(other, std::slice::from_ref(&directory))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1389,27 +1533,53 @@ fn an_ended_workspace_is_aged_and_released_oldest_first() {
     let (_path, store) = store("ageing");
     let workspace = |n: u8| {
         let snapshot = store
-            .put_snapshot(published_tree(&store, HashKey::git_sha1([60 + n; 20])), 1, HashKey::sha256(b"grammar"), 1)
+            .put_snapshot(
+                published_tree(&store, HashKey::git_sha1([60 + n; 20])),
+                1,
+                HashKey::sha256(b"grammar"),
+                1,
+            )
             .unwrap();
         let source = store.put_source(&[b'a' + n; 1000], &[]).unwrap();
-        store.put_snapshot_file(snapshot, "file.py", source, None).unwrap();
+        store
+            .put_snapshot_file(snapshot, "file.py", source, None)
+            .unwrap();
         // Their leases end at 100 and 101.
-        store.open_workspace(&format!("/aged/{n}"), "repo", "owner", snapshot, 1, 100 + i64::from(n)).unwrap();
+        store
+            .open_workspace(
+                &format!("/aged/{n}"),
+                "repo",
+                "owner",
+                snapshot,
+                1,
+                100 + i64::from(n),
+            )
+            .unwrap();
         (snapshot, source)
     };
     let (_, first) = workspace(0);
     let (second_snapshot, second) = workspace(1);
     // Room for one ended workspace's 1000 bytes, for 1000 s.
-    store.set_session_ageing(super::Ageing { bytes: 1500, backstop_secs: 1000 });
-    let passes = |now| (0..8).for_each(|_| {
-        store.collect(now, 100).unwrap();
+    store.set_session_ageing(super::Ageing {
+        bytes: 1500,
+        backstop_secs: 1000,
     });
+    let passes = |now| {
+        (0..8).for_each(|_| {
+            store.collect(now, 100).unwrap();
+        })
+    };
     let held = |source| store.get_source(source).is_ok();
     passes(200);
     assert!(!held(first), "the workspace ended first is past the budget");
-    assert!(held(second), "the workspace ended last is aged, not released");
+    assert!(
+        held(second),
+        "the workspace ended last is aged, not released"
+    );
     // Registered again, it is live past the backstop; ended, it is past it at once.
-    let again = store.open_workspace("/aged/1", "repo", "owner", second_snapshot, 2, 10_000).unwrap();
+    let again = store
+        .open_workspace("/aged/1", "repo", "owner", second_snapshot, 2, 10_000)
+        .unwrap();
     passes(1_101);
     assert!(held(second));
     store.retire_workspace(again).unwrap();
@@ -1424,40 +1594,91 @@ fn an_ended_workspace_is_aged_and_released_oldest_first() {
 fn aged_objects_are_archived_and_placed_back_in_a_segment_when_read() {
     let (_path, store) = store("archive");
     // Aged, never released.
-    store.set_session_ageing(super::Ageing { bytes: 1 << 40, backstop_secs: 1 << 40 });
+    store.set_session_ageing(super::Ageing {
+        bytes: 1 << 40,
+        backstop_secs: 1 << 40,
+    });
     let snapshot = store
-        .put_snapshot(published_tree(&store, HashKey::git_sha1([80; 20])), 1, HashKey::sha256(b"grammar"), 1)
+        .put_snapshot(
+            published_tree(&store, HashKey::git_sha1([80; 20])),
+            1,
+            HashKey::sha256(b"grammar"),
+            1,
+        )
         .unwrap();
     let (text, tape_bytes) = (b"x = 1\n".repeat(200), b"tape ".repeat(200));
     let alias = HashKey::git_sha1([81; 20]);
     let source = store.put_source(&text, &[alias]).unwrap();
     let tape = store.put_tape(source, 1, 1, 1, &tape_bytes).unwrap();
-    store.put_snapshot_file(snapshot, "a.py", source, Some(tape)).unwrap();
+    store
+        .put_snapshot_file(snapshot, "a.py", source, Some(tape))
+        .unwrap();
     let live = store.put_source(b"live", &[]).unwrap();
     store.pin_source(live, "live", 10_000).unwrap();
-    store.open_workspace("/archive", "repo", "owner", snapshot, 1, 100).unwrap();
+    store
+        .open_workspace("/archive", "repo", "owner", snapshot, 1, 100)
+        .unwrap();
     store.collect(200, 100).unwrap();
-    assert!(store.archive_due().unwrap(), "the workspace's end makes an archive due");
-    assert_eq!(store.archive_aged(200, 16).unwrap(), 2, "its source and tape, not the live pin's");
+    assert!(
+        store.archive_due().unwrap(),
+        "the workspace's end makes an archive due"
+    );
+    assert_eq!(
+        store.archive_aged(200, 16).unwrap(),
+        2,
+        "its source and tape, not the live pin's"
+    );
     assert_eq!(store.archive_aged(200, 16).unwrap(), 0);
-    assert!(!store.archive_due().unwrap(), "a pass that archives nothing clears it");
-    let seg = |sql: &str, id: i64| -> i64 { store.connection.lock().unwrap().query_row(sql, [id], |r| r.get(0)).unwrap() };
+    assert!(
+        !store.archive_due().unwrap(),
+        "a pass that archives nothing clears it"
+    );
+    let seg = |sql: &str, id: i64| -> i64 {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(sql, [id], |r| r.get(0))
+            .unwrap()
+    };
     let source_seg = |id| seg("SELECT seg FROM source_objects WHERE source_id=?1", id);
     let tape_seg = |id| seg("SELECT seg FROM tape_objects WHERE tape_id=?1", id);
-    assert_eq!((source_seg(source.0), tape_seg(tape.0)), (super::archive::ARCHIVED, super::archive::ARCHIVED));
+    assert_eq!(
+        (source_seg(source.0), tape_seg(tape.0)),
+        (super::archive::ARCHIVED, super::archive::ARCHIVED)
+    );
     assert!(source_seg(live.0) > 0);
-    assert!(store.compact_object_segments(0).unwrap() > 0, "the archived bytes are freed from their segments");
+    assert!(
+        store.compact_object_segments(0).unwrap() > 0,
+        "the archived bytes are freed from their segments"
+    );
     // A clean file's restore by its blob alias places its source back, and reads it there.
     let by_alias = store.sources_by_alias_in_place(&[alias]).unwrap();
-    assert_eq!(&by_alias[0].as_ref().expect("the source")[..], &text[..], "read again, placed back");
+    assert_eq!(
+        &by_alias[0].as_ref().expect("the source")[..],
+        &text[..],
+        "read again, placed back"
+    );
     assert!(source_seg(source.0) > 0);
     assert_eq!(store.get_source(source).unwrap(), text);
     // A SQL module's reader places a tape back from a connection of its own.
-    let place = super::place_archived_tape_at(store.database_path(), tape.0).unwrap().expect("placed");
+    let place = super::place_archived_tape_at(store.database_path(), tape.0)
+        .unwrap()
+        .expect("placed");
     assert_eq!(place[0], tape_seg(tape.0));
-    assert!(super::place_archived_tape_at(store.database_path(), tape.0).unwrap().is_none(), "no longer archived");
+    assert!(
+        super::place_archived_tape_at(store.database_path(), tape.0)
+            .unwrap()
+            .is_none(),
+        "no longer archived"
+    );
     assert_eq!(&**store.get_tape(tape).unwrap(), &tape_bytes[..]);
-    let archived: i64 = store.connection.lock().unwrap().query_row("SELECT count(*) FROM object_archive", [], |r| r.get(0)).unwrap();
+    let archived: i64 = store
+        .connection
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM object_archive", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(archived, 0);
 }
 
@@ -1507,10 +1728,16 @@ fn objects_whose_rows_disagree_with_their_segments_fail_closed() {
         // A range of other bytes than the row's length and hash.
         let connection = store.connection.lock().unwrap();
         connection
-            .execute("UPDATE source_objects SET seg_len=seg_len-1 WHERE source_id=?1", [source.0])
+            .execute(
+                "UPDATE source_objects SET seg_len=seg_len-1 WHERE source_id=?1",
+                [source.0],
+            )
             .unwrap();
         connection
-            .execute("UPDATE tape_objects SET seg_len=seg_len-1 WHERE tape_id=?1", [tape.0])
+            .execute(
+                "UPDATE tape_objects SET seg_len=seg_len-1 WHERE tape_id=?1",
+                [tape.0],
+            )
             .unwrap();
     }
     assert!(store.get_source(source).is_err());
@@ -1519,7 +1746,10 @@ fn objects_whose_rows_disagree_with_their_segments_fail_closed() {
         // A segment that is not registered: no bytes there.
         let connection = store.connection.lock().unwrap();
         connection
-            .execute("UPDATE source_objects SET seg=seg+1000, seg_len=seg_len+1 WHERE source_id=?1", [source.0])
+            .execute(
+                "UPDATE source_objects SET seg=seg+1000, seg_len=seg_len+1 WHERE source_id=?1",
+                [source.0],
+            )
             .unwrap();
     }
     assert!(store.get_source(source).is_err());
@@ -1654,7 +1884,10 @@ fn one_store_uses_independent_thread_connections_for_reads_and_writes() {
     started_rx.recv().unwrap();
     assert_eq!(store.get_source(source).unwrap(), b"shared");
     read_tx.send(()).unwrap();
-    assert!(handle.join().unwrap(), "the read waited for the writer's transaction");
+    assert!(
+        handle.join().unwrap(),
+        "the read waited for the writer's transaction"
+    );
 }
 
 #[test]
@@ -1767,17 +2000,25 @@ fn pins_protect_unpublished_objects() {
 #[test]
 fn a_lapsed_owners_pins_are_aged_and_a_released_owners_are_not() {
     let (_path, store) = store("pin-ageing");
-    store.set_session_ageing(super::Ageing { bytes: 1500, backstop_secs: 1000 });
+    store.set_session_ageing(super::Ageing {
+        bytes: 1500,
+        backstop_secs: 1000,
+    });
     let source = |n: u8| store.put_source(&[b'p' + n; 1000], &[]).unwrap();
     let (old, new, released) = (source(0), source(1), source(2));
     store.pin_source(old, "old", 100).unwrap();
     store.pin_source(new, "new", 101).unwrap();
-    let passes = |now| (0..4).for_each(|_| {
-        store.collect(now, 100).unwrap();
-    });
+    let passes = |now| {
+        (0..4).for_each(|_| {
+            store.collect(now, 100).unwrap();
+        })
+    };
     let held = |source| store.get_source(source).is_ok();
     passes(200);
-    assert!(!held(old), "the owner whose pins lapsed first is past the budget");
+    assert!(
+        !held(old),
+        "the owner whose pins lapsed first is past the budget"
+    );
     assert!(held(new), "the owner whose pins lapsed last is aged");
     passes(1_101);
     assert!(!held(new), "past the backstop");
@@ -2153,16 +2394,37 @@ fn collection_reclaims_unreachable_auxiliary_metadata() {
         .open_workspace("/collect-metadata", "repository", "owner", snapshot, 1, 100)
         .unwrap();
     let catalog = candidate_catalog("collect-metadata");
-    store.put_workspace_results(catalog, &[file_results(b"source", b"source.py", &[("check", b"result")])]).unwrap();
-    let directory = DirectoryReuse { prefix: String::new(), tree, package_markers: HashKey::sha256(b"markers") };
+    store
+        .put_workspace_results(
+            catalog,
+            &[file_results(
+                b"source",
+                b"source.py",
+                &[("check", b"result")],
+            )],
+        )
+        .unwrap();
+    let directory = DirectoryReuse {
+        prefix: String::new(),
+        tree,
+        package_markers: HashKey::sha256(b"markers"),
+    };
     store.complete_directories(catalog, &[directory]).unwrap();
     store.retire_workspace(workspace).unwrap();
     for _ in 0..8 {
         store.collect(101, 100).unwrap();
     }
 
-    assert_eq!(kept_results(&store, catalog, b"source", b"source.py"), None, "the source's results remain");
-    assert_eq!(store.completed_directory_count().unwrap(), 0, "the catalog's completed directories remain");
+    assert_eq!(
+        kept_results(&store, catalog, b"source", b"source.py"),
+        None,
+        "the source's results remain"
+    );
+    assert_eq!(
+        store.completed_directory_count().unwrap(),
+        0,
+        "the catalog's completed directories remain"
+    );
     let connection = store.connection.lock().unwrap();
     for table in [
         "paths",
@@ -2510,8 +2772,17 @@ fn publication_completes_a_tree_with_duplicate_entry_names() {
 #[test]
 fn a_published_tape_keeps_its_count_of_programs_where_its_documents_are_all_of_them() {
     let (_path, store) = store("published-programs");
-    let snapshot = store.put_snapshot(published_tree(&store, HashKey::git_sha1([62; 20])), 1, HashKey::sha256(b"grammar"), 1).unwrap();
-    let workspace = store.open_workspace("/published-programs", "repo", "owner", snapshot, 1, 100).unwrap();
+    let snapshot = store
+        .put_snapshot(
+            published_tree(&store, HashKey::git_sha1([62; 20])),
+            1,
+            HashKey::sha256(b"grammar"),
+            1,
+        )
+        .unwrap();
+    let workspace = store
+        .open_workspace("/published-programs", "repo", "owner", snapshot, 1, 100)
+        .unwrap();
     let document = DocumentPayload {
         parent_ordinal: 0,
         role_id: 2,
@@ -2524,21 +2795,62 @@ fn a_published_tape_keeps_its_count_of_programs_where_its_documents_are_all_of_t
         at: None,
     };
     // A file's path and text, its tape's documents, whether the tape is whole, and its count of programs.
-    type Case<'a> = (&'a str, &'a [u8], &'a [DocumentPayload<'a>], bool, Option<i64>);
+    type Case<'a> = (
+        &'a str,
+        &'a [u8],
+        &'a [DocumentPayload<'a>],
+        bool,
+        Option<i64>,
+    );
     let cases: [Case<'_>; 3] = [
-        ("one.blade.php", b"{{ e($title) }}", std::slice::from_ref(&document), true, Some(1)),
+        (
+            "one.blade.php",
+            b"{{ e($title) }}",
+            std::slice::from_ref(&document),
+            true,
+            Some(1),
+        ),
         ("none.blade.php", b"plain", &[], true, Some(0)),
-        ("unknown.blade.php", b"{{ e($other) }}", std::slice::from_ref(&document), false, None),
+        (
+            "unknown.blade.php",
+            b"{{ e($other) }}",
+            std::slice::from_ref(&document),
+            false,
+            None,
+        ),
     ];
     for (state, (path, source, documents, whole, _)) in cases.iter().enumerate() {
-        let tape = TapePayload { grammar_id: 8, grammar_version: 1, tape_format_version: 1, bytes: path.as_bytes(), documents, whole: *whole };
+        let tape = TapePayload {
+            grammar_id: 8,
+            grammar_version: 1,
+            tape_format_version: 1,
+            bytes: path.as_bytes(),
+            documents,
+            whole: *whole,
+        };
         store
-            .publish_overlay_file(workspace, OverlayFilePublication { path, state_id: state as i64 + 1, source, aliases: &[], tape: Some(tape) })
+            .publish_overlay_file(
+                workspace,
+                OverlayFilePublication {
+                    path,
+                    state_id: state as i64 + 1,
+                    source,
+                    aliases: &[],
+                    tape: Some(tape),
+                },
+            )
             .unwrap();
     }
-    let texts: Vec<(HashKey, i64)> = cases.iter().map(|(_, source, ..)| (HashKey::sha256(source), 8)).collect();
+    let texts: Vec<(HashKey, i64)> = cases
+        .iter()
+        .map(|(_, source, ..)| (HashKey::sha256(source), 8))
+        .collect();
     let counts = store.programs_counts(&texts, 1, 1).unwrap();
-    assert_eq!(counts, cases.iter().map(|c| c.4).collect::<Vec<_>>(), "each tape's count of programs");
+    assert_eq!(
+        counts,
+        cases.iter().map(|c| c.4).collect::<Vec<_>>(),
+        "each tape's count of programs"
+    );
 }
 
 /// A derived document's tape and text (`file_documents`) are published with the primary tape
@@ -2739,8 +3051,13 @@ fn opening_an_explicit_store_keeps_a_private_folder_and_refuses_a_shared_one() {
     for mode in [0o755, 0o1777] {
         let folder = test_support::TemporaryFolder::new("rerail-content-store-shared-existing");
         set_mode(&folder, mode);
-        let refused = ContentStore::open(&folder.join(STORE_FILE_NAME)).err().expect("a shared folder is refused");
-        assert!(format!("{refused:?}").contains("PermissionDenied"), "{refused:?}");
+        let refused = ContentStore::open(&folder.join(STORE_FILE_NAME))
+            .err()
+            .expect("a shared folder is refused");
+        assert!(
+            format!("{refused:?}").contains("PermissionDenied"),
+            "{refused:?}"
+        );
         assert_eq!(mode_of(&folder), mode, "refused, not repaired");
     }
 }
@@ -2778,6 +3095,9 @@ fn a_store_folder_that_is_a_symlink_is_checked_where_it_leads_and_left_as_it_is(
     set_mode(&shared, 0o755);
     let link = root.join("to-shared");
     std::os::unix::fs::symlink(&shared, &link).unwrap();
-    assert!(ContentStore::open(&link.join(STORE_FILE_NAME)).is_err(), "a shared folder through a link is refused");
+    assert!(
+        ContentStore::open(&link.join(STORE_FILE_NAME)).is_err(),
+        "a shared folder through a link is refused"
+    );
     assert_eq!(mode_of(&shared), 0o755);
 }

@@ -325,7 +325,11 @@ fn python_del_unbinds_unconditionally_and_reads_its_own_scope() {
     ] {
         let table = table(GrammarDialect::Python, source);
         assert!(
-            !table.bindings.every().flat_map(|(_, _, chain)| chain).any(Binding::is_deletion),
+            !table
+                .bindings
+                .every()
+                .flat_map(|(_, _, chain)| chain)
+                .any(Binding::is_deletion),
             "no deletion in:\n{source}"
         );
     }
@@ -1402,8 +1406,11 @@ fn oracle_differences(
                 .filter_map(|(scope, entry)| {
                     // A class scope's own binding of its declaration's name has no name node.
                     let index =
-                        table.bindings.of(scope as u32, name)?.iter().position(|binding| {
-                            match binding.name {
+                        table
+                            .bindings
+                            .of(scope as u32, name)?
+                            .iter()
+                            .position(|binding| match binding.name {
                                 Some(node) => node.start as usize == start,
                                 None => {
                                     entry.kind == ScopeKind::Class
@@ -1412,8 +1419,7 @@ fn oracle_differences(
                                                 && start < site.end as usize
                                         })
                                 }
-                            }
-                        })?;
+                            })?;
                     let id = usage::BindingId {
                         scope: scope as u32,
                         name,

@@ -3,7 +3,7 @@
  * physical git top-level, and belongs to one repository: the repository of another checkout of the same clone, else
  * the one its `origin` (or sole) remote names, else a repository of its own keyed by its clone id.
  */
-import { lstatSync } from "node:fs";
+import { accessSync, constants as fsConstants, lstatSync } from "node:fs";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve, sep } from "node:path";
@@ -15,7 +15,7 @@ import { mergeAssistExperimentEnabled } from "../experimental-features.js";
 import { agentSession } from "../agent-session.js";
 import type { CheckoutContext, CheckoutRecord, RepositoryKey, RepositoryRecord, RepositoryStatus } from "./repository-model.js";
 import {
-  checkoutIdentity,
+  directoryCloneId,
   folderIdentity,
   GIT_IDENTITY_FILE,
   folderMarkerCloneId,
@@ -287,7 +287,11 @@ function recordListedCheckout(
   const located = repositoryIdentityLocation(workspace);
   refuseUnboundedFolder(located);
   if (by === "automatic") refuseAutomaticRefile(db, located, listed);
-  const { cloneId, location } = resolveCloneId(workspace, placed => refusedCheckoutCloneId(db, placed));
+  const { cloneId, location } = resolveCloneId(
+    workspace,
+    placed => refusedCheckoutCloneId(db, placed),
+    placed => db.select({ cloneId: checkouts.cloneId }).from(checkouts).where(eq(checkouts.checkoutPath, physicalPath(placed.workspaceRoot))).get()?.cloneId,
+  );
   const checkoutPath = physicalPath(location.workspaceRoot);
   const seen: SeenAt = { location, checkoutPath, cloneId, now, by, listed: listed ?? automaticListing(db, location, checkoutPath, cloneId, by) };
   const repositoryKey = (records === undefined ? undefined : seenCheckout(db, records, seen))
@@ -328,9 +332,22 @@ export class AutomaticRecordingRefused extends Error {
  * folder) records again into a new repository, or the one it was in; and a linked worktree an accepted checkout of its
  * clone lists in its Git registry ({@link listedByAcceptedPeer}) takes the path over, as Git itself records it.
  */
+/**
+ * The clone id recorded on disk at `location`: for a folder outside Git that also serves as a Git common directory (a
+ * bare repository, matching `resolveCloneId` and `checkoutIdentity`), its shared Git identity file wins over its folder
+ * marker.
+ */
+function readLocationCloneId(location: RepositoryIdentityLocation): CloneIdRead {
+  if (!location.git) {
+    const shared = readCloneIdAt(join(location.workspaceRoot, GIT_IDENTITY_FILE));
+    if (shared.kind !== "absent") return shared;
+  }
+  return readCloneIdAt(location.identityPath);
+}
+
 function refuseAutomaticRefile(db: FileReader, location: RepositoryIdentityLocation, listed: boolean | undefined): void {
   const checkoutPath = physicalPath(location.workspaceRoot);
-  const read = readCloneIdAt(location.identityPath);
+  const read = readLocationCloneId(location);
   const row = rowAt(db, location, checkoutPath, read);
   if (row === undefined || row.own) return;
   if (read.kind === "id" && (listed ?? listedByAcceptedPeer(db, location, checkoutPath, read.cloneId))) return;
@@ -569,7 +586,7 @@ export function lookupCheckout(db: FileReader, workspace: string): CheckoutConte
     throw error;
   }
   const location = repositoryIdentityLocation(workspace);
-  return placementAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath))?.checkout;
+  return placementAt(db, location, () => remoteKeyOf(location), readLocationCloneId(location))?.checkout;
 }
 
 /**
@@ -578,11 +595,18 @@ export function lookupCheckout(db: FileReader, workspace: string): CheckoutConte
  * reads its legacy id from Git's config, as {@link checkoutIdentity} does.
  */
 export function lookupCheckoutAt(db: FileReader, location: RepositoryIdentityLocation): CheckoutContext | undefined {
-  return placementAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath))?.checkout;
+  return placementAt(db, location, () => remoteKeyOf(location), readLocationCloneId(location))?.checkout;
 }
 
-/** A checkout's clone id as {@link checkoutIdentity} reads it, and whether a marker names it. */
-type CheckoutIdentity = ReturnType<typeof checkoutIdentity>;
+/** Whether the current user can write into `path` (false for a read-only Git directory that cannot hold an id file). */
+function isWritableDirectory(path: string): boolean {
+  try {
+    accessSync(path, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * What decided the repository {@link placementAt} gives a checkout: `row`, the row recorded at its path, its own
@@ -611,15 +635,23 @@ function placementAt(
   remoteKey: () => RepositoryKey | undefined,
   read: CloneIdRead,
 ): Placement | undefined {
-  const cloneId = read.kind === "id" ? read.cloneId : null;
+  const fileCloneId = read.kind === "id" ? read.cloneId : null;
   const checkoutPath = physicalPath(location.workspaceRoot);
   const recorded = rowAt(db, location, checkoutPath, read);
   const own = recorded?.own === true ? recorded : undefined;
-  const byClone = own === undefined && cloneId !== null ? cloneRepository(db, cloneId) : undefined;
+  // A read-only Git checkout (or one moved away) has no id file; its directory-derived id still matches a known clone,
+  // whereas a writable checkout with a recorded row whose id file was removed falls through to its remote.
+  const commonDirectory = location.git ? dirname(location.identityPath) : undefined;
+  const fallbackId = read.kind === "absent" && commonDirectory !== undefined && (recorded === undefined || !isWritableDirectory(commonDirectory))
+    ? directoryCloneId(commonDirectory) ?? null
+    : null;
+  const lookupId = fileCloneId ?? fallbackId;
+  const byClone = own === undefined && lookupId !== null ? cloneRepository(db, lookupId) : undefined;
   const [repositoryKey, by]: [RepositoryKey | undefined, PlacedBy] = own !== undefined ? [own.key, "row"]
     : byClone !== undefined ? [byClone, "clone"]
       : [remoteRepository(db, location, remoteKey), "remote"];
   if (repositoryKey === undefined) return undefined;
+  const cloneId = fileCloneId ?? (by === "clone" ? fallbackId : null);
   return {
     checkout: withRefusal(contextOf(location, checkoutPath, repositoryKey, cloneId), read, own?.cloneId),
     by, rowAtPath: recorded !== undefined, accepted: own?.accepted === true,
@@ -685,7 +717,11 @@ export function isOwnRow(rowCloneId: string, placed: Pick<KeptLocation, "locatio
   const { location, id } = placed;
   if (id.kind === "id") return rowCloneId === id.cloneId;
   if (id.kind === "refused") return true;
-  return location.gitFolderGone === true || location.unanswered !== undefined;
+  if (location.gitFolderGone === true || location.unanswered !== undefined) return true;
+  if (location.git && !isWritableDirectory(dirname(location.identityPath))) {
+    return directoryCloneId(dirname(location.identityPath)) === rowCloneId;
+  }
+  return false;
 }
 
 /**
@@ -796,7 +832,7 @@ function servingRemote(kept: KeptLocation, text: string): KeptRemote | undefined
  */
 export function stillPlaces(kept: KeptLocation): boolean {
   const { location } = kept;
-  if (!sameRead(readCloneIdAt(location.identityPath), kept.id) || !noneBecameRepository(kept.below)) return false;
+  if (!sameRead(readLocationCloneId(location), kept.id) || !noneBecameRepository(kept.below)) return false;
   const ownGitFolder = join(location.workspaceRoot, ".git");
   if (location.main && kept.id.kind === "id" && dirname(location.identityPath) === ownGitFolder) return true;
   return folderIdentity(ownGitFolder) === kept.gitEntry;
@@ -816,7 +852,7 @@ export function locationNow(workspace: string): KeptLocation {
   const location = repositoryIdentityLocation(workspace);
   const gitEntry = location.git ? folderIdentity(join(location.workspaceRoot, ".git")) : undefined;
   const below = location.git ? foldersBelowTop(workspace, location.workspaceRoot) : [];
-  return { location, id: readCloneIdAt(location.identityPath), gitEntry, below };
+  return { location, id: readLocationCloneId(location), gitEntry, below };
 }
 
 /** {@link locationNow}, kept in `located` when it is in Git. */

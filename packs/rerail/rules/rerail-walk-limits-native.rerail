@@ -2,7 +2,7 @@
 .description "Pass a Rust repository walk its skipped folders and file and byte limits in the host's index options instead of restating them; budgets for other inputs may differ."
 .language rust
 .mode log
-.scope include "native/src/**/*.rs"
+.scope include "native/src/**/*.rs", "native/crates/*/src/code_rule_dsl/**/*.rs", "native/crates/*/src/content_store/**/*.rs", "native/crates/*/src/git_access/**/*.rs", "native/crates/*/src/tree_watch/**/*.rs", "native/crates/*/src/git_*.rs", "native/crates/*/src/source_tree.rs", "native/crates/*/src/threads.rs", "native/crates/*/src/panic_boundary.rs"
 .scope exclude "**/tests.rs", "**/*_tests.rs", "**/tests/**", "**/test_support/**"
 // rerail-walk-limits for the engine's Rust: a walk takes its skipped folders and its file and byte limits from the
 // host's RepositoryIndexOptions. Two text searches over each file, as the JSON's regex clauses:

@@ -121,7 +121,7 @@ mod sampler {
     }
     /// `f`'s samples, every 50 us of the process's CPU, under `label`.
     pub fn profile(file: &str, label: &str, f: impl FnOnce()) {
-        let a = SigAction { handler: on_prof as usize, mask: [0; 16], flags: 4 | 0x1000_0000, restorer: 0 };
+        let a = SigAction { handler: on_prof as *const () as usize, mask: [0; 16], flags: 4 | 0x1000_0000, restorer: 0 };
         unsafe { sigaction(27, &a, std::ptr::null_mut()) };
         AT.store(0, Ordering::Relaxed);
         let t = Timer { interval: [0, 50], value: [0, 50] };

@@ -218,7 +218,10 @@ impl GrammarMatcher {
     /// reads, as `run_clause` reads them. A file they exclude matches nothing, so its syntax errors cannot leave the
     /// clause's result incomplete.
     pub fn admits<D: Doc>(&self, gates: &FileGates<'_, '_, D>) -> bool {
-        let source_type = self.source_types.as_ref().map(|_| gates.source_type(self.package_type_gate));
+        let source_type = self
+            .source_types
+            .as_ref()
+            .map(|_| gates.source_type(self.package_type_gate));
         self.may_apply_to(source_type)
             && self
                 .file

@@ -358,7 +358,7 @@ impl Exports {
                         }
                     }
                 });
-                return added;
+                added
             }
             // Rows of another source (a memo hit's shared rows, gathered as columns): each looked up by its values
             // as they are read, and written only when new (`insert`), not written and then read back to be hashed

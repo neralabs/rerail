@@ -19,15 +19,15 @@ use crate::code_rule_dsl::calls::summary::{Callee, Summary};
 use crate::code_rule_dsl::calls::{self, FileTables};
 use crate::code_rule_dsl::compile::config::Options;
 use crate::code_rule_dsl::compile::options;
+use crate::code_rule_dsl::language::adapter::format_args::Style;
+use crate::code_rule_dsl::language::adapter::value::SemanticText;
 use crate::code_rule_dsl::language::{Family, SourceType};
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use crate::code_rule_dsl::literal::Grammar;
 use crate::code_rule_dsl::matcher::arguments::rust::RustArguments as _;
-use crate::code_rule_dsl::scope::ScopeName;
-use crate::code_rule_dsl::language::adapter::format_args::Style;
-use crate::code_rule_dsl::language::adapter::value::SemanticText;
 use crate::code_rule_dsl::matcher::{Arguments, Passed, Unresolved, file_index};
 use crate::code_rule_dsl::module_path::ModulePath;
+use crate::code_rule_dsl::scope::ScopeName;
 use crate::code_rule_dsl::scope::options::{LanguageOptions, PythonOptions};
 use crate::code_rule_dsl::scope::rust::{self as scope_rust, LABEL, MACRO};
 use crate::code_rule_dsl::scope::usage::lang_rust::RustUsage as _;
@@ -63,11 +63,18 @@ impl Adapter for Rust {
     const COMMENT_KINDS: &'static [&'static str] = &["line_comment", "block_comment"];
     // Node paths' tables (decision 0722): the slots generated into `rust_paths.rs` by `rerail-engine node-path-table`,
     // the kinds whose children are a list of statements, and the language's own labels.
-    const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables = rerail_lang::code_rule_dsl::path_tables::PathTables {
-        parents: include!("rust_paths.rs"),
-        lists: &["source_file", "block", "declaration_list", "field_declaration_list", "match_block"],
-        labels: &[("function_item", "fn"), ("expression_statement", "expr")],
-    };
+    const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables =
+        rerail_lang::code_rule_dsl::path_tables::PathTables {
+            parents: include!("rust_paths.rs"),
+            lists: &[
+                "source_file",
+                "block",
+                "declaration_list",
+                "field_declaration_list",
+                "match_block",
+            ],
+            labels: &[("function_item", "fn"), ("expression_statement", "expr")],
+        };
     /// A `shebang` is passed over by its `#!` text, as in every grammar.
     const PREAMBLE_KINDS: &'static [&'static str] = &[];
     /// A `block` starts at its `{` or label, never at its first statement.

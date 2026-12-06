@@ -140,7 +140,7 @@ hc_later(h, f) :- hc_reach(f, h), hc_reach(g, h), g < f.
 // hc_def_at(f, fx, p, l): def f is named fx, at line l of path p. Stated in its file.
 .decl hc_def_at(f: symbol, fx: symbol, p: symbol, l: number)
 hc_def_at(fq, fx, p, l) :- kind(f, "function_definition"), pt_def(f, fq), def_name(f, fx), docof(f, d), doc(d, p, _),
-    line(f, l).
+    node_line_number(f, l).
 // hc_cached(g): g's result is cached across calls (`@functools.lru_cache`, `@functools.cache`, `@alru_cache`), or by
 // hand: a `return o.x` under an `if` in g, where g also sets `o.x` (`if fresh: return self._cache` ... `self._cache =
 // data`, a TTL cache); hc_cached_q(g): by its symbol.

@@ -394,20 +394,19 @@ impl Graph {
         let mut found: Vec<Cone> = Vec::new();
         let mut seen: BTreeSet<Vec<RelId>> = BTreeSet::new();
         let mut add = |cone: Option<Cone>, found: &mut Vec<Cone>| {
-            if let Some(cone) = cone.filter(|c| c.relations.len() > 1) {
-                if seen.insert(cone.relations.clone()) {
-                    found.push(cone);
-                }
+            if let Some(cone) = cone.filter(|c| c.relations.len() > 1)
+                && seen.insert(cone.relations.clone())
+            {
+                found.push(cone);
             }
         };
-        for c in 0..m {
-            if self.live[c] && subtree[c].len() > 1 {
-                add(self.cone_from(&subtree[c], Found::Subtree), &mut found);
+        for (c, sub) in subtree.iter().enumerate().take(m) {
+            if self.live[c] && sub.len() > 1 {
+                add(self.cone_from(sub, Found::Subtree), &mut found);
             }
         }
         // Groups: under each post-dominator p, its children joined where one's subtree reads another's.
-        for p in 0..=m {
-            let ch = &children[p];
+        for ch in children.iter().take(m + 1) {
             if ch.len() < 2 {
                 continue;
             }

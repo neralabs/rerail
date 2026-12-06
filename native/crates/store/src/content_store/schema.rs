@@ -566,7 +566,10 @@ impl ContentStore {
     /// every SCHEMA object is only read, so opening it never waits for another process's writer;
     /// creation, a floor raise or a missing object (an index this build added) takes the
     /// exclusive lock and applies SCHEMA. Returns the store's identity (`store_identity`).
-    pub(super) fn initialize(connection: &mut Connection, flush: rerail_blocks::block::Flush) -> StoreResult<i64> {
+    pub(super) fn initialize(
+        connection: &mut Connection,
+        flush: rerail_blocks::block::Flush,
+    ) -> StoreResult<i64> {
         Self::initialize_found(connection, flush).map(|(id, _)| id)
     }
 
@@ -574,9 +577,13 @@ impl ContentStore {
     /// set before the open. Only then was the connection configured over the store's own atoms (`Atoms::attach` finds
     /// the arena by the identity it reads, which a store made, or given its identity, by this open had none of), so
     /// it may serve as a runtime connection to the store.
-    pub(super) fn initialize_found(connection: &mut Connection, flush: rerail_blocks::block::Flush) -> StoreResult<(i64, bool)> {
+    pub(super) fn initialize_found(
+        connection: &mut Connection,
+        flush: rerail_blocks::block::Flush,
+    ) -> StoreResult<(i64, bool)> {
         configure_connection(connection, flush)?;
-        let made = compatible_version(connection)? != SCHEMA_VERSION || !holds_schema_current(connection)?;
+        let made =
+            compatible_version(connection)? != SCHEMA_VERSION || !holds_schema_current(connection)?;
         if made {
             // A store made here is made by a writer's thread (decision 0104: a run's own threads only read): once,
             // before anything reads it.
@@ -683,10 +690,18 @@ fn apply_schema(connection: &Connection) -> rusqlite::Result<()> {
     ) SELECT INPUT_SCOPE UNION ALL SELECT substr(INPUT_SCOPE,1,pos-1) FROM boundaries WHERE pos>0
       UNION ALL SELECT substr(INPUT_SCOPE,1,pos) FROM boundaries WHERE pos>0"
         .replace("PATH_SEP", std::path::MAIN_SEPARATOR_STR);
-    connection.execute_batch(&SCHEMA
-        .replace("RR_PATH_SEPARATOR", std::path::MAIN_SEPARATOR_STR)
-        .replace("RR_NEW_DIRECTORY_ANCESTORS", &ancestors.replace("INPUT_SCOPE", "NEW.scope"))
-        .replace("RR_OLD_DIRECTORY_ANCESTORS", &ancestors.replace("INPUT_SCOPE", "OLD.scope")))
+    connection.execute_batch(
+        &SCHEMA
+            .replace("RR_PATH_SEPARATOR", std::path::MAIN_SEPARATOR_STR)
+            .replace(
+                "RR_NEW_DIRECTORY_ANCESTORS",
+                &ancestors.replace("INPUT_SCOPE", "NEW.scope"),
+            )
+            .replace(
+                "RR_OLD_DIRECTORY_ANCESTORS",
+                &ancestors.replace("INPUT_SCOPE", "OLD.scope"),
+            ),
+    )
 }
 
 /// The store's floor, refused when it is newer than this build's.
@@ -717,7 +732,10 @@ fn holds_schema_objects(connection: &Connection) -> StoreResult<bool> {
 }
 
 /// `holds_schema_objects` over the store's objects as read (`present`).
-fn holds_objects_in(connection: &Connection, present: &HashSet<(String, String)>) -> StoreResult<bool> {
+fn holds_objects_in(
+    connection: &Connection,
+    present: &HashSet<(String, String)>,
+) -> StoreResult<bool> {
     let expected = SCHEMA_OBJECTS
         .as_ref()
         .map_err(|error| StoreError::Corrupt(format!("the schema does not apply: {error}")))?;
@@ -731,7 +749,9 @@ fn holds_schema_current(connection: &Connection) -> StoreResult<bool> {
     let present = schema_object_names(connection)?
         .into_iter()
         .collect::<HashSet<_>>();
-    Ok(!retired_in(&present) && holds_objects_in(connection, &present)? && !holds_uncounted(connection)?)
+    Ok(!retired_in(&present)
+        && holds_objects_in(connection, &present)?
+        && !holds_uncounted(connection)?)
 }
 
 /// The tables whose rows name the store's files beside it, each row's file under the store's path, by the row's
@@ -740,7 +760,10 @@ const COUNTED_FILES: &[(&str, &str)] = &[
     ("object_segments", "'.objects/' || seg || '.seg'"),
     ("memo_packs", "'.memo/' || pack || '.seg'"),
     ("atom_blocks", "'.atoms/' || name"),
-    ("facts_chain", "'.facts/' || lower(hex(space)) || '/' || name"),
+    (
+        "facts_chain",
+        "'.facts/' || lower(hex(space)) || '/' || name",
+    ),
 ];
 
 /// Whether a row names a file not counted yet (`bytes` -1: written by an older binary, or before the column was).
@@ -760,12 +783,17 @@ fn count_files(t: &Connection, database: &Path) -> StoreResult<()> {
     let base = database.as_os_str().to_string_lossy().into_owned();
     for (table, file) in COUNTED_FILES {
         let rows: Vec<(i64, String)> = t
-            .prepare(&format!("SELECT rowid, {file} FROM {table} WHERE bytes < 0"))?
+            .prepare(&format!(
+                "SELECT rowid, {file} FROM {table} WHERE bytes < 0"
+            ))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut set = t.prepare(&format!("UPDATE {table} SET bytes = ?1 WHERE rowid = ?2"))?;
         for (rowid, file) in rows {
-            set.execute(rusqlite::params![super::segments::file_bytes(Path::new(&format!("{base}{file}"))) as i64, rowid])?;
+            set.execute(rusqlite::params![
+                super::segments::file_bytes(Path::new(&format!("{base}{file}"))) as i64,
+                rowid
+            ])?;
         }
     }
     Ok(())
@@ -785,7 +813,13 @@ fn count_files(t: &Connection, database: &Path) -> StoreResult<()> {
 ///   virtual tables of their tables' names too. Children first; their triggers go with them. A name a virtual table
 ///   has is dropped only while the store holds a table of it: SQLite refuses to drop an eponymous virtual table.
 const RETIRED_TABLES: &[&str] = &[
-    "frames", "frame_segments", "frame_part_used", "frame_spaces", "frame_confirmed", "frame_used", "frame_program_used",
+    "frames",
+    "frame_segments",
+    "frame_part_used",
+    "frame_spaces",
+    "frame_confirmed",
+    "frame_used",
+    "frame_program_used",
     "text_term",
     "text_matcher",
     "text_pending",
@@ -824,7 +858,13 @@ const RETIRED_TABLES: &[&str] = &[
 /// partition), its rows kept: with foreign keys on, the table's drop deleted every membership through
 /// `ON DELETE CASCADE`. Nothing where its declaration names no such key.
 fn unhook_scope_manifests(t: &Connection) -> StoreResult<()> {
-    let sql: Option<String> = t.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name='analysis_scope_manifest'", [], |r| r.get(0)).optional()?;
+    let sql: Option<String> = t
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='analysis_scope_manifest'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
     if !sql.is_some_and(|sql| sql.contains("REFERENCES")) {
         return Ok(());
     }
@@ -855,27 +895,69 @@ fn holds_retired(connection: &Connection) -> StoreResult<bool> {
 
 /// Whether the store's objects (`present`) hold a table of `RETIRED_TABLES`.
 fn retired_in(present: &HashSet<(String, String)>) -> bool {
-    RETIRED_TABLES.iter().any(|t| present.contains(&("table".to_owned(), (*t).to_owned())))
+    RETIRED_TABLES
+        .iter()
+        .any(|t| present.contains(&("table".to_owned(), (*t).to_owned())))
 }
 
 /// Columns SCHEMA's tables gained after stores were made with them, as `(table, column, declaration)`: `CREATE
 /// TABLE IF NOT EXISTS` leaves an older store's table as it was, so applying SCHEMA adds these (`ALTER TABLE`).
 /// Each has a default, so an older binary's inserts, which do not name it, still apply.
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
-    ("store_state", "analysis_acquisitions", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_workspace_snapshot", "acquisition", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_snapshot", "acquired_at", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_workspace_snapshot", "acquired_at", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_manifest", "acquired_at", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_manifest", "acquisition", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_manifest", "recorded_run", "INTEGER NOT NULL DEFAULT 0"),
-    ("analysis_scope_release", "scope", "TEXT NOT NULL DEFAULT ''"),
-    ("analysis_scope_release", "before", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "store_state",
+        "analysis_acquisitions",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_workspace_snapshot",
+        "acquisition",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_snapshot",
+        "acquired_at",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_workspace_snapshot",
+        "acquired_at",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_manifest",
+        "acquired_at",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_manifest",
+        "acquisition",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_manifest",
+        "recorded_run",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "analysis_scope_release",
+        "scope",
+        "TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "analysis_scope_release",
+        "before",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     ("analysis_scope_release", "legacy_scope", "TEXT"),
     ("analysis_scope_release", "legacy_acquisition", "INTEGER"),
     ("corpus_decided", "swept", "INTEGER NOT NULL DEFAULT 0"),
     ("corpus_state", "archive_due", "INTEGER NOT NULL DEFAULT 0"),
-    ("corpus_manifests", "policy", "BLOB CHECK(policy IS NULL OR length(policy) = 32)"),
+    (
+        "corpus_manifests",
+        "policy",
+        "BLOB CHECK(policy IS NULL OR length(policy) = 32)",
+    ),
     ("memo_entries", "over_pack", "INTEGER NOT NULL DEFAULT 0"),
     ("memo_entries", "over_at", "INTEGER NOT NULL DEFAULT 0"),
     ("memo_entries", "over_len", "INTEGER NOT NULL DEFAULT 0"),
@@ -905,11 +987,17 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
 const RETIRED_COLUMNS: &[(&str, &str)] = &[("file_documents", "extents")];
 
 /// The `RETIRED_COLUMNS` a store's tables still have.
-fn retired_columns(connection: &Connection) -> StoreResult<Vec<&'static (&'static str, &'static str)>> {
+fn retired_columns(
+    connection: &Connection,
+) -> StoreResult<Vec<&'static (&'static str, &'static str)>> {
     let mut present = Vec::new();
     for retired in RETIRED_COLUMNS {
         let (table, column) = retired;
-        let columns: i64 = connection.query_row("SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2", rusqlite::params![table, column], |r| r.get(0))?;
+        let columns: i64 = connection.query_row(
+            "SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2",
+            rusqlite::params![table, column],
+            |r| r.get(0),
+        )?;
         if columns > 0 {
             present.push(retired);
         }
@@ -926,8 +1014,14 @@ fn missing_columns(
     let mut tables: Vec<&str> = ADDED_COLUMNS.iter().map(|(table, _, _)| *table).collect();
     tables.sort_unstable();
     tables.dedup();
-    let names = tables.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(",");
-    let sql = format!("SELECT m.name, p.name FROM sqlite_schema m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name IN ({names})");
+    let names = tables
+        .iter()
+        .map(|t| format!("'{t}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT m.name, p.name FROM sqlite_schema m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name IN ({names})"
+    );
     let mut present: HashSet<(String, String)> = HashSet::new();
     let mut held: HashSet<String> = HashSet::new();
     let mut statement = connection.prepare_cached(&sql)?;
@@ -939,7 +1033,9 @@ fn missing_columns(
     }
     Ok(ADDED_COLUMNS
         .iter()
-        .filter(|(table, column, _)| held.contains(*table) && !present.contains(&((*table).to_owned(), (*column).to_owned())))
+        .filter(|(table, column, _)| {
+            held.contains(*table) && !present.contains(&((*table).to_owned(), (*column).to_owned()))
+        })
         .collect())
 }
 
@@ -1041,10 +1137,11 @@ mod schema_object_tests {
         let c = Connection::open(&path).unwrap();
         assert!(missing_columns(&c).unwrap().is_empty());
         assert_eq!(
-            c.query_row("SELECT generation, analysis_acquisitions FROM store_state", [], |r| Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?
-            )))
+            c.query_row(
+                "SELECT generation, analysis_acquisitions FROM store_state",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            )
             .unwrap(),
             (7, 0)
         );
@@ -1071,7 +1168,10 @@ mod schema_object_tests {
         drop(ContentStore::open(&path).unwrap());
         let c = Connection::open(&path).unwrap();
         assert!(!holds_retired(&c).unwrap(), "dropped");
-        assert!(!dir.path().join("store.sqlite.frames").exists(), "their segments removed");
+        assert!(
+            !dir.path().join("store.sqlite.frames").exists(),
+            "their segments removed"
+        );
         assert!(holds_schema_objects(&c).unwrap(), "the rest as it was");
     }
 

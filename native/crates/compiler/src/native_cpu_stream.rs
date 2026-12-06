@@ -1670,6 +1670,7 @@ fn pat_follow(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, els: &[&crate::progr
 
 /// `code`: the token's code where the caller holds it (`Mem::Taken`, where `TOKEN` keeps it there): the element at
 /// offset 0 is tested on it first, before any record is read, as the lean parser asks the token's kind before it peeks.
+#[allow(clippy::too_many_arguments)]
 fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, kept: Option<cranelift_frontend::Variable>, heads: &mut Vec<(Block, Step)>) -> Value {
     let flags = MemFlags::trusted();
     let (no, yes) = (f.create_block(), f.create_block());
@@ -1752,6 +1753,7 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
 /// `marks` (the program's from that order's first entry): each entry's `token_pattern`, none of
 /// the `unless` ones and, where there are others, one of them. 1 or 0, and where an entry keeps a mark
 /// (`TokenElem::keeps`), the record the last that held kept, plus one (0: none), as `stream::token_mark_holds` keeps it.
+#[allow(clippy::too_many_arguments)]
 fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, heads: &mut Vec<(Block, Step)>) -> (Value, Option<Value>) {
     let order = marks[0].order;
     let (mut none_of, mut one_of): (Option<Value>, Option<Value>) = (None, None);

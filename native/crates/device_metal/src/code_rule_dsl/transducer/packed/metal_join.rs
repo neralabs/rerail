@@ -1337,7 +1337,7 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     stage.v_parent = 0;
     // The set's size, its axis in the top bits (`HAS_AXIS`): of every kind, each node is in it, its words not read.
     // The set by its reference (decision 0740), as `v_dir`.
-    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.reference().ok().expect("a has axis's set, in a block"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
+    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.reference().expect("a has axis's set, in a block"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
     if let Some(ix) = index {
         stage.r_index = ix.index;
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
@@ -2336,6 +2336,7 @@ pub(in crate::code_rule_dsl) struct Batch {
     pass: Option<Pass>,
     /// The level's jobs, not in its program yet (`queue`), each boxed: a job is large, and a level of a wave of units
     /// queues hundreds (decision 0724 §9), each grow of a vector of them moving every one.
+    #[allow(clippy::vec_box)]
     queued: Vec<Box<Job>>,
     /// What they read and write, by phase, and the memory they reach (`Queued`): a job's order against them is found
     /// by lookups, not a read of every one (a wave of a chunk's units queues hundreds a level).
@@ -4069,10 +4070,10 @@ impl Batch {
         let word = |job: &mut Job, at: &At<'_>, write: bool| at.reach(job, write);
         // A relation's length it sets: a word of the relation's block its job writes (decision 0751).
         for op in ops {
-            if let RoundOp::Add(At::Len(r), _) | RoundOp::Set(At::Len(r), _) = op {
-                if r.home.is_some() {
-                    self.program.writes.push((std::ptr::from_ref(&r.relation().rows.len) as usize, 4));
-                }
+            if let RoundOp::Add(At::Len(r), _) | RoundOp::Set(At::Len(r), _) = op
+                && r.home.is_some()
+            {
+                self.program.writes.push((std::ptr::from_ref(&r.relation().rows.len) as usize, 4));
             }
         }
         for op in ops {

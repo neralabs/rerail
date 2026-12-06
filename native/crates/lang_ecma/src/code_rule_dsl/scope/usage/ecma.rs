@@ -454,7 +454,13 @@ impl<'t, 'r, D: Doc> Walk<'t, 'r, '_, '_, D> {
         let Some((scope, _)) = self.table.resolve_lexical_index(&reference, &name) else {
             return;
         };
-        let Some(key) = self.table.bindings.names.id(name.as_ref()).filter(|&id| self.table.bindings.of_id(scope, id).is_some()).map(|id| self.table.bindings.names.text(id))
+        let Some(key) = self
+            .table
+            .bindings
+            .names
+            .id(name.as_ref())
+            .filter(|&id| self.table.bindings.of_id(scope, id).is_some())
+            .map(|id| self.table.bindings.names.text(id))
         else {
             return;
         };
@@ -1215,7 +1221,8 @@ pub(super) fn build<'r, D: Doc>(
     let mut facts = Vec::with_capacity(table.scopes.len());
     let mut occurrences = HashMap::new();
     for (scope_index, _) in table.scopes.iter().enumerate() {
-        let mut per_name = HashMap::with_capacity(table.bindings.in_scope(scope_index as u32).count());
+        let mut per_name =
+            HashMap::with_capacity(table.bindings.in_scope(scope_index as u32).count());
         for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
             steps.take()?;
             let key = (scope_index as u32, name);

@@ -11,8 +11,7 @@
 #[allow(unused_imports)]
 use rerail_compiler::*;
 
-/// The provers' answers kept on the machine's file system (decision 0414): no file system on wasm.
-#[cfg(not(target_family = "wasm"))]
+/// The provers' answers kept on the machine's file system (decision 0414): unlocked on wasm.
 #[path = "../../compiler/src/answers.rs"]
 pub mod answers;
 /// Tier 1 as Rust, written from the lexer's statements (decision 0550).
@@ -22,7 +21,6 @@ pub mod answers;
 pub mod bitlex_csat;
 #[path = "../../compiler/src/bitlex_csat_lanes.rs"]
 pub mod bitlex_csat_lanes;
-#[cfg(not(target_family = "wasm"))]
 #[path = "../../compiler/src/bitlex_grown.rs"]
 pub mod bitlex_grown;
 #[path = "../../compiler/src/bitlex_lex_rust.rs"]

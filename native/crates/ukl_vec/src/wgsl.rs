@@ -973,29 +973,31 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     self.survey(e)?;
                     if self.ret_shape.is_some() {
                         let sh = self.shape_of(e)?;
-                        let r = self.ret_shape.as_mut().expect("a structure's return");
-                        for (k, b) in sh {
-                            r.insert(k, b);
+                        if let Some(r) = self.ret_shape.as_mut() {
+                            for (k, b) in sh {
+                                r.insert(k, b);
+                            }
                         }
                     }
                     if self.ret_ptr.is_some() {
                         let b = self.base_of(e)?;
-                        let rows = self.ret_ptr.as_mut().expect("a pointer's return");
-                        match b {
-                            Base::Global { name, row } => {
-                                if !rows.iter().any(|(_, r)| *r == row) {
-                                    rows.push((name, row));
-                                }
-                            }
-                            Base::Tagged { rows: more, .. } => {
-                                for (name, row) in more {
+                        if let Some(rows) = self.ret_ptr.as_mut() {
+                            match b {
+                                Base::Global { name, row } => {
                                     if !rows.iter().any(|(_, r)| *r == row) {
                                         rows.push((name, row));
                                     }
                                 }
+                                Base::Tagged { rows: more, .. } => {
+                                    for (name, row) in more {
+                                        if !rows.iter().any(|(_, r)| *r == row) {
+                                            rows.push((name, row));
+                                        }
+                                    }
+                                }
+                                Base::Null => {}
+                                _ => return Err(self.err(e, "a function returning a pointer to what is not a global row")),
                             }
-                            Base::Null => {}
-                            _ => return Err(self.err(e, "a function returning a pointer to what is not a global row")),
                         }
                     }
                 }
@@ -2116,7 +2118,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         // A function that ends in a loop no condition ends (`while (1)`, CLIF's blocks), every way out a `return` in
         // it: naga takes a function's end as reached unless its last statement returns, so a return of the type's
         // zero after it, never run.
-        let last = self.c.named_children(body).into_iter().filter(|&c| self.kind(c) != "comment").last();
+        let last = self.c.named_children(body).into_iter().rfind(|&c| self.kind(c) != "comment");
         if self.ret != T::Void && last.is_some_and(|l| self.kind(l) == "while_statement" && self.c.child(l, "condition").is_some_and(|c| matches!(self.text(self.bare(c)).trim(), "1" | "true"))) {
             Self::line(out, 1, &format!("return {}();", self.ret.wgsl()));
         }
@@ -2514,7 +2516,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn always_jumps(&self, x: usize) -> bool {
         match self.kind(x) {
             "break_statement" | "return_statement" | "continue_statement" => true,
-            "compound_statement" => self.c.named_children(x).into_iter().filter(|&c| self.kind(c) != "comment").last().is_some_and(|c| self.always_jumps(c)),
+            "compound_statement" => self.c.named_children(x).into_iter().rfind(|&c| self.kind(c) != "comment").is_some_and(|c| self.always_jumps(c)),
             "if_statement" => {
                 let alt = self.c.child(x, "alternative").map(|a| self.c.named_children(a).first().copied().unwrap_or(a));
                 self.c.child(x, "consequence").is_some_and(|c| self.always_jumps(c)) && alt.is_some_and(|a| self.always_jumps(a))

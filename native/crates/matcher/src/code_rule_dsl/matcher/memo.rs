@@ -18,7 +18,6 @@
 //! `calls` seed), nor where the verdict reads state the key does not hold: an unknown verdict
 //! pending, or a `parse`'s host being matched.
 
-use rerail_blocks::vector::Vector;
 use super::gap::ParentGaps;
 use super::nth_child::Siblings;
 use super::relation::WalkFilter;
@@ -33,6 +32,7 @@ use crate::code_rule_dsl::budget;
 use crate::code_rule_dsl::tape::TapeDoc;
 use ast_grep_core::meta_var::{MetaVarEnv, MetaVariable};
 use ast_grep_core::{AstGrep as Root, Doc, Node};
+use rerail_blocks::vector::Vector;
 use std::any::TypeId;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -300,7 +300,9 @@ pub(super) fn nodes_of_kinds(
     let address = std::ptr::from_ref(file) as usize;
     MEMO.with_borrow_mut(|memo| {
         if memo.root != address {
-            return kind_index(tape).as_deref().map_or_else(Vector::new, collect);
+            return kind_index(tape)
+                .as_deref()
+                .map_or_else(Vector::new, collect);
         }
         if memo.kinds.is_none() {
             memo.kinds = kind_index(tape);

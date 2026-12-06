@@ -112,6 +112,7 @@ pub struct JoinPlan<'a> {
 
 /// A step of a writer's join, as the order planner reads it.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Step {
     /// It reads no rows (a filter, a function, a copy).
     Other,
@@ -166,7 +167,7 @@ impl Writer<'_> {
         let (i, first) = self.first_read(rels, firsts)?;
         let Step::Atom { keyed, .. } = &self.steps[i] else { unreachable!("the first atom") };
         let at = items[i];
-        let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
+        let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", first.cols);
         // A scan's runs cut by its leading node's document where that fixes a column of the head (`of_join_documents`).
         if !*keyed && let Some(d) = of_join_documents(spec, pre, skip, &mut self.input(items, at, first.clone()), &mut |_| None) {
             return Ok(d);
@@ -366,7 +367,7 @@ pub fn arrives_from(plan: JoinPlan<'_>, reads: &[bool], i: usize, first: &[usize
 /// hold the head's first order whole (`first`) and do not as it lies. `unknown`: a step whose rows for a key come in
 /// row order over the rows a level paired (its pairs' right rows). `scans`: the scan reads values (its rows have a
 /// node to cut by). `Err`, why not.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn planned_arrives(plan: JoinPlan<'_>, reads: &[bool], orders: &[Option<Arrives>], i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>, first: &[usize],
                        scans: bool, starts: &mut dyn FnMut(u32, u32, &[usize]) -> Vec<u32>) -> Result<Vec<(u32, Arrives)>, &'static str> {
     let JoinPlan { spec, pre, skip, items } = plan;

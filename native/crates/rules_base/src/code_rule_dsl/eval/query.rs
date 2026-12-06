@@ -646,7 +646,9 @@ impl<'a> Leaf<'a> {
                 };
                 // A file the query's file gates exclude matches nothing, errors or not, as
                 // `run_clause` reads it without them.
-                if gated && !read.is_empty() && !grammar.admits(&FileGates::new(file, target.root()))
+                if gated
+                    && !read.is_empty()
+                    && !grammar.admits(&FileGates::new(file, target.root()))
                 {
                     return Ok(FileStep::Read {
                         witnesses,
@@ -997,7 +999,11 @@ fn restore_file_tape(
     use crate::code_rule_dsl::tape;
     let never = || false;
     let tape_grammar = tape::Grammar::new(language).map_err(invalid)?;
-    let lines = Arc::new(image.primary.lines(&file.source, crate::code_rule_dsl::lines::terminators(language), false));
+    let lines = Arc::new(image.primary.lines(
+        &file.source,
+        crate::code_rule_dsl::lines::terminators(language),
+        false,
+    ));
     #[cfg(any(test, feature = "test-hooks"))]
     crate::code_rule_dsl::matcher::note_line_table_construction();
     let doc = tape::TapeDoc::restore_with_lines(
@@ -1031,7 +1037,9 @@ fn anchor_roots(
     bound: usize,
     path: &str,
 ) -> Option<Arc<[u32]>> {
-    super::ANCHOR_CORPUS.try_get()?.roots(target, grammar, bound, path)
+    super::ANCHOR_CORPUS
+        .try_get()?
+        .roots(target, grammar, bound, path)
 }
 
 /// Evaluates one file with its grammar matcher on the file's tape: nodes count towards

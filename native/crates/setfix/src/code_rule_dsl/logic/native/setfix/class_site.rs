@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, HeadDedup, HeadHeld, HeadOut, HeadTerm, ToHead, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, ByValueRead, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
+use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, GroupRead, HeadDedup, HeadHeld, HeadOut, HeadTerm, MixedRead, ToHead, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, ByValueRead, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val, Witnessed};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::view::{WKey, WitnessSetup};
 use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
@@ -406,7 +406,15 @@ impl rule::RuleFacts for Facts<'_> {
         super::device_readable(&self.ins[n], keys, false).is_ok()
     }
     fn device_viewed(&self, n: usize, cols: &[usize]) -> bool {
-        super::device_viewed(&self.ins[n], cols, true, super::STAGE_KEYS)
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            super::device_viewed(&self.ins[n], cols, true, super::STAGE_KEYS)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        {
+            let _ = (n, cols);
+            false
+        }
     }
     fn probed_by(&self, i: usize) -> Result<(), &'static str> {
         match &self.j.steps[i] {
@@ -840,6 +848,49 @@ fn by_value<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize]
     Some(ByValueRead::new(index, cols, segs))
 }
 
+/// The probe of step `src` by keys of the columns `kcols` through its hashed index in its block (`Group`): an input
+/// whose open chose a block hash index (`Csr::block_of`, `F::Block` / `F::Hash`), reading its columns `cols` where
+/// they lie. `None` where the probe reads otherwise, its key columns differ from the index's, or the index lives in a
+/// 0-column home without the relation's rows.
+fn group_read<'a>(j: &'a JoinRule, src: &'a Src, kcols: &[usize], cols: &[usize], seen: &'a Cell<[u64; 2]>) -> Option<GroupRead<'a>> {
+    let Src::In(r, x) = src else { return None };
+    if kcols.is_empty() {
+        return None;
+    }
+    let (rel, ix) = j.src_in(r, x);
+    if rel.view.is_some() || !ix.blocked() || &ix.cols[..] != kcols {
+        return None;
+    }
+    let (ib, i) = ix.block_of(rel)?;
+    let r = ib.relation();
+    if r.arity != rel.k as u32 || r.rows.len() as usize != rel.n {
+        return None;
+    }
+    Some(GroupRead::new(r, Some(*i), cols, &rel.dead[..], seen))
+}
+
+/// A witness's atom `src` read by its keys `keys` through its block hash index (`Group` as a view's reader), its
+/// rows those holding its tests; its columns its keys', then `reads`.
+fn witness_group_read<'a>(j: &'a JoinRule, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize], seen: &'a Cell<[u64; 2]>) -> Option<GroupRead<'a>> {
+    let (mut cols, prog) = prog_of(keys, &[], tests);
+    for &c in reads {
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    }
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    group_read(j, src, &kcols, &cols, seen).map(|g| g.keyed_testing(kcols.len(), prog.tests))
+}
+
+/// A witness's atom `src` read by its keys `keys` through whichever sealed form its layout has (`Search<KeyLed>`,
+/// else `Group`), its rows those holding its tests; its columns its keys', then `reads`.
+fn witness_mixed_read<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize], seen: &'a Cell<[u64; 2]>) -> Option<MixedRead<'a>> {
+    witness_read(j, store, src, keys, tests, reads)
+        .ok()
+        .map(MixedRead::Search)
+        .or_else(|| witness_group_read(j, src, keys, tests, reads, seen).map(MixedRead::Group))
+}
+
 /// A witness's atom `src` read by its keys `keys` through its key-led run (`Search<KeyLed>` as a view's reader), its
 /// rows those holding its tests; its columns its keys', then `reads`. `Err`, why not: as `key_led`'s.
 fn witness_read<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize]) -> std::result::Result<KeyLedSearch<'a>, &'static str> {
@@ -999,21 +1050,22 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
     };
     let spans = &plan.steps[..kinds.len()];
     let bindings_first = kinds[0] == Kind::Bindings
-        || (kinds[0] == Kind::Scan && (!a.once || matches!(&j.steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())));
+        || (kinds[0] == Kind::Scan && (!a.once || matches!(&j.steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())))
+        || (kinds[0] == Kind::ViewScan && plan.first_consts);
     let bind_slots: Vec<usize> = a.ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
     let (mut parts, mut ks, mut ss) = (Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1));
     let mut scan: Option<(u32, u32, &Src)> = None;
     for (q, &(i, span)) in spans.iter().enumerate() {
         let (mut kind, fused) = (kinds[q], plan.fused[q].as_ref());
         let step = &j.steps[i];
-        if q == 0 && kind == Kind::Scan && bindings_first {
+        if q == 0 && (kind == Kind::Scan || (kind == Kind::ViewScan && plan.first_consts)) && bindings_first {
             parts.push(PartSig { part: "Scan", forms: vec![Form::Bindings] });
             ks.push(Kind::Bindings);
             ss.push((i, 0));
             kind = if matches!(step, Step::Atom { neg: true, .. }) { Kind::Anti } else { Kind::Probe };
         }
         ks.push(kind);
-        ss.push((i, span));
+        ss.push((i, if kind == Kind::Witness { j.steps.len() - i } else { span }));
         let forms = match kind {
             Kind::Bindings => {
                 let (cols, prog) = bindings_prog(fused.expect("leading filters' program"), &val, &bind_slots);
@@ -1046,6 +1098,10 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
                     parts.push(PartSig { part: kind.name(), forms: vec![Form::ByValue] });
                     continue;
                 }
+                if group_read(j, src, &kcols, &kcols, &Cell::new([0; 2])).is_some() {
+                    parts.push(PartSig { part: kind.name(), forms: vec![Form::Group] });
+                    continue;
+                }
                 let next = match key_led(j, store, src, &kcols, kcols.clone()) {
                     Ok((_, next)) => next,
                     Err(why) => return no(i, "Agg", why),
@@ -1055,16 +1111,44 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
             }
             Kind::Witness => {
                 let Step::Atom { src, keys, tests, .. } = step else { unreachable!("a witness's first step an atom (`witness_at`)") };
-                for st in &j.steps[i + 1..] {
-                    let Step::Atom { src: ps, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
-                    if let Err(why) = witness_read(j, store, ps, pk, pt, &[]) {
-                        return no(i, "Witness", why);
+                let key_led_ok = witness_read(j, store, src, keys, tests, &[]).is_ok()
+                    && j.steps[i + 1..].iter().all(|st| {
+                        let Step::Atom { src: ps, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                        witness_read(j, store, ps, pk, pt, &[]).is_ok()
+                    });
+                if key_led_ok {
+                    vec![Form::SearchKeyLed]
+                } else {
+                    let seen = Cell::new([0; 2]);
+                    let group_ok = witness_group_read(j, src, keys, tests, &[], &seen).is_some()
+                        && j.steps[i + 1..].iter().all(|st| {
+                            let Step::Atom { src: ps, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                            witness_group_read(j, ps, pk, pt, &[], &seen).is_some()
+                        });
+                    if group_ok {
+                        vec![Form::Group]
+                    } else {
+                        let mixed_ok = (witness_read(j, store, src, keys, tests, &[]).is_ok() || witness_group_read(j, src, keys, tests, &[], &seen).is_some())
+                            && j.steps[i + 1..].iter().all(|st| {
+                                let Step::Atom { src: ps, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                                witness_read(j, store, ps, pk, pt, &[]).is_ok() || witness_group_read(j, ps, pk, pt, &[], &seen).is_some()
+                            });
+                        if mixed_ok {
+                            vec![Form::Mixed]
+                        } else {
+                            for st in &j.steps[i + 1..] {
+                                let Step::Atom { src: ps, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                                if let Err(why) = witness_read(j, store, ps, pk, pt, &[]) {
+                                    return no(i, "Witness", why);
+                                }
+                            }
+                            if let Err(why) = witness_read(j, store, src, keys, tests, &[]) {
+                                return no(i, "Witness", why);
+                            }
+                            vec![Form::SearchKeyLed]
+                        }
                     }
                 }
-                if let Err(why) = witness_read(j, store, src, keys, tests, &[]) {
-                    return no(i, "Witness", why);
-                }
-                vec![Form::SearchKeyLed]
             }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {
                 let Step::Atom { src, keys, .. } = step else { unreachable!("an atom's part is of an atom") };
@@ -1105,6 +1189,10 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
                     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                     if by_value(j, store, src, &kcols, kcols.clone()).is_some() {
                         parts.push(PartSig { part: kind.name(), forms: vec![Form::ByValue] });
+                        continue;
+                    }
+                    if group_read(j, src, &kcols, &kcols, &Cell::new([0; 2])).is_some() {
+                        parts.push(PartSig { part: kind.name(), forms: vec![Form::Group] });
                         continue;
                     }
                     let next = match key_led(j, store, src, &kcols, kcols.clone()) {
@@ -1272,7 +1360,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Val::Const(v) => Err(v),
     };
     let syms: &SharedSyms<'_> = &RefCell::new(syms);
-    let spans = plan.steps[..kinds.len()].to_vec();
+    let mut spans = plan.steps[..kinds.len()].to_vec();
+    if kinds.last() == Some(&Kind::Witness) {
+        let w = spans.last_mut().expect("a witness's part");
+        *w = (w.0, j.steps.len() - w.0);
+    }
     // A binding's row's columns, slot by slot: its value, or the preset constant; and the slots a binding binds.
     let slot_cols: Vec<BindCol> = (0..j.nslots).map(|s| match (preset_of(s), ys.iter().position(|&y| y == s)) {
         (Some(v), _) => BindCol::Const(v),
@@ -1280,6 +1372,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         (None, None) => BindCol::None,
     }).collect();
     let bind_slots: Vec<usize> = ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
+    let group_seen = Cell::new([0u64; 2]);
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(kinds.len() + 1);
     // Each part's form, the signature's (its parts in the order they are made).
     let form = |p: usize| sig.parts[p].forms.first().copied();
@@ -1291,7 +1384,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let (kind, before, fused) = (kinds[q], &plan.before[q], plan.fused[q].as_ref());
         let step = &j.steps[i];
         // A first atom read for each binding: the bindings' scan, then the atom probed by them (or its anti-join).
-        let kind = if q == 0 && kind == Kind::Scan && bindings_first {
+        let kind = if q == 0 && (kind == Kind::Scan || (kind == Kind::ViewScan && plan.first_consts)) && bindings_first {
             let binds: Vec<(usize, usize)> = bind_slots.iter().map(|&y| (y, y)).collect();
             parts.push(Part::Scan(Scans::Bindings(ScanSetup::binding_over(BindingRows::new(ys.len(), slot_cols.clone()), &binds))));
             if matches!(step, Step::Atom { neg: true, .. }) { Kind::Anti } else { Kind::Probe }
@@ -1406,6 +1499,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     parts.push(Part::Agg(AggKeyed::ByValue(AggSetup { probe, kind: fold_of(kind), col, bind, slot: out, over: Default::default(), bound: limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict)), folds: Default::default() })));
                     continue;
                 }
+                if form(parts.len()) == Some(Form::Group) {
+                    let probe = ProbeSetup::over(group_read(j, src, &kcols, &cols, &group_seen).expect("an aggregate's layout its signature's"), kv, prog);
+                    parts.push(Part::Agg(AggKeyed::Group(AggSetup { probe, kind: fold_of(kind), col, bind, slot: out, over: Default::default(), bound: limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict)), folds: Default::default() })));
+                    continue;
+                }
                 let (read, next) = key_led(j, store, src, &kcols, cols).expect("an aggregate's layout its signature's");
                 // A bounded least or most (the walk's bounded scalar, decision 0511) whose order holds the value after
                 // the key: its key's rows narrowed to the bound's side (`Ranged`). Otherwise every row of the key is
@@ -1435,14 +1533,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::Witness => {
-                // Its first atom read by its keys, then each probe by its own, each through its key-led run; a probe's
-                // key a slot bound before, a constant, or a column of the first atom's match (`witness_at`).
+                // Its first atom read by its keys, then each probe by its own, each through its key-led run or block
+                // hash index (`Group`); a probe's key a slot bound before, a constant, or a column of the first atom's
+                // match (`witness_at`).
                 let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("a witness's first step an atom (`witness_at`)") };
-                let mut probes = Vec::new();
-                for st in &j.steps[i + 1..] {
-                    let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
-                    let wk: Vec<WKey> = pk
-                        .iter()
+                let probe_keys = |pk: &[(usize, Key)]| -> Vec<WKey> {
+                    pk.iter()
                         .map(|&(_, k)| match k {
                             Key::Slot(x) if !before.contains(&x) && !bind_slots.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
                             k => match val(anti_key(&plan.anti, k)) {
@@ -1450,16 +1546,47 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                                 Val::Const(v) => WKey::Const(v),
                             },
                         })
-                        .collect();
-                    probes.push((witness_read(j, store, ps, pk, pt, &[]).expect("a witness's layout its signature's"), wk, *neg));
+                        .collect()
+                };
+                let main_keys: Vec<Val> = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
+                if form(parts.len()) == Some(Form::Group) {
+                    let mut probes = Vec::new();
+                    for st in &j.steps[i + 1..] {
+                        let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                        probes.push((witness_group_read(j, ps, pk, pt, &[], &group_seen).expect("a witness's layout its signature's"), probe_keys(pk), *neg));
+                    }
+                    let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
+                        WKey::Col(c) => Some(c as usize),
+                        _ => None,
+                    })).collect();
+                    let main = witness_group_read(j, src, keys, tests, &reads, &group_seen).expect("a witness's layout its signature's");
+                    parts.push(Part::Witness(Witnessed::Group(WitnessSetup::over(main, main_keys, probes))));
+                } else if form(parts.len()) == Some(Form::Mixed) {
+                    let mut probes = Vec::new();
+                    for st in &j.steps[i + 1..] {
+                        let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                        probes.push((witness_mixed_read(j, store, ps, pk, pt, &[], &group_seen).expect("a witness's layout its signature's"), probe_keys(pk), *neg));
+                    }
+                    let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
+                        WKey::Col(c) => Some(c as usize),
+                        _ => None,
+                    })).collect();
+                    let main = witness_mixed_read(j, store, src, keys, tests, &reads, &group_seen).expect("a witness's layout its signature's");
+                    parts.push(Part::Witness(Witnessed::Mixed(WitnessSetup::over(main, main_keys, probes))));
+                } else {
+                    let mut probes = Vec::new();
+                    for st in &j.steps[i + 1..] {
+                        let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                        probes.push((witness_read(j, store, ps, pk, pt, &[]).expect("a witness's layout its signature's"), probe_keys(pk), *neg));
+                    }
+                    // The first atom's columns its probes are keyed by, read with its match.
+                    let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
+                        WKey::Col(c) => Some(c as usize),
+                        _ => None,
+                    })).collect();
+                    let main = witness_read(j, store, src, keys, tests, &reads).expect("a witness's layout its signature's");
+                    parts.push(Part::Witness(Witnessed::Search(WitnessSetup::over(main, main_keys, probes))));
                 }
-                // The first atom's columns its probes are keyed by, read with its match.
-                let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
-                    WKey::Col(c) => Some(c as usize),
-                    _ => None,
-                })).collect();
-                let main = witness_read(j, store, src, keys, tests, &reads).expect("a witness's layout its signature's");
-                parts.push(Part::Witness(WitnessSetup::over(main, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {}
@@ -1560,6 +1687,18 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             let read = by_value(j, store, src, &kcols, cols).expect("a probe's layout its signature's").repeating(repeat);
             let probe = ProbeSetup::over(read, kv, prog);
             let keyed = Keyed::ByValue(if kind == Kind::Probe { probe.carrying(carry_of(before, &bind_slots, &preset_of)) } else { probe });
+            parts.push(match kind {
+                Kind::Probe => Part::Probe(keyed),
+                Kind::Anti => Part::Anti(keyed),
+                Kind::Semi => Part::Semi(keyed),
+                _ => unreachable!("an atom's part"),
+            });
+            continue;
+        }
+        if form(parts.len()) == Some(Form::Group) {
+            let read = group_read(j, src, &kcols, &cols, &group_seen).expect("a probe's layout its signature's");
+            let probe = ProbeSetup::over(read, kv, prog);
+            let keyed = Keyed::Group(if kind == Kind::Probe { probe.carrying(carry_of(before, &bind_slots, &preset_of)) } else { probe });
             parts.push(match kind {
                 Kind::Probe => Part::Probe(keyed),
                 Kind::Anti => Part::Anti(keyed),
@@ -1766,7 +1905,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
         }
     }
-    while !matches!(drive, Drive::Each(..)) {
+    if !matches!(drive, Drive::Each(..)) {
+        loop {
         // Under a budget, each window sized to the budget left at the work a row took so far (the first a few rows), so
         // a cut overshoots it by a window's rows at most, as the walk's by a row (0206).
         let window = if one_each {
@@ -1813,9 +1953,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         if at >= total || st.error.is_some() {
             break;
         }
-        if work(&counts, &parts) > budget {
-            cut = true;
-            break;
+            if work(&counts, &parts) > budget {
+                cut = true;
+                break;
+            }
         }
     }
     ticks.stop();
@@ -1992,6 +2133,7 @@ fn step_outs(parts: &[Part<'_>], kinds: &[Kind], spans: &[(usize, usize)], count
                 Keyed::ByValue(s) => s.passed.borrow().clone(),
             },
             Part::Filter(s) => s.passed.borrow().clone(),
+            Part::Witness(w) => w.passed(),
             _ => Vec::new(),
         };
         for q in 0..span {
@@ -2213,13 +2355,14 @@ impl Check {
         // An uncut class makes a binding's head row again for each row past the tail: at least the walk's.
         assert!(
             repeats || if uncut.is_some() { class.n >= n } else { class.n == n },
-            "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}; {}; {}\n{}",
+            "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}; {}; {}\n{}\n{}",
             class.n,
             class.counts,
             if self.each.is_some() { "for each value" } else { "once" },
             first_rows(j),
             row_diff(rows, &self.walked, w, &|v| j.document(v)),
-            format!("{}\n{}", class.diag, super::rule_detail(j))
+            class.diag,
+            super::rule_detail(j),
         );
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
@@ -2325,11 +2468,13 @@ pub struct DeviceClass {
     /// The views its parts read in place (`ClassPart::viewed`, decision 0353 step 4d): each its part's place in the chain,
     /// what its reads reach (bound among the run's slots, `rerail_join_classes::device::ViewBinds`), and a `has` axis's
     /// set's kind atoms.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub views: Vec<(usize, crate::code_rule_dsl::facts::vtab::ViewInPlace, Option<std::sync::Arc<[i64]>>)>,
 }
 
 /// Whether `step` is an atom over a view the device reads in place (`device_read`'s `viewed`: a walked axis, a view
 /// filtered by constants, a whole view), which a part of its class reads as the program's stage does.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn in_place(j: &JoinRule, step: &Step) -> bool {
     let Step::Atom { src: Src::In(rel, ix), keys, .. } = step else { return false };
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
@@ -2426,7 +2571,23 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), fars: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new(), views: Vec::new() };
+    let mut c = DeviceClass {
+        chain: Vec::new(),
+        parts: Vec::new(),
+        blocks: Vec::new(),
+        fars: Vec::new(),
+        slots: Vec::new(),
+        texts: false,
+        automata: false,
+        kept: false,
+        screens: Vec::new(),
+        made: Vec::new(),
+        steps: plan.steps.clone(),
+        nsteps: j.steps.len(),
+        wants: Vec::new(),
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        views: Vec::new(),
+    };
     // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
     // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
     let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
@@ -2448,6 +2609,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             // the view's place, its constants keys of the part, a binding's candidates found by the walk the program's
             // batch would choose (`Batch::by_has`, `by_parent`, `by_own`, `by_unit`, `by_kind`), each row read where the
             // view lies. A view probed by no walk is indexed by the program, which the classes have no form of.
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Kind::Scan | Kind::Probe | Kind::Semi | Kind::Anti | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti if in_place(j, step) => {
                 use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE, VIEW_UNIT, read_kind};
                 use rerail_join_classes::device::{CPW_HAS_DOWN, CPW_HAS_UP, CPW_KIND, CPW_OWN, CPW_PARENT, CPW_ROWS, CPW_UNIT, HAS_AXIS};
@@ -2674,6 +2836,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,
                     // A node's text whole, read where its document's source lies through the long-text nodes' view in
                     // place (`Source::node_texts_in_place`), as the program's node-text `ROWTEXT` reads it.
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                     TextPart::Node { from, to, found, none, read } => {
                         // The device's node text is a node's text whole (`node_texts_in_place`): no other read.
                         if read != "rr_node_text_any" {
@@ -2691,6 +2854,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                         let p = ClassPart::made_text(Opnd::Node(Val::Slot(from)), Make::Copy, to, found)?.node_view(dir);
                         if none { p.or_none() } else { p }
                     }
+                    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+                    TextPart::Node { .. } => return Err("a node's text with no node view in place"),
                     TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
                 }
             }

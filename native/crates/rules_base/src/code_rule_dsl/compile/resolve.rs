@@ -1,5 +1,5 @@
-pub use super::options::{MAX_RESOLVE_NAME_BYTES, is_identifier};
 use super::binds::{FILTER_KEYS, compile_filter, validate_filter};
+pub use super::options::{MAX_RESOLVE_NAME_BYTES, is_identifier};
 use super::utils::UtilScope;
 use crate::code_rule_dsl::json::{invalid, object, reject_unknown};
 use crate::code_rule_dsl::language::adapter::pack as language_pack;
@@ -46,7 +46,6 @@ const BINDING_FLAGS: &[&str] = &["stopAtGlobal", "only", "destructuredValue"];
 
 /// The sub-rule over a TypeScript variable's definition names and references.
 pub const OCCURRENCE_KEY: &str = "occurrence";
-
 
 /// A PHP class, function or constant name: labels joined by `\`, with an optional leading `\`.
 fn is_php_name(name: &str) -> bool {

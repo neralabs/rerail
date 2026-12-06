@@ -574,7 +574,13 @@ fn compile_clause(
     )?;
     #[cfg(any(test, feature = "test-hooks"))]
     let data_layer = clause.get("relational").and_then(|relational| {
-        DATA_LAYER.try_get()?(relational, &format!("{path}/relational"), capabilities, defines, required_ast)
+        DATA_LAYER.try_get()?(
+            relational,
+            &format!("{path}/relational"),
+            capabilities,
+            defines,
+            required_ast,
+        )
     });
     Ok(CompiledClause {
         id,
@@ -1018,11 +1024,23 @@ fn compile_query_as(
                 let mut declared = Vec::new();
                 declared_captures(rule, &rule_path, &languages, &patterns, &mut declared);
                 for util in utils.values().filter(|util| util.params.is_empty()) {
-                    declared_captures(util.rule, &util.rule_path, &languages, &patterns, &mut declared);
+                    declared_captures(
+                        util.rule,
+                        &util.rule_path,
+                        &languages,
+                        &patterns,
+                        &mut declared,
+                    );
                 }
                 for (name, constraint) in &constraints {
                     let constraint_path = format!("{constraints_path}/{name}");
-                    declared_captures(constraint, &constraint_path, &languages, &patterns, &mut declared);
+                    declared_captures(
+                        constraint,
+                        &constraint_path,
+                        &languages,
+                        &patterns,
+                        &mut declared,
+                    );
                 }
                 for name in transform.names() {
                     if let Some((_, at)) = declared.iter().find(|(known, _)| known == name) {

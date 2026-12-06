@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 /// level's kind returns to; `DEAD`, `END` past the places), its tests (4 bits from bit 6), the file's last record's
 /// class its test wants (6 bits from bit 10), its nodes' ops (4 bits each, from bit 16, the first lowest). Whether a
 /// step opens a level is the text's (its record an opener, not of an empty pair), not the table's.
+#[allow(dead_code)]
 pub const NEXT_BITS: u32 = 6;
 pub const POP: u32 = 63;
 /// The ops: a node started at the record (a child of the level), at the record before (an empty pair's leaf), a level
@@ -506,10 +507,10 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
     // The bytes the step tests, each a class; the rest the last.
     let mut tested = BTreeSet::new();
     for w in step.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if let Some(h) = w.strip_prefix("0x") {
-            if let Ok(b) = u8::from_str_radix(h, 16) {
-                tested.insert(b);
-            }
+        if let Some(h) = w.strip_prefix("0x")
+            && let Ok(b) = u8::from_str_radix(h, 16)
+        {
+            tested.insert(b);
         }
     }
     let classes = tested.len() + 1;

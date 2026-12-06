@@ -7,30 +7,32 @@
 //! program it derives (`DerivedImage`), with a tape of its own over the program's text and the
 //! segments that map that text back to the document it was derived from. The store keeps each
 //! derived tape as a row of its own (`file_documents`); no tape holds another.
-use rerail_blocks::vector::Vector;
-use crate::code_rule_dsl::embed::segments::SegmentMap;
 use crate::code_rule_dsl::embed::Program;
+use crate::code_rule_dsl::embed::segments::SegmentMap;
 use crate::code_rule_dsl::language::{GrammarDialect, KindCatalog, Via};
 use crate::code_rule_dsl::lines::LineTable;
 use crate::code_rule_dsl::lines::Terminators;
 use ast_grep_core::Position;
 use ast_grep_core::source::{Doc, Edit, SgNode};
 use ast_grep_language::LanguageExt;
+use rerail_blocks::vector::Vector;
+use rerail_tape_format::tape::{CodeSet, EntryRef, Tape};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
-use rerail_tape_format::tape::{CodeSet, EntryRef, Tape};
 use tree_sitter::{Language, Node as TsNode, TreeCursor};
 
-/// The format's constants are `rerail_tape_format`'s: the parsers write tapes with its writer
-/// (decision 0140), and an image is one byte string however it was made.
-pub use rerail_tape_format::{CODE_ERROR, CODE_MISSING, ERROR_CODE, FIELD_LIMIT, KIND_LIMIT, SENTINEL};
 pub use rerail_tape_format::CODE_EXTRA;
-/// A document's source, read where it lies (decision 0353 step 7, row 13).
-pub use rerail_tape_format::home::{Home, Text};
 /// Format 16's writer and tables, for the parsers the engine's crates compile (JSON's kernels: `encode_16`).
 pub use rerail_tape_format::f16;
+/// A document's source, read where it lies (decision 0353 step 7, row 13).
+pub use rerail_tape_format::home::{Home, Text};
+/// The format's constants are `rerail_tape_format`'s: the parsers write tapes with its writer
+/// (decision 0140), and an image is one byte string however it was made.
+pub use rerail_tape_format::{
+    CODE_ERROR, CODE_MISSING, ERROR_CODE, FIELD_LIMIT, KIND_LIMIT, SENTINEL,
+};
 pub const NONE: u32 = u32::MAX;
 pub const CHECKPOINT_LIMIT: usize = 0x00ff_ffff;
 
@@ -40,22 +42,22 @@ pub mod index;
 pub mod navigation;
 #[allow(unused_imports)]
 pub use index::IndexImage;
-pub mod wire;
-pub mod tokens;
-mod token_automata;
 /// The build's derivation of `language::field_repeats`, here for its tests.
 #[cfg(test)]
 mod field_multiplicity;
+mod token_automata;
+pub mod tokens;
+pub mod wire;
 // tokens_tests: a test the engine hosts (it reads above this crate; tools/cratify/test-hosts.tsv)
 // cratify: `token_readers` is rerail-workspace's (it mounts it)
-pub mod resident;
-pub mod validated;
+/// A tape read directly: a node its number and code, through its own format (`TNode`, `Syntax`).
+pub mod direct;
 /// A document's tape through one API, in the run's format (decision 0293).
 pub mod formats;
 pub mod placed;
-/// A tape read directly: a node its number and code, through its own format (`TNode`, `Syntax`).
-pub mod direct;
+pub mod resident;
 pub mod token_census;
+pub mod validated;
 // The lean parsers' adapters (`tape::<language>_lean`) are rerail-lean-tapes', above this crate: the engine reads a
 // dialect through the parser it registers in the router (`install_parsers`), a file (`TreeParser::parse`), a fragment
 // (`parse_from`) or an embedded program (`program`).
@@ -159,7 +161,9 @@ pub struct Grammar {
 }
 
 impl Grammar {
-    pub fn dialect(&self) -> GrammarDialect { self.lang }
+    pub fn dialect(&self) -> GrammarDialect {
+        self.lang
+    }
     /// The name of field `code` (M's facts-a, which read the private catalog directly).
     #[allow(dead_code)]
     pub fn field_name(&self, code: u16) -> Option<&'static str> {
@@ -174,7 +178,10 @@ impl Grammar {
     }
 
     pub fn field_code(&self, name: &str) -> Option<u16> {
-        self.fields.binary_search_by(|(field, _)| (*field).cmp(name)).ok().map(|at| self.fields[at].1)
+        self.fields
+            .binary_search_by(|(field, _)| (*field).cmp(name))
+            .ok()
+            .map(|at| self.fields[at].1)
     }
     pub fn has_field(&self, name: &str) -> bool {
         self.field_code(name).is_some()
@@ -190,23 +197,43 @@ impl Grammar {
                 (kinds.kind_name(code), kinds.kind_is_named(code))
             })
             .collect();
-        let mut fields: Vec<(&'static str, u16)> = (1..=kinds.field_count() as u16).filter_map(|code| Some((kinds.field_name(code)?, code))).collect();
+        let mut fields: Vec<(&'static str, u16)> = (1..=kinds.field_count() as u16)
+            .filter_map(|code| Some((kinds.field_name(code)?, code)))
+            .collect();
         fields.sort_unstable();
         // A name of two codes keeps its first, as the grammar's own lookup answers.
         fields.dedup_by_key(|(name, _)| *name);
-        let aux_codes = crate::code_rule_dsl::language::tape_tag(lang).and_then(|tag| Some((tag, formats::code_sets(rerail_tape_format::f16::lang(tag)?.table(), lang))));
+        let aux_codes = crate::code_rule_dsl::language::tape_tag(lang).and_then(|tag| {
+            Some((
+                tag,
+                formats::code_sets(rerail_tape_format::f16::lang(tag)?.table(), lang),
+            ))
+        });
         let aux_named = aux_codes.as_ref().map(|(_, c)| Arc::from(&c.named[..]));
-        Ok(Arc::new(Self { lang, kinds, named, fields, aux_codes, aux_named }))
+        Ok(Arc::new(Self {
+            lang,
+            kinds,
+            named,
+            fields,
+            aux_codes,
+            aux_named,
+        }))
     }
 
     /// The code sets an auxiliary index of a tape of tag `tag` is built with, where `tag` is this dialect's.
     pub fn aux_codes(&self, tag: u8) -> Option<&rerail_tape_format::aux_index::CodeSets> {
-        self.aux_codes.as_ref().filter(|(t, _)| *t == tag).map(|(_, c)| c)
+        self.aux_codes
+            .as_ref()
+            .filter(|(t, _)| *t == tag)
+            .map(|(_, c)| c)
     }
 
     /// `aux_codes`' named codes, shared: what a format 17 writer's places count (`f16::Document::named`).
     pub fn aux_named(&self, tag: u8) -> Option<Arc<[u64]>> {
-        self.aux_codes.as_ref().filter(|(t, _)| *t == tag).and(self.aux_named.clone())
+        self.aux_codes
+            .as_ref()
+            .filter(|(t, _)| *t == tag)
+            .and(self.aux_named.clone())
     }
 
     /// The grammar of a dialect, built once per process and shared by every document of it: built per document, a
@@ -216,7 +243,11 @@ impl Grammar {
         static GRAMMARS: std::sync::LazyLock<
             std::sync::RwLock<std::collections::HashMap<GrammarDialect, Arc<Grammar>>>,
         > = std::sync::LazyLock::new(Default::default);
-        if let Some(grammar) = GRAMMARS.read().map_err(|_| "grammar cache poisoned")?.get(&lang) {
+        if let Some(grammar) = GRAMMARS
+            .read()
+            .map_err(|_| "grammar cache poisoned")?
+            .get(&lang)
+        {
             return Ok(Arc::clone(grammar));
         }
         let mut grammars = GRAMMARS.write().map_err(|_| "grammar cache poisoned")?;
@@ -269,7 +300,9 @@ impl<'a> Source<'a> {
     }
     /// The digest, with the bytes it was taken of (the text where it lies).
     pub fn digest(&self) -> Option<rerail_tape_format::f16::SourceDigest> {
-        self.sha256.map(|sha256| rerail_tape_format::f16::SourceDigest::taken(sha256, self.text.as_bytes()))
+        self.sha256.map(|sha256| {
+            rerail_tape_format::f16::SourceDigest::taken(sha256, self.text.as_bytes())
+        })
     }
 }
 
@@ -320,7 +353,12 @@ pub type OwnTable = (&'static [&'static str], u16, &'static [&'static str]);
 pub trait TreeParser: Send + Sync {
     /// The file's documents: `None` where the parser leaves the file to tree-sitter, `Err(Parser)` where
     /// it stopped at a limit before it read the file.
-    fn parse(&self, grammar: &Grammar, source: &Source<'_>, budget: &dyn Fn() -> bool) -> Option<Result<FileImage, TemplateError>>;
+    fn parse(
+        &self,
+        grammar: &Grammar,
+        source: &Source<'_>,
+        budget: &dyn Fn() -> bool,
+    ) -> Option<Result<FileImage, TemplateError>>;
 
     /// Whether `parse` builds the file's programs itself (Blade's compiled view). Otherwise the router builds them over
     /// its tape, for a dialect that embeds others (`TapeImage::parse`).
@@ -336,7 +374,13 @@ pub trait TreeParser: Send + Sync {
     /// `source` parsed from the node kind `start` (one of `starts`), the tape's root one such node with none above
     /// it: `None` where the parser refuses the text (there is no tree-sitter fallback for a fragment), `Some(Err)`
     /// where the tape cannot be made.
-    fn parse_from(&self, _grammar: &Grammar, _source: &Source<'_>, _start: &str, _budget: &dyn Fn() -> bool) -> Option<Result<TapeImage, String>> {
+    fn parse_from(
+        &self,
+        _grammar: &Grammar,
+        _source: &Source<'_>,
+        _start: &str,
+        _budget: &dyn Fn() -> bool,
+    ) -> Option<Result<TapeImage, String>> {
         None
     }
 
@@ -344,7 +388,13 @@ pub trait TreeParser: Send + Sync {
     /// to (decision 0198), without the placeholders `omit` spans (`embed::Parse::read_program`): the parse leaves them
     /// out as it writes the tape (`Writer::omitting`). `None` where the parser refuses the text or reads no program
     /// (tree-sitter reads it then), `Some(Err)` where the tape cannot be made.
-    fn program(&self, _grammar: &Grammar, _text: &str, _omit: rerail_blocks::vector::Vector<[u32; 2]>, _budget: &dyn Fn() -> bool) -> Option<Result<TapeImage, String>> {
+    fn program(
+        &self,
+        _grammar: &Grammar,
+        _text: &str,
+        _omit: rerail_blocks::vector::Vector<[u32; 2]>,
+        _budget: &dyn Fn() -> bool,
+    ) -> Option<Result<TapeImage, String>> {
         None
     }
 
@@ -411,18 +461,29 @@ pub fn install_parsers(registered: Vec<ParserImpl>) {
 /// `parser`'s documents of `source` (`TreeParser::parse`), with the programs a dialect that embeds others holds, built
 /// over the parser's tape (`embed::host` reads it in place), unless the parser builds them itself: a file that embeds
 /// code is read by its lean parser too. Every caller of a dialect's own parser reads a file through it.
-pub fn parse_own(parser: &dyn TreeParser, grammar: &Grammar, source: &Source<'_>, budget: &dyn Fn() -> bool) -> Option<Result<FileImage, TemplateError>> {
+pub fn parse_own(
+    parser: &dyn TreeParser,
+    grammar: &Grammar,
+    source: &Source<'_>,
+    budget: &dyn Fn() -> bool,
+) -> Option<Result<FileImage, TemplateError>> {
     let parsed = parser.parse(grammar, source, budget)?;
     if parser.embeds_itself() || grammar.lang.embeds().is_empty() {
         return Some(parsed);
     }
-    Some(parsed.and_then(|image| FileImage::embedding(image.primary, grammar, source, budget).map_err(TemplateError::Encode)))
+    Some(parsed.and_then(|image| {
+        FileImage::embedding(image.primary, grammar, source, budget).map_err(TemplateError::Encode)
+    }))
 }
 
 /// `dialect`'s own parser, where its language registered one this host runs: the router's choice.
 pub fn tree_parser(dialect: GrammarDialect) -> Option<&'static dyn TreeParser> {
     let router = ROUTER.get()?;
-    router.chosen.iter().find(|(lang, _)| *lang == dialect).map(|&(_, i)| router.registered[i].parser)
+    router
+        .chosen
+        .iter()
+        .find(|(lang, _)| *lang == dialect)
+        .map(|&(_, i)| router.registered[i].parser)
 }
 
 /// The node kinds `dialect`'s hand-written parser parses a fragment from (decision 0466): none for a dialect only
@@ -433,8 +494,15 @@ pub fn starts(dialect: GrammarDialect) -> &'static [&'static str] {
 
 /// Every registered implementation, in registration order, and whether the router took it.
 pub fn parser_routes() -> Vec<(&'static ParserImpl, bool)> {
-    let Some(router) = ROUTER.get() else { return Vec::new() };
-    router.registered.iter().enumerate().map(|(i, r)| (r, router.chosen.iter().any(|&(_, c)| c == i))).collect()
+    let Some(router) = ROUTER.get() else {
+        return Vec::new();
+    };
+    router
+        .registered
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r, router.chosen.iter().any(|&(_, c)| c == i)))
+        .collect()
 }
 
 impl From<String> for TemplateError {
@@ -442,7 +510,6 @@ impl From<String> for TemplateError {
         Self::Encode(error)
     }
 }
-
 
 /// Owns only compact structure and a binding to the exact source and grammar.
 /// The first derived class id (`TapeDoc::with_labels`), above every grammar's kinds and supertypes
@@ -493,7 +560,11 @@ pub fn stored_presence(bytes: &[u8], tag: u8) -> Option<StoredPresence<'_>> {
 /// The kind a presence records for a node of kind `kind`: its own, an ERROR node's `ERROR_CODE` (the tape's folded
 /// code, decision 0434 §4). The kernels' `presence_kind`.
 pub fn presence_kind(kind: u16) -> u16 {
-    if kind == ERROR_SYMBOL { ERROR_CODE } else { kind }
+    if kind == ERROR_SYMBOL {
+        ERROR_CODE
+    } else {
+        kind
+    }
 }
 
 /// Nodes a block's presence covers (`f16::PART`): block `b` is nodes `PRESENCE_BLOCK * b ..`.
@@ -525,10 +596,23 @@ pub struct Code {
 impl Code {
     /// A code of `kind` under `field`, with no flags or alias, in the supertypes `classes` (ascending).
     pub fn plain(kind: u16, field: u16, classes: &[u16]) -> Result<Self, String> {
-        if kind as usize >= KIND_LIMIT || field as usize >= FIELD_LIMIT || kind == ERROR_CODE || classes.len() > MAX_NODE_SUPERTYPES {
-            return Err(format!("kind {kind}, field {field} or {} supertypes past the tape's codes", classes.len()));
+        if kind as usize >= KIND_LIMIT
+            || field as usize >= FIELD_LIMIT
+            || kind == ERROR_CODE
+            || classes.len() > MAX_NODE_SUPERTYPES
+        {
+            return Err(format!(
+                "kind {kind}, field {field} or {} supertypes past the tape's codes",
+                classes.len()
+            ));
         }
-        let mut code = Code { kf: kind | (field << 10), flags: 0, alias: SENTINEL, class_count: classes.len() as u8, classes: [0; MAX_NODE_SUPERTYPES] };
+        let mut code = Code {
+            kf: kind | (field << 10),
+            flags: 0,
+            alias: SENTINEL,
+            class_count: classes.len() as u8,
+            classes: [0; MAX_NODE_SUPERTYPES],
+        };
         code.classes[..classes.len()].copy_from_slice(classes);
         Ok(code)
     }
@@ -538,7 +622,13 @@ impl Code {
         if field as usize >= FIELD_LIMIT {
             return Err(format!("field {field} past the tape's codes"));
         }
-        Ok(Code { kf: ERROR_CODE | (field << 10), flags: CODE_ERROR, alias: SENTINEL, class_count: 0, classes: [0; MAX_NODE_SUPERTYPES] })
+        Ok(Code {
+            kf: ERROR_CODE | (field << 10),
+            flags: CODE_ERROR,
+            alias: SENTINEL,
+            class_count: 0,
+            classes: [0; MAX_NODE_SUPERTYPES],
+        })
     }
 
     /// Its supertype memberships, ascending.
@@ -550,7 +640,6 @@ impl Code {
     pub fn kf(&self) -> u16 {
         self.kf
     }
-
 }
 
 /// Which of a file's documents one is: the file's own tree, or one derived from another of them.
@@ -705,7 +794,13 @@ impl DerivedImage {
     /// document `parent` it was derived from (of `parent_dialect`, `parent_len` bytes): an embedding that document's
     /// dialect has, a tape of that embedding's dialect over its text, a source map and host errors within both texts,
     /// and the role its map gives it.
-    pub fn checked(stored: &StoredDerived<'_>, parent: u32, parent_dialect: GrammarDialect, parent_len: usize, tape: TapeImage) -> Result<Self, String> {
+    pub fn checked(
+        stored: &StoredDerived<'_>,
+        parent: u32,
+        parent_dialect: GrammarDialect,
+        parent_len: usize,
+        tape: TapeImage,
+    ) -> Result<Self, String> {
         let via = via_of_code(parent_dialect, stored.via).ok_or("unsupported embedding")?;
         let text = std::str::from_utf8(stored.text)
             .map_err(|_| "derived document text is not UTF-8")?
@@ -728,7 +823,10 @@ impl DerivedImage {
             .iter()
             .map(|pair| {
                 let (start, end) = pair.split_at(4);
-                (u32::from_le_bytes(start.try_into().expect("u32 width")), u32::from_le_bytes(end.try_into().expect("u32 width")))
+                (
+                    u32::from_le_bytes(start.try_into().expect("u32 width")),
+                    u32::from_le_bytes(end.try_into().expect("u32 width")),
+                )
             })
             .collect::<Vec<_>>();
         if host_errors.windows(2).any(|pair| pair[0] > pair[1])
@@ -749,7 +847,9 @@ impl DerivedImage {
             source_map: Arc::new(source_map),
             host_errors: Arc::new(host_errors),
             tape,
-            at: stored.at.filter(|&(start, end)| start <= end && end as usize <= parent_len),
+            at: stored
+                .at
+                .filter(|&(start, end)| start <= end && end as usize <= parent_len),
         })
     }
 
@@ -836,7 +936,9 @@ pub fn derived_grammar_id(dialect: GrammarDialect, omissions: &[u8]) -> i64 {
         let digest: [u8; 32] = Sha256::digest(omissions).into();
         u64::from_be_bytes(digest[..8].try_into().expect("digest width")) >> 17
     };
-    ((fingerprint as i64) << 9) | (1 << 8) | i64::from(crate::code_rule_dsl::language::tape_tag(dialect).expect("a tape tag"))
+    ((fingerprint as i64) << 9)
+        | (1 << 8)
+        | i64::from(crate::code_rule_dsl::language::tape_tag(dialect).expect("a tape tag"))
 }
 
 /// A derived document as the store keeps it (its `file_documents` row, text and tape), before
@@ -858,7 +960,10 @@ impl FileImage {
     /// A cache for its documents' 16z tapes' blocks, one batch's (decision 0628 §6): a reader outside every batch reads
     /// the file's documents in it. None where no tape is 16z.
     pub fn z_cache(&self) -> Option<Arc<rerail_tape_format::f16::ZCache>> {
-        let tapes: Vec<&rerail_tape_format::f16::Tape16Z> = std::iter::once(&self.primary).chain(self.derived.iter().map(|d| &d.tape)).filter_map(TapeImage::z_tape).collect();
+        let tapes: Vec<&rerail_tape_format::f16::Tape16Z> = std::iter::once(&self.primary)
+            .chain(self.derived.iter().map(|d| &d.tape))
+            .filter_map(TapeImage::z_tape)
+            .collect();
         (!tapes.is_empty()).then(|| Arc::new(rerail_tape_format::f16::ZCache::of(tapes)))
     }
 
@@ -866,29 +971,50 @@ impl FileImage {
     /// The documents of the host tape `primary` of `source`: itself, and the programs its
     /// embedders build from it, one per `via` its dialect embeds. The tape is read in place
     /// (`embed::host`), so a lean parser's host embeds what tree-sitter's does.
-    pub fn embedding(primary: TapeImage, grammar: &Grammar, source: &str, budget: &dyn Fn() -> bool) -> Result<Self, String> {
-        let mut image = FileImage { primary, derived: Vec::new() };
+    pub fn embedding(
+        primary: TapeImage,
+        grammar: &Grammar,
+        source: &str,
+        budget: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        let mut image = FileImage {
+            primary,
+            derived: Vec::new(),
+        };
         let embeds = grammar.lang.embeds();
         let mut programs = Vec::new();
         // The host read in a batch of its own: its 16z blocks decoded into a cache made for it.
         let cache = image.primary.own_cache();
-        if let Some(root) = crate::code_rule_dsl::embed::host::Host::new(&image.primary, grammar, cache.as_ref()).root() {
+        if let Some(root) =
+            crate::code_rule_dsl::embed::host::Host::new(&image.primary, grammar, cache.as_ref())
+                .root()
+        {
             for (index, &(via, _)) in embeds.iter().enumerate() {
                 if embeds[..index].iter().any(|&(earlier, _)| earlier == via) {
                     continue;
                 }
-                programs.extend(crate::code_rule_dsl::embed::embedder(via).build_all(root, source, budget).into_iter().map(|p| (via, p)));
+                programs.extend(
+                    crate::code_rule_dsl::embed::embedder(via)
+                        .build_all(root, source, budget)
+                        .into_iter()
+                        .map(|p| (via, p)),
+                );
             }
         }
         for (via, program) in programs {
-            image.derived.push(DerivedImage::encode(via, program, 0, grammar, source, &budget)?);
+            image.derived.push(DerivedImage::encode(
+                via, program, 0, grammar, source, &budget,
+            )?);
         }
         Ok(image)
     }
 
     /// The documents of a file that derives none.
     pub fn single(primary: TapeImage, _source: &str) -> Self {
-        Self { primary, derived: Vec::new() }
+        Self {
+            primary,
+            derived: Vec::new(),
+        }
     }
 
     /// The documents the store keeps for a file: its tape `primary` in `grammar`'s dialect and
@@ -926,7 +1052,13 @@ impl FileImage {
                 .and_then(|&tag| super::language::from_tape_tag(tag))
                 .ok_or("unsupported derived document language")?;
             let tape = TapeImage::from_bytes(stored.tape, &Grammar::embedded(dialect)?)?;
-            image.derived.push(DerivedImage::checked(stored, parent, parent_dialect, parent_len, tape)?);
+            image.derived.push(DerivedImage::checked(
+                stored,
+                parent,
+                parent_dialect,
+                parent_len,
+                tape,
+            )?);
         }
         Ok(image)
     }
@@ -997,7 +1129,10 @@ impl Documents for FileImage {
 impl Documents for TapeImage {
     fn file_image(&self) -> Cow<'_, FileImage> {
         // No source: the image is kept in the format it is held in.
-        Cow::Owned(FileImage { primary: self.clone(), derived: Vec::new() })
+        Cow::Owned(FileImage {
+            primary: self.clone(),
+            derived: Vec::new(),
+        })
     }
 }
 
@@ -1014,7 +1149,12 @@ pub fn checked(budget: &impl Fn() -> bool) -> Result<(), String> {
 /// (`Format::store_version`). Its bytes are not read: a parse is a function of these.
 pub fn tape_identity(source: &[u8; 32], tag: u8, format_version: u32) -> [u8; 32] {
     let source = crate::content_store::HashKey::from_sha256_digest(*source);
-    let key = crate::content_store::HashKey::tape_identity(source, i64::from(tag), crate::code_rule_dsl::build_ids::grammar_version(), i64::from(format_version));
+    let key = crate::content_store::HashKey::tape_identity(
+        source,
+        i64::from(tag),
+        crate::code_rule_dsl::build_ids::grammar_version(),
+        i64::from(format_version),
+    );
     key.sha256_bytes().expect("a SHA-256 identity")
 }
 
@@ -1159,10 +1299,14 @@ fn encode_tree(
             checked(budget)?;
         }
         visited += 1;
-        let implied = stored.as_ref().is_some_and(|stored| !stored.get(place).copied().unwrap_or(true));
+        let implied = stored
+            .as_ref()
+            .is_some_and(|stored| !stored.get(place).copied().unwrap_or(true));
         // An implied token has no record or descendants. Do not reconstruct its
         // TSNode (including its source position) merely to discard it.
-        let retained = (!implied).then(|| cursor.node()).filter(|node| !omitted.is_some_and(|segments| segments.omitted(node.byte_range())));
+        let retained = (!implied)
+            .then(|| cursor.node())
+            .filter(|node| !omitted.is_some_and(|segments| segments.omitted(node.byte_range())));
         if let Some(node) = retained {
             // The cursor's root is `root` itself, which has no field.
             // One status call gives the field and the supertypes (the field alone walks the stack again).
@@ -1170,15 +1314,28 @@ fn encode_tree(
             let extra = node.is_extra();
             let field = if extra { 0 } else { field };
             let classes = &classes[..count];
-            if classes.iter().any(|&class| usize::from(class) >= KIND_LIMIT) {
+            if classes
+                .iter()
+                .any(|&class| usize::from(class) >= KIND_LIMIT)
+            {
                 return Err("supertype symbol exceeds tape limit".into());
             }
-            let index = out.open(visit(node, field, extra, language, &mut catalog)?, parent, classes)?;
+            let index = out.open(
+                visit(node, field, extra, language, &mut catalog)?,
+                parent,
+                classes,
+            )?;
             if cursor.goto_first_child() {
                 above.push(parent);
                 parent = Some(index);
                 levels.push((stored.take(), place));
-                stored = filter.and_then(|filter| filter.stored_children_in(node, filter_cursor.as_mut().expect("a cursor for the filter"), &mut scratch));
+                stored = filter.and_then(|filter| {
+                    filter.stored_children_in(
+                        node,
+                        filter_cursor.as_mut().expect("a cursor for the filter"),
+                        &mut scratch,
+                    )
+                });
                 place = 0;
                 continue;
             }
@@ -1197,7 +1354,9 @@ fn encode_tree(
             out.close();
             above.pop();
             parent = grandparent;
-            if let Some(mask) = stored.take() { scratch.recycle(mask); }
+            if let Some(mask) = stored.take() {
+                scratch.recycle(mask);
+            }
             (stored, place) = levels.pop().unwrap_or_default();
         }
     }
@@ -1262,7 +1421,15 @@ fn visit<'l>(
         });
         (!same_name || named != node.is_named()).then(|| (node.kind().to_owned(), node.is_named()))
     };
-    Ok(Visit { kf: if error { ERROR_CODE } else { code } | (field << 10), start, end, extra, error, missing, kind_alias })
+    Ok(Visit {
+        kf: if error { ERROR_CODE } else { code } | (field << 10),
+        start,
+        end,
+        extra,
+        error,
+        missing,
+        kind_alias,
+    })
 }
 
 impl TapeImage {
@@ -1286,7 +1453,11 @@ impl TapeImage {
             return Ok(own.clone());
         }
         // from bytes in hand) written into one. It goes when every writer and load writes into its room.
-        const INTO_ROOM: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a tape in no room written into one (place_stored)");
+        const INTO_ROOM: rerail_prof::copies::Site = rerail_prof::copies::Site::new(
+            17,
+            "4a",
+            "a tape in no room written into one (place_stored)",
+        );
         let len = self.stored_len();
         // No room given (the device's budget spent): a format 16 tape stays in its own bytes, shared.
         let copying = INTO_ROOM.start();
@@ -1369,7 +1540,10 @@ impl TapeImage {
     /// The document's index (decision 0656 step 4), read in its home: every image holds one, its writer's
     /// (`written_16`), and one read in without it is refused (`sixteen`).
     pub fn doc_index(&self) -> rerail_tape_format::doc_index::DocIndex<'_> {
-        rerail_tape_format::doc_index::DocIndex::of(self.aux_bytes().expect("an image holds its index"), self.index_at)
+        rerail_tape_format::doc_index::DocIndex::of(
+            self.aux_bytes().expect("an image holds its index"),
+            self.index_at,
+        )
     }
 
     /// Where `held`'s auxiliary index's sections lie: a home without one, or without a section the reads need, was
@@ -1381,12 +1555,17 @@ impl TapeImage {
             Held::F17(t) => t.aux_bytes(),
         };
         let b = b.ok_or("a stored tape without its auxiliary index")?;
-        Ok(rerail_tape_format::doc_index::DocIndex::read(b).map_err(|e| format!("a stored tape's auxiliary index: {e}"))?.at())
+        Ok(rerail_tape_format::doc_index::DocIndex::read(b)
+            .map_err(|e| format!("a stored tape's auxiliary index: {e}"))?
+            .at())
     }
 
     /// A stored tape placed in a room (decision 0353 step 4a), read where it lies: format 16 (or 16z) as stored.
     /// Nothing is copied.
-    pub fn from_home(home: rerail_tape_format::home::Home, grammar: &Arc<Grammar>) -> Result<Self, String> {
+    pub fn from_home(
+        home: rerail_tape_format::home::Home,
+        grammar: &Arc<Grammar>,
+    ) -> Result<Self, String> {
         Self::sixteen(home, grammar)
     }
 
@@ -1396,14 +1575,18 @@ impl TapeImage {
     }
 
     /// A format 16 or 16z tape held as stored, in `bytes`: any other bytes are refused.
-    fn sixteen(bytes: rerail_tape_format::home::Home, grammar: &Arc<Grammar>) -> Result<Self, String> {
+    fn sixteen(
+        bytes: rerail_tape_format::home::Home,
+        grammar: &Arc<Grammar>,
+    ) -> Result<Self, String> {
         use rerail_tape_format::f16::{MAGIC16, MAGIC16Z, MAGIC17, Tape16, Tape16Z, g17::Tape17};
         let magic = bytes.get(..8).ok_or("a short tape")?;
         if magic != MAGIC16 && magic != MAGIC16Z && magic != MAGIC17 {
             return Err("not a format 16, 16z or 17 tape".into());
         }
         let tag = super::language::tape_tag(grammar.lang).ok_or("unsupported tape language")?;
-        let lang = rerail_tape_format::f16::lang(tag).ok_or("a format 16 tape of a language without its table")?;
+        let lang = rerail_tape_format::f16::lang(tag)
+            .ok_or("a format 16 tape of a language without its table")?;
         let held = if bytes[..8] == *MAGIC17 {
             let t = Tape17::from_home(bytes)?;
             if t.tag() != tag {
@@ -1434,7 +1617,14 @@ impl TapeImage {
         };
         // Its index, which every reader reads (`doc_index`).
         let index_at = Self::index_at(&held)?;
-        let image = Self { held, language: grammar.lang, source_len: usize::try_from(source_len).map_err(|_| "source length overflow")?, source_digest: None, written_from: None, index_at };
+        let image = Self {
+            held,
+            language: grammar.lang,
+            source_len: usize::try_from(source_len).map_err(|_| "source length overflow")?,
+            source_digest: None,
+            written_from: None,
+            index_at,
+        };
         if image.node_count() == 0 {
             return Err("an empty tape".into());
         }
@@ -1449,7 +1639,8 @@ impl TapeImage {
     /// A cache for its 16z tape's blocks, a batch of its own (a reader outside every batch makes it for the tape it
     /// reads), where it is held so.
     pub fn own_cache(&self) -> Option<rerail_tape_format::f16::ZCache> {
-        self.z_tape().map(|t| rerail_tape_format::f16::ZCache::of([t]))
+        self.z_tape()
+            .map(|t| rerail_tape_format::f16::ZCache::of([t]))
     }
 
     /// Its ERROR and MISSING nodes, in preorder, as its writer listed them in its home (`f16::presence::faults`):
@@ -1477,7 +1668,9 @@ impl TapeImage {
 
     /// The tape as stored, where it lies in its room (`placed`): format 16's and 16z's extent, read there (`emit`
     /// writes the same bytes). `None` for a tape held apart.
-    pub fn stored_in_room(&self) -> Option<(&std::sync::Arc<dyn rerail_tape_format::home::Room>, &[u8])> {
+    pub fn stored_in_room(
+        &self,
+    ) -> Option<(&std::sync::Arc<dyn rerail_tape_format::home::Room>, &[u8])> {
         let room = self.room()?;
         match &self.held {
             Held::F16(t) => Some((room, t.extent())),
@@ -1494,7 +1687,8 @@ impl TapeImage {
             let home = self.place_stored()?;
             if home.placed() {
                 let mut placed = Self::from_home(home, grammar)?;
-                (placed.source_digest, placed.written_from) = (self.source_digest, self.written_from);
+                (placed.source_digest, placed.written_from) =
+                    (self.source_digest, self.written_from);
                 return Ok(placed);
             }
         }
@@ -1538,13 +1732,17 @@ impl TapeImage {
         // A `.rerail` file: the rule engine's own parser builds its tree (decision 0061), and its embedders the programs
         // it holds (decision 0495: its JSON objects, regexes and patterns).
         if grammar.lang == GrammarDialect::Rr {
-            return Some(Self::encode_rr(grammar, source, budget).and_then(|image| FileImage::embedding(image, grammar, source, budget)));
+            return Some(
+                Self::encode_rr(grammar, source, budget)
+                    .and_then(|image| FileImage::embedding(image, grammar, source, budget)),
+            );
         }
         let mut parser = tree_sitter::Parser::new();
         if let Err(error) = parser.set_language(&grammar.lang.get_ts_language()) {
             return Some(Err(error.to_string()));
         }
-        let parsed = super::language::base(super::language::Family::of(grammar.lang)).parse_input(source);
+        let parsed =
+            super::language::base(super::language::Family::of(grammar.lang)).parse_input(source);
         let bytes = parsed.as_bytes();
         let mut input = |offset: usize, _: tree_sitter::Point| &bytes[offset..];
         let mut progress = |_: &tree_sitter::ParseState| {
@@ -1560,11 +1758,17 @@ impl TapeImage {
             None,
             Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
         )?;
-        crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::SourceByte, bytes.len() as u64);
+        crate::code_rule_dsl::logic::profile::work(
+            crate::code_rule_dsl::logic::profile::Unit::SourceByte,
+            bytes.len() as u64,
+        );
         drop(parse);
         let _encode = crate::code_rule_dsl::logic::profile::span(|| "tape encode".into());
         if crate::code_rule_dsl::logic::profile::on() {
-            crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Node, tree.root_node().descendant_count() as u64);
+            crate::code_rule_dsl::logic::profile::work(
+                crate::code_rule_dsl::logic::profile::Unit::Node,
+                tree.root_node().descendant_count() as u64,
+            );
         }
         Some(Self::encode(tree.root_node(), grammar, source, budget))
     }
@@ -1572,20 +1776,39 @@ impl TapeImage {
     /// `source` parsed from the node kind `start` by `grammar`'s hand-written parser (decision 0466): `None` where its
     /// dialect has no parser that starts there. A text the parser refuses is one `ERROR` node over it (`refused`):
     /// no tree is made up for it, and a rule's `.on guest_error` sees it where it stands.
-    pub fn parse_from<'s>(grammar: &Grammar, source: impl Into<Source<'s>>, start: &str, budget: &impl Fn() -> bool) -> Option<Result<FileImage, String>> {
+    pub fn parse_from<'s>(
+        grammar: &Grammar,
+        source: impl Into<Source<'s>>,
+        start: &str,
+        budget: &impl Fn() -> bool,
+    ) -> Option<Result<FileImage, String>> {
         let source: Source<'s> = source.into();
         let source = &source;
         let parser = tree_parser(grammar.lang).filter(|p| p.starts().contains(&start))?;
-        let image = parser.parse_from(grammar, source, start, &budget).unwrap_or_else(|| Self::refused(grammar, source, budget));
+        let image = parser
+            .parse_from(grammar, source, start, &budget)
+            .unwrap_or_else(|| Self::refused(grammar, source, budget));
         Some(image.map(|image| FileImage::single(image, source)))
     }
 
     /// A refused fragment's tape (decision 0466): one `ERROR` node over the text less the blanks at its ends.
-    pub fn refused(grammar: &Grammar, source: &str, budget: &impl Fn() -> bool) -> Result<Self, String> {
+    pub fn refused(
+        grammar: &Grammar,
+        source: &str,
+        budget: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
         let start = source.len() - source.trim_start().len();
         let end = source.trim_end().len().max(start);
         let kf = Code::error(0)?.kf();
-        let visit = Visit { kf, start: start as u32, end: end as u32, extra: false, error: true, missing: false, kind_alias: None };
+        let visit = Visit {
+            kf,
+            start: start as u32,
+            end: end as u32,
+            extra: false,
+            error: true,
+            missing: false,
+            kind_alias: None,
+        };
         Self::walked(grammar, source, 1, budget, |out| {
             out.open(visit.clone(), None, &[])?;
             out.close();
@@ -1602,7 +1825,12 @@ impl TapeImage {
         source: &str,
         budget: &impl Fn() -> bool,
     ) -> Result<FileImage, String> {
-        FileImage::embedding(Self::encode_tree_image(root, grammar, source, None, budget)?, grammar, source, budget)
+        FileImage::embedding(
+            Self::encode_tree_image(root, grammar, source, None, budget)?,
+            grammar,
+            source,
+            budget,
+        )
     }
 
     /// The tape of a tree-sitter tree of `source` alone, leaving out the placeholders `omitted`
@@ -1641,14 +1869,29 @@ impl TapeImage {
         {
             return Err("source exceeds tape range or does not match parsed root".into());
         }
-        let filter = if ALL_TOKENS.get() { None } else { tokens::TokenGrammar::of(grammar.lang, language) };
-        Self::walked_as(grammar, source, root.descendant_count(), budget, packed, |out| encode_tree(out, root, language, filter.as_deref(), omitted, budget))
+        let filter = if ALL_TOKENS.get() {
+            None
+        } else {
+            tokens::TokenGrammar::of(grammar.lang, language)
+        };
+        Self::walked_as(
+            grammar,
+            source,
+            root.descendant_count(),
+            budget,
+            packed,
+            |out| encode_tree(out, root, language, filter.as_deref(), omitted, budget),
+        )
     }
 
     /// The tape of a `.rerail` file: the tree `logic::rr::syntax` builds as it reads the statements, its comments as
     /// extras and each statement that does not parse an ERROR leaf (decision 0061). The lean parser passes its nodes
     /// to format 16's ops as it parses (decisions 0140, 0434), so nothing here packs a node.
-    pub fn encode_rr(grammar: &Grammar, source: &str, budget: &impl Fn() -> bool) -> Result<Self, String> {
+    pub fn encode_rr(
+        grammar: &Grammar,
+        source: &str,
+        budget: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
         checked(budget)?;
         if grammar.lang != GrammarDialect::Rr {
             return Err("only a .rerail file is encoded from its rule tree".into());
@@ -1659,7 +1902,13 @@ impl TapeImage {
         // In the run's format, written as the parser goes (`formats::rr_tape`), with its source's digest (not stored
         // since format 12): the documents and the memo are keyed by it.
         let aux = formats::AuxFor::new(grammar.lang, source, None, budget);
-        Self::written_16(formats::rr_tape(source, &aux)?, grammar.lang, source, aux.digest(), budget)
+        Self::written_16(
+            formats::rr_tape(source, &aux)?,
+            grammar.lang,
+            source,
+            aux.digest(),
+            budget,
+        )
     }
 
     /// The tape `walk` writes in preorder, in the run's format (decision 0434 §2): by format 16's ops. `nodes` is about
@@ -1687,14 +1936,26 @@ impl TapeImage {
         walk(&mut ops)?;
         // The index from the writer's record, keyed by the digest the writer took (`AuxFor`): no second pass.
         let aux = formats::AuxFor::new(grammar.lang, source, None, budget);
-        Self::written_16(ops.finish(Some(&|t, nodes, taken| aux.make(t, nodes, taken)))?, grammar.lang, source, aux.digest(), budget)
+        Self::written_16(
+            ops.finish(Some(&|t, nodes, taken| aux.make(t, nodes, taken)))?,
+            grammar.lang,
+            source,
+            aux.digest(),
+            budget,
+        )
     }
 
     /// `source`'s lines as `terminators` end them (decision 0612): the tape's line index, read where it lies, where
     /// the tape is format 16's made with those terminators (its language's); else an index of their own, placed
     /// where the device reads tapes when `placed`.
-    pub fn lines(&self, source: &str, terminators: crate::code_rule_dsl::lines::Terminators, placed: bool) -> LineTable {
-        let same = crate::code_rule_dsl::lines::terminators(self.language) == terminators && self.source_len == source.len();
+    pub fn lines(
+        &self,
+        source: &str,
+        terminators: crate::code_rule_dsl::lines::Terminators,
+        placed: bool,
+    ) -> LineTable {
+        let same = crate::code_rule_dsl::lines::terminators(self.language) == terminators
+            && self.source_len == source.len();
         match &self.held {
             Held::F16(t) if same => LineTable::of_f16(t),
             Held::F16Z(t) if same => LineTable::of_f16z(t),
@@ -1734,19 +1995,33 @@ impl TapeImage {
     }
 
     /// The tape, a 16z tape's blocks decoded into `cache`, its batch's (`rerail_tape_format::f16::ZCache`).
-    pub fn tape_in<'a>(&'a self, cache: Option<&'a rerail_tape_format::f16::ZCache>) -> rerail_tape_format::tape::AnyTape<'a> {
+    pub fn tape_in<'a>(
+        &'a self,
+        cache: Option<&'a rerail_tape_format::f16::ZCache>,
+    ) -> rerail_tape_format::tape::AnyTape<'a> {
         use rerail_tape_format::tape::AnyTape;
-        let lang = |tag: u8| rerail_tape_format::f16::lang(tag).expect("a format 16 tape is held with its language's table");
+        let lang = |tag: u8| {
+            rerail_tape_format::f16::lang(tag)
+                .expect("a format 16 tape is held with its language's table")
+        };
         match &self.held {
             Held::F16(t) => AnyTape::F16(t.reader(lang(t.tag())).expect("checked when held")),
-            Held::F16Z(t) => AnyTape::F16Z(t.reader(lang(t.tag()), cache).expect("checked when held")),
+            Held::F16Z(t) => {
+                AnyTape::F16Z(t.reader(lang(t.tag()), cache).expect("checked when held"))
+            }
             Held::F17(t) => AnyTape::F17(t.reader(lang(t.tag())).expect("checked when held")),
         }
     }
 
     /// `tape_in`'s 16z reader, alone (`DocTape::z_in`): `None` for a tape of another format.
-    pub fn z_in<'a>(&'a self, cache: Option<&'a rerail_tape_format::f16::ZCache>) -> Option<rerail_tape_format::f16::F16Z<'a>> {
-        let lang = |tag: u8| rerail_tape_format::f16::lang(tag).expect("a format 16 tape is held with its language's table");
+    pub fn z_in<'a>(
+        &'a self,
+        cache: Option<&'a rerail_tape_format::f16::ZCache>,
+    ) -> Option<rerail_tape_format::f16::F16Z<'a>> {
+        let lang = |tag: u8| {
+            rerail_tape_format::f16::lang(tag)
+                .expect("a format 16 tape is held with its language's table")
+        };
         match &self.held {
             Held::F16Z(t) => Some(t.reader(lang(t.tag()), cache).expect("checked when held")),
             _ => None,
@@ -1755,14 +2030,19 @@ impl TapeImage {
 
     /// Its code table, as the tape API numbers its codes: the language's.
     pub fn code_table(&self) -> &rerail_tape_format::tape::CodeTable {
-        self.lang().expect("a format 16 tape is held with its language's table").table()
+        self.lang()
+            .expect("a format 16 tape is held with its language's table")
+            .table()
     }
 
     /// The preorders of nodes whose code carries `flag`.
     #[cfg(any(test, feature = "test-hooks"))]
     fn flagged(&self, flag: u8) -> Vector<u32> {
         use rerail_tape_format::tape::Tape;
-        rerail_tape_format::with_tape!(self.tape(), |t| (0..t.len()).filter(|&i| t.table().entry(t.code(i)).flags & flag != 0).map(|i| i as u32).collect())
+        rerail_tape_format::with_tape!(self.tape(), |t| (0..t.len())
+            .filter(|&i| t.table().entry(t.code(i)).flags & flag != 0)
+            .map(|i| i as u32)
+            .collect())
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -1784,14 +2064,18 @@ impl TapeImage {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn membership_count(&self) -> usize {
         use rerail_tape_format::tape::Tape;
-        rerail_tape_format::with_tape!(self.tape(), |t| (0..t.len()).map(|i| t.table().entry(t.code(i)).classes.len()).sum())
+        rerail_tape_format::with_tape!(self.tape(), |t| (0..t.len())
+            .map(|i| t.table().entry(t.code(i)).classes.len())
+            .sum())
     }
 
     /// The nodes that carry a contextual alias.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn aliased_nodes(&self) -> usize {
         use rerail_tape_format::tape::Tape;
-        rerail_tape_format::with_tape!(self.tape(), |t| (0..t.len()).filter(|&i| t.table().entry(t.code(i)).alias.is_some()).count())
+        rerail_tape_format::with_tape!(self.tape(), |t| (0..t.len())
+            .filter(|&i| t.table().entry(t.code(i)).alias.is_some())
+            .count())
     }
 
     pub fn node_count(&self) -> usize {
@@ -1827,8 +2111,21 @@ pub mod reads {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     pub const PARTS: [&str; 15] = [
-        "kind", "field", "flags", "named", "span", "points", "parent", "children", "prev", "size", "classes",
-        "docs restored", "nodes restored", "facts docs", "facts nodes",
+        "kind",
+        "field",
+        "flags",
+        "named",
+        "span",
+        "points",
+        "parent",
+        "children",
+        "prev",
+        "size",
+        "classes",
+        "docs restored",
+        "nodes restored",
+        "facts docs",
+        "facts nodes",
     ];
     /// A run's reads (decision 0442: the run's): each part's, each pattern's, and with `E17_SITES` each site's.
     #[derive(Default)]
@@ -1873,7 +2170,13 @@ pub mod reads {
     /// previous read of the same part on this thread: the same node, the next one, near (16 nodes or fewer
     /// away), or far (a point read). A slice of a column read whole is in order ("bulk", its length).
     pub const PATTERN_PARTS: [&str; 7] = [
-        "tape span", "tape parent", "tape size", "facts start", "facts end", "facts parent", "facts subtree_end",
+        "tape span",
+        "tape parent",
+        "tape size",
+        "facts start",
+        "facts end",
+        "facts parent",
+        "facts subtree_end",
     ];
     pub const CLASSES: [&str; 5] = ["same", "next", "near", "far", "bulk"];
     thread_local! {
@@ -1911,9 +2214,17 @@ pub mod reads {
         };
         let reads = reads();
         reads.patterns[part][class].fetch_add(1, Relaxed);
-        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("E17_SITES").is_some()) {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| {
+            std::env::var_os("E17_SITES").is_some()
+        }) {
             let site = std::panic::Location::caller();
-            reads.sites.lock().expect("the sites").get_or_insert_default().entry((part, site)).or_default()[class] += 1;
+            reads
+                .sites
+                .lock()
+                .expect("the sites")
+                .get_or_insert_default()
+                .entry((part, site))
+                .or_default()[class] += 1;
         }
     }
 
@@ -1942,24 +2253,50 @@ pub mod reads {
         eprintln!("tape reads (E7):");
         for (name, count) in PARTS.iter().zip(&reads.counts) {
             let count = count.load(Relaxed);
-            eprintln!("  {name:<16} {count:>14} {:>10.3} per restored node", count as f64 / nodes);
+            eprintln!(
+                "  {name:<16} {count:>14} {:>10.3} per restored node",
+                count as f64 / nodes
+            );
         }
         let facts = reads.counts[part("facts nodes")].load(Relaxed).max(1) as f64;
-        eprintln!("read patterns (E17), per facts node ({} facts nodes):", facts as u64);
-        eprintln!("  {:<18} {}", "", CLASSES.iter().map(|c| format!("{c:>12}")).collect::<String>());
+        eprintln!(
+            "read patterns (E17), per facts node ({} facts nodes):",
+            facts as u64
+        );
+        eprintln!(
+            "  {:<18} {}",
+            "",
+            CLASSES
+                .iter()
+                .map(|c| format!("{c:>12}"))
+                .collect::<String>()
+        );
         for (name, row) in PATTERN_PARTS.iter().zip(&reads.patterns) {
-            eprintln!("  {name:<18} {}", row.iter().map(|c| format!("{:>12.4}", c.load(Relaxed) as f64 / facts)).collect::<String>());
+            eprintln!(
+                "  {name:<18} {}",
+                row.iter()
+                    .map(|c| format!("{:>12.4}", c.load(Relaxed) as f64 / facts))
+                    .collect::<String>()
+            );
         }
         eprintln!("read patterns (E17), counts:");
         for (name, row) in PATTERN_PARTS.iter().zip(&reads.patterns) {
-            eprintln!("  {name:<18} {}", row.iter().map(|c| format!("{:>12}", c.load(Relaxed))).collect::<String>());
+            eprintln!(
+                "  {name:<18} {}",
+                row.iter()
+                    .map(|c| format!("{:>12}", c.load(Relaxed)))
+                    .collect::<String>()
+            );
         }
         if let Some(sites) = reads.sites.lock().expect("the sites").take() {
             let mut sites: Vec<_> = sites.into_iter().collect();
             sites.sort_by_key(|(_, c)| std::cmp::Reverse(c.iter().sum::<u64>()));
             eprintln!("read patterns (E17), top sites (same, next, near, far):");
             for ((part, site), c) in sites.iter().take(40) {
-                eprintln!("  {:<18} {:>11} {:>11} {:>11} {:>11}  {site}", PATTERN_PARTS[*part], c[0], c[1], c[2], c[3]);
+                eprintln!(
+                    "  {:<18} {:>11} {:>11} {:>11} {:>11}  {site}",
+                    PATTERN_PARTS[*part], c[0], c[1], c[2], c[3]
+                );
             }
         }
     }
@@ -1993,13 +2330,18 @@ macro_rules! read {
 /// A node's kind as the matchers name it: the code's, or `ERROR_SYMBOL` for an ERROR node.
 #[inline]
 fn kind_of(e: EntryRef<'_>) -> u16 {
-    if e.flags & CODE_ERROR != 0 { ERROR_SYMBOL } else { e.kind }
+    if e.flags & CODE_ERROR != 0 {
+        ERROR_SYMBOL
+    } else {
+        e.kind
+    }
 }
 
 /// Whether a node of code `e` is named: its alias's flag, else its kind's.
 #[inline]
 fn named_of(grammar: &Grammar, e: EntryRef<'_>) -> bool {
-    e.alias.map_or_else(|| grammar.kind_is_named(kind_of(e)), |alias| alias.1)
+    e.alias
+        .map_or_else(|| grammar.kind_is_named(kind_of(e)), |alias| alias.1)
 }
 
 /// A node whose parent the step that reached it did not know (`TapeNode::up`).
@@ -2060,7 +2402,9 @@ pub struct HostLink {
 pub use rerail_tape_format::f16::ZCache;
 
 /// A cache for `tapes`' 16z blocks: a batch of the documents a caller reads (`TapeDoc::in_batch`).
-pub fn cache_of<'a>(tapes: impl IntoIterator<Item = &'a rerail_tape_format::f16::Tape16Z>) -> rerail_tape_format::f16::ZCache {
+pub fn cache_of<'a>(
+    tapes: impl IntoIterator<Item = &'a rerail_tape_format::f16::Tape16Z>,
+) -> rerail_tape_format::f16::ZCache {
     rerail_tape_format::f16::ZCache::of(tapes)
 }
 
@@ -2080,7 +2424,9 @@ impl Points {
         let byte = byte as usize;
         let (row, column) = self
             .rows
-            .get_or_init(|| LineTable::new(&self.source, crate::code_rule_dsl::lines::Terminators::Lf))
+            .get_or_init(|| {
+                LineTable::new(&self.source, crate::code_rule_dsl::lines::Terminators::Lf)
+            })
             .point(byte);
         Position::new(row, column, byte)
     }
@@ -2117,7 +2463,10 @@ impl TapeDoc {
         let source = Arc::clone(held.source());
         Self {
             source_digest: image.source_digest.unwrap_or_default(),
-            points: Arc::new(Points { source: Arc::clone(&source), rows: std::sync::OnceLock::new() }),
+            points: Arc::new(Points {
+                source: Arc::clone(&source),
+                rows: std::sync::OnceLock::new(),
+            }),
             held,
             source,
             grammar,
@@ -2152,7 +2501,15 @@ impl TapeDoc {
         // The file's documents are read outside every batch until one takes them (`TapeDoc::in_batch`): a batch of
         // their own, one cache for their 16z tapes' blocks (decision 0628 §6).
         let cache = image.z_cache();
-        let mut host = Self::restore_tree(source, grammar, &image.primary, lines, true, cache.clone(), budget)?;
+        let mut host = Self::restore_tree(
+            source,
+            grammar,
+            &image.primary,
+            lines,
+            true,
+            cache.clone(),
+            budget,
+        )?;
         if image.derived.is_empty() {
             return Ok(host);
         }
@@ -2200,7 +2557,11 @@ impl TapeDoc {
         // Positions read through the segments slice both texts: a map that does not fit them is
         // refused here, so the tape is encoded again, never read wrong.
         guest.source_map.check(&guest.text, &host.source)?;
-        let lines = Arc::new(guest.tape.lines(&guest.text, crate::code_rule_dsl::lines::terminators(grammar.lang), false));
+        let lines = Arc::new(guest.tape.lines(
+            &guest.text,
+            crate::code_rule_dsl::lines::terminators(grammar.lang),
+            false,
+        ));
         // A guest's text that is one stretch of its host's source copied whole (a string with no escape) reads where
         // the host's lies, in its room (decision 0353 step 4a): it is not housed apart.
         let text = guest
@@ -2210,7 +2571,14 @@ impl TapeDoc {
             .filter(|text| text.as_str() == guest.text.as_str())
             .map_or_else(
                 || {
-                    crate::code_rule_dsl::prof::count(if guest.source_map.len() == 1 { "guest.text_apart.one_segment" } else { "guest.text_apart.segments" }, 1);
+                    crate::code_rule_dsl::prof::count(
+                        if guest.source_map.len() == 1 {
+                            "guest.text_apart.one_segment"
+                        } else {
+                            "guest.text_apart.segments"
+                        },
+                        1,
+                    );
                     Arc::clone(&guest.text)
                 },
                 |text| {
@@ -2247,15 +2615,28 @@ impl TapeDoc {
         // the store or the wire or restored over another text, is checked node by node.
         let bytes = source.as_bytes();
         let digest = match (image.source_digest, image.written_from) {
-            (Some(d), Some(at)) if image.language == grammar.lang && at == (bytes.as_ptr() as usize, bytes.len()) => d,
+            (Some(d), Some(at))
+                if image.language == grammar.lang
+                    && at == (bytes.as_ptr() as usize, bytes.len()) =>
+            {
+                d
+            }
             _ => validated::visit(&source, &grammar, image, budget, |_, _| {})?.0,
         };
         checked(budget)?;
         // Held where a device reads it, the source and the tape alike: the residency takes both as they lie (decision
         // 0353 step 7, row 13). A placed image is shared, not copied. A document no device reads (`house` false: a
         // rule's pattern) is held as it is.
-        let (source, image) = if house { (placed::housed(source), Arc::new(image.housed(&grammar)?)) } else { (source, Arc::new(image.clone())) };
-        let held = Arc::new(formats::DocTape::in_batch(Arc::clone(&image), Arc::clone(&source), cache));
+        let (source, image) = if house {
+            (placed::housed(source), Arc::new(image.housed(&grammar)?))
+        } else {
+            (source, Arc::new(image.clone()))
+        };
+        let held = Arc::new(formats::DocTape::in_batch(
+            Arc::clone(&image),
+            Arc::clone(&source),
+            cache,
+        ));
         Ok(Self {
             held,
             source_digest: digest,
@@ -2321,7 +2702,11 @@ impl TapeDoc {
             }
             // Format 15: none where the document's presence has no fault bit. A node inside a fault found is not one:
             // `i` passes its subtree, into the blocks after it too.
-            let blocks = if listed.is_none() && t.has_kind(u32::MAX, ERROR_CODE) { n.div_ceil(PRESENCE_BLOCK) } else { 0 };
+            let blocks = if listed.is_none() && t.has_kind(u32::MAX, ERROR_CODE) {
+                n.div_ceil(PRESENCE_BLOCK)
+            } else {
+                0
+            };
             let mut i = 0;
             for b in 0..blocks {
                 let end = ((b + 1) * PRESENCE_BLOCK).min(n);
@@ -2421,7 +2806,10 @@ impl TapeDoc {
         image: &impl Documents,
         budget: &impl Fn() -> bool,
     ) -> Result<Self, String> {
-        let lines = Arc::new(LineTable::new(&source, crate::code_rule_dsl::lines::terminators(grammar.lang)));
+        let lines = Arc::new(LineTable::new(
+            &source,
+            crate::code_rule_dsl::lines::terminators(grammar.lang),
+        ));
         Self::restore_with_lines(source, grammar, &image.file_image(), lines, budget)
     }
 
@@ -2461,7 +2849,9 @@ impl TapeDoc {
     /// This document's tape identity, the store's key for it (`HashKey::tape_identity`: its source's digest, its tag,
     /// the grammar and its layout, whatever its format (AD-001); not its bytes), computed once.
     pub fn tape_digest(&self) -> Result<[u8; 32], String> {
-        Ok(*self.digest.get_or_init(|| self.image.identity(&self.source_digest)))
+        Ok(*self
+            .digest
+            .get_or_init(|| self.image.identity(&self.source_digest)))
     }
 
     /// The SHA-256 of this document's source.
@@ -2483,14 +2873,22 @@ impl TapeDoc {
 
     /// This document's tape as stored where it lies in its room, and its source, where both are in rooms (`housed`):
     /// what the residency takes as they lie (decision 0353 step 7, row 13).
-    pub fn in_place(&self) -> Option<(&Arc<dyn rerail_tape_format::home::Room>, &[u8], &Arc<Text>)> {
+    pub fn in_place(
+        &self,
+    ) -> Option<(&Arc<dyn rerail_tape_format::home::Room>, &[u8], &Arc<Text>)> {
         let (room, stored) = self.image.stored_in_room()?;
-        self.source.home().placed().then_some((room, stored, &self.source))
+        self.source
+            .home()
+            .placed()
+            .then_some((room, stored, &self.source))
     }
 
     /// This document's image as stored (`image`, when the caller has it already), its source and
     /// its grammar: what residency admits.
-    pub fn resident_parts(&self, image: Option<Vec<u8>>) -> Result<(Vec<u8>, &str, &Arc<Grammar>), String> {
+    pub fn resident_parts(
+        &self,
+        image: Option<Vec<u8>>,
+    ) -> Result<(Vec<u8>, &str, &Arc<Grammar>), String> {
         let image = match image {
             Some(image) => image,
             None => self.image.to_bytes()?,
@@ -2502,7 +2900,11 @@ impl TapeDoc {
         read!("kind");
         let t = self.t();
         let (kind, _, flags) = t.table().kind_field(t.code(node as usize));
-        if flags & CODE_ERROR != 0 { ERROR_SYMBOL } else { kind }
+        if flags & CODE_ERROR != 0 {
+            ERROR_SYMBOL
+        } else {
+            kind
+        }
     }
 
     /// Whether a node of the document may have kind `kind` (`transducer_kind`'s), by its image's presence (decision
@@ -2517,16 +2919,25 @@ impl TapeDoc {
     /// block's presence where the tape holds it, else the document's (the same read as the kernels', `tape_has_kind`).
     pub fn block_may_have_kind(&self, b: usize, kind: u16) -> bool {
         use rerail_tape_format::tape::Tape;
-        rerail_tape_format::with_tape!(self.tape(), |t| t.has_kind(u32::try_from(b).unwrap_or(u32::MAX - 1), presence_kind(kind)))
+        rerail_tape_format::with_tape!(self.tape(), |t| t.has_kind(
+            u32::try_from(b).unwrap_or(u32::MAX - 1),
+            presence_kind(kind)
+        ))
     }
 
     /// `transducer_nodes_where` in the blocks `block` admits alone (`block_may_have_kind` tells them): a block left
     /// out has none of its codes read (the kernels' `rule_may_in`, the same read).
-    pub fn transducer_nodes_where_in(&self, admits: impl Fn(u16, &[u16]) -> bool, block: &dyn Fn(u32) -> bool, out: &mut Vector<u32>) {
+    pub fn transducer_nodes_where_in(
+        &self,
+        admits: impl Fn(u16, &[u16]) -> bool,
+        block: &dyn Fn(u32) -> bool,
+        out: &mut Vector<u32>,
+    ) {
         let t = self.t();
         // The codes' set, a bit a code, in a block.
         let mut bits = rerail_blocks::vector![0u32; t.table().set_words()];
-        t.table().set_into(|e| admits(kind_of(e), e.classes), &mut bits);
+        t.table()
+            .set_into(|e| admits(kind_of(e), e.classes), &mut bits);
         let set = CodeSet::Dense(&bits, t.table().len() as u32);
         t.match_groups_in(&set, block, |base, mut m| {
             while m != 0 {
@@ -2570,7 +2981,9 @@ impl TapeDoc {
 
     /// The grammar's named kinds, ERROR included, ascending: what a rule ranges over.
     pub(in crate::code_rule_dsl) fn named_kinds(&self) -> Vector<u16> {
-        let mut kinds: Vector<u16> = (0..self.grammar.named.len() as u16).filter(|&kind| self.grammar.kind_is_named(kind)).collect();
+        let mut kinds: Vector<u16> = (0..self.grammar.named.len() as u16)
+            .filter(|&kind| self.grammar.kind_is_named(kind))
+            .collect();
         kinds.push(ERROR_SYMBOL);
         kinds
     }
@@ -2591,7 +3004,8 @@ impl TapeDoc {
     /// `transducer_parent` reads one (a search back over the sizes, decision 0293); format 17's from its stored steps,
     /// a group at a time (AD-009).
     pub fn transducer_each_parent(&self, mut f: impl FnMut(u32, Option<u32>)) {
-        rerail_tape_format::with_tape!(self.t(), |t| t.each_parent(0, t.len(), |i, p| f(i as u32, p.map(|p| p as u32))))
+        rerail_tape_format::with_tape!(self.t(), |t| t
+            .each_parent(0, t.len(), |i, p| f(i as u32, p.map(|p| p as u32))))
     }
 
     /// The node's children, in order.
@@ -2633,7 +3047,6 @@ impl TapeDoc {
     pub fn transducer_source(&self) -> &[u8] {
         self.source.as_bytes()
     }
-
 
     /// A node's source slice. Restoring the tape validates every span as a UTF-8 boundary.
     pub fn transducer_text_str(&self, node: u32) -> &str {
@@ -2679,7 +3092,12 @@ impl TapeDoc {
     /// admits alone (`transducer_nodes_where_in`): its codes' set made from the table's index of codes by kind and
     /// its list of error codes, so no other code's entry is read. A set of a few kinds made from every entry, for each
     /// clause of a wave on each tape, was 0.9 s of idc's trace (2026-11-27).
-    pub fn transducer_nodes_of_kinds(&self, kinds: &[u16], block: &dyn Fn(u32) -> bool, out: &mut Vector<u32>) {
+    pub fn transducer_nodes_of_kinds(
+        &self,
+        kinds: &[u16],
+        block: &dyn Fn(u32) -> bool,
+        out: &mut Vector<u32>,
+    ) {
         let t = self.t();
         let table = t.table();
         let mut bits = rerail_blocks::vector![0u32; table.set_words()];
@@ -2687,7 +3105,12 @@ impl TapeDoc {
         for &kind in kinds {
             // An error node's kind is `ERROR_SYMBOL`, whatever its code's: its codes are the error list's.
             if kind == ERROR_SYMBOL {
-                table.errors().numbers().unwrap_or_default().iter().for_each(|&code| put(code));
+                table
+                    .errors()
+                    .numbers()
+                    .unwrap_or_default()
+                    .iter()
+                    .for_each(|&code| put(code));
             }
             for &code in table.of_kind(kind).numbers().unwrap_or_default() {
                 if table.kind_field(code).2 & CODE_ERROR == 0 {
@@ -2706,11 +3129,16 @@ impl TapeDoc {
 
     /// The nodes whose code passes `admits` (its kind, as `transducer_kind`, and its classes), in order, onto `out`:
     /// the codes tested once each, the nodes found from the tape's code bytes 64 at a time (`Tape::match_groups`).
-    pub fn transducer_nodes_where(&self, admits: impl Fn(u16, &[u16]) -> bool, out: &mut Vector<u32>) {
+    pub fn transducer_nodes_where(
+        &self,
+        admits: impl Fn(u16, &[u16]) -> bool,
+        out: &mut Vector<u32>,
+    ) {
         let t = self.t();
         // The codes' set, a bit a code, in a block.
         let mut bits = rerail_blocks::vector![0u32; t.table().set_words()];
-        t.table().set_into(|e| admits(kind_of(e), e.classes), &mut bits);
+        t.table()
+            .set_into(|e| admits(kind_of(e), e.classes), &mut bits);
         let set = CodeSet::Dense(&bits, t.table().len() as u32);
         t.match_groups(&set, |base, mut m| {
             while m != 0 {
@@ -2723,7 +3151,10 @@ impl TapeDoc {
     pub fn transducer_supertypes(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
         (0..self.transducer_len() as u32).flat_map(move |node| {
             read!("classes", self.entry(node).classes.len());
-            self.entry(node).classes.iter().map(move |&class| (node, class))
+            self.entry(node)
+                .classes
+                .iter()
+                .map(move |&class| (node, class))
         })
     }
 
@@ -2766,7 +3197,10 @@ impl TapeDoc {
 
     /// This tape read at `path`: what a `filePath` test inside a matcher tests (`matcher::Fact::nth_bits`).
     pub fn with_path(&self, path: &str) -> Self {
-        Self { path: Some(Arc::from(path)), ..self.clone() }
+        Self {
+            path: Some(Arc::from(path)),
+            ..self.clone()
+        }
     }
 
     /// The path the run reads this tape at (`with_path`), if one was given.
@@ -2790,13 +3224,13 @@ impl TapeDoc {
     /// The node at a preorder ordinal: `root.adopt(doc.node(ordinal))` is the node ast-grep
     /// matches on.
     pub fn node(&self, ordinal: u32) -> TapeNode<'_> {
-        self.root_node().at(ordinal, if ordinal == 0 { NONE } else { UNKNOWN })
+        self.root_node()
+            .at(ordinal, if ordinal == 0 { NONE } else { UNKNOWN })
     }
 
     #[cfg(feature = "code-rule-profile")]
     pub fn navigation_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.held.bytes()
+        std::mem::size_of::<Self>() + self.held.bytes()
     }
 }
 
@@ -2824,7 +3258,10 @@ impl<'a> TapeNode<'a> {
             return false;
         }
         let parent = self.up();
-        parent == NONE || self.siblings_before(parent).all(|c| self.tape.table().entry(self.tape.code(c)).field != field)
+        parent == NONE
+            || self
+                .siblings_before(parent)
+                .all(|c| self.tape.table().entry(self.tape.code(c)).field != field)
     }
 
     #[inline]
@@ -2851,7 +3288,9 @@ impl<'a> TapeNode<'a> {
         }
         read!("parent");
         read_at!("tape parent", self.index);
-        self.tape.parent(self.index as usize).map_or(NONE, |p| p as u32)
+        self.tape
+            .parent(self.index as usize)
+            .map_or(NONE, |p| p as u32)
     }
     /// The children of `parent` before this node, in order.
     fn siblings_before(&self, parent: u32) -> impl Iterator<Item = usize> + 'a {
@@ -2866,7 +3305,9 @@ impl<'a> TapeNode<'a> {
             return None;
         }
         let end = self.tape.subtree_end(parent as usize);
-        self.tape.next_sibling(self.index as usize, end).map(|n| self.at(n as u32, parent))
+        self.tape
+            .next_sibling(self.index as usize, end)
+            .map(|n| self.at(n as u32, parent))
     }
     fn prev_sibling(&self) -> Option<Self> {
         read!("prev");
@@ -2874,7 +3315,9 @@ impl<'a> TapeNode<'a> {
         if parent == NONE {
             return None;
         }
-        self.siblings_before(parent).last().map(|p| self.at(p as u32, parent))
+        self.siblings_before(parent)
+            .last()
+            .map(|p| self.at(p as u32, parent))
     }
     /// Where ast-grep's `next_all`/`prev_all` start: a cursor on the parent (the root for the
     /// root) moved to the first child that ends after this node's start byte.
@@ -2924,7 +3367,8 @@ impl<'a> Iterator for Children<'a> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let tape = self.node.tape;
-        let remaining = std::iter::successors(self.next, |&at| tape.next_sibling(at, self.end)).count();
+        let remaining =
+            std::iter::successors(self.next, |&at| tape.next_sibling(at, self.end)).count();
         (remaining, Some(remaining))
     }
 }
@@ -2945,7 +3389,11 @@ impl<'a> SgNode<'a> for TapeNode<'a> {
     fn children(&self) -> impl ExactSizeIterator<Item = Self> {
         let (tape, index) = (self.tape, self.index as usize);
         let end = tape.subtree_end(index);
-        Children { node: *self, next: tape.first_child(index), end }
+        Children {
+            node: *self,
+            next: tape.first_child(index),
+            end,
+        }
     }
     /// The subtree in preorder, each node with its parent: the subtrees open around it.
     fn dfs(&self) -> impl Iterator<Item = Self> {
@@ -3001,7 +3449,14 @@ impl<'a> SgNode<'a> for TapeNode<'a> {
             .walk_anchor()
             .map(|anchor| {
                 let parent = anchor.up();
-                if parent == NONE { Vec::new() } else { anchor.siblings_before(parent).map(|c| anchor.at(c as u32, parent)).collect() }
+                if parent == NONE {
+                    Vec::new()
+                } else {
+                    anchor
+                        .siblings_before(parent)
+                        .map(|c| anchor.at(c as u32, parent))
+                        .collect()
+                }
             })
             .unwrap_or_default();
         before.into_iter().rev()
@@ -3009,7 +3464,14 @@ impl<'a> SgNode<'a> for TapeNode<'a> {
     fn kind(&self) -> Cow<'_, str> {
         read!("kind");
         let e = self.entry();
-        Cow::Borrowed(e.alias.map_or_else(|| self.grammar.kind_name(kind_of(e)).expect("validated grammar symbol"), |alias| alias.0))
+        Cow::Borrowed(e.alias.map_or_else(
+            || {
+                self.grammar
+                    .kind_name(kind_of(e))
+                    .expect("validated grammar symbol")
+            },
+            |alias| alias.0,
+        ))
     }
     fn kind_id(&self) -> u16 {
         read!("kind");
@@ -3097,33 +3559,53 @@ impl Doc for TapeDoc {
         Err("replace the source-bound tape after editing".into())
     }
     fn root_node(&self) -> Self::Node<'_> {
-        TapeNode { tape: self.held.reader(), grammar: &self.grammar, points: &self.points, index: 0, up: NONE }
+        TapeNode {
+            tape: self.held.reader(),
+            grammar: &self.grammar,
+            points: &self.points,
+            index: 0,
+            up: NONE,
+        }
     }
     fn get_node_text<'a>(&'a self, node: &Self::Node<'a>) -> Cow<'a, str> {
         Cow::Borrowed(&self.source[node.range()])
     }
     /// The implied word the tape leaves out in the gap after `parent`'s child `child`
     /// (`tokens::stored_gaps`: the word before the next named child, or after the last), decision 0161.
-    fn implied_after<'a>(&'a self, parent: &TapeNode<'a>, child: usize, word: &[&str]) -> Option<bool> {
+    fn implied_after<'a>(
+        &'a self,
+        parent: &TapeNode<'a>,
+        child: usize,
+        word: &[&str],
+    ) -> Option<bool> {
         let grammar = tokens::TokenGrammar::of_dialect(self.grammar.lang)?;
         // `stored_gaps` reads an ast-grep node: the parent's, rebuilt over a root of this document.
         let root = ast_grep_core::AstGrep::doc(self.clone());
         let parent = root.adopt(root.root().get_inner_node().at(parent.index, parent.up));
         let (children, gaps) = tokens::stored_gaps(&grammar, &parent)?;
-        let next = (child + 1..children.len()).find(|&at| children[at].is_named() && !children[at].is_extra());
+        let next = (child + 1..children.len())
+            .find(|&at| children[at].is_named() && !children[at].is_extra());
         let gap = next.map_or(&gaps.end, |at| &gaps.before[at]);
-        Some(gap.len() >= word.len() && gap.iter().zip(word).all(|((text, _), token)| text == token))
+        Some(
+            gap.len() >= word.len() && gap.iter().zip(word).all(|((text, _), token)| text == token),
+        )
     }
 }
-
 
 /// The children of `node` a tape of `lang` stores, in order: tree-sitter's, the tokens the grammar
 /// implies left out (`tokens::TokenGrammar::stored_children`). For tests that compare a tape with
 /// the tree it was written from.
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn stored_children_for_test<'t>(lang: GrammarDialect, node: TsNode<'t>) -> Vec<(TsNode<'t>, u16)> {
+pub fn stored_children_for_test<'t>(
+    lang: GrammarDialect,
+    node: TsNode<'t>,
+) -> Vec<(TsNode<'t>, u16)> {
     let grammar = Grammar::new(lang).unwrap();
-    let stored = grammar.kinds.grammar().and_then(|language| tokens::TokenGrammar::of(lang, language)).and_then(|filter| filter.stored_children(node));
+    let stored = grammar
+        .kinds
+        .grammar()
+        .and_then(|language| tokens::TokenGrammar::of(lang, language))
+        .and_then(|filter| filter.stored_children(node));
     let mut cursor = node.walk();
     let mut children = Vec::new();
     if cursor.goto_first_child() {
@@ -3136,7 +3618,11 @@ pub fn stored_children_for_test<'t>(lang: GrammarDialect, node: TsNode<'t>) -> V
     }
     match stored {
         None => children,
-        Some(stored) => children.into_iter().zip(stored).filter_map(|(child, kept)| kept.then_some(child)).collect(),
+        Some(stored) => children
+            .into_iter()
+            .zip(stored)
+            .filter_map(|(child, kept)| kept.then_some(child))
+            .collect(),
     }
 }
 
@@ -3151,7 +3637,10 @@ pub fn pattern_doc(lang: GrammarDialect, source: &str) -> Result<(TapeDoc, Patte
     let root = tree.tree.root_node();
     // Read here, where it is written, and never stored: format 16, its blocks not packed whatever the run stores.
     let image = TapeImage::encode_tree_as(root, &grammar, source, None, &|| false, false)?;
-    let filter = grammar.kinds.grammar().and_then(|language| tokens::TokenGrammar::of(lang, language));
+    let filter = grammar
+        .kinds
+        .grammar()
+        .and_then(|language| tokens::TokenGrammar::of(lang, language));
     // In the encoder's preorder: a record per stored node.
     let mut ends: Vec<Option<Vec<String>>> = Vec::new();
     let mut single = Vec::new();
@@ -3159,13 +3648,17 @@ pub fn pattern_doc(lang: GrammarDialect, source: &str) -> Result<(TapeDoc, Patte
     while let Some(node) = stack.pop() {
         let at = ends.len();
         ends.push(None);
-        let stored = filter.as_deref().and_then(|filter| filter.stored_children(node));
+        let stored = filter
+            .as_deref()
+            .and_then(|filter| filter.stored_children(node));
         // `is_single_node` (ast-grep's `pattern.rs`) over tree-sitter's node, whose first child
         // the tape holds (the walk descends to it).
         single.push(
             match node.child_count() {
                 1 => true,
-                2 => node.child(1).is_some_and(|second| second.is_missing() || second.kind().is_empty()),
+                2 => node
+                    .child(1)
+                    .is_some_and(|second| second.is_missing() || second.kind().is_empty()),
                 _ => false,
             } && stored.as_ref().is_none_or(|stored| stored[0]),
         );
@@ -3173,13 +3666,20 @@ pub fn pattern_doc(lang: GrammarDialect, source: &str) -> Result<(TapeDoc, Patte
         let children: Vec<TsNode<'_>> = node.children(&mut cursor).collect();
         let kept: Vec<TsNode<'_>> = match &stored {
             None => children.clone(),
-            Some(stored) => children.iter().zip(stored).filter_map(|(child, &kept)| kept.then_some(*child)).collect(),
+            Some(stored) => children
+                .iter()
+                .zip(stored)
+                .filter_map(|(child, &kept)| kept.then_some(*child))
+                .collect(),
         };
         if let Some(stored) = &stored {
             // The implied tokens after the last stored child: the pattern ends its children with
             // them, as one goal (`PatternNode::children_end`), which an ellipsis before it leaves.
             let last = stored.iter().rposition(|&kept| kept);
-            let word: Vec<String> = children.iter().zip(stored).skip(last.map_or(0, |last| last + 1))
+            let word: Vec<String> = children
+                .iter()
+                .zip(stored)
+                .skip(last.map_or(0, |last| last + 1))
                 .filter(|(_, kept)| !**kept)
                 .filter_map(|(child, _)| child.utf8_text(source.as_bytes()).ok().map(str::to_owned))
                 .collect();
@@ -3190,7 +3690,10 @@ pub fn pattern_doc(lang: GrammarDialect, source: &str) -> Result<(TapeDoc, Patte
         stack.extend(kept.into_iter().rev());
     }
     let source = Arc::new(Text::from(source));
-    let lines = Arc::new(LineTable::new(&source, crate::code_rule_dsl::lines::terminators(lang)));
+    let lines = Arc::new(LineTable::new(
+        &source,
+        crate::code_rule_dsl::lines::terminators(lang),
+    ));
     // A rule's pattern, read by the matchers' compiler on the host alone: not housed where a device reads.
     let cache = image.own_cache().map(Arc::new);
     let doc = TapeDoc::restore_tree(source, grammar, &image, lines, false, cache, &|| false)?;
@@ -3220,4 +3723,3 @@ pub fn tape_doc<'t, D: Doc>(node: &ast_grep_core::Node<'t, D>) -> Option<&'t Tap
 // cratify: `tests` is rerail-engine's (it mounts it)
 
 // cratify: `corpus_parity` is rerail-lang-php's (it mounts it)
-

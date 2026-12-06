@@ -159,16 +159,22 @@ bcgp_symbol_req("BCGP004", "l9700_graph_query/graph_pattern.py", x) :-
 bcgp_symbol_req("BCGP010", "l9720_sparql/ast.py", x) :-
     (x = "SparqlPathExpression" ; x = "SparqlPathAlternative" ; x = "SparqlPathSequence" ; x = "SparqlPathInverse" ;
      x = "SparqlPathQuantifier").
-BCGP(@place(p, 1), c, cat("required path type is missing: ", x)) :- bcgp_symbol_req(c, p, x), doc(_, p, _),
-    !bcgp_symbol(p, x).
+.decl bcgp_missing_symbol(d: doc, c: symbol, p: symbol, x: symbol)
+bcgp_missing_symbol(d, c, p, x) :- bcgp_symbol_req(c, p, x), doc(d, p, _), !bcgp_symbol(p, x).
+BCGP(@place(p, 1), c, cat("required path type is missing: ", x)) :- bcgp_missing_symbol(_, c, p, x).
 BCGP(@place(p, h), "BCGP005", "PathPattern must own a complete PathExpression") :-
     p = "l9700_graph_query/graph_pattern.py", bcgp_block(p, "PathPattern", h, _), !bcgp_field(p, "PathPattern", "expression", _).
 BCGP(@place(p, h), "BCGP005", "edge-shaped PathPattern field must be removed") :-
     p = "l9700_graph_query/graph_pattern.py", bcgp_block(p, "PathPattern", h, _), bcgp_field(p, "PathPattern", "edge", _).
-BCGP(@place(p, 1), "BCGP010", "SPARQL must acquire builders through graph_lazy(...).query_builder(...)") :-
+.decl bcgp_source_issue(d: doc, p: symbol, c: symbol, what: symbol)
+bcgp_source_issue(d, p, "BCGP010", "SPARQL must acquire builders through graph_lazy(...).query_builder(...)") :-
     p = "l9720_sparql/executor.py", doc(d, p, _), document_source(d, sp), contains("graph_query_builder", sp).
-BCGP(@place(p, 1), "BCGP010", "SPARQL compiler must target the shared path expression contract") :-
+bcgp_source_issue(d, p, "BCGP010", "SPARQL compiler must target the shared path expression contract") :-
     p = "l9720_sparql/compiler.py", doc(d, p, _), document_source(d, sp), !contains("PathExpression", sp).
+bcgp_source_issue(d, p, "BCGP011", "canonical documentation still advertises the removed direct builder endpoint") :-
+    glob("docs/{l9700_graph_query,l7200_versioned_transactions,l9720_sparql}.rst", p), doc(d, p, _), document_source(d, sp),
+    contains("graph_query_builder(", sp).
+BCGP(@place(p, 1), c, what) :- bcgp_source_issue(_, p, c, what).
 
 // ---- BCGP008: the ServerPlan path contract -----------------------------------------------------------------------
 .decl bcgp_class_req(c: symbol, p: symbol, x: symbol)
@@ -181,8 +187,9 @@ bcgp_class_req("BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py",
 bcgp_class_req("BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", "_GraphExecuteConfig").
 bcgp_class_req("BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalApiConfig").
 bcgp_class_req("BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalTerminalConfig").
-BCGP(@place(p, 1), c, cat("required contract class is missing: ", x)) :- bcgp_class_req(c, p, x), doc(_, p, _),
-    !bcgp_block(p, x, _, _).
+.decl bcgp_missing_class(d: doc, c: symbol, p: symbol, x: symbol)
+bcgp_missing_class(d, c, p, x) :- bcgp_class_req(c, p, x), doc(d, p, _), !bcgp_block(p, x, _, _).
+BCGP(@place(p, 1), c, cat("required contract class is missing: ", x)) :- bcgp_missing_class(_, c, p, x).
 BCGP(@place(p, h), "BCGP008", cat("path step must define ", m)) :- p = "impl/common/l2070_server_plan/steps/intent_graph.py",
     bcgp_block(p, "ExecuteGraphPathsStep", h, _), (m = "cte_publication_contract" ; m = "compile"),
     count : { bcgp_in(p, "ExecuteGraphPathsStep", _, l), bcgp_def(p, l, m) } = 0.
@@ -222,9 +229,6 @@ bcgp_optional_type(p, l) :- bcgp_line(p, l, sp),
     (match("    graph_type\\s*:\\s*[^\\n=]*None.*", sp) ; match("    graph_type\\s*:\\s*[^\\n=]+=\\s*None\\s*", sp)).
 
 // ---- BCGP011, BCGP012: documents and suite activation --------------------------------------------------------
-BCGP(@place(p, 1), "BCGP011", "canonical documentation still advertises the removed direct builder endpoint") :-
-    glob("docs/{l9700_graph_query,l7200_versioned_transactions,l9720_sparql}.rst", p), doc(d, p, _), document_source(d, sp),
-    contains("graph_query_builder(", sp).
 BCGP(@place(p, 1), "BCGP012", "completion linter is not a hard-fail CI member of lint_all") :-
     p = "scripts/lint_all.py", !bcgp_activated(_, p).
 // A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).

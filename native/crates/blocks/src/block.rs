@@ -6,7 +6,6 @@
 
 use crate::structure;
 use std::fs::File;
-#[cfg(any(unix, windows))]
 use std::io;
 use std::ops::Deref;
 #[cfg(unix)]

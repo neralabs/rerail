@@ -30,11 +30,20 @@ use super::from_tape::{S, Statements};
 use super::tape::Field;
 use crate::code_rule_dsl::logic::front::Error;
 
-/// The place types: a variable is at most one of them.
-const PLACES: [&str; 5] = ["node", "line", "match", "token", "place"];
+/// The place types: a variable is at most one of them. `span` and `loc` are kept as aliases of `place` for existing
+/// user programs (`lower::ty`).
+const PLACES: [&str; 7] = ["node", "line", "match", "token", "place", "span", "loc"];
 
 /// The types a variable is at most one of: the places, and a document key (decision 0729), which is no place.
 const TYPED: [&str; 6] = ["node", "line", "match", "token", "place", "doc"];
+
+/// Canonical place type for checking: `span` and `loc` stand for `place`.
+fn canonical_place(ty: &str) -> &str {
+    match ty {
+        "span" | "loc" => "place",
+        other => other,
+    }
+}
 
 /// Whether a written column type is a place (decision 0724 §3): an id the engine holds as a node's.
 pub fn is_place(ty: &str) -> bool {
@@ -137,6 +146,7 @@ struct Seen<'f, F: Reads> {
 
 impl<F: Reads> Seen<'_, F> {
     fn add(&mut self, v: &str, t: &str) {
+        let t = canonical_place(t);
         if let Some(p) = TYPED.iter().find(|p| **p == t) {
             self.types.entry(v.to_owned()).or_default().insert(p);
         }
@@ -152,7 +162,7 @@ impl<F: Reads> Seen<'_, F> {
     fn args(&mut self, cols: Option<&Vec<String>>, args: &[At], head: bool) {
         for (i, a) in args.iter().enumerate() {
             if let (Some(v), Some(t)) = (self.var(a), cols.and_then(|c| c.get(i)))
-                && !(head && t == "place")
+                && !(head && canonical_place(t) == "place")
             {
                 self.add(&v, t);
             }

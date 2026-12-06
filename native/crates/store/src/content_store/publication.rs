@@ -1,20 +1,20 @@
 //! Bulk overlay publication: object preparation, identity resolution, and the publish transaction.
 
-use rerail_prof::code_rule_dsl::logic::profile::CarriedExt;
 use super::connection::retry_busy;
 use super::object_segments::{CODEC_RAW, Placing};
 use super::objects::validate_tape_payload;
-use super::segments::Place;
 use super::relationships::{
     execute_relationship_pass, prepare_relationship_pass, relationship_references_current,
 };
 use super::rows::{hash_params, validate_relative_path};
+use super::segments::Place;
 use super::{
     BusyRetries, ContentStore, HashKey, MAX_PUBLICATION_BATCH, OverlayFilePublication,
     PublicationResult, STRING_PATH, SourceId, StoreError, StoreResult, StoredFile, TapeId,
     TapePayload, WorkspaceId,
 };
 use rayon::prelude::*;
+use rerail_prof::code_rule_dsl::logic::profile::CarriedExt;
 use rusqlite::{Connection, TransactionBehavior, params};
 #[cfg(any(test, feature = "test-hooks"))]
 use std::cell::RefCell;
@@ -114,7 +114,8 @@ impl ContentStore {
         }
         let identities = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| {
             publications
-                .par_iter().carried()
+                .par_iter()
+                .carried()
                 .map(|publication| {
                     validate_relative_path(publication.path)?;
                     if publication.state_id <= 0 {
@@ -127,9 +128,14 @@ impl ContentStore {
                     Ok((
                         publication,
                         source,
-                        publication
-                            .tape
-                            .map(|tape| HashKey::tape_identity(source, tape.grammar_id, tape.grammar_version, tape.tape_format_version)),
+                        publication.tape.map(|tape| {
+                            HashKey::tape_identity(
+                                source,
+                                tape.grammar_id,
+                                tape.grammar_version,
+                                tape.tape_format_version,
+                            )
+                        }),
                     ))
                 })
                 .collect::<StoreResult<Vec<_>>>()
@@ -161,9 +167,20 @@ impl ContentStore {
         let mut prepared: Vec<PreparedOverlayPublication<'_>> = identities
             .into_iter()
             .zip(existing)
-            .map(|((publication, source_hash, tape_hash), (source_id, tape_id))| {
-                (publication, source_hash, source_id, None, tape_hash, tape_id, None, None)
-            })
+            .map(
+                |((publication, source_hash, tape_hash), (source_id, tape_id))| {
+                    (
+                        publication,
+                        source_hash,
+                        source_id,
+                        None,
+                        tape_hash,
+                        tape_id,
+                        None,
+                        None,
+                    )
+                },
+            )
             .collect();
         let reused_sources = prepared.iter().filter(|item| item.2.is_some()).count();
         let reused_tapes = prepared.iter().filter(|item| item.5.is_some()).count();
@@ -215,11 +232,8 @@ impl ContentStore {
                     &self.database_path,
                     self.connection.flush(),
                 )?;
-                let object_pass = prepare_object_pass(
-                    &prepared,
-                    &current_objects,
-                    &current_path_ids,
-                )?;
+                let object_pass =
+                    prepare_object_pass(&prepared, &current_objects, &current_path_ids)?;
                 // The loop above polls cancellation before the first attempt; a retry polls again.
                 let mut retry = false;
                 let (elapsed, statement_count, seg) = retry_busy(busy, || {
@@ -471,7 +485,9 @@ fn place_missing_objects(
     // (file, which: 0 source, 1 tape, 2 + document), in the order written.
     let mut bytes: Vec<&[u8]> = Vec::new();
     let mut slots: Vec<(usize, usize)> = Vec::new();
-    for (index, ((publication, _, _, source, _, _, tape, documents), (source_id, tape_id))) in prepared.iter().zip(stored_objects).enumerate() {
+    for (index, ((publication, _, _, source, _, _, tape, documents), (source_id, tape_id))) in
+        prepared.iter().zip(stored_objects).enumerate()
+    {
         if source_id.is_none() && source.is_none() {
             bytes.push(publication.source);
             slots.push((index, 0));
@@ -501,7 +517,16 @@ fn place_missing_objects(
             1 => item.6 = Some(placing.place(0, at)),
             _ => {
                 let n = item.0.tape.map_or(0, |payload| payload.documents.len());
-                item.7 = Some((0..n).map(|d| (placing.place(0, at + 2 * d), placing.place(0, at + 2 * d + 1))).collect());
+                item.7 = Some(
+                    (0..n)
+                        .map(|d| {
+                            (
+                                placing.place(0, at + 2 * d),
+                                placing.place(0, at + 2 * d + 1),
+                            )
+                        })
+                        .collect(),
+                );
                 at += 2 * n;
                 continue;
             }
@@ -530,7 +555,11 @@ fn numbered(prepared: &mut [PreparedOverlayPublication<'_>], seg: i64) {
 
 /// A place's `seg`, `seg_at` and `seg_len`, as a pass's rows bind them.
 fn place_values(place: Place) -> [rusqlite::types::Value; 3] {
-    [place.seg.into(), (place.at as i64).into(), (place.len as i64).into()]
+    [
+        place.seg.into(),
+        (place.at as i64).into(),
+        (place.len as i64).into(),
+    ]
 }
 
 fn prepare_object_pass(
@@ -583,7 +612,12 @@ fn prepare_object_pass(
                     payload.documents.iter().zip(frames).enumerate()
                 {
                     let document_source = HashKey::sha256(document.source);
-                    let document_tape = HashKey::tape_identity(document_source, document.grammar_id, payload.grammar_version, payload.tape_format_version);
+                    let document_tape = HashKey::tape_identity(
+                        document_source,
+                        document.grammar_id,
+                        payload.grammar_version,
+                        payload.tape_format_version,
+                    );
                     hashes.insert(document_source);
                     hashes.insert(document_tape);
                     source_rows.push((
@@ -643,8 +677,9 @@ fn prepare_object_pass(
     )?;
 
     // A place's `seg` 0 is the pass's segment, the newest the transaction registered (`Placing::number`).
-    let mut source_sql =
-        String::from("WITH input(algorithm,lane0,lane1,lane2,lane3,raw_length,seg,seg_at,seg_len) AS (VALUES ");
+    let mut source_sql = String::from(
+        "WITH input(algorithm,lane0,lane1,lane2,lane3,raw_length,seg,seg_at,seg_len) AS (VALUES ",
+    );
     let mut source_values = Vec::with_capacity(source_rows.len() * 9);
     if source_rows.is_empty() {
         source_sql.push_str("(0,0,0,0,0,0,0,0,0)) SELECT 0,0,0,0,NULL,0,0,0,0 WHERE 0");
@@ -683,7 +718,9 @@ fn prepare_object_pass(
     );
     let mut tape_values = Vec::with_capacity(tape_rows.len() * 18);
     if tape_rows.is_empty() {
-        tape_sql.push_str("(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)) SELECT 0,0,0,0,0,0,0,0,0,0,0,0,0 WHERE 0");
+        tape_sql.push_str(
+            "(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)) SELECT 0,0,0,0,0,0,0,0,0,0,0,0,0 WHERE 0",
+        );
     } else {
         for (index, (source, hash, payload, place)) in tape_rows.into_iter().enumerate() {
             if index != 0 {
@@ -713,7 +750,8 @@ fn prepare_object_pass(
             tape_values.extend(place_values(place));
             // Its programs' count where its documents are all of them (decision 0431 step 6), else not known.
             let programs = if payload.whole {
-                i64::try_from(payload.documents.len()).map_err(|_| StoreError::Invalid("too many derived documents".to_owned()))?
+                i64::try_from(payload.documents.len())
+                    .map_err(|_| StoreError::Invalid("too many derived documents".to_owned()))?
             } else {
                 -1
             };
@@ -889,7 +927,6 @@ fn execute_object_pass(transaction: &Connection, pass: &PreparedObjectPass) -> S
     }
     Ok(statements)
 }
-
 
 pub(super) fn stored_path_ids(
     connection: &Connection,

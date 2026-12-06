@@ -111,6 +111,7 @@ pub struct InFlight {
     pub at: usize,
     pub room: rerail_blocks::relation::IndexRoom,
     /// Its builder's committed work (the lane's `Submitted::flushed`): a taker waits on it.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub done: std::sync::Arc<rerail_accel::gpu::shared::Flushed>,
     /// The batches' probes that took it, whose work reads it after its builder's: while any has, its room is never
     /// given back. A taker that finds it not built once `done` completed (`whole`) gives its claim back and builds its
@@ -1176,9 +1177,11 @@ fn index_room(indexes: usize, rows: u64) -> usize {
 /// anonymous memory, which the CPU's reads take as they take any block.
 fn lease_exact(bytes: usize, life: Life) -> Result<Block, String> {
     use rerail_blocks::alloc::{Budget, Device, Need, Size, Writes};
-    let device = if cfg!(any(target_os = "macos", target_os = "linux", windows)) && life == Life::Device && rerail_accel::gpu::shared::layer().is_some() {
-        Device::Must
-    } else {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let device = if life == Life::Device && rerail_accel::gpu::shared::layer().is_some() { Device::Must } else { Device::No };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let device = {
+        let _ = life;
         Device::No
     };
     rerail_blocks::alloc::block(&Need { kind: kind::FACTS, bytes, writes: Writes::Once, device, size: Size::Exact, budget: Budget::Join })

@@ -104,8 +104,8 @@ pub(super) fn sorted_slots(kv: &[i64], cols: &[usize], n: usize, by: &mut [u16])
         let (mut hl, mut hh) = (l, h);
         let (mut ll, mut lh) = (l, h);
         let (high, low) = (i64x8::splat(HALF as i64), i64x8::splat(LOW_MASK));
-        let mut lanes = col.chunks_exact(LANES);
-        for c in &mut lanes {
+        let (lanes, remainder) = col.as_chunks::<LANES>();
+        for c in lanes {
             let v = i64x8::from_slice(c);
             l = l.simd_min(v);
             h = h.simd_max(v);
@@ -118,7 +118,7 @@ pub(super) fn sorted_slots(kv: &[i64], cols: &[usize], n: usize, by: &mut [u16])
         let least = |x: i64x8| x.to_array().into_iter().min().unwrap_or(i64::MAX);
         let most = |x: i64x8| x.to_array().into_iter().max().unwrap_or(i64::MIN);
         let (mut l, mut h, mut hl, mut hh, mut ll, mut lh) = (least(l), most(h), least(hl), most(hh), least(ll), most(lh));
-        for &v in lanes.remainder() {
+        for &v in remainder {
             l = l.min(v);
             h = h.max(v);
             hl = hl.min(v >> HALF);

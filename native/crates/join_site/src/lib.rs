@@ -289,12 +289,13 @@ const MIX_LANES: usize = 8;
 #[inline(never)]
 pub fn mix_lanes_at(h: &mut [u64], col: &[i64], rows: &[u16]) {
     use rerail_ukl_rust::lanes::{V, key_mix};
-    let (mut hs, mut rs) = (h.chunks_exact_mut(MIX_LANES), rows.chunks_exact(MIX_LANES));
-    for (h, r) in (&mut hs).zip(&mut rs) {
+    let (h_chunks, h_rem) = h.as_chunks_mut::<MIX_LANES>();
+    let (r_chunks, r_rem) = rows.as_chunks::<MIX_LANES>();
+    for (h, r) in h_chunks.iter_mut().zip(r_chunks.iter()) {
         let v: [u64; MIX_LANES] = core::array::from_fn(|i| col[r[i] as usize] as u64);
         key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
     }
-    for (h, &r) in hs.into_remainder().iter_mut().zip(rs.remainder()) {
+    for (h, &r) in h_rem.iter_mut().zip(r_rem) {
         *h = rerail_blocks::mix(*h, col[r as usize]);
     }
 }
@@ -304,11 +305,11 @@ pub fn mix_lanes_at(h: &mut [u64], col: &[i64], rows: &[u16]) {
 pub fn mix_lanes_const(h: &mut [u64], v: i64) {
     use rerail_ukl_rust::lanes::{V, key_mix};
     let vs = V::<MIX_LANES>::from_slice(&[v as u64; MIX_LANES]);
-    let mut hs = h.chunks_exact_mut(MIX_LANES);
-    for h in &mut hs {
+    let (h_chunks, h_rem) = h.as_chunks_mut::<MIX_LANES>();
+    for h in h_chunks {
         key_mix(V::<MIX_LANES>::from_slice(h), vs).copy_to_slice(h);
     }
-    for h in hs.into_remainder() {
+    for h in h_rem {
         *h = rerail_blocks::mix(*h, v);
     }
 }
@@ -316,12 +317,13 @@ pub fn mix_lanes_const(h: &mut [u64], v: i64) {
 #[inline(never)]
 pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
     use rerail_ukl_rust::lanes::{V, key_mix};
-    let (mut hs, mut vs) = (h.chunks_exact_mut(MIX_LANES), vals.chunks_exact(MIX_LANES));
-    for (h, v) in (&mut hs).zip(&mut vs) {
+    let (h_chunks, h_rem) = h.as_chunks_mut::<MIX_LANES>();
+    let (v_chunks, v_rem) = vals.as_chunks::<MIX_LANES>();
+    for (h, v) in h_chunks.iter_mut().zip(v_chunks.iter()) {
         let v: [u64; MIX_LANES] = core::array::from_fn(|i| v[i] as u64);
         key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
     }
-    for (h, &v) in hs.into_remainder().iter_mut().zip(vs.remainder()) {
+    for (h, &v) in h_rem.iter_mut().zip(v_rem) {
         *h = rerail_blocks::mix(*h, v);
     }
 }
@@ -384,6 +386,10 @@ pub trait Probed: At {
 pub trait RelRows: Sealed {
     /// Its rows (a scan reads `0..len`).
     fn len(&self) -> usize;
+    /// Whether it holds no rows.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     /// Column `c` of rows `from..from + out.len()`.
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]);
     /// Its dead rows `64 w..64 w + 64`, a bit a row from its first (0 past its words).
@@ -695,16 +701,10 @@ pub fn give<X: At, N: Rest<S>, const S: usize>(carry: &[usize], plain: Option<&[
             }
             None => {
                 let m = Matches { c, pairs: p, x };
-                let mut vals = [(0usize, 0i64); 16];
                 for j in 0..take {
-                    let mut n = 0;
                     prog.bind(&m, j, |slot: usize, v: i64| {
-                        vals[n] = (slot, v);
-                        n += 1;
-                    });
-                    for &(slot, v) in &vals[..n] {
                         o.cols[slot][at + j] = v;
-                    }
+                    });
                 }
             }
         }

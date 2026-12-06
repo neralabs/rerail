@@ -132,8 +132,8 @@ rs_hit(l, e, how) :- rs_cand(l, _, _), i = min vi : { rs_cand(l, e2, _), visit_i
 rs_methods(l, e, ms) :- rs_hit(l, e, _), ms = join u by u sep "/" : { rs_pair(l, e, m, _), u = @upper(m) }.
 
 RouteShadowed(l, ms, pl, pe, el) :- rs_hit(l, e, "shadow"), rs_methods(l, e, ms), fa_route_path(l, pl),
-    fa_route_path(e, pe), line(e, el), rs_dc_router(l, r), fa_router_key(r, _).
-RouteDuplicate(l, ms, pl, el) :- rs_hit(l, e, "dup"), rs_methods(l, e, ms), fa_route_path(l, pl), line(e, el),
+    fa_route_path(e, pe), node_line_number(e, el), rs_dc_router(l, r), fa_router_key(r, _).
+RouteDuplicate(l, ms, pl, el) :- rs_hit(l, e, "dup"), rs_methods(l, e, ms), fa_route_path(l, pl), node_line_number(e, el),
     rs_dc_router(l, r), fa_router_key(r, _).
 
 // The cases, `upstream/fastapi-practice/authored/fastapi-practice-route-shadowed/`, read as one repository: each line

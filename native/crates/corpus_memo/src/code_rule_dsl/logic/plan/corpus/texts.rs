@@ -111,7 +111,7 @@ mod tests {
         // Changed since it was read: not used, and dropped.
         std::thread::sleep(std::time::Duration::from_millis(5));
         std::fs::write(&b, "y = 3\n").unwrap();
-        assert_eq!(mine.text(&b, true).as_deref(), Some("y = 3\n"), "read again");
+        assert_eq!(mine.text(&b, true).as_deref().map(Text::as_str), Some("y = 3\n"), "read again");
         assert_eq!(outer.text(&b, true), None);
         std::fs::write(&b, "y = 2\n").unwrap();
         outer.keep(&b, stat(&b), Home::from(rerail_blocks::vector::Vector::from(&b"y = 2\n"[..])));
@@ -129,9 +129,9 @@ mod tests {
         std::fs::write(&bin, [0xff, 0xfe]).unwrap();
         let own = Sources::default();
         let stat = |p: &Path| FileStat::of(&std::fs::metadata(p).unwrap());
-        own.keep(&py, stat(&py), std::fs::read(&py).unwrap());
+        own.keep(&py, stat(&py), Home::from(rerail_blocks::vector::Vector::from(std::fs::read(&py).unwrap().as_slice())));
         let given = Given { own: &own, handed: None };
-        assert_eq!(given.text(&py, true).as_deref(), Some("a = '\u{fffd}\u{fffd}'\nb = None\n"), "replacement characters");
+        assert_eq!(given.text(&py, true).as_deref().map(Text::as_str), Some("a = '\u{fffd}\u{fffd}'\nb = None\n"), "replacement characters");
         assert_eq!(given.text(&bin, true), None, "a text-only file: its caller reads it");
         let _ = std::fs::remove_dir_all(&dir);
     }

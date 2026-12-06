@@ -52,14 +52,14 @@
 .violation RequestBodyAsData(at: node, k: symbol, src: symbol, m: symbol, op: symbol)
     "`{k}` of `{m}.{op}()` is {src}, unfiltered: the client chooses every column Prisma writes, so it can add `role`, an owner id, a balance or a nested relation write. Parse it with a schema that lists the fields this endpoint may set and pass the parsed result (`const input = Schema.parse(body)`; zod drops unknown keys only in what parse returns, not in the object you passed), or copy the fields one by one (`name: body.name`); set the owner and other server-side fields from the session. Leave it only if every field of the model may be set by whoever can call this endpoint."
 RequestBodyAsData(v, k, src, m, op) :- rbd_write(c, m, op, k, s, w), rbd_arg_prop(c, k, v), rbd_tainted(v, src),
-    docof(c, d), !rbd_test_doc(d), doc(d, p, _), pcg_holds(p, s, w), rbd_model(@lower(m)).
+    docof(c, d), !rbd_test_doc(d), doc(d, p, _), pcg_holds(d, p, s, w), rbd_model(_, @lower(m)).
 
 // ---- Prisma writes ------------------------------------------------------------------------------------------------
-// rbd_model(x): x is a model of a schema file, lower-cased: `model ApiKey {` gives "apikey". The schema is another
+// rbd_model(d, x): x is a model of schema file d, lower-cased: `model ApiKey {` gives "apikey". The schema is another
 // file's, so this crosses, by symbols (decision 0677): a write states its model's name, and the finding joins it.
-.decl rbd_model(x: symbol) cross_file
-rbd_model(@lower(m)) :- doc(d, p, _), suffix(".prisma", p), source(d, sp),
-    match_all("(?m)^[ \\t]*model[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*\\{", sp, s), text(s, t),
+.decl rbd_model(d: doc, x: symbol) cross_file staged
+rbd_model(d, @lower(m)) :- doc(d, p, _), suffix(".prisma", p), document_source(d, sp),
+    line_regex_match("(?m)^[ \\t]*model[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*\\{", sp, s), match_text(s, t),
     match("\\s*model\\s+(?<m>[A-Za-z_][A-Za-z0-9_]*)\\s*\\{", t).
 // rbd_write(c, m, op, k, s, w): c is `<x>.<m>.<op>(...)` on a Prisma client where pcg_holds(path, s, w) holds for c's
 // file, a write whose row data is under key k; the finding asks rbd_model of m.
@@ -158,30 +158,32 @@ pcg_prisma_spec(sp) :- import_binding(sp, _, s, _), match("(?i)(?:.*/)?[^/]*pris
 .decl pcg_other_spec(sp: node)
 pcg_other_spec(sp) :- import_binding(sp, _, s, _),
     match("(?:drizzle-orm|kysely|knex|typeorm|sequelize|sequelize-typescript|mongoose|objection|@mikro-orm/[^/]+)(?:/.*)?", s).
-// pcg_mod(f, w): the file at path f makes a PrismaClient or imports a Prisma module (w = "prisma"), or imports
+// pcg_mod(d, f, w): document d at path f makes a PrismaClient or imports a Prisma module (w = "prisma"), or imports
 // another ORM (w = "other").
-.decl pcg_mod(f: symbol, w: symbol)
-pcg_mod(f, "prisma") :- kind(n, "new_expression"), field(n, "constructor", c), text(c, "PrismaClient"), docof(n, d),
+.decl pcg_mod(d: doc, f: symbol, w: symbol)
+pcg_mod(d, f, "prisma") :- kind(n, "new_expression"), field(n, "constructor", c), text(c, "PrismaClient"), docof(n, d),
     doc(d, f, _).
-pcg_mod(f, "prisma") :- pcg_prisma_spec(sp), docof(sp, d), doc(d, f, _).
-pcg_mod(f, "other") :- pcg_other_spec(sp), docof(sp, d), doc(d, f, _).
-// pcg_target(p, s, w): specifier s, imported by the file at path p, names a file of the run that is a pcg_mod of
+pcg_mod(d, f, "prisma") :- pcg_prisma_spec(sp), docof(sp, d), doc(d, f, _).
+pcg_mod(d, f, "other") :- pcg_other_spec(sp), docof(sp, d), doc(d, f, _).
+// pcg_target(d, p, s, w): specifier s, imported by document d at path p, names a file of the run that is a pcg_mod of
 // kind w: relative to p, or `@/x`, `~/x`, `#/x` matched by the path's end (tsconfig `paths` are not read), or
 // `@scope/pkg/x` as /pkg/x or /pkg/src/x. It pairs two files, by their paths alone (decision 0677).
-.decl pcg_spec(p: symbol, s: symbol)
-pcg_spec(p, s) :- pcg_client(r, s, _), s != "", docof(r, d), doc(d, p, _).
-.decl pcg_target(p: symbol, s: symbol, w: symbol) cross_file
-pcg_target(p, s, w) :- pcg_spec(p, s), prefix(".", s), b = @join(@dir(p), s), pcg_ext(e), pcg_mod(cat(b, e), w).
-pcg_target(p, s, w) :- pcg_spec(p, s), match("[@~#]/(?<r>.+)", s), pcg_ext(e), t = cat("/", r, e), pcg_mod(f, w),
+.decl pcg_spec(d: doc, p: symbol, s: symbol)
+pcg_spec(d, p, s) :- pcg_client(r, s, _), s != "", docof(r, d), doc(d, p, _).
+.decl pcg_doc_path(d: doc, p: symbol)
+pcg_doc_path(d, p) :- doc(d, p, _).
+.decl pcg_target(d: doc, p: symbol, s: symbol, w: symbol) cross_file
+pcg_target(d, p, s, w) :- pcg_spec(d, p, s), prefix(".", s), b = @join(@dir(p), s), pcg_ext(e), pcg_mod(_, cat(b, e), w).
+pcg_target(d, p, s, w) :- pcg_spec(d, p, s), match("[@~#]/(?<r>.+)", s), pcg_ext(e), t = cat("/", r, e), pcg_mod(_, f, w),
     (suffix(t, f) ; f = cat(r, e)).
-pcg_target(p, s, w) :- pcg_spec(p, s), match("@[^/]+/(?<k>[^/]+)/(?<r>.+)", s), pcg_ext(e), pcg_mod(f, w),
+pcg_target(d, p, s, w) :- pcg_spec(d, p, s), match("@[^/]+/(?<k>[^/]+)/(?<r>.+)", s), pcg_ext(e), pcg_mod(_, f, w),
     (suffix(cat("/", k, "/", r, e), f) ; suffix(cat("/", k, "/src/", r, e), f)).
-// pcg_holds(p, s, w): what pcg_client asks of specifier s holds for the file at path p (w: "" always, "!other",
+// pcg_holds(d, p, s, w): what pcg_client asks of specifier s holds for document d at path p (w: "" always, "!other",
 // "prisma"). The importing file's finding reads it at its own path.
-.decl pcg_holds(p: symbol, s: symbol, w: symbol) cross_file
-pcg_holds(p, "", "") :- doc(_, p, _).
-pcg_holds(p, s, "!other") :- pcg_spec(p, s), !pcg_target(p, s, "other").
-pcg_holds(p, s, "prisma") :- pcg_target(p, s, "prisma"), !pcg_target(p, s, "other").
+.decl pcg_holds(d: doc, p: symbol, s: symbol, w: symbol) cross_file staged
+pcg_holds(d, p, "", "") :- pcg_doc_path(d, p).
+pcg_holds(d, p, s, "!other") :- pcg_spec(d, p, s), !pcg_target(d, p, s, "other").
+pcg_holds(d, p, s, "prisma") :- pcg_target(d, p, s, "prisma"), !pcg_target(d, p, s, "other").
 .decl pcg_ext(e: symbol)
 pcg_ext(".ts"). pcg_ext(".tsx"). pcg_ext(".js"). pcg_ext(".jsx"). pcg_ext(".mts"). pcg_ext(".mjs").
 pcg_ext("/index.ts"). pcg_ext("/index.tsx"). pcg_ext("/index.js").

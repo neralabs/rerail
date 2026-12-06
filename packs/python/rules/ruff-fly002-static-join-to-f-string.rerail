@@ -22,13 +22,21 @@
 .violation FLY002_fstring(at: node) code "FLY002"
     "Replace this `join` over a fixed list with an f-string such as `f\"{{a}}-{{b}}\"`; keep `join` if an element may be a non-`str` or a `str` subclass, which the f-string would format differently."
     suppress ruff "FLY002"
-FLY002(c) :- static_join(c, _, a), joined_str(a, _), !raw_both_triples(a).
-FLY002_fstring(c) :- static_join(c, _, a), joinee(a, _, _), !joined_str(a, _), !bad_joinee(a),
+FLY002(c) :- fly002_hit(c).
+FLY002(c) :- fly002_ann(c).
+FLY002_fstring(c) :- fly002_fstring_hit(c).
+FLY002_fstring(c) :- fly002_fstring_ann(c).
+.decl fly002_hit(c: node)
+fly002_hit(c) :- static_join(c, _, a), joined_str(a, _), !raw_both_triples(a).
+.decl fly002_fstring_hit(c: node)
+fly002_fstring_hit(c) :- static_join(c, _, a), joinee(a, _, _), !joined_str(a, _), !bad_joinee(a),
     count : { join_quote(c, _) } < 2.
+.context annotation of python roots ann_tree exports fly002_hit, fly002_fstring_hit
+.from annotation fly002_hit as fly002_ann, fly002_fstring_hit as fly002_fstring_ann
 
 // static_join(c, j, a): c is `j.join(a)`, j a plain string's value, a a list or tuple display without `*x`.
 .decl static_join(c: node, j: symbol, a: node)
-static_join(c, j, a) :- (kind(c, "call") ; annotation(c), kind(c, "call")), field(c, "function", f),
+static_join(c, j, a) :- kind(c, "call"), field(c, "function", f),
     attr_of(f, o, "join"), unparen(o, s), plain_str(s, j), call_only(c, x), unparen(x, a),
     (kind(a, "list") ; kind(a, "tuple")), !has_star(a).
 .decl has_star(a: node)

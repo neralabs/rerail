@@ -12,6 +12,7 @@
 //! Runtime detection ([`available`]) checks Linux `getauxval` for `HWCAP_SVE` and `HWCAP2_SVE2`
 //! (Apple Silicon has no non-streaming SVE/SVE2; its matrix unit is SME2 in `crate::matrix::sme2`).
 
+#[allow(clippy::module_inception)] // Generated/checked-in module path `ukl_lanes::sve2::sve2`.
 pub mod sve2;
 
 // The kernels' preludes at each width (rerail-ukl-vec's `rs::prelude`, checked in), as `neon::w{w}`.

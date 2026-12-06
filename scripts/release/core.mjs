@@ -266,7 +266,7 @@ export const HELD_OFF_SINCE = "0.1.5";
  */
 export const LANGUAGE_SINCE = new Map([
   ["java", "0.1.5"],
-  ...["c", "cpp", "csharp", "css", "eslint-directive", "go", "html", "json", "markdown", "python-format", "rr"].map((id) => [id, "0.2.0"]),
+  ...["c", "cpp", "csharp", "css", "eslint-directive", "go", "html", "json", "kotlin", "markdown", "python-format", "regex", "rr", "scala", "swift"].map((id) => [id, "0.2.0"]),
   // UglyKL kernels (`.uglykl`), read with the C parser as a language of their own: after 0.2.2.
   ["uglykl", "0.2.3"],
 ]);

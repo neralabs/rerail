@@ -86,25 +86,27 @@
 #include "sql/syntax.rerail"
 
 // ---- migrations: folder, name, order --------------------------------------------------------------------------------
-.decl pgm_mig(d: number, g: symbol, k: symbol)
+.decl pgm_mig(d: doc, g: symbol, k: symbol)
 pgm_mig(d, g, k) :- doc(d, p, _), match("(?<g>.*)/(?<k>[^/]+)/(?:migration|up)\\.sql", p).
 pgm_mig(d, g, k) :- doc(d, p, _), !match(".*/(?:migration|up)\\.sql", p), !pgm_down(p), !pgm_beside_main(p),
     match("(?<g>.*)/(?<k>[^/]+\\.sql)", p).
+.decl pgm_mig_path(d: doc, g: symbol, k: symbol, p: symbol)
+pgm_mig_path(d, g, k, p) :- pgm_mig(d, g, k), doc(d, p, _).
 // pgm_down(p): a down migration (`down.sql`, `0003_x.down.sql`): it runs only when a migration is rolled back.
 .decl pgm_down(p: symbol)
 pgm_down(p) :- doc(_, p, _), match("(?i).*(?:/|[._-])down\\.sql", p).
 // pgm_beside_main(p): p sits in a folder that holds a `migration.sql` or `up.sql`, which is the migration; another
 // `.sql` there (a rollback, a backfill script) is run by hand, if at all.
 .decl pgm_beside_main(p: symbol)
-pgm_beside_main(p) :- doc(_, p, _), (file(@join(@dir(p), "migration.sql")) ; file(@join(@dir(p), "up.sql"))).
+pgm_beside_main(p) :- file(p), (file(@join(@dir(p), "migration.sql")) ; file(@join(@dir(p), "up.sql"))).
 // pgm_newer(d): another migration of d's folder runs after d (pgm_ver first, then the bytes of the name).
-.decl pgm_newer(d: number)
+.decl pgm_newer(d: doc) cross_file
 pgm_newer(d) :- pgm_mig(d, g, k), pgm_ver(d, n), pgm_mig(d2, g, k2), pgm_ver(d2, n2), (n2 > n ; n2 = n, k2 > k).
 // pgm_ver(d, n): for a migration file `<g>/<k>.sql` (golang-migrate, Flyway and hand-numbered folders order by the
 // number), the digit count of k's leading version number (after a Flyway `V`, leading zeros dropped); else 0, so
 // the names compare by their bytes: Prisma sorts its `<k>/migration.sql` folders by name, whatever the timestamp's
 // length (a folder may even be named `<ts>_x.sql`), and timestamps and zero-padded numbers have equal lengths anyway.
-.decl pgm_ver(d: number, n: number)
+.decl pgm_ver(d: doc, n: number)
 pgm_ver(d, strlen(@replace_all(v, "^0+", ""))) :- pgm_mig(d, g, k), doc(d, p, _), p = cat(g, "/", k),
     match("[Vv]?(?<v>[0-9]+)(?:[^0-9].*)?", k).
 pgm_ver(d, 0) :- pgm_mig(d, g, k), doc(d, p, _), p = cat(g, "/", k), !match("[Vv]?[0-9].*", k).
@@ -114,43 +116,45 @@ pgm_ver(d, 0) :- pgm_mig(d, g, k), doc(d, p, _), p != cat(g, "/", k).
 .decl pgm_base()  // the run has a Git base
 pgm_base() :- git_rev("base", _).
 // pgm_applied(d): with a base, the base has d; without one, d is older than its folder's newest migration.
-.decl pgm_applied(d: number)
-pgm_applied(d) :- pgm_mig(d, _, _), doc(d, p, _), git_rev("base", b), @git_has(b, p) = 1.
+.decl pgm_applied(d: doc) cross_file staged
+pgm_applied(d) :- pgm_mig_path(d, _, _, p), git_rev("base", b), @git_has(b, p) = 1.
 pgm_applied(d) :- pgm_mig(d, _, _), !pgm_base(), pgm_newer(d).
-.decl pgm_pending(d: number)
+.decl pgm_pending(d: doc)
 pgm_pending(d) :- pgm_mig(d, _, _), !pgm_applied(d), !pgm_other_db(d).
 
 // ---- database and runner --------------------------------------------------------------------------------------------
-.decl pgm_other_db(d: number)
+.decl pgm_other_db(d: doc)
 pgm_other_db(d) :- pgm_mig(d, g, _), pgm_other_group(g).
+.decl pgm_other_sql(d: doc, g: symbol) cross_file staged
+pgm_other_sql(d, g) :- pgm_mig(d, g, _), kind(s, "statement"), docof(s, d), text(s, x),
+    match("(?is).*(?:\\)\\s*engine\\s*=|`[a-z_][a-z0-9_]*`).*", @replace_all(x, "--[^\\n]*|'(?:[^']|'')*'", " ")).
+pgm_other_sql(d, g) :- pgm_mig(d, g, _), kind(n, "identifier"), quoted(n, "`"), docof(n, d).
 .decl pgm_other_group(g: symbol)
-pgm_other_group(g) :- pgm_declared(g, "other"), !pgm_declared(g, "pg").
+pgm_other_group(g) :- pgm_mig(_, g, _), pgm_declared(g, "other"), !pgm_declared(g, "pg").
 pgm_other_group(g) :- pgm_mig(_, g, _), !pgm_declared(g, "pg"),
     match("(?i).*(?:clickhouse|mysql|mariadb|sqlite|libsql|turso|mssql|sqlserver|planetscale).*", g).
-pgm_other_group(g) :- pgm_mig(d, g, _), !pgm_declared(g, "pg"), kind(s, "statement"), docof(s, d), text(s, x),
-    match("(?is).*(?:\\)\\s*engine\\s*=|`[a-z_][a-z0-9_]*`).*", @replace_all(x, "--[^\\n]*|'(?:[^']|'')*'", " ")).
-pgm_other_group(g) :- pgm_mig(d, g, _), !pgm_declared(g, "pg"), kind(n, "identifier"), quoted(n, "`"), docof(n, d).
+pgm_other_group(g) :- pgm_mig(_, g, _), pgm_other_sql(_, g), !pgm_declared(g, "pg").
 // pgm_declared(g, k): the ORM declares the database of migrations folder g: k = "pg" for PostgreSQL (or CockroachDB),
 // "other" for any other. Prisma: g's migration_lock.toml (any provider but postgresql/cockroachdb is another
-// database), or a datasource `provider` in the schema beside g (pgm_schema_of). Drizzle: a config whose out folder is
+// database), or a datasource `provider` in the schema beside g (pgm_prisma_provider). Drizzle: a config whose out folder is
 // g.
 .decl pgm_declared(g: symbol, k: symbol)
 pgm_declared(g, "pg") :- pgm_lock_provider(g, v), match("(?i)postgres.*|cockroach.*", v).
 pgm_declared(g, "other") :- pgm_lock_provider(g, v), !match("(?i)postgres.*|cockroach.*", v).
-pgm_declared(g, k) :- pgm_schema_of(g, ds), split_line(ds, _, t), match("\\s*provider\\s*=\\s*\"(?<v>[^\"]*)\".*", t),
-    pgm_db_kind(@lower(v), k).
-pgm_declared(g, k) :- pgm_mig(_, g, _), pgm_dz_out(p, g), pgm_dz_kind(p, k).
-// pgm_schema_of(g, ds): `.prisma` document ds is the schema of migrations folder `<x>/migrations`: a file directly in
-// `<x>/` (`<x>/schema.prisma`) or under `<x>/schema/` (a multi-file schema). Another schema deeper under `<x>/` has a
-// migrations folder of its own: `prisma/postgresql/schema.prisma` declares `prisma/postgresql/migrations`, not a
-// SQLite `prisma/migrations` beside it.
-.decl pgm_schema_of(g: symbol, ds: number)
-pgm_schema_of(g, ds) :- pgm_mig(_, g, _), match("(?<b>(?:.*/)?)migrations", g), doc(ds, sp, _), suffix(".prisma", sp),
+pgm_declared(g, k) :- pgm_mig(_, g, _), match("(?<b>(?:.*/)?)migrations", g), pgm_prisma_provider(_, sp, k),
     prefix(b, sp), r = @slice(sp, strlen(b), strlen(sp)), match("[^/]+\\.prisma|schema/.+\\.prisma", r).
+pgm_declared(g, k) :- pgm_mig(_, g, _), pgm_dz_out(p, g), pgm_dz_kind(p, k).
+// pgm_prisma_provider(ds, sp, k): `.prisma` document ds at path sp declares datasource provider of kind k.
+.decl pgm_prisma_provider(ds: doc, sp: symbol, k: symbol) cross_file staged
+pgm_prisma_provider(ds, sp, k) :- doc(ds, sp, _), suffix(".prisma", sp), document_line(ds, ln), line_text(ln, t),
+    match("\\s*provider\\s*=\\s*\"(?<v>[^\"]*)\".*", t), pgm_db_kind(@lower(v), k).
+// pgm_lock_file_provider(dl, g, v): migration_lock.toml document dl in folder g says `provider = "v"`.
+.decl pgm_lock_file_provider(dl: doc, g: symbol, v: symbol) cross_file staged
+pgm_lock_file_provider(dl, g, v) :- doc(dl, p, _), match("(?<g>.*)/migration_lock\\.toml", p), document_line(dl, ln),
+    line_text(ln, t), match("\\s*provider\\s*=\\s*\"(?<v>[^\"]*)\".*", t).
 // pgm_lock_provider(g, v): folder g's Prisma migration_lock.toml says `provider = "v"`.
 .decl pgm_lock_provider(g: symbol, v: symbol)
-pgm_lock_provider(g, v) :- pgm_mig(_, g, _), doc(dl, cat(g, "/migration_lock.toml"), _), split_line(dl, _, t),
-    match("\\s*provider\\s*=\\s*\"(?<v>[^\"]*)\".*", t).
+pgm_lock_provider(g, v) :- pgm_mig(_, g, _), pgm_lock_file_provider(_, g, v).
 // pgm_db_kind(v, k): a Prisma datasource provider, a Drizzle dialect or a drizzle-kit driver, and its database kind
 // (a generator's `provider = "prisma-client-js"` has none).
 .decl pgm_db_kind(v: symbol, k: symbol)
@@ -181,8 +185,8 @@ pgm_runner(d, "plain") :- doc(d, p, _), !glob("**/migrations/*/migration.sql", p
 // pgm_drizzle(p): drizzle-kit's journal sits in meta/ beside the file (`drizzle/0003_x.sql`, drizzle-kit before 1.0),
 // or a `snapshot.json` beside a `migration.sql` (drizzle-kit 1.0's `drizzle/<ts>_x/migration.sql`, no journal).
 .decl pgm_drizzle(p: symbol)
-pgm_drizzle(p) :- doc(_, p, _), file(@join(@dir(p), "meta/_journal.json")).
-pgm_drizzle(p) :- doc(_, p, _), suffix("/migration.sql", p), file(@join(@dir(p), "snapshot.json")).
+pgm_drizzle(p) :- file(p), file(@join(@dir(p), "meta/_journal.json")).
+pgm_drizzle(p) :- file(p), suffix("/migration.sql", p), file(@join(@dir(p), "snapshot.json")).
 // pgm_config(p): a file that may configure the migration connection or run the migrator, found by a walk of the
 // checkout (dir_entry and file_line read only paths derived from the root), four levels deep, past dependencies and
 // tests: lock-timeout reads it for a lock_timeout, concurrently-inside-transaction for a `prisma migrate deploy`.
@@ -215,17 +219,20 @@ pgm_target(s, x) :- kind(s, "statement"), child(s, k, _), kind(k, "keyword_trunc
 .decl pgm_target_kind(k: symbol)
 pgm_target_kind("alter_table"). pgm_target_kind("create_table"). pgm_target_kind("create_index").
 pgm_target_kind("create_materialized_view"). pgm_target_kind("drop_table").
-.decl pgm_created_at(d: number, x: symbol, i: number)
+.decl pgm_created_at(d: doc, x: symbol, i: number)
 pgm_created_at(d, x, i) :- (kind(e, "create_table") ; kind(e, "create_materialized_view")), pgm_target(e, x),
     node(d, e, _, i, _).
-.decl pgm_created_pending(g: symbol, x: symbol)
-pgm_created_pending(g, x) :- pgm_created_at(d, x, _), pgm_mig(d, g, _), doc(d, p, _), git_rev("base", b),
-    @git_has(b, p) = 0.
+.decl pgm_created_in(d: doc, g: symbol, x: symbol, p: symbol)
+pgm_created_in(d, g, x, p) :- pgm_created_at(d, x, _), pgm_mig_path(d, g, _, p).
+.decl pgm_created_pending(g: symbol, x: symbol) cross_file staged
+pgm_created_pending(g, x) :- pgm_created_in(_, g, x, p), git_rev("base", b), @git_has(b, p) = 0.
 // pgm_partitioned(g, x): a migration of folder g creates x as a partitioned parent; PostgreSQL builds no index on one
 // CONCURRENTLY.
-.decl pgm_partitioned(g: symbol, x: symbol)
-pgm_partitioned(g, x) :- kind(e, "create_table"), pgm_target(e, x), child(e, c, _), kind(c, "table_partition"),
+.decl pgm_partitioned_at(d: doc, g: symbol, x: symbol) cross_file staged
+pgm_partitioned_at(d, g, x) :- kind(e, "create_table"), pgm_target(e, x), child(e, c, _), kind(c, "table_partition"),
     text(c, s), match("(?is)\\s*partition\\s+by\\b.*", s), docof(e, d), pgm_mig(d, g, _).
+.decl pgm_partitioned(g: symbol, x: symbol)
+pgm_partitioned(g, x) :- pgm_partitioned_at(_, g, x).
 // pgm_locked_at(d, x, i, m): `LOCK [TABLE] [ONLY] x [IN <mode> MODE]` at offset i of d. m is "all" for ACCESS
 // EXCLUSIVE (also the mode when none is written: every read and write waits), "writes" for SHARE, SHARE ROW EXCLUSIVE
 // and EXCLUSIVE (every write waits), else "weak". PostgreSQL takes it only inside a transaction block and holds it to

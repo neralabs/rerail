@@ -321,7 +321,7 @@ fn read_named(path: &Path) -> io::Result<Vec<u8>> {
 
 /// A made text's value (the program's `arena_value`): its offset in the text arena's bytes and its length.
 fn made_text(v: u64) -> Option<(usize, usize)> {
-    (v >> 63 == 1).then(|| (((v >> 24) & 0x7f_ffff_ffff) as usize, (v & 0xff_ffff) as usize))
+    (v >> 63 == 1).then_some((((v >> 24) & 0x7f_ffff_ffff) as usize, (v & 0xff_ffff) as usize))
 }
 
 #[cfg(test)]
@@ -395,6 +395,10 @@ impl Mem {
             Mem::Reserved { len, .. } | Mem::Within { len, .. } => *len,
             Mem::Mapped(b) => b.used(),
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     fn write(&self, at: usize, bytes: &[u8]) {
@@ -590,8 +594,8 @@ impl Loaded {
     pub fn words_in(&self, lo: u64, hi: u64) -> Vec<(String, usize, u64)> {
         let mut out = Vec::new();
         for (r, m) in self.wave.regions.iter().zip(&self.mems).filter(|(_, m)| m.len() <= 64 << 20 || matches!(m, Mem::Mapped(_))) {
-            for (i, q) in m.bytes(0, m.len() / 8 * 8).chunks_exact(8).enumerate() {
-                let v = u64::from_ne_bytes(q.try_into().expect("8 bytes"));
+            for (i, &q) in m.bytes(0, m.len() / 8 * 8).as_chunks::<8>().0.iter().enumerate() {
+                let v = u64::from_ne_bytes(q);
                 if lo <= v && v < hi {
                     out.push((r.name.clone(), 8 * i, v));
                 }
@@ -755,6 +759,8 @@ impl Loaded {
     }
 }
 
+pub type RegionDiff = (String, usize, Option<(usize, u64, u64)>);
+
 /// Where two engines' replays of a launch first part (`first_divergence`): the dispatch after which their regions
 /// differ, the phase it ran and its items' kinds, and the regions that differ then (each its name, bytes, first word).
 #[derive(Clone, Debug)]
@@ -765,7 +771,7 @@ pub struct Divergence {
     /// Within the dispatch, the phase after which they first differ (its walk ended past it), and its items' kinds.
     pub last: u32,
     pub walked: Vec<&'static str>,
-    pub regions: Vec<(String, usize, Option<(usize, u64, u64)>)>,
+    pub regions: Vec<RegionDiff>,
 }
 
 impl Divergence {
@@ -828,7 +834,7 @@ impl Loaded {
     /// counted equal where each holds an address at the same offset of the same region (an address its kernel wrote).
     /// With `across` (either not held byte for byte), the regions `ORDERED` names not compared, and a made text's value held to the
     /// other's by its text.
-    pub fn against(&self, other: &Loaded, across: bool) -> Vec<(String, usize, Option<(usize, u64, u64)>)> {
+    pub fn against(&self, other: &Loaded, across: bool) -> Vec<RegionDiff> {
         let place = |l: &Loaded, a: u64| l.mems.iter().position(|m| (m.base() as u64) <= a && a < (m.base() + m.len()) as u64).map(|i| (i, a - l.mems[i].base() as u64));
         let text = self.wave.regions.iter().position(|r| r.role == "text");
         let same_text = |u: u64, v: u64| -> bool {

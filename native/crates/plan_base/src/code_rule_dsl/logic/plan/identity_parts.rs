@@ -48,10 +48,10 @@ fn native<'v>(f: &Fields<'v>, rel: &str) -> Option<Native<'v>> {
             demand: demand.iter().map(|&d| r(d)).collect(),
             keyed: keyed.iter().map(|&k| k as usize).collect(),
             reads: reads.iter().map(|&d| r(d)).collect(),
-            skip: skip.iter().map(|&k| k as u32).collect(),
+            skip: skip.to_vec(),
             args: args.iter().map(|&a| t(a)).collect(),
             within: within.map(r),
-            within_skip: *within_skip as u32,
+            within_skip: *within_skip,
         },
     })
 }

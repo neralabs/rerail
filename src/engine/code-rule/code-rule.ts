@@ -1616,11 +1616,12 @@ export interface CodeRuleAuditor {
   /** Refresh live rules before filtering paths for a tool's preimages; `acceptsPath` reflects them on return. */
   refreshCodeRules?(): void;
   /**
-   * Before a tool call's files are filtered, at its start and at its result: the point after which every file's
-   * checkout is the one that owns it now, until the next point (a folder that became a checkout, a nested checkout's
-   * `.git` moved away, a gitlink staged). Absent: a file's checkout does not change while a session runs.
+   * Before a tool call's files are filtered, at its start and at its result: with `paths` (as for `acceptsPath`), those
+   * paths are found again in the checkout that owns them now; without `paths`, the point after which every kept folder's
+   * checkout is the one that owns it now (a folder that became a checkout, a nested checkout's `.git` moved away, a
+   * gitlink staged). Absent: a file's checkout does not change while a session runs.
    */
-  refreshOwners?(): void;
+  refreshOwners?(paths?: readonly string[]): void;
   /**
    * Before a tool call's files are filtered at its start: builds the rules of the checkouts that own `paths` (as for
    * `acceptsPath`), compiling them off the daemon's thread, and settles once they are built, so `acceptsPath`

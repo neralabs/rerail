@@ -69,6 +69,11 @@ function needle(id: string, code: string, mode = "steer"): unknown {
   };
 }
 
+function mkdirPrivate(path: string, recursive = false): void {
+  mkdirSync(path, { recursive, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(path, 0o700);
+}
+
 function writeRule(root: string, name: string, document: unknown): void {
   mkdirSync(join(root, ".rerail", "rules"), { recursive: true });
   writeFileSync(join(root, ".rerail", "rules", name), JSON.stringify(document));
@@ -133,6 +138,16 @@ function policyWork(trace: string, policy?: string): { files: number; run: numbe
     again += Number(derived) * times(repeat);
   }
   return { files, run, again };
+}
+
+/** Per-file memo misses in staged library phases (e.g. `python/references_w.rerail`, decision 0737). */
+function stagedFiles(trace: string): number {
+  const times = (repeat: string | undefined) => Number(repeat ?? 1);
+  let files = 0;
+  for (const [, read, of, repeat] of trace.matchAll(/^\s*- staged_[0-9a-f]+: (\d+) of (\d+) files read from the memo;.*?(?:\(x(\d+)\))?$/gmu)) {
+    files += (Number(of) - Number(read)) * times(repeat);
+  }
+  return files;
 }
 
 describe("headless rerail scan", () => {
@@ -236,6 +251,17 @@ Seen(@place("git",1), oid) :- git_revision(r, "HEAD", oid), git_revision(r, ":a.
 
   it.skipIf(process.platform === "win32")("preserves the permissions of an existing parent of the selected content store", async () => {
     const root = checkout();
+    const privateParent = join(root, "private"), privateStore = join(privateParent, "scope.sqlite");
+    mkdirPrivate(privateParent);
+    vi.stubEnv("RERAIL_CONTENT_STORE_PATH", privateStore);
+    try {
+      const report = await scan(root, { revision: "HEAD", analysisScope: "permissions" });
+      expect(report).toMatchObject({ status: "completed", summary: { violations: 1 }, cache: { publication: "published" } });
+      expect(statSync(privateParent).mode & 0o7777).toBe(0o700);
+      expect(statSync(privateStore).mode & 0o7777).toBe(0o600);
+    } finally { vi.unstubAllEnvs(); }
+
+    // Decision 0574: a mapped file and its folder are the user's alone (at most 0700; group/world bits refused, never repaired).
     for (const mode of [0o755, 0o1777]) {
       const parent = join(root, String(mode)), store = join(parent, "scope.sqlite");
       mkdirSync(parent);
@@ -243,9 +269,10 @@ Seen(@place("git",1), oid) :- git_revision(r, "HEAD", oid), git_revision(r, ":a.
       vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
       try {
         const report = await scan(root, { revision: "HEAD", analysisScope: "permissions" });
-        expect(report).toMatchObject({ status: "completed", summary: { violations: 1 }, cache: { publication: "published" } });
+        expect(report).toMatchObject({ status: "completed", summary: { violations: 1 }, cache: { publication: "unavailable" } });
+        expect(report.cacheWarnings).toEqual([expect.stringMatching(/decision 0574/u)]);
         expect(statSync(parent).mode & 0o7777).toBe(mode);
-        expect(statSync(store).mode & 0o7777).toBe(0o600);
+        expect(existsSync(store)).toBe(false);
       } finally { vi.unstubAllEnvs(); }
     }
   }, 30_000);
@@ -318,7 +345,7 @@ Seen(@place("git",1), oid) :- git_revision(r, "HEAD", oid), git_revision(r, ":a.
   it("returns JSON and RR findings without writing a scan or phase directory", () => {
     const root = checkout(), home = root + "-home";
     const tmp = join(home, "temp");
-    mkdirSync(tmp, { recursive: true });
+    mkdirPrivate(tmp, true);
     mkdirSync(join(root, "constants"));
     const sentinel = join(root, "constants", "keep.txt");
     writeFileSync(sentinel, "user file");
@@ -564,7 +591,7 @@ Resolved(@place("commit", 1), oid) :- git_revision(_, "HEAD", oid).
 .policy "links" revision 1
 .language python
 .violation Edge(at: node, via: symbol) "{via}"
-Edge(n, via) :- reference_edge(n, _, via).
+Edge(n, via) :- reference_def(n, src), reference_edge(src, _, via).
 `);
     for (const [revision, expected] of [["HEAD", ["pkg/a.py"]], ["HEAD~1", []], ["HEAD", ["pkg/a.py"]]] as const) {
       const result = await scan(root, { revision, paths, analysisScope: "package", rr: [policy] });
@@ -1168,7 +1195,7 @@ Field(@place("raw-signature",1), role) :- git_signature_bytes(_,_,role,_).
 
   it("publishes an implicit native batch only when its policies and required source reads succeed", async () => {
     const root = checkout(), home = root + "-home", store = join(home, "implicit.sqlite");
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding();
     const good = join(home, "good.rerail"), bad = join(home, "bad.rerail"), metadata = join(home, "metadata.rerail");
     writeFileSync(good, '#include "core.rerail"\n.policy "good" revision 1\n.language python\n.violation V(at: node) "found"\nV(n) :- kind(n,"identifier").\n');
@@ -1216,7 +1243,7 @@ Field(@place("raw-signature",1), role) :- git_signature_bytes(_,_,role,_).
     git(root, "add", "src/nested.py", "plain.py");
     git(root, "commit", "-qm", "two readable files");
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     const policy = join(home, "calls.rerail");
     writeFileSync(policy, `
 #include "core.rerail"
@@ -1567,7 +1594,7 @@ Seen(@place("git",1),reason) :- git_revision_error(_,"@{push}",reason).
 
   it("resolves the first local upstream and validates push configuration when resolving revisions", async () => {
     const root = checkout(), home = root + "-home", engine = loadNativeBinding(), peer = git(root, "rev-parse", "HEAD");
-    mkdirSync(home);
+    mkdirPrivate(home);
     git(root, "branch", "peer");
     git(root, "commit", "--allow-empty", "-qm", "main moved");
     const main = git(root, "rev-parse", "HEAD");
@@ -1914,7 +1941,7 @@ File(@place(p, 1)) :- git_source_tree(r, t), git_tree_file(r, t, p, _, _).
 
   it("retires failed named routes while preserving concurrent acquisitions with the same scan ID", async () => {
     const root = checkout(), home = root + "-home", database = join(home, RERAIL_DATABASE_FILE);
-    mkdirSync(home);
+    mkdirPrivate(home);
     const first = join(home, "first.sqlite"), second = join(home, "second.sqlite"), name = "review";
     const invalid = join(home, "invalid.rerail");
     writeFileSync(invalid, ".policy broken syntax");
@@ -1946,7 +1973,7 @@ File(@place(p, 1)) :- git_source_tree(r, t), git_tree_file(r, t, p, _, _).
 
   it("recovers named routes after a process exits between store publication and registry update", async () => {
     const root = checkout(), home = root + "-home", database = join(home, RERAIL_DATABASE_FILE);
-    mkdirSync(home);
+    mkdirPrivate(home);
     const first = join(home, "aborted.sqlite"), second = join(home, "published.sqlite");
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       const {acquireNamedAnalysisRun} = await import(process.argv[1]);
@@ -1971,7 +1998,7 @@ File(@place(p, 1)) :- git_source_tree(r, t), git_tree_file(r, t, p, _, _).
 
   it("recovers pre-upgrade named routes only after the original store can rule out a pending writer", async () => {
     const root = checkout(), home = root + "-home", database = join(home, RERAIL_DATABASE_FILE);
-    mkdirSync(home);
+    mkdirPrivate(home);
     const first = join(home, "aborted.sqlite"), second = join(home, "published.sqlite");
     const binding = loadNativeBinding();
     const pending = new binding.AnalysisScopeRun(first, "review", false, "old", 0);
@@ -1998,7 +2025,7 @@ File(@place(p, 1)) :- git_source_tree(r, t), git_tree_file(r, t, p, _, _).
 
   it("removes the route and staging rows of a process killed before it can finish its named scan", async () => {
     const root = checkout(), home = root + "-home", database = join(home, RERAIL_DATABASE_FILE);
-    mkdirSync(home);
+    mkdirPrivate(home);
     const store = join(home, "interrupted.sqlite");
     const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       const {acquireNamedAnalysisRun} = await import(process.argv[1]);
@@ -2077,7 +2104,7 @@ File(@place(p, 1)) :- git_source_tree(r, t), git_tree_file(r, t, p, _, _).
 
   it("reports unavailable run history while returning findings from independent policies", async () => {
     const root = checkout(), home = root + "-home", mount = join(home, "mounted"), store = join(mount, "store.sqlite");
-    mkdirSync(mount, { recursive: true });
+    mkdirPrivate(mount, true);
     const current = join(home, "current.rerail"), history = join(home, "history.rerail");
     writeFileSync(current, '#include "git.rerail"\n.policy "current" revision 1\n.violation Current(at: span) "current"\nCurrent(@place("a.py",1)) :- git_root_repo(_).\n');
     writeFileSync(history, '#include "analysis.rerail"\n.policy "history" revision 1\n.violation Seen(at: span) "known"\nSeen(@place("a.py",1)) :- analysis_named_scope("release",s), analysis_scope_run(s,_).\n');
@@ -2128,7 +2155,7 @@ process.stdout.write(JSON.stringify(visited));`,
   it("leaves a replacement database alone during collection and resumes when its registered store returns", async () => {
     const root = checkout(), home = root + "-home", databasePath = join(home, "rerail.sqlite");
     const mount = join(home, "mounted"), offline = join(home, "offline"), store = join(mount, "content.sqlite");
-    mkdirSync(mount, { recursive: true });
+    mkdirPrivate(mount, true);
     const binding = loadNativeBinding();
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
     try {
@@ -2138,7 +2165,7 @@ process.stdout.write(JSON.stringify(visited));`,
       renameSync(mount, offline);
       await expect(binding.collectAnalysisCacheAsync(store, [id!.id])).rejects.toThrow();
       expect(existsSync(mount)).toBe(false);
-      mkdirSync(mount);
+      mkdirPrivate(mount);
       const unrelated = new Database(store);
       unrelated.exec("CREATE TABLE unrelated(value TEXT)");
       unrelated.close();
@@ -2162,7 +2189,7 @@ process.stdout.write(JSON.stringify(visited));`,
   it("routes named scope deletion across override changes and requires a store for duplicate names", async () => {
     const root = checkout(), home = root + "-home", databasePath = join(home, RERAIL_DATABASE_FILE);
     const mount = join(home, "mounted"), offline = join(home, "offline");
-    mkdirSync(mount, { recursive: true });
+    mkdirPrivate(mount, true);
     const original = join(mount, "first.sqlite"), second = join(home, "second.sqlite"), unrelated = join(home, "unused.sqlite");
     const members = (store: string) => queryContentStore(store, "SELECT scan_id FROM analysis_scope_run WHERE scope='named:review'");
     const remove = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/cli/cli.ts", "--rerail-managed-child", "scope", "delete", "review", ...args], {
@@ -2264,7 +2291,7 @@ Seen(@place("git",1), "unexpected run") :- analysis_scope_run(_,_).
 
   it("joins Git history across worktrees and moves while resolving HEAD in the selected worktree", async () => {
     const root = checkout(), home = root + "-home", store = join(home, "history.sqlite"), databasePath = join(home, "rerail.sqlite");
-    mkdirSync(home);
+    mkdirPrivate(home);
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
     try {
       const linked = join(home, "linked"), moved = join(home, "moved"), backup = join(home, "restored");
@@ -2317,7 +2344,7 @@ Seen(@place("git",1),"view",v) :- git_root_view(_,v).
 
   it("rejects a replacement Git directory while an open view follows ref changes in its original checkout", async () => {
     const root = checkout(), other = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding(), view = new engine.GitRevisionSource(root, "HEAD", "live");
     const policy = join(home, "head.rerail");
     writeFileSync(policy, `#include "git.rerail"
@@ -2439,7 +2466,7 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
       expect(report.status, JSON.stringify(report.failures)).toBe("completed");
       const database = openRerailDatabase(databasePath);
       try {
-        setCheckoutStarted(database, recordCheckout(database, root), false);
+        setCheckoutStarted(database, recordCheckout(database, root, "person"), false);
         const pending = () => database.$client.prepare("SELECT count(*) FROM analysis_scope_releases").pluck().get();
         expect(pending()).toBe(1);
         settleAnalysisScopeReleases(databasePath);
@@ -2663,7 +2690,7 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
     try {
       const database = openRerailDatabase(databasePath);
       try {
-        const checkout = recordCheckout(database, root);
+        const checkout = recordCheckout(database, root, "person");
         const beforeStop = readAnalysisScopeGeneration(databasePath);
         await scan(root, { databasePath });
         setCheckoutStarted(database, checkout, false);
@@ -2741,7 +2768,7 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
       "SELECT directory,release_id FROM analysis_retired_release ORDER BY directory");
     const owners = (store: string) => queryContentStore<{ scope: string }>(store,
       "SELECT DISTINCT scope FROM analysis_scope_manifest WHERE scope GLOB 'cwd:*' ORDER BY scope").map(r => r.scope);
-    mkdirSync(former, { recursive: true });
+    mkdirPrivate(former, true);
     publish(original, first);
     publish(original, second);
     publish(original, first, "--revision", "HEAD", "--analysis-scope", "named-owner");
@@ -2766,7 +2793,7 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
     expect(decisions()).toContainEqual(pending[0]);
     expect(existsSync(former)).toBe(false);
 
-    mkdirSync(former);
+    mkdirPrivate(former);
     writeFileSync(original, "retired volume mount point");
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", original);
     const collect = vi.spyOn(loadNativeBinding(), "collectAnalysisCacheAsync").mockResolvedValue(undefined);
@@ -2796,13 +2823,13 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
     const former = join(home, "former"), moved = join(home, "moved");
     const oldPath = join(former, "store.sqlite"), newPath = join(moved, "store.sqlite");
     const { publish, stop } = storeRetirementFixture(home, control);
-    mkdirSync(former, { recursive: true });
+    mkdirPrivate(former, true);
     publish(oldPath, first);
     publish(oldPath, survivor);
     const identity = listAnalysisStores(control)[0]!.identity;
     stop(first);
     renameSync(former, moved);
-    mkdirSync(former);
+    mkdirPrivate(former);
     publish(oldPath, first);
     expect(listAnalysisStores(control)).toHaveLength(2);
     expect(retireAnalysisStore(control, identity)).toBe(1);
@@ -2833,7 +2860,7 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
 
   it("retires unused store paths without accumulating routing or release rows", () => {
     const repo = checkout(), home = repo + "-home", control = join(home, "rerail.sqlite");
-    mkdirSync(home);
+    mkdirPrivate(home);
     for (let i = 0; i < 8; i++) {
       const path = join(home, `store-${i}.sqlite`), scanId = `scan-${i}`;
       const run = acquireNamedAnalysisRun(control, "unused", path, scanId);
@@ -2994,7 +3021,7 @@ if (phase === "after-store-ack") {
   it("retries a cache failure during Git attachment against the pinned tree", async () => {
     const root = checkout();
     const broken = join(`${root}-home`, "broken.sqlite");
-    mkdirSync(`${root}-home`, { recursive: true });
+    mkdirPrivate(`${root}-home`, true);
     writeFileSync(broken, "this is not a database");
     writeFileSync(join(root, "a.py"), "# changed after the commit\n");
     const prototype = loadNativeBinding().CodeRuleDslWorkspace.prototype;
@@ -3040,7 +3067,7 @@ if (phase === "after-store-ack") {
     const cache = join(home, "cache");
     const store = join(cache, "content.sqlite");
     const policy = join(home, "committed.rerail");
-    mkdirSync(cache, { recursive: true });
+    mkdirPrivate(cache, true);
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
     writeFileSync(policy, `#include "core.rerail"\n.policy "committed" revision 1\n.language python\n.violation Seen(at: node) "needle"\nSeen(n) :- kind(n, "identifier"), text(n, "NEEDLE").\n`);
     writeFileSync(join(root, "a.py"), "# changed after the commit\n");
@@ -3050,7 +3077,7 @@ if (phase === "after-store-ack") {
       expect(args[0].store).toBe(store);
       renameSync(cache, cache + ".saved");
       try {
-        mkdirSync(cache);
+        mkdirPrivate(cache);
         writeFileSync(store, "this is not a database");
         return await run(...args);
       } finally {
@@ -3113,7 +3140,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
       expect((await scan(root, { databasePath: first })).status).toBe("completed");
       const db = openRerailDatabase(first);
       try {
-        const checkout = recordCheckout(db, root);
+        const checkout = recordCheckout(db, root, "person");
         setCheckoutStarted(db, checkout, false);
         setCheckoutStarted(db, checkout, true);
         setCheckoutStarted(db, checkout, false);
@@ -3144,7 +3171,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
       expect(directoryOwnerCount(unrelated)).toBe(1);
       const homeDb = openRerailDatabase(databasePath);
       try {
-        const checkout = recordCheckout(homeDb, root);
+        const checkout = recordCheckout(homeDb, root, "person");
         setCheckoutStarted(homeDb, checkout, false);
         const binding = loadNativeBinding();
         const release = binding.deleteAnalysisScope;
@@ -3172,7 +3199,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
   it.each(["missing", "corrupt"])("leaves a stop clear of a %s store that never opened", async kind => {
     const root = checkout();
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     const file = join(home, "file");
     writeFileSync(file, "this is not a database");
     const databasePath = join(home, "rerail.sqlite");
@@ -3184,7 +3211,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
       expect(report.cacheWarnings).toHaveLength(1);
       const database = openRerailDatabase(databasePath);
       try {
-        setCheckoutStarted(database, recordCheckout(database, root), false);
+        setCheckoutStarted(database, recordCheckout(database, root, "person"), false);
         settleAnalysisScopeReleases(databasePath);
         expect(database.$client.prepare("SELECT count(*) FROM analysis_scope_releases").pluck().get()).toBe(0);
       } finally { database.$client.close(); }
@@ -3193,7 +3220,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
 
   it("applies a second language registry to a reused Git source", async () => {
     const root = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding(), policy = join(home, "languages.rerail");
     writeFileSync(policy, '#include "source-language.rerail"\n.policy "languages" revision 1\n.violation Language(at: span, l: symbol) "{l}"\nsource_language_request("a.py").\nLanguage(@place("a.py", 1), l) :- source_language("a.py", l).\n');
     const open = () => new engine.GitRevisionSource(root, "HEAD", "languages");
@@ -3211,7 +3238,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
 
   it("publishes each policy under the current owner when two runs share one source view", async () => {
     const root = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding();
     const source = new engine.GitRevisionSource(root, "HEAD", "reuse");
     const store = join(home, "shared.sqlite");
@@ -3240,7 +3267,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
 
   it("selects an inspected Git policy by repository and revision in either catalog load order", async () => {
     const root = checkout(), other = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding(), path = "policies/which.rerail", store = join(home, "versions.sqlite");
     mkdirSync(join(root, "policies"));
     const commitPolicy = (word: string) => {
@@ -3274,7 +3301,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
 
   it("reopens a verified Git policy graph in a fresh process across revisions and destination stores", async () => {
     const root = checkout(), home = root + "-home", policy = "policies/check.rerail", child = "policies/selected.rerail";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const library = join(home, "library");
     cpSync(process.env.RERAIL_RR_LIB ?? join(process.cwd(), "docs/rule-syntax/lib"), library, { recursive: true });
     mkdirSync(join(root, "policies"));
@@ -3344,7 +3371,7 @@ try {
 
   it("runs the inspected policy after an include changes and refreshes it on the next inspection", async () => {
     const root = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding(), policy = join(home, "files.rerail"), include = join(home, "word.rerail");
     const catalog = new engine.LoadedRrPolicies(join(home, "inspection.sqlite"));
     const store = join(home, "execution.sqlite");
@@ -3367,7 +3394,7 @@ try {
 
   it("uses the selected include library across catalogs and processes and preserves an inspected policy", () => {
     const root = checkout(), home = root + "-home", policy = join(home, "policy.rerail");
-    mkdirSync(home);
+    mkdirPrivate(home);
     const library = process.env.RERAIL_RR_LIB ?? join(process.cwd(), "docs/rule-syntax/lib");
     for (const word of ["one", "two"]) {
       const dir = join(home, word);
@@ -3407,7 +3434,7 @@ console.log(JSON.stringify(result));`;
 
   it("retains the inventory plans of a reused view after scope deletion and across stores", async () => {
     const root = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const engine = loadNativeBinding(), policy = join(home, "files.rerail");
     writeFileSync(policy, `#include "core.rerail"
 .policy "files" revision 1
@@ -3417,10 +3444,10 @@ Seen(n) :- kind(n, "identifier").
 `);
     const open = () => new engine.GitRevisionSource(root, "HEAD", "repeat");
     const view = open(), first = join(home, "first.sqlite"), other = join(home, "other.sqlite");
-    const retained = (store: string, scope = "repeat") => queryContentStore<{ policy: string; plan: string }>(store,
-      `SELECT DISTINCT hex(m.policy) AS policy, hex(p.plan_digest) AS plan FROM analysis_scope_manifest a
-       JOIN corpus_manifests m USING(manifest_id) JOIN corpus_manifest_plans p USING(manifest_id)
-       WHERE a.scope=? ORDER BY policy,plan`, ["named:" + scope]);
+    const retained = (store: string, scope = "repeat") => queryContentStore<{ manifest_id: number }>(store,
+      "SELECT manifest_id FROM analysis_scope_manifest WHERE scope=? ORDER BY manifest_id", ["named:" + scope]).map(row => row.manifest_id);
+    const memoSpaces = (store: string) => queryContentStore<{ space: string }>(store,
+      "SELECT DISTINCT hex(space) AS space FROM memo_entries ORDER BY space").map(row => row.space);
     const priming = join(home, "priming.sqlite");
     const inspected = new engine.LoadedRrPolicies(priming);
     inspected.load(policy);
@@ -3435,7 +3462,9 @@ Seen(n) :- kind(n, "identifier").
     await evaluate(open(), priming, true);
     await evaluate(view, first, true);
     const baseline = retained(first);
-    expect(new Set(baseline.map(row => row.policy)).size).toBeGreaterThan(2);
+    const baselineSpaces = new Set(memoSpaces(first));
+    expect(baseline.length).toBeGreaterThan(2);
+    expect(baselineSpaces.size).toBeGreaterThan(0);
     engine.deleteAnalysisScope(first, "repeat", false);
     await evaluate(view, first, false);
     expect(retained(first)).toEqual([]);
@@ -3443,20 +3472,20 @@ Seen(n) :- kind(n, "identifier").
     expect(retained(first)).toEqual(baseline);
     await evaluate(view, other, true);
     const otherPlans = retained(other);
-    expect(new Set(otherPlans.map(row => row.policy))).toEqual(new Set(baseline.map(row => row.policy)));
+    expect(otherPlans).toHaveLength(baseline.length);
+    expect(memoSpaces(other)).toHaveLength(baselineSpaces.size);
     engine.deleteAnalysisScope(other, "repeat", false);
     await evaluate(open(), other, true);
     expect(retained(other)).toEqual(otherPlans);
     const control = join(home, "control.rerail");
     writeFileSync(control, readFileSync(policy, "utf8").replace('policy "files"', 'policy "control"').replace('kind(n, "identifier")', 'kind(n, "integer")'));
     await evaluate(open(), first, true, control, "release-only");
-    const survivingPlans = new Set(baseline.map(row => row.plan));
-    const controlPlans = retained(first, "release-only").map(row => row.plan);
-    const exclusive = controlPlans.filter(plan => !survivingPlans.has(plan));
-    const shared = controlPlans.filter(plan => survivingPlans.has(plan));
-    const memoRows = (plans: string[]) => queryContentStore<{ count: number }>(first,
-      "SELECT count(*) AS count FROM facts_results WHERE hex(plan_digest) IN (SELECT value FROM json_each(?))",
-      [JSON.stringify(plans)])[0]!.count;
+    const allSpaces = memoSpaces(first);
+    const exclusive = allSpaces.filter(space => !baselineSpaces.has(space));
+    const shared = allSpaces.filter(space => baselineSpaces.has(space));
+    const memoRows = (spaces: string[]) => queryContentStore<{ count: number }>(first,
+      "SELECT count(*) AS count FROM memo_entries WHERE hex(space) IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(spaces)])[0]!.count;
     expect(memoRows(exclusive)).toBeGreaterThan(0);
     expect(memoRows(shared)).toBeGreaterThan(0);
     engine.deleteAnalysisScope(first, "release-only", false);
@@ -3531,7 +3560,7 @@ Seen(n) :- kind(n, "identifier").
       const db = openRerailDatabase(databasePath);
       try {
         expect(directoryOwnerCount(storePath)).toBe(1);
-        setCheckoutStarted(db, recordCheckout(db, root), false);
+        setCheckoutStarted(db, recordCheckout(db, root, "person"), false);
         settleAnalysisScopeReleases(databasePath);
         expect(directoryOwnerCount(storePath)).toBe(0);
         expect(db.$client.prepare("SELECT count(*) FROM analysis_scope_releases").pluck().get()).toBe(0);
@@ -3547,7 +3576,7 @@ Seen(n) :- kind(n, "identifier").
     // The machine-wide directory of a user home the test owns: the real check, which reads that home, finds it there.
     stubUserHome(join(home, "user"));
     const main = mainContentStoreDirectory();
-    mkdirSync(main, { recursive: true });
+    mkdirPrivate(main, true);
     const unregistered = join(main, "unregistered.sqlite");
     const registered = join(main, "registered.sqlite");
     const databasePath = join(home, "rerail.sqlite");
@@ -3576,7 +3605,7 @@ Seen(n) :- kind(n, "identifier").
     const home = `${root}-home`;
     const databasePath = join(home, "rerail.sqlite");
     const legacy = join(home, "legacy.sqlite");
-    mkdirSync(home);
+    mkdirPrivate(home);
     writeFileSync(legacy, "");
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", legacy);
     const binding = loadNativeBinding();
@@ -3587,7 +3616,7 @@ Seen(n) :- kind(n, "identifier").
     });
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, root), false);
+      setCheckoutStarted(database, recordCheckout(database, root, "person"), false);
       settleAnalysisScopeReleases(databasePath);
       expect(probe).toHaveBeenCalledWith(legacy, toNamespacedPath(root), analysisScopeHome(databasePath), true);
       expect(database.$client.prepare("SELECT count(*) FROM analysis_scope_releases").pluck().get()).toBe(0);
@@ -3659,7 +3688,7 @@ Seen(n) :- kind(n, "identifier").
     const databasePath = join(`${root}-home`, "rerail.sqlite");
     const mount = join(`${root}-home`, "mount");
     const offline = `${mount}-offline`;
-    mkdirSync(mount, { recursive: true });
+    mkdirPrivate(mount, true);
     const store = join(mount, "legacy.sqlite");
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
     try {
@@ -3697,7 +3726,7 @@ Seen(n) :- kind(n, "identifier").
       database.transaction(tx => queueAnalysisScopeReleases(tx, blocked, databasePath));
       vi.stubEnv("RERAIL_CONTENT_STORE_PATH", available);
       expect((await scan(root, { databasePath })).status).toBe("completed");
-      setCheckoutStarted(database, recordCheckout(database, root), false);
+      setCheckoutStarted(database, recordCheckout(database, root, "person"), false);
 
       const binding = loadNativeBinding();
       const release = binding.deleteAnalysisScope;
@@ -3750,7 +3779,7 @@ Seen(n) :- kind(n, "identifier").
     git(root, "update-index", "--split-index");
     const shared = join(root, git(root, "rev-parse", "--shared-index-path"));
     const home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     const policy = join(home, "tracked.rerail");
     writeFileSync(policy, `#include "git.rerail"
 .policy "tracked" revision 1
@@ -3799,7 +3828,7 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
       "SELECT scope FROM analysis_scope_manifest WHERE scope = 'named:duplicates' OR scope LIKE 'pending:%'")).toEqual([]);
   });
 
-  it("discovers and approves worktree .rerail policies and reports their source spans", async () => {
+  it("discovers worktree .rerail policies and reports their source spans", async () => {
     const root = checkout();
     const databasePath = join(`${root}-home`, "rerail.sqlite");
     const policy = join(root, ".rerail", "rules", "call.rerail");
@@ -3810,18 +3839,19 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
     const options = { revision: "HEAD", analysisScope: "catalog", databasePath };
     const before = await scan(root, options);
     expect(before.status, JSON.stringify(before.failures)).toBe("completed");
+    expect(before.rules.find(row => row.ruleId === "find-call")).toMatchObject({ mode: "block" });
     const finding = before.violations.find(row => row.ruleId === "find-call");
     expect(finding).toMatchObject({ path: "f.py", start: { line: 1, column: 5 }, end: { line: 1, column: 9 }, mode: "log" });
-    expect(runRuleApproveCommand(["find-call", "--repo", root], () => "", { stdout: { write: () => true } }, databasePath)).toBe(0);
     writeFileSync(join(root, "f.py"), "# moved\nx = f(1)\n");
     git(root, "add", "f.py");
     git(root, "commit", "-qm", "shift the call");
     const after = await scan(root, options);
     expect(after.status, JSON.stringify(after.failures)).toBe("completed");
-    expect(after.violations.find(row => row.ruleId === "find-call")).toMatchObject({ start: { line: 2, column: 5 }, end: { line: 2, column: 9 }, mode: "block", fingerprint: finding!.fingerprint });
+    expect(after.rules.find(row => row.ruleId === "find-call")).toMatchObject({ mode: "block" });
+    expect(after.violations.find(row => row.ruleId === "find-call")).toMatchObject({ start: { line: 2, column: 5 }, end: { line: 2, column: 9 }, mode: "log", fingerprint: finding!.fingerprint });
   });
 
-  it("keeps --rules-ref policies, includes, approvals, and provenance pinned if the ref moves", async () => {
+  it("keeps --rules-ref policies, includes, and provenance pinned if the ref moves", async () => {
     const root = checkout();
     const databasePath = join(`${root}-home`, "rerail.sqlite");
     const policy = join(root, ".rerail/rules/ref.rerail");
@@ -3832,7 +3862,6 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
     git(root, "add", ".rerail/rules/ref.rerail", ".rerail/rules/lib/ref-data.rerail");
     git(root, "commit", "-qm", "approved policy");
     const approved = git(root, "rev-parse", "HEAD");
-    expect(runRuleApproveCommand(["ref-policy", "--repo", root], () => "", { stdout: { write: () => true } }, databasePath)).toBe(0);
     writeFileSync(include, '.decl ref_message(text: symbol)\nref_message("new include").\n');
     git(root, "add", ".rerail/rules/lib/ref-data.rerail");
     git(root, "commit", "-qm", "changed include");
@@ -3857,7 +3886,7 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
       expect.objectContaining({ ruleId: "needle", source: { ...provenance, id: "needle", packId: null } }),
       expect.objectContaining({ ruleId: "ref-policy", mode: "block", source: { ...provenance, id: ".rerail/rules/ref.rerail", packId: null } }),
     ]));
-    expect(old.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-policy", message: "approved include", mode: "block" })]));
+    expect(old.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-policy", message: "approved include", mode: "log" })]));
     const current = await scan(root, { ...options, rulesRef: "review-rules" });
     expect(current.status, JSON.stringify(current.failures)).toBe("completed");
     expect(current.rulesSource).toEqual({ ...provenance, commit: changed });
@@ -3892,7 +3921,7 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
     const databasePath = join(`${root}-home`, "rerail.sqlite");
     git(root, "remote", "add", "origin", "https://example.com/example/original.git");
     const db = openRerailDatabase(databasePath);
-    const registered = recordCheckout(db, root);
+    const registered = recordCheckout(db, root, "person");
     db.$client.close();
     git(root, "remote", "set-url", "origin", "https://example.com/example/renamed.git");
     const policy = join(root, "commit.rerail");
@@ -3944,7 +3973,7 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
   it("shares cold tree facts and one tape for multiple placements of the same blob", () => {
     const root = checkout();
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     for (const path of ["src", "copy", "ignored"]) {
       mkdirSync(join(root, path));
       writeFileSync(join(root, path, "call.py"), path === "ignored" ? "x = g(9)\n" : "x = f(1)\n");
@@ -3998,7 +4027,7 @@ Seen(@place(p, 1)) :- git_tree_file(_, _, p, _, _), git_tree_walk_complete(_, _)
 
   it("reuses reference bindings until the sibling setting changes, and links the sibling a decorator matches", () => {
     const root = checkout(), home = root + "-home";
-    mkdirSync(home);
+    mkdirPrivate(home);
     writeFileSync(join(root, "tasks.py"), "class Jobs:\n    @task\n    def run_one(self):\n        pass\n    def do_one(self):\n        pass\n");
     writeFileSync(join(root, "other.py"), "def unrelated():\n    pass\n");
     git(root, "add", "tasks.py", "other.py");
@@ -4006,7 +4035,7 @@ Seen(@place(p, 1)) :- git_tree_file(_, _, p, _, _), git_tree_walk_complete(_, _)
     const policy = join(home, "links.rerail");
     const evaluate = (decorator: string, phase: string) => {
       const settings = { siblingLinks: [{ decorator, name: { replace: "^run_", by: "do_" } }] };
-      writeFileSync(policy, `#include "core.rerail"\n#include "python/references.rerail"\n.policy "links" revision 1\n.language python\n.references ${JSON.stringify(settings)}\n.violation Linked(at: node) "sibling"\nLinked(n) :- reference_edge(n,_, "sibling").\n`);
+      writeFileSync(policy, `#include "core.rerail"\n#include "python/references.rerail"\n.policy "links" revision 1\n.language python\n.references ${JSON.stringify(settings)}\n.violation Linked(at: node) "sibling"\nLinked(n) :- reference_def(n, src), reference_edge(src, _, "sibling").\n`);
       const profile = join(home, phase);
       const script = 'import {runHeadlessScan} from "./src/cli/headless-scan.ts"; const [repo,rr,databasePath] = process.argv.slice(2); console.log(JSON.stringify(await runHeadlessScan({repo,rr:[rr],databasePath,scope:"repository",revision:"HEAD",analysisScope:"links",packs:[],version:"test"})));';
       const report = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-", root, policy, join(home, "home.sqlite")], {
@@ -4021,7 +4050,7 @@ Seen(@place(p, 1)) :- git_tree_file(_, _, p, _, _), git_tree_walk_complete(_, _)
         expect(trace).toMatch(/^\s*count\s+[1-9]\d*\s+rr\.embedded_program_hits$/mu);
         expect(trace).not.toMatch(/^\s*count\s+[1-9]\d*\s+(rr\.embedded_program_compiles|source_tape\.parses)$/mu);
       }
-      return [report.violations.map(v => v.path), policyWork(trace)];
+      return [report.violations.map(v => v.path), { ...policyWork(trace), files: stagedFiles(trace) }];
     };
     // Every file's references derived.
     expect(evaluate("never", "cold")).toEqual([[], expect.objectContaining({ files: 3 })]);
@@ -4064,7 +4093,7 @@ Seen(@place(p, 1)) :- git_tree_file(_, _, p, _, _), p != ".rerailignore", p != "
 .policy "references" revision 1
 .language python
 .violation Referenced(at: node) "reference"
-Referenced(src) :- reference_edge(src, _, _).
+Referenced(n) :- reference_def(n, src), reference_edge(src, _, _).
 `);
     const script = `
       import { runHeadlessScan } from "./src/cli/headless-scan.ts";
@@ -4091,10 +4120,18 @@ Referenced(src) :- reference_edge(src, _, _).
       const counters = new Map([...trace.matchAll(/^\s*count\s+(\d+)\s+([a-z._]+)$/gmu)].map(([, count, name]) => [name, Number(count)]));
       if (state !== "revisited") expect(counters.get("git.tree_decodes") ?? 0).toBe(["warm", "settings", "revisited"].includes(state) ? 0 : state === "cold" ? 3 : 2);
       expect(counters.get("source_ast.parses") ?? 0).toBe(0);
-      // Each file's references are derived once for its contents: on the first run, for a changed file, and for
-      // every file when the setting (the per-file part's constants, decision 0483 §3) changes.
+      // W's Rust reference graph (`python/references_w.rerail`, default by user decision 2026-11-27) runs in a staged
+      // phase that reuses its kept frame when nothing changed (`warm`, `revisited`) and summarizes all 8 files on a
+      // content or setting change (`memo_reads = false`, decision 0734). The policy's own per-file rules read unchanged
+      // files from the memo: 7 of 8 on an independent edit (`src/local.py`), and 6 of 8 when `src/b.py` changes
+      // `src/a.py`'s `reference_edge`.
       const work = policyWork(trace, "references");
-      expect(work.files, state).toBe(state === "cold" || state === "settings" ? 8 : ["warm", "revisited"].includes(state) ? 0 : 1);
+      expect(stagedFiles(trace), state).toBe(["warm", "revisited"].includes(state) ? 0 : 8);
+      expect(work.files, state).toBe(
+        state === "cold" || state === "settings" ? 8
+          : ["warm", "revisited"].includes(state) ? 0
+            : state === "independent" ? 1 : 2,
+      );
       // Nothing changed: no stratum of the links runs. A file changed: the links are maintained from it, none derived again.
       if (state === "warm") expect(work.run, state).toBe(0);
       if (["removed", "independent", "restored"].includes(state)) expect(work.again, state).toBe(0);
@@ -4120,12 +4157,9 @@ Referenced(src) :- reference_edge(src, _, _).
     evaluate("references-first", [references, walk], "restored");
     evaluate("references-first", [references, walk], "revisited", firstRevision);
     const store = join(root, "references-first/content.sqlite");
-    // What the named scope owns: the plans its manifests name, whose kept facts (decision 0401) live while one does.
-    const owned = () => queryContentStore<{ n: number }>(store, `
-      SELECT count(DISTINCT p.plan_digest) AS n FROM analysis_scope_manifest a
-      JOIN corpus_manifest_plans p USING(manifest_id)
-      WHERE a.scope='named:order'
-    `)[0]!.n;
+    // What the named scope owns: the manifests it holds, whose kept facts (decision 0401) live while one does.
+    const owned = () => queryContentStore<{ n: number }>(store,
+      "SELECT count(DISTINCT manifest_id) AS n FROM analysis_scope_manifest WHERE scope='named:order'")[0]!.n;
     expect(owned()).toBeGreaterThan(0);
     loadNativeBinding().deleteAnalysisScope(store, "order", false);
     expect(owned()).toBe(0);
@@ -4147,8 +4181,10 @@ Referenced(src) :- reference_edge(src, _, _).
 .policy "constructor" revision 1
 .language python
 ${fields ? '.references {"constructorFields":{"fieldToParameter":{"replace":"^state_","by":""}}}' : ""}
+.decl def_body(s: symbol, body: symbol)
+def_body(s, body) :- reference_def(n, s), node_text(n, body).
 .violation Field(at: node) "field resolves"
-Field(src) :- reference_edge(src, dst, "field"), node_text(dst, body), contains("def read", body).
+Field(n) :- reference_def(n, src), reference_edge(src, dst, "field"), def_body(dst, body), contains("def read", body).
 `);
       const report = await scan(root, { revision: "HEAD", analysisScope: "fields", rr: [policy] });
       expect(report.status, JSON.stringify(report.failures)).toBe("completed");
@@ -4182,8 +4218,10 @@ Field(src) :- reference_edge(src, dst, "field"), node_text(dst, body), contains(
 #include "python/references.rerail"
 .policy "method" revision 1
 .language python
+.decl def_return(s: symbol, body: symbol)
+def_return(s, body) :- reference_def(n, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement"), node_text(r, body).
 .violation Method(at: node, target: symbol) "{target}"
-Method(src, text) :- reference_edge(src, dst, "self"), node_text(dst, text).
+Method(n, body) :- reference_def(n, src), reference_edge(src, dst, "self"), def_return(dst, body).
 `);
     const script = `
       import { runHeadlessScan } from "./src/cli/headless-scan.ts";
@@ -4223,7 +4261,7 @@ Method(src, text) :- reference_edge(src, dst, "self"), node_text(dst, text).
   it.each(["loose", "packed"])("rechecks a %s tree after corruption and restoration with the same cache", (representation) => {
     const root = checkout();
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src/a.py"), "x = 1\n");
     git(root, "add", "src/a.py");
@@ -4322,7 +4360,7 @@ Unreadable(@place("tree", 1), why) :- git_tree_walk_error(_, _, _, why).
   it("retains language decisions across inventory batches and process restarts", () => {
     const root = checkout();
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     // More than two 4096-file batches. Only the Python file needs parsing.
     for (let i = 0; i < 8204; i++) writeFileSync(join(root, `unlisted-${i}.unlisted`), "");
     writeRule(root, "needle.json", {
@@ -4352,7 +4390,7 @@ Unreadable(@place("tree", 1), why) :- git_tree_walk_error(_, _, _, why).
   it("reopens the store after registry and parser version changes", () => {
     const root = checkout();
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     const priorPaths = ["a.py", "c.py", "d.py", "e.py", "f.py"];
     for (const [i, path] of priorPaths.entries()) writeFileSync(join(root, path), `a = f(${i})\n`);
     writeFileSync(join(root, "b.sample"), "b = g(2)\n");
@@ -4533,22 +4571,29 @@ LanguageKey(@place(path, 1), k) :- source_language_key(path, k, _).
     const root = checkout();
     const databasePath = join(`${root}-home`, "rerail.sqlite");
     const policy = join(root, "body.rerail");
-    for (const body of ["before", "after"]) {
+    const scope = `cwd:${analysisScopeHome(databasePath)}:${root}`;
+    const manifests = () => queryContentStore<{ manifest_id: number }>(scanContentStore(databasePath),
+      "SELECT manifest_id FROM analysis_scope_manifest WHERE scope = ? ORDER BY manifest_id", [scope]).map(row => row.manifest_id);
+    const run = async (body: string) => {
       writeFileSync(policy, `.policy "same-set" revision 1\n.decl marker(value: symbol)\nmarker("${body}").\n.violation Seen(at: span, value: symbol) "{value}"\nSeen(@place("result", 1), value) :- marker(value).\n`);
       const report = await scan(root, { databasePath, rr: [policy] });
       expect(report.status, JSON.stringify(report.failures)).toBe("completed");
       expect(report.violations.map(finding => finding.message)).toEqual([body]);
-    }
-    const sets = queryContentStore(scanContentStore(databasePath),
-      "SELECT count(DISTINCT lane) AS lanes FROM analysis_scope_manifest JOIN corpus_manifests USING(manifest_id) WHERE scope = ? AND policy <> lane GROUP BY policy",
-      [`cwd:${analysisScopeHome(databasePath)}:${root}`]);
-    expect(sets).toEqual([{ lanes: 2 }]);
+    };
+    await run("before");
+    const beforeManifests = manifests();
+    expect(beforeManifests.length).toBeGreaterThan(0);
+    await run("after");
+    const afterManifests = manifests();
+    expect(afterManifests.length).toBeGreaterThan(beforeManifests.length);
+    await run("before");
+    expect(manifests()).toEqual(afterManifests);
   });
 
   it.each(["configured", "rr"])("reports a corrupt selected blob and keeps other %s findings", async policy => {
     const root = checkout();
     const home = `${root}-home`;
-    mkdirSync(home);
+    mkdirPrivate(home);
     writeFileSync(join(root, "b.py"), "b = NEEDLE\n");
     git(root, "add", "b.py");
     git(root, "commit", "-qm", "second source");

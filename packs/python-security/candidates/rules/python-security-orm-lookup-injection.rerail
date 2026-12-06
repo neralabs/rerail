@@ -79,7 +79,7 @@ sec_fhit("olkF", v, o) :- olk_name_arg(c, v, _), !sec_checked_expr(v), !olk_guar
     !sec_echk_any("sec", v).
 sec_fhit("olkF", v, g) :- olk_name_arg(c, v, _), !sec_checked_expr(v), !olk_guarded(c, v), olk_live(c), olk_str(v, _),
     sec_egate("sec", "olks", v, g).
-sec_gin(g, o) :- olk_name_arg(_, v, _), olk_str(v, o), sec_egate("sec", "olks", v, g).
+sec_gin(d, g, o) :- olk_name_arg(_, v, _), olk_str(v, o), sec_egate("sec", "olks", v, g), docof(v, d).
 // olk_live(c): sink call c is outside test code and under no `if <user>.is_staff:`.
 .decl olk_live(c: node)
 olk_live(c) :- (olk_splat(c, _, _) ; olk_name_arg(c, _, _)), docof(c, d), !sec_test_doc(d), !olk_staff_if(c).
@@ -175,7 +175,7 @@ olk_qs_head(p, "T") :- kind(p, "identifier"), text(p, x), look(p, x, g), olk_qs_
 olk_qs_head(p, q) :- kind(p, "call"), sec_rorig(p, "olkq", q).
 sec_bpass("olkq", c, a, q) :- call_arg(c, _, _, a), unparen(a, w), olk_qs(w, q).
 sec_bret("olkq", g, q) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), unparen(v, w), olk_qs(w, q).
-sec_bres(cat("RN|", a)) :- olk_rel_name(a).
+sec_bres(cat("RN|", a)) :- olk_rel_name(_, a).
 // olk_qs_hook_param(g, x): g is a DRF or django-filter hook the framework calls with a queryset as parameter x: a
 // method of a subclass (python/names' class_anc) of a filter backend overriding `filter_queryset(self, request,
 // queryset, view)`, or of another framework class (a generic view, a pagination class, a FilterSet) overriding
@@ -191,15 +191,15 @@ olk_filter_backend("rest_framework.filters.BaseFilterBackend"). olk_filter_backe
 olk_filter_backend("rest_framework.filters.SearchFilter").
 olk_filter_backend("django_filters.rest_framework.DjangoFilterBackend").
 olk_filter_backend("django_filters.rest_framework.backends.DjangoFilterBackend").
-// olk_rel_name(a): attribute a is a related manager of a model of this file: the `related_name` of a ForeignKey or
+// olk_rel_name(d, a): attribute a is a related manager of a model of document d: the `related_name` of a ForeignKey or
 // ManyToManyField, `<model>_set` for a model with one and no related_name, or a ManyToManyField's own name. By name:
 // another file's `obj.<a>` reads it as the origin `RN|<a>`.
-.decl olk_rel_name(a: symbol)
-olk_rel_name(a) :- olk_rel_field(_, _, v, _), call_arg(v, -1, "related_name", r), str(r, a), a != "+",
-    !contains("%(", a).
-olk_rel_name(a) :- olk_rel_field(k, _, v, _), !call_arg(v, -1, "related_name", _), field(k, "name", nn), text(nn, n),
-    a = cat(@lower(n), "_set").
-olk_rel_name(a) :- olk_rel_field(_, a, _, "m2m").
+.decl olk_rel_name(d: doc, a: symbol) staged
+olk_rel_name(d, a) :- olk_rel_field(k, _, v, _), call_arg(v, -1, "related_name", r), str(r, a), a != "+",
+    !contains("%(", a), docof(k, d).
+olk_rel_name(d, a) :- olk_rel_field(k, _, v, _), !call_arg(v, -1, "related_name", _), field(k, "name", nn), text(nn, n),
+    a = cat(@lower(n), "_set"), docof(k, d).
+olk_rel_name(d, a) :- olk_rel_field(k, a, _, "m2m"), docof(k, d).
 // olk_rel_field(k, x, v, how): model class k of the run declares relation x = v, a ForeignKey ("fk") or a
 // ManyToManyField ("m2m").
 .decl olk_rel_field(k: node, x: symbol, v: node, how: symbol)
@@ -215,27 +215,29 @@ olk_rel_q("django.db.models.fields.related.ManyToManyField", "m2m").
 .decl olk_staff_if(n: node)
 olk_staff_if(n) :- py_if(_, t, b), within(n, b), olk_reads_staff(t), !olk_negated_staff(t).
 // olk_xstaff(g): the def whose symbol is g only staff reach: it is admin-only (lib/security's sec_xadmin_fn), or every
-// call of it the call graph sees comes from such a function, two levels deep (python/calls' calls, by symbol).
-.decl olk_xstaff(g: symbol) cross_file
+// call of it the call graph sees comes from such a function, two levels deep (sec_calls_at, by symbol).
+.decl olk_xstaff(g: symbol) cross_file staged
 olk_xstaff(gq) :- olk_xstaff1(gq).
-olk_xstaff(gq) :- calls(_, gq), !olk_xopen1(gq).
-.decl olk_xopen1(g: symbol) cross_file
-olk_xopen1(gq) :- calls(fq, gq), !olk_xstaff1(fq).
-.decl olk_xstaff1(g: symbol) cross_file
+olk_xstaff(gq) :- sec_calls_at(_, _, gq), !olk_xopen1(gq).
+.decl olk_xopen1(g: symbol) cross_file staged
+olk_xopen1(gq) :- sec_calls_at(_, fq, gq), !olk_xstaff1(fq).
+.decl olk_xstaff1(g: symbol) cross_file staged
 olk_xstaff1(gq) :- sec_xadmin_fn(gq).
-olk_xstaff1(gq) :- calls(_, gq), !olk_xopen0(gq).
-.decl olk_xopen0(g: symbol) cross_file
-olk_xopen0(gq) :- calls(fq, gq), !sec_xadmin_fn(fq).
+olk_xstaff1(gq) :- sec_calls_at(_, _, gq), !olk_xopen0(gq).
+.decl olk_xopen0(g: symbol) cross_file staged
+olk_xopen0(gq) :- sec_calls_at(_, fq, gq), !sec_xadmin_fn(fq).
 // olk_xstaff_at(c): sink call c, by its term, sits in such a function. olk_xstaff_src(k): source k is read in one,
 // or under `if <user>.is_staff:` (olk_src_staff_if, in its file).
-.decl olk_xstaff_at(c: symbol) cross_file
-olk_xstaff_at(ct) :- (olk_splat(c, _, _) ; olk_name_arg(c, _, _)), nearest(c, g, fdef), pt_def(g, gq), olk_xstaff(gq),
-    pt_tm(c, ct).
-.decl olk_xstaff_src(k: symbol) cross_file
-olk_xstaff_src(k) :- sec_src_fn(k, gq), olk_xstaff(gq).
-olk_xstaff_src(k) :- olk_src_staff_if(k).
-.decl olk_src_staff_if(k: symbol)
-olk_src_staff_if(k) :- sec_key(s, k), olk_staff_if(s).
+.decl olk_sink_fn_at(d: doc, c: symbol, g: symbol) staged
+olk_sink_fn_at(d, ct, gq) :- (olk_splat(c, _, _) ; olk_name_arg(c, _, _)), nearest(c, g, fdef), pt_def(g, gq),
+    pt_tm(c, ct), docof(c, d).
+.decl olk_xstaff_at(c: symbol) cross_file staged
+olk_xstaff_at(ct) :- olk_sink_fn_at(_, ct, gq), olk_xstaff(gq).
+.decl olk_xstaff_src(k: symbol) cross_file staged
+olk_xstaff_src(k) :- sec_src_fn(_, k, gq), olk_xstaff(gq).
+olk_xstaff_src(k) :- olk_src_staff_if(_, k).
+.decl olk_src_staff_if(d: doc, k: symbol) staged
+olk_src_staff_if(d, k) :- sec_key(s, k), olk_staff_if(s), docof(s, d).
 .decl olk_staff_attr(a: symbol)
 olk_staff_attr("is_staff"). olk_staff_attr("is_superuser").
 // olk_reads_staff(e): e is or contains `<x>.is_staff` / `<x>.is_superuser`.
@@ -250,13 +252,15 @@ olk_negated_staff(t) :- py_if(_, t, _), has(t, n, "not_operator"), olk_reads_sta
 // ---- keys checked against an allow-list ------------------------------------------------------------------------------
 // olk_xcleared(a): splat a, by its term, expands a request mapping whose every key the function reading it checks
 // against an allow-list (olk_src_cleared, in the source's file).
-.decl olk_xcleared(a: symbol) cross_file
-olk_xcleared(at) :- olk_splat(_, a, _), olk_keys(a, o), sec_xres(o, k), olk_src_cleared(k), pt_tm(a, at).
-// olk_src_cleared(k): the function that reads source k checks every key of a mapping read off the same request
+.decl olk_splat_key_at(d: doc, a: symbol, o: symbol) staged
+olk_splat_key_at(d, at, o) :- olk_splat(_, a, _), olk_keys(a, o), pt_tm(a, at), docof(a, d).
+.decl olk_xcleared(a: symbol) cross_file staged
+olk_xcleared(at) :- olk_splat_key_at(_, at, o), sec_xres(o, k), olk_src_cleared(_, k).
+// olk_src_cleared(d, k): the function that reads source k checks every key of a mapping read off the same request
 // mapping, by its text (`request.GET`): olk_keys_checked.
-.decl olk_src_cleared(k: symbol)
-olk_src_cleared(k) :- sec_key(s2, k), text(s2, t), nearest(s2, h, fscope), olk_keys_checked(h, m), olk_keys(m, k1),
-    sec_key(s1, k1), text(s1, t), nearest(s1, h, fscope).
+.decl olk_src_cleared(d: doc, k: symbol) staged
+olk_src_cleared(d, k) :- sec_key(s2, k), text(s2, t), nearest(s2, h, fscope), olk_keys_checked(h, m), olk_keys(m, k1),
+    sec_key(s1, k1), text(s1, t), nearest(s1, h, fscope), docof(s2, d).
 // olk_keys_checked(h, m): scope h checks every key of mapping m: `for k in m: if k not in ALLOWED: raise` (also
 // `m.keys()`, `for k, v in m.items()`, a return instead of the raise), `set(m) - ALLOWED`, `set(m) <= ALLOWED`,
 // `set(m).issubset(ALLOWED)`, the same on `m.keys()`.
@@ -307,12 +311,12 @@ olk_ref(r, h, x) :- kind(r, "identifier"), text(r, x), nearest(r, h, fscope), !o
 olk_str(e, o) :- sec_start(e, o).
 olk_str(e, o) :- sec_stepg(e, a), olk_str(a, o).
 olk_str(e, g) :- sec_stepq("olks", e, a, g), olk_str(a, _).
-sec_gin(g, o) :- sec_stepq("olks", e, a, g), olk_str(a, o).
+sec_gin(d, g, o) :- sec_stepq("olks", e, a, g), olk_str(a, o), docof(e, d).
 olk_str(e, o) :- attr_of(e, b, a), sec_validated_attr(a), kind(b, "identifier"), text(b, x), look(b, x, h),
     sec_holder_call(h, x, c), call_arg(c, _, _, v), olk_str(v, o).
 olk_str(r, o) :- olk_sin(r, o), olk_ref(r, h, x), !sec_nchk_any("olk", h, x).
 olk_str(r, g) :- olk_sin(r, _), olk_ref(r, h, x), sec_ngate("olk", "olks", h, x, g).
-sec_gin(g, o) :- olk_sin(r, o), olk_ref(r, h, x), sec_ngate("olk", "olks", h, x, g).
+sec_gin(d, g, o) :- olk_sin(r, o), olk_ref(r, h, x), sec_ngate("olk", "olks", h, x, g), docof(r, d).
 olk_str(c, o) :- sec_rorig(c, "olks", o).
 // olk_sin(r, o): name r reads o before its checks: a value bound to it, a parameter's, a route's.
 .decl olk_sin(r: node, o: symbol)
@@ -320,18 +324,20 @@ olk_sin(r, o) :- kind(r, "identifier"), text(r, x), look(r, x, h), sec_bind(h, x
 olk_sin(r, o) :- sec_porig(r, "olks", _, _, o).
 olk_sin(r, k) :- sec_param_ref(r, g, x), sec_route_param(g, x, p), sec_key(p, k).
 // The functions holding this rule's sinks: a validator-named helper that itself filters or orders is no check.
-sec_sink_fn(gq) :- olk_name_arg(c, _, q), sec_bres(q), nearest(c, g, fdef), pt_def(g, gq).
-sec_sink_fn(gq) :- olk_splat(c, _, q), sec_bres(q), nearest(c, g, fdef), pt_def(g, gq).
+.decl olk_sink_q_fn_at(d: doc, q: symbol, g: symbol) staged
+olk_sink_q_fn_at(d, q, gq) :- (olk_name_arg(c, _, q) ; olk_splat(c, _, q)), nearest(c, g, fdef), pt_def(g, gq),
+    docof(c, d).
+sec_sink_fn(gq) :- olk_sink_q_fn_at(_, q, gq), sec_bres(q).
 // Across files: what a call passes unchecked, what a function returns unchecked; a check call of the run passes it
 // through a gate (sec_egate of lib/security's "sec" checks).
 sec_froute("olks", "seg"). sec_froute("olks", "free").
 sec_fpass("olks", c, a, o) :- call_arg(c, _, _, a), olk_str(a, o), !sec_checked_expr(a), !sec_echk_any("sec", a).
 sec_fpass("olks", c, a, g) :- call_arg(c, _, _, a), olk_str(a, _), !sec_checked_expr(a), sec_egate("sec", "olks", a, g).
-sec_gin(g, o) :- call_arg(_, _, _, a), olk_str(a, o), !sec_checked_expr(a), sec_egate("sec", "olks", a, g).
+sec_gin(d, g, o) :- call_arg(_, _, _, a), olk_str(a, o), !sec_checked_expr(a), sec_egate("sec", "olks", a, g), docof(a, d).
 sec_fctx("olks", c, o) :- call_arg(c, _, _, a), olk_str(a, o).
 sec_fret("olks", g, o) :- olk_ret(g, v), olk_str(v, o), !sec_echk_any("sec", v).
 sec_fret("olks", g, eg) :- olk_ret(g, v), olk_str(v, _), sec_egate("sec", "olks", v, eg).
-sec_gin(eg, o) :- olk_ret(g, v), olk_str(v, o), sec_egate("sec", "olks", v, eg).
+sec_gin(d, eg, o) :- olk_ret(g, v), olk_str(v, o), sec_egate("sec", "olks", v, eg), docof(v, d).
 .decl olk_ret(g: node, v: node)
 olk_ret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), !sec_checked_expr(v).
 
@@ -343,14 +349,14 @@ olk_ret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef
 olk_keys(e, k) :- sec_source(e, _), sec_key(e, k).
 olk_keys(e, o) :- sec_stepg(e, a), olk_key_step(e), olk_keys(a, o).
 olk_keys(e, g) :- sec_stepq("olkk", e, a, g), olk_key_step(e), olk_keys(a, _).
-sec_gin(g, o) :- sec_stepq("olkk", e, a, g), olk_key_step(e), olk_keys(a, o).
+sec_gin(d, g, o) :- sec_stepq("olkk", e, a, g), olk_key_step(e), olk_keys(a, o), docof(e, d).
 olk_keys(t, o) :- kind(t, "dictionary"), child(t, p, _), kind(p, "pair"), field(p, "key", k), olk_str(k, o).
 olk_keys(t, o) :- kind(t, "dictionary"), child(t, sp, _), kind(sp, "dictionary_splat"), child(sp, a, 0),
     olk_keys(a, o).
 olk_keys(t, o) :- kind(t, "dictionary_comprehension"), field(t, "body", p), field(p, "key", k), olk_str(k, o).
 olk_keys(r, o) :- olk_kin(r, o), olk_ref(r, h, x), !sec_nchk_any("olk", h, x).
 olk_keys(r, g) :- olk_kin(r, _), olk_ref(r, h, x), sec_ngate("olk", "olkk", h, x, g).
-sec_gin(g, o) :- olk_kin(r, o), olk_ref(r, h, x), sec_ngate("olk", "olkk", h, x, g).
+sec_gin(d, g, o) :- olk_kin(r, o), olk_ref(r, h, x), sec_ngate("olk", "olkk", h, x, g), docof(r, d).
 olk_keys(c, o) :- sec_rorig(c, "olkk", o).
 // olk_kin(r, o): name r reads keys o before its checks: a value bound to it, keys stored into it, a parameter's, a
 // FastAPI route's dict parameter.
@@ -363,12 +369,12 @@ olk_kin(r, k) :- sec_param_ref(r, g, x), sec_route_param(g, x, p), olk_dict_para
 .decl olk_dict_param(g: node, p: node)
 olk_dict_param(g, p) :- sig_param(g, p, _, _, _, an, _), text(an, t), match("(typing\\.)?(Optional\\[)?\\s*(dict|Dict|Any)\\b.*", t).
 // A Django view's capture holds keys when its parameter is so annotated (olk_dict_q, in the view's file).
-.decl olk_dict_q(g: symbol, x: symbol)
-olk_dict_q(gq, x) :- olk_dict_param(g, p), sig_param(g, p, nm, _, _, _, _), text(nm, x), pt_def(g, gq).
-sec_xparam("olkk", gq, x, k) :- sec_xdj_param(gq, x, k, _), olk_dict_q(gq, x).
+.decl olk_dict_q(d: doc, g: symbol, x: symbol) staged
+olk_dict_q(d, gq, x) :- olk_dict_param(g, p), sig_param(g, p, nm, _, _, _, _), text(nm, x), pt_def(g, gq), docof(g, d).
+sec_xparam("olkk", gq, x, k) :- sec_xdj_param(gq, x, k, _), olk_dict_q(_, gq, x).
 sec_fpass("olkk", c, a, o) :- call_arg(c, _, _, a), olk_keys(a, o), !sec_checked_expr(a), !sec_echk_any("sec", a).
 sec_fpass("olkk", c, a, g) :- call_arg(c, _, _, a), olk_keys(a, _), !sec_checked_expr(a), sec_egate("sec", "olkk", a, g).
-sec_gin(g, o) :- call_arg(_, _, _, a), olk_keys(a, o), !sec_checked_expr(a), sec_egate("sec", "olkk", a, g).
+sec_gin(d, g, o) :- call_arg(_, _, _, a), olk_keys(a, o), !sec_checked_expr(a), sec_egate("sec", "olkk", a, g), docof(a, d).
 sec_fctx("olkk", c, o) :- call_arg(c, _, _, a), (olk_keys(a, o) ; olk_str(a, o)).
 sec_fret("olkk", g, o) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), olk_keys(v, o).
 // olk_key_step(e): the steps that keep a mapping's keys: reading off it (`.dict()`, `.copy()`, `["filters"]`,

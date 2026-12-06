@@ -389,7 +389,10 @@ pub const CALL_ALL_SAME: u8 = 4;
 const SITE_ROUNDS: usize = 12;
 
 /// A call's node as a site of `Fb::assumed` (its version for uniform arguments), apart from a condition's node.
+#[cfg(target_pointer_width = "64")]
 const SITE: usize = 1 << 40;
+#[cfg(not(target_pointer_width = "64"))]
+const SITE: usize = 1 << 30;
 
 const NOT_AGREED: &str = "conditions taken as agreed that are not:";
 
@@ -637,7 +640,9 @@ const ONE_TRIES: usize = 8;
 /// and its address, plus offsets, is otherwise only read through, compared, or passed to a callee (`built`) that
 /// writes nothing through it, or which returns it (`Func::ret_from`; the call's result then is of it). Every other use
 /// (kept in a variable, passed to a block, cast) may write it. And the argument `f`'s returns are all of.
-fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>, Option<u32>, HashSet<(u32, u32)>) {
+type OneVars = (HashSet<(u32, u32)>, Vec<bool>, Option<u32>, HashSet<(u32, u32)>);
+
+fn one_vars(f: &Func, built: &[Option<Func>]) -> OneVars {
     #[derive(Clone, Copy, PartialEq)]
     enum Of {
         No,
@@ -1641,8 +1646,10 @@ struct Fb<'a, 't> {
     /// The loops being built, innermost last: the variables that die with each (`dies_with`), and its masks of every
     /// lane still in it (its body's first, its step's). A lane not in such a mask has left the loop and reads none of
     /// those variables again: `assign` writes one whole under it.
-    loop_scope: Vec<(HashSet<(u64, u32)>, Vec<V>)>,
+    loop_scope: Vec<LoopScope>,
 }
+
+type LoopScope = (HashSet<(u64, u32)>, Vec<V>);
 
 impl<'a, 't> Fb<'a, 't> {
     #[allow(clippy::too_many_arguments)]
@@ -4315,12 +4322,12 @@ impl<'a, 't> Fb<'a, 't> {
         let r = match self.uniform.get(&k) {
             // Each pointer uniform here, but those it takes in lanes: the version for it.
             Some(&one) if kept_lanes(one) => {
-                let r = self.call_to(one, &xs, rm, rs, advance);
+                let r = self.call_to(one, xs, rm, rs, advance);
                 result(self, one);
                 r
             }
             // The version in lanes tests whether they are one itself (`function`), returning no structure.
-            Some(_) if !m.is_agg() && self.inside.contains(&k) => self.call_to(k, &xs, rm, rs, advance),
+            Some(_) if !m.is_agg() && self.inside.contains(&k) => self.call_to(k, xs, rm, rs, advance),
             Some(&one) if !lanes.is_empty() && !apart => {
                 // Each pointer in lanes the same in every running lane (each lane's equal to the first's): the
                 // version of the callee with them uniform, else the callee.
@@ -4358,7 +4365,7 @@ impl<'a, 't> Fb<'a, 't> {
                 var.map_or(NONE, |var| self.read(var))
             }
             _ => {
-                let r = self.call_to(k, &xs, rm, rs, advance);
+                let r = self.call_to(k, xs, rm, rs, advance);
                 result(self, k);
                 r
             }

@@ -678,6 +678,9 @@ impl Guests {
     /// guest's grammar is that dialect's label, as `guest` names what a document is parsed as; its nodes are placed
     /// through the segments (`Placement::Segments`). `None` where the host embeds no program (no script, `lang="coffee"`).
     fn program(&mut self, host: &Document, at: i64, via: crate::code_rule_dsl::language::Via, role: &str) -> Result<Option<Document>, String> {
+        if let Some(image) = host.facts.programs.as_ref().and_then(|record| record.iter().find(|image| image.via == via)) {
+            return self.placed_program(host, Some(at), via, role, Held::kept(image), None);
+        }
         let Some(program) = embedded(host, &mut |root, source| crate::code_rule_dsl::embed::embedder(via).build(root, source, &|| false).into_iter().collect()).into_iter().next() else { return Ok(None) };
         self.placed_program(host, Some(at), via, role, Held::made(program), None)
     }
@@ -928,8 +931,29 @@ pub fn remake(host: Document, chain: &[(i64, GuestDoc)], shape: syntax::Shape) -
     for (key, guest) in chain {
         let got = made.admit(&mut docs, guest.at, &guest.grammar, &parses)?;
         let Got::New(_) = got else { return Ok(None) };
+        let tape_in_file = docs
+            .last()
+            .and_then(|d| d.guest.as_deref())
+            .and_then(|g| match &g.made {
+                Made::Tape { places } => places.first().map(|here| (here.host, here.place.clone())),
+                _ => None,
+            })
+            .map(|(host_key, place)| {
+                match docs
+                    .iter()
+                    .find(|d| d.key == host_key)
+                    .and_then(|h| h.guest.as_deref())
+                    .filter(|h| h.made != Made::File)
+                {
+                    Some(h) => h.in_file.then(place),
+                    None => place,
+                }
+            });
         if let Some(doc) = docs.last_mut() {
             doc.key = u32::try_from(*key).map_err(|e| e.to_string())?;
+            if let (Some(in_file), Some(g)) = (tape_in_file, doc.guest.as_mut()) {
+                Arc::make_mut(g).in_file = in_file;
+            }
         }
     }
     Ok(docs.pop().filter(|_| !chain.is_empty()))
@@ -995,9 +1019,8 @@ impl Recording {
         let (path, guest) = made.get(&key)?.clone()?;
         let mut chain = vec![(key, guest)];
         // A guest inside a guest (a string in a parsed annotation): its host is a guest made before it.
-        while let Some(host_key) = Some(i64::from(rerail_blocks::located::Located(chain[0].1.at).doc()))
-            && let Some(host) = made.get(&host_key)
-        {
+        while let Some(host) = made.get(&rerail_blocks::located::Located::key_wide(chain[0].1.at)) {
+            let host_key = rerail_blocks::located::Located::key_wide(chain[0].1.at);
             let (_, guest) = host.clone()?;
             chain.insert(0, (host_key, guest));
         }

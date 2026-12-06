@@ -34,47 +34,38 @@
 //   targets(m), stub_file(d), future_annotations(d), typing_only(n) (python/upgrade, python/upgrade-typing)
 
 // ---- strings read as types ---------------------------------------------------------------------------------------
-.decl str_type(e: node, s0: node)
-str_type(e, s0) :- parsed_in(e, s0), type_ctx(e).
-str_type(e, s0) :- xhost(e, s0), type_ctx(e).
-str_type(e, s0) :- xhost(e, s0), taa_value(s0).
-// xstr(s): a string in the file's own tree (a fragment has no module node) that Ruff reads as a type, outside
-// annotations; one of adjacent strings is parsed as their whole.
-.decl xstr(s: node)
-xstr(s) :- type_ctx(s), str_node(s), !ann_ctx(s), !concat_part(s), docof(s, d), modnode(d, _).
-xstr(s) :- taa_value(s).
-// taa_value(s): `TypeAliasType("X", "…")`'s value, positional or `value=`: a type, as Ruff reads it.
-.decl taa_value(s: node)
-taa_value(s) :- kind(c, "call"), field(c, "function", f0), unparen(f0, f), typing_sym(f, "TypeAliasType"),
-    up_arg(c, 1, s), str_node(s), !concat_part(s).
-taa_value(s) :- kind(c, "call"), field(c, "function", f0), unparen(f0, f), typing_sym(f, "TypeAliasType"),
-    up_kwarg(c, "value", ka), field(ka, "value", v), unparen(v, s), str_node(s), !concat_part(s).
-// xhost(e, s0): e is in the tree parsed from xstr s0, or from a string nested in it.
-.decl xhost(e: node, s0: node)
-xhost(e, s0) :- xstr(s0), parsed(s0, "annotation", r), (e = r ; within(e, r)).
-xhost(e, s0) :- xhost(s, s0), str_node(s), type_ctx(s), parsed(s, "annotation", r), (e = r ; within(e, r)).
+// Inside the annotation context (`ann_tree`, decision 0597): every node in a parsed type string's tree, skipping
+// `Literal[…]` arguments and `Annotated[T, …]` metadata.
+.decl ann_tctx_stop(p: node, c: node)
+ann_tctx_stop(s, c) :- (kind(s, "subscript") ; kind(s, "generic_type")), child(s, h, 0),
+    (kind(h, "identifier") ; kind(h, "attribute")), text(h, t), (t = "Literal" ; suffix(".Literal", t)),
+    child(s, c, i), i > 0.
+ann_tctx_stop(s, c) :- annotated_arg(s, a, i), i > 0, child(s, c, _), (c = a ; within(a, c)).
+.decl ann_tctx(e: node)
+ann_tctx(r) :- ann_tree(r, _).
+ann_tctx(c) :- ann_tctx(p), child(p, c, _), !ann_tctx_stop(p, c).
+.decl ann_tref(e: node, x: symbol, de: symbol)
+ann_tref(e, x, x) :- ann_tctx(e), ast_name(e, x).
+ann_tref(e, x, de) :- ann_tctx(e), kind(e, "attribute"), dotted_expr(e, de), head_name(e, h), ast_name(h, x).
+.decl ann_tref_q(e: node, q: symbol)
+ann_tref_q(e, q) :- ann_tref(e, _, _), look(e, x, s), ibind(s, x, q).
+ann_tref_q(e, cat(q, @slice(de, strlen(x), strlen(de)))) :- ann_tref(e, x, de), kind(e, "attribute"),
+    head_name(e, h), look(h, x, s), ibind(s, x, q).
+.decl ann_tsub_ref(s: node, h: node)
+ann_tsub_ref(s, h) :- ann_tctx(s), tsub(s, h, 0, _).
+.context annotation of python roots ann_tree exports ann_tctx, ann_tref, ann_tref_q, ann_tsub_ref
+.from annotation ann_tctx as str_ann_ctx, ann_tref as str_ann_ref, ann_tref_q as str_ann_q, ann_tsub_ref as str_ann_sub
 
-// ---- names in them -----------------------------------------------------------------------------------------------
-// xwalk(e, x, s): name e (x) of an xhost tree is looked up in scope s: the string's own scope, then the function
-// and module scopes around it (class bodies skipped), up to the first that binds x.
-.decl xwalk(e: node, x: symbol, s: node)
-xwalk(e, x, s) :- xhost(e, s0), ast_name(e, x), expr_ctx(e, "load"), nearest(s0, s, lscope), kind(s, k), scope(k).
-xwalk(e, x, p) :- xwalk(e, x, s), !bound_in(s, x), nearest(s, p, lfscope).
-// xsym(e, q): e (a name, or an attribute on one) names q through an import of the scope its head lands on.
-.decl xsym(e: node, q: symbol)
-xsym(e, q) :- xwalk(e, x, s), bound_in(s, x), ibind(s, x, q).
-xsym(e, cat(q, @slice(de, strlen(x), strlen(de)))) :- kind(e, "attribute"), dotted_expr(e, de), head_name(e, h),
-    ast_name(h, x), xsym(h, q).
+.decl str_type(e: node, s0: node)
+str_type(e, s0) :- str_ann_ctx(e), ann_in(e, s0).
 .decl head_name(e: node, h: node)  // h is the name attribute chain e starts with
 head_name(e, h) :- attr_of(e, o, _), (kind(o, "identifier"), h = o ; head_name(o, h)).
 
 // ---- interface ---------------------------------------------------------------------------------------------------
 .decl str_typing_ref(e: node, x: symbol)
-str_typing_ref(e, x) :- str_type(e, _), (ast_name(e, _) ; kind(e, "attribute")), str_sym(e, q), split_dot(q, m, x),
-    typing_mod(m).
-.decl str_sym(e: node, q: symbol)  // e's qualified name: names' for an annotation's tree, xsym for the others
-str_sym(e, q) :- parsed_in(e, _), pyi_sym(e, q), !str_global(e, _, _).
-str_sym(e, q) :- xhost(e, _), xsym(e, q), !str_global(e, _, _).
+str_typing_ref(e, x) :- str_ann_ref(e, _, _), str_sym(e, q), split_dot(q, m, x), typing_mod(m).
+.decl str_sym(e: node, q: symbol)  // e's qualified name: annotation context lookup, overridden by module binding
+str_sym(e, q) :- str_ann_q(e, q), !str_global(e, _, _).
 // A string type is a forward reference to Ruff (in_string_type_definition): a name the module binds reads the
 // module's binding after the walk, whatever the scopes around the string bind (python/upgrade's global_site). Only
 // a name the module leaves unbound is looked up from the string's own scope, as above.
@@ -85,16 +76,15 @@ str_sym(e, q) :- str_gname(e, q0, "import"), str_gexport(e, q0, q).
 str_sym(e, q0) :- str_gname(e, q0, "import"), !str_gexport(e, q0, _).
 str_sym(e, q) :- str_gname(e, q, "def").
 .decl str_global(e: node, site: node, x: symbol)  // e's head x reads the module's binding at site
-str_global(e, site, x) :- str_type(e, s0), (ast_name(e, x) ; kind(e, "attribute"), head_name(e, h), ast_name(h, x)),
-    docof(s0, d), modnode(d, m), global_site(m, x, site).
+str_global(e, site, x) :- str_ann_ref(e, x, _), ann_in(e, s0), docof(s0, d), modnode(d, m), global_site(m, x, site).
 .decl str_gname(e: node, q: symbol, how: symbol)  // the qualified name e spells through that binding
 str_gname(e, cat(r, @slice(de, strlen(x), strlen(de))), how) :- str_global(e, site, x), site_root(site, r, how),
-    dotted_expr(e, de).
+    str_ann_ref(e, _, de).
 .decl str_gexport(e: node, q0: symbol, q: symbol)  // q0 ("m.x") is module m's export x, q (as upgrade's up_export)
-str_gexport(e, q0, q) :- str_gname(e, q0, "import"), split_dot(q0, m, x), str_type(e, s0), docof(s0, d),
-    doc(d, p, _), py_names__reads_at(p, m), py_names__exports(m, x, q).
+str_gexport(e, q0, q) :- str_gname(e, q0, "import"), str_type(e, s0), docof(s0, d),
+    doc(d, p, _), py_names__asked_at(p, q0), py_names__resolved(q0, q).
 .decl str_typing_sub(s: node, x: symbol)
-str_typing_sub(s, x) :- str_type(s, _), tsub(s, h, 0, _), str_typing_ref(h, x).
+str_typing_sub(s, x) :- str_ann_sub(s, h), str_typing_ref(h, x).
 .decl str_rewritable(e: node, m: number)
 str_rewritable(e, m) :- str_type(e, s0), want(m), docof(s0, d),
     (stub_file(d) ; targets(m) ; targets(7), future_annotations(d), typing_only(s0)).

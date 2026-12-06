@@ -74,7 +74,7 @@ fn_text(s, f) :- returns(s, _), annotation(s, a), text(s, st), text(a, at), chil
 annotation(s, a) :- kind(s, "call_signature"), field(s, "return_type", a).
 annotation(s, a) :- kind(s, "construct_signature"), field(s, "type", a).
 .decl line_indent(n: node, d: symbol)  // the blanks that start the line n starts on
-line_indent(n, d) :- sole_signature(n, _), docof(n, c), line(n, l), split_line(c, l, x), match("(?s)(?<d>[ \\t]*).*", x).
+line_indent(n, d) :- sole_signature(n, _), docof(n, c), node_line_number(n, l), document_line_by_number(c, l, ln), line_text(ln, x), match("(?s)(?<d>[ \\t]*).*", x).
 .decl head_params(i: node, p: symbol)  // the interface's own type parameters, kept on the alias
 head_params(i, p) :- kind(i, "interface_declaration"), field(i, "type_parameters", t), text(t, p).
 head_params(i, "") :- kind(i, "interface_declaration"), !field(i, "type_parameters", _).

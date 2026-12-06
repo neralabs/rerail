@@ -53,7 +53,7 @@ impl Num {
             group[ITEMS as usize] = u64::from(count);
             for i in g * 64..((g + 1) * 64).min(n) {
                 if ix.named(t.code(i)) {
-                    if count % SAMPLE == 0 {
+                    if count.is_multiple_of(SAMPLE) {
                         samples.push(g as u32);
                     }
                     group[0] |= 1 << (i % 64);
@@ -424,7 +424,7 @@ const NL_SAMPLE: usize = 512;
 #[inline(always)]
 fn newlines(b: &[u8]) -> u32 {
     let mut n = 0u32;
-    let mut chunks = b.chunks_exact(16);
+    let (chunks, remainder) = b.as_chunks::<16>();
     #[cfg(target_arch = "aarch64")]
     // SAFETY: NEON is the target's baseline; each load is a chunk's 16 bytes. At most 32 steps a sample: no lane
     // carries.
@@ -433,7 +433,7 @@ fn newlines(b: &[u8]) -> u32 {
         let nlv = vdupq_n_u8(b'\n');
         let mut acc = vdupq_n_u8(0);
         let mut k = 0;
-        for c in chunks.by_ref() {
+        for c in chunks {
             acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(c.as_ptr()), nlv));
             k += 1;
             if k == 255 {
@@ -445,10 +445,10 @@ fn newlines(b: &[u8]) -> u32 {
         n += u32::from(vaddlvq_u8(acc));
     }
     #[cfg(not(target_arch = "aarch64"))]
-    for c in chunks.by_ref() {
+    for c in chunks {
         n += c.iter().filter(|&&x| x == b'\n').count() as u32;
     }
-    n + chunks.remainder().iter().filter(|&&x| x == b'\n').count() as u32
+    n + remainder.iter().filter(|&&x| x == b'\n').count() as u32
 }
 
 /// Byte `x`'s line and column by the source's text: its sample's newline count and the newlines after it to `x`;

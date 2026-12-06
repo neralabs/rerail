@@ -1,7 +1,7 @@
 //! Small replay host. All SQLite adapters and codecs come from production sources.
 // The engine's sources keep their own layout: the lab's `cargo fmt` checks only the lab's.
 #[rustfmt::skip]
-#[path = "../../../../native/crates/facts_base/src/code_rule_dsl/profile/clock.rs"]
+#[path = "../../../../native/crates/prof/src/code_rule_dsl/sql_frame/clock.rs"]
 mod clock;
 #[cfg(test)]
 use clock::thread_cpu_ns;
@@ -97,6 +97,50 @@ pub mod post_c;
 pub mod residency;
 
 mod code_rule_dsl;
+
+/// Minimal shim for the engine's `rerail_prof::code_rule_dsl::logic::profile` entry points referenced by
+/// production modules compiled directly into this standalone lab.
+#[allow(dead_code)]
+pub(crate) mod rerail_prof {
+    pub(crate) mod code_rule_dsl {
+        pub(crate) mod logic {
+            pub(crate) mod profile {
+                use std::any::{Any, TypeId};
+                use std::collections::HashMap;
+                use std::sync::{Arc, LazyLock, Mutex};
+
+                pub(crate) fn shared<T: Default + Send + Sync + 'static>() -> Arc<T> {
+                    static MAP: LazyLock<Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>> =
+                        LazyLock::new(|| Mutex::new(HashMap::new()));
+                    let mut m = MAP.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = m
+                        .entry(TypeId::of::<T>())
+                        .or_insert_with(|| Arc::new(T::default()));
+                    Arc::clone(entry).downcast::<T>().expect("type matches")
+                }
+
+                pub(crate) fn setting<T>(read: impl FnOnce() -> T) -> T {
+                    read()
+                }
+
+                #[cfg(test)]
+                pub(crate) struct Caller;
+                #[cfg(test)]
+                pub(crate) struct Guard;
+                #[cfg(test)]
+                impl Caller {
+                    pub(crate) fn enter(&self) -> Guard {
+                        Guard
+                    }
+                }
+                #[cfg(test)]
+                pub(crate) fn caller() -> Caller {
+                    Caller
+                }
+            }
+        }
+    }
+}
 
 mod store {
     pub(super) struct Store {

@@ -579,7 +579,7 @@ fn reader_regions(body: &str, rn: &ReaderNest) -> Result<Vec<(usize, usize, Opti
             out.push((row, k, None));
         }
     }
-    if picked.len() < 1 {
+    if picked.is_empty() {
         return Err("no tail".into());
     }
     Ok(out)

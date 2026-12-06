@@ -72,6 +72,16 @@ fn scan_arm(form: &str) -> Option<&'static str> {
     })
 }
 
+/// A witness form's arm of its part's enum (`rerail_jp_part::Witnessed`).
+fn witness_arm(form: &str) -> Option<&'static str> {
+    Some(match form {
+        "Search<KeyLed>" => "Search",
+        "Group" => "Group",
+        "Mixed" => "Mixed",
+        _ => return None,
+    })
+}
+
 /// Why a part's name is none the generator builds: a kind of no family, a keyed or scan part of no form it has, a
 /// form on a part of none.
 pub fn check(name: &str) -> Result<(), String> {
@@ -81,7 +91,7 @@ pub fn check(name: &str) -> Result<(), String> {
     }
     match (k, form(name)) {
         ("Probe" | "Anti" | "Semi" | "Agg", Some(f)) if keyed_arm(f).is_some() => Ok(()),
-        ("Witness", Some("Search<KeyLed>")) => Ok(()),
+        ("Witness", Some(f)) if witness_arm(f).is_some() => Ok(()),
         ("Scan", Some(f)) if scan_arm(f).is_some() => Ok(()),
         ("Probe" | "Anti" | "Semi" | "Agg" | "Scan" | "Witness", _) => Err(format!("{name:?}: a {k} of no form it is built in")),
         (_, None) => Ok(()),
@@ -100,12 +110,14 @@ fn part_code(name: &str, i: usize) -> (String, String, String) {
     let arm = form(name).and_then(match k {
         "Scan" => scan_arm,
         "Probe" | "Anti" | "Semi" | "Agg" => keyed_arm,
+        "Witness" => witness_arm,
         _ => no_arm,
     });
     match (k, arm) {
         ("Pass", _) => ("P::Pass".to_owned(), "P::Pass".to_owned(), "Pass".to_owned()),
         ("Scan", Some(a)) => (format!("P::Scan(S::{a}(a{i}))"), format!("P::Scan(S::{a}(_))"), name.to_owned()),
         ("Agg", Some(a)) => (format!("P::Agg(A::{a}(a{i}))"), format!("P::Agg(A::{a}(_))"), name.to_owned()),
+        ("Witness", Some(a)) => (format!("P::Witness(W::{a}(a{i}))"), format!("P::Witness(W::{a}(_))"), name.to_owned()),
         (_, Some(a)) => (format!("P::{k}(K::{a}(a{i}))"), format!("P::{k}(K::{a}(_))"), name.to_owned()),
         _ => (format!("P::{k}(a{i})"), format!("P::{k}(_)"), name.to_owned()),
     }
@@ -361,7 +373,7 @@ pub fn classes(chains: &[Vec<String>], kernels_of: &[Vec<String>], why: &str, in
     }
     f.push_str(&format!("// Made by: join-gen {invocation}\n"));
     f.push_str("// Each chain of parts in their forms a class (`Join<(..., Emit)>`, its own type), in its crate (`rerail-jc`'s); `run`\n// the one of a run's parts.\n\n");
-    f.push_str("#[allow(unused_imports)]\nuse crate::parts::{AggKeyed as A, Clock, EmitForm, EmitSetup, Keyed as K, Part as P, STEPS_MOST, Scans as S};\n\n");
+    f.push_str("#[allow(unused_imports)]\nuse crate::parts::{AggKeyed as A, Clock, EmitForm, EmitSetup, Keyed as K, Part as P, STEPS_MOST, Scans as S, Witnessed as W};\n\n");
     f.push_str("/// The chains of parts, each in its form, a CPU class is built of (`Part::name`'s).\npub const BUILT: &[&[&str]] = &[\n");
     for c in chains {
         f.push_str(&line(c));
@@ -380,7 +392,7 @@ pub fn classes(chains: &[Vec<String>], kernels_of: &[Vec<String>], why: &str, in
     let mut mods: BTreeMap<&String, String> = BTreeMap::new();
     let mut uses: BTreeMap<&String, BTreeSet<String>> = BTreeMap::new();
     let mut forms: BTreeMap<&String, BTreeSet<String>> = BTreeMap::new();
-    let mut keyed: BTreeMap<&String, (bool, bool, bool)> = BTreeMap::new();
+    let mut keyed: BTreeMap<&String, (bool, bool, bool, bool)> = BTreeMap::new();
     for (i, c) in chains.iter().enumerate() {
         let code: Vec<(String, String, String)> = c.iter().enumerate().map(|(j, n)| part_code(n, j)).collect();
         let args: Vec<String> = c.iter().enumerate().map(|(j, n)| if n == "Pass" { "&()".to_owned() } else { format!("a{j}") }).collect();
@@ -392,6 +404,7 @@ pub fn classes(chains: &[Vec<String>], kernels_of: &[Vec<String>], why: &str, in
         k.0 |= c.iter().any(|n| matches!(kind(n), "Probe" | "Anti" | "Semi"));
         k.1 |= c.iter().any(|n| kind(n) == "Agg");
         k.2 |= c.iter().any(|n| kind(n) == "Scan");
+        k.3 |= c.iter().any(|n| kind(n) == "Witness");
         mods.entry(at).or_default().push_str(&format!(
             "\npub mod c{i} {{\n    use super::*;\n\n    pub fn run<K2: Clock, F: EmitForm>(parts: &[P<'_>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K2, emit: &EmitSetup<'_, F>) -> bool {{\n        let [{}] = parts else {{ return false }};\n        rerail_jp_chain::run_chain!(counts, clock; {}, (Emit<F>, emit));\n        true\n    }}\n}}\n",
             code.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", "),
@@ -414,7 +427,7 @@ pub fn classes(chains: &[Vec<String>], kernels_of: &[Vec<String>], why: &str, in
             lib.push_str(&format!("use rerail_join_site::{{{}}};\n", fts.iter().map(String::as_str).collect::<Vec<_>>().join(", ")));
         }
         lib.push_str("use rerail_jp_chain::{Clock, STEPS_MOST};\nuse rerail_jp_emit::{Emit, EmitForm, EmitSetup};\n");
-        let (k, a, sc) = keyed[*at];
+        let (k, a, sc, wt) = keyed[*at];
         let mut part_uses = vec!["Part as P", "SLOTS"];
         if a {
             part_uses.insert(0, "AggKeyed as A");
@@ -424,6 +437,9 @@ pub fn classes(chains: &[Vec<String>], kernels_of: &[Vec<String>], why: &str, in
         }
         if sc {
             part_uses.push("Scans as S");
+        }
+        if wt {
+            part_uses.push("Witnessed as W");
         }
         lib.push_str(&format!("use rerail_jp_part::{{{}}};\n", part_uses.join(", ")));
         for fam in fs {

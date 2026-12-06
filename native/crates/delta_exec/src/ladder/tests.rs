@@ -319,7 +319,8 @@ fn r8_a_closure_keeps_every_invariant() {
 /// stratified).
 #[test]
 fn r8_refusals_are_named() {
-    for (text, why) in [("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part")] {
+    {
+        let (text, why) = ("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part");
         let (mut bench, atoms) = bench();
         let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
         assert!(e.contains("refused") && e.contains(why), "{text}: {e}");

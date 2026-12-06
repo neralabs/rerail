@@ -68,7 +68,7 @@ impl<'a> Checks<'a> {
         // Each byte's class: the places that take it (none: class 0).
         let mut sigs: Vec<Vec<usize>> = vec![Vec::new()];
         let mut class = [0u8; 256];
-        for b in 0..256usize {
+        for (b, slot) in class.iter_mut().enumerate() {
             let sig: Vec<usize> = (0..places.len()).filter(|&p| places[p].contains(&(b as u8))).collect();
             if sig.is_empty() {
                 continue;
@@ -80,7 +80,7 @@ impl<'a> Checks<'a> {
                     sigs.len() - 1
                 }
             };
-            class[b] = k as u8;
+            *slot = k as u8;
         }
         let classes = sigs.len();
         let mut next = vec![255u8; states * classes];

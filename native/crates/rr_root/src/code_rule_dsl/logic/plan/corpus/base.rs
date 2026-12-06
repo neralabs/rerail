@@ -327,7 +327,7 @@ impl ProgramFields for Summary {
 /// whose outputs read the snapshot's metadata alone and no setting (the selected commit may have no tree to read the
 /// file from). `masked` are `programs` as the run's keys read them (`masked`). The run's: its key and its record's
 /// summary read the file as `settings_as_read` does (`combined_with_settings`), without the program (t33 K4).
-pub fn run_settings(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, options: &serde_json::Value) -> Result<(Vec<(String, String)>, bool)> {
+pub fn run_settings(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, options: &serde_json::Value) -> Result<(Vec<(String, String)>, bool, rerail_blocks::vector::Vector<[u8; 32]>)> {
     let flags: Vec<String> = options.get("env").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let metadata_without_env = if options.get("workspaceLanguagePaths").is_some() {
         true
@@ -340,8 +340,13 @@ pub fn run_settings(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32
     } else {
         false
     };
+    let primed = if !metadata_without_env {
+        super::git::prime_root(root)?
+    } else {
+        rerail_blocks::vector::Vector::new()
+    };
     let settings = crate::code_rule_dsl::logic::settings::settings_with_file(root, &flags, !metadata_without_env).map_err(Error::Plan)?;
-    Ok((settings, metadata_without_env))
+    Ok((settings, metadata_without_env, primed))
 }
 
 /// The program `programs` combine to, as `changes` combines them: the root's settings (`<root>/rerail.env`, the `env`
@@ -850,6 +855,9 @@ pub fn tail_passes<'s>(mut p: crate::code_rule_dsl::logic::program_image::manage
         p.program(&mut spaces);
         drop(spacing);
         spaces_report = Some(spaces.report);
+        // Re-collect regex span patterns over the combined program so `extensible` library relations extended by
+        // packed policies contribute their span kinds to `rx_spans`.
+        p.program(&mut preparation::lowering_tail::SpanPatterns { library: None });
     }
     if matches!(tail, Tail::One) {
         p = requests_where_documents_are(p)?;
@@ -2195,12 +2203,13 @@ pub fn withheld(mut found: CorpusFiles, root: &Path, options: &serde_json::Value
 }
 
 /// The files a run of `options` reads before its scope: the `inputFiles` it is given (it reads those alone), else the
-/// corpus under `root` (`corpus_files`).
+/// corpus under `root` (`corpus_files`), less those the host names as holding secrets (`withheld`).
 pub fn run_listing(root: &Path, options: &serde_json::Value) -> Result<CorpusFiles> {
-    match options.get("inputFiles").and_then(serde_json::Value::as_array) {
-        Some(files) => Ok(classified(files.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect(), root)),
-        None => corpus_files(root),
-    }
+    let found = match options.get("inputFiles").and_then(serde_json::Value::as_array) {
+        Some(files) => classified(files.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect(), root),
+        None => corpus_files(root)?,
+    };
+    withheld(found, root, options)
 }
 
 /// A run's documents when it is given its files (`inputFiles`: `supplied`), in the order given, and the grammar it
@@ -2468,6 +2477,9 @@ pub fn run_fact_image(source: &str, root: &Path, options: &serde_json::Value) ->
 /// `run_fact_image`, with the memo plans its run (and the phases it ran) recorded manifests of: what a later run that
 /// reuses its image in memory (a Git view's inventory) owns again for its own scope (`own_recorded_manifests`).
 pub fn run_fact_image_planned(source: &str, root: &Path, options: &serde_json::Value) -> Result<(Vec<u8>, Vector<[u8; 32]>)> {
+    // Not a phase's own run, where one is under way or prepared ahead (`phases::Ahead::apart`): run whole, its
+    // prepared program neither taking nor overwriting the phase's ahead slot (as `constants::derive`).
+    let _apart = phases::Ahead::apart();
     let store = if keeps_store() { phases::reading_store() } else { None };
     let _reading = store.as_ref().map(|store| store.hold_collection()).transpose()?;
     let (program, program_entry) = combined::embedded_program(source, store.as_deref())?;
@@ -2476,10 +2488,13 @@ pub fn run_fact_image_planned(source: &str, root: &Path, options: &serde_json::V
     let mut image = Vec::new();
     let report = run_handed(&[key.as_str()], Some(&program), None, root, None, Path::new(""), "program",
         Binding::Cpu, 1 << 18, &Typing::default(), options, Some(&mut image), FactPhase { program_entry, _run: std::marker::PhantomData })?;
-    let mut plans = report.plans.clone();
-    plans.extend(report.phase_runs.iter().flat_map(|r| r.report.plans.iter().copied()));
-    plans.sort();
-    plans.dedup();
+    let mut seen = std::collections::HashSet::new();
+    let mut plans = Vector::new();
+    for plan in report.plans.iter().copied().chain(report.phase_runs.iter().flat_map(|r| r.report.plans.iter().copied())) {
+        if seen.insert(plan) {
+            plans.push(plan);
+        }
+    }
     Ok((image, plans))
 }
 
@@ -2535,6 +2550,9 @@ pub fn git_files(root: &Path) -> Option<(Vec<String>, usize)> {
             if git_dirs.iter().any(|d| n.starts_with(d)) {
                 return true;
             }
+            if n.file_name().is_some_and(|name| name == ".gitignore" || name == ".rerailignore") {
+                return false;
+            }
             let Ok(relative) = n.strip_prefix(&real) else { return true };
             let relative = relative.to_string_lossy();
             let inside = format!("{relative}/");
@@ -2569,14 +2587,131 @@ pub fn git_files(root: &Path) -> Option<(Vec<String>, usize)> {
         let mut read: Vec<PathBuf> = vec![real.clone(), work.join(".git"), own.join("HEAD"), own.join("index")];
         read.extend(real.ancestors().filter(|d| d.starts_with(work) && *d != real.as_path()).map(|d| d.join(".gitignore")));
         read.extend(["HEAD", "refs", "packed-refs", "config", "info"].iter().map(|f| common.join(f)));
-        let watched: Vec<String> = [&real, work, own, common].iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let read: Vec<String> = read.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let record = reuse::encode_lists(&[&cursors[..], &watched[..], &read[..]]);
-        let mut files = (*overlays as u64).to_le_bytes().to_vec();
-        files.extend(reuse::encode_lists(&[&under[..]]));
-        observe(|o| o.put_run_record(&key, &record, &files));
+        // Decision 0400: a small root's cursor (`L<gen>`) checks only paths the observer keeps entries for. Observe
+        // the Git metadata paths in `read` and the non-ignored directories under `real` so subsequent runs notice new
+        // untracked files, new subdirectories, ignore-file edits, and index/ref updates.
+        let listed_ok = !cursors.iter().any(|c| c.starts_with('L'))
+            || observe_git_files_for_listings(&real, common, &read, under);
+        if listed_ok {
+            let watched: Vec<String> = [&real, work, own, common].iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            let read: Vec<String> = read.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            let record = reuse::encode_lists(&[&cursors[..], &watched[..], &read[..]]);
+            let mut files = (*overlays as u64).to_le_bytes().to_vec();
+            files.extend(reuse::encode_lists(&[&under[..]]));
+            observe(|o| o.put_run_record(&key, &record, &files));
+        }
     }
     found.filter(|(under, _)| !under.is_empty())
+}
+
+/// Observes the Git metadata in `read` and every non-ignored directory under `real` in the observer's kept entries so
+/// a listing-checked root (decision 0400, cursor `L<gen>`) catches new files, new directories, ignore edits, and
+/// index/ref updates without running `git status`. Returns `false` if the tree exceeds `LIST_MAX` directories (the
+/// record is then skipped and the root will use the OS journal once populated).
+fn observe_git_files_for_listings(real: &Path, common: &Path, read: &[PathBuf], under: &[String]) -> bool {
+    use crate::content_store::observe::{Kind, Observer};
+    const MAX_DIRS: usize = 20_000;
+    let refs_dir = common.join("refs");
+    let info_dir = common.join("info");
+    // Observe every metadata path in `read` (files by digest so racy writes still validate cleanly, missing paths as
+    // `Kind::Missing`, and `refs`/`info` directories recursively so branch/exclude updates are seen).
+    let mut meta_dirs: Vec<PathBuf> = Vec::new();
+    observe(|o| {
+        for p in read {
+            if p == real {
+                continue;
+            }
+            if *p == refs_dir || *p == info_dir {
+                meta_dirs.push(p.clone());
+                continue;
+            }
+            if o.kind(p) == Kind::File {
+                let _ = o.digest(p);
+            }
+        }
+    });
+    while let Some(dir) = meta_dirs.pop() {
+        let Some(listing) = observe(|o| o.listing(&dir)) else { continue };
+        for (name, is_dir) in listing.iter() {
+            let child = dir.join(name);
+            if *is_dir {
+                meta_dirs.push(child);
+            } else {
+                observe(|o| {
+                    if o.kind(&child) == Kind::File {
+                        let _ = o.digest(&child);
+                    }
+                });
+            }
+        }
+    }
+    // Collect ancestor directories of every file Git sees so a tracked file inside an ignored directory is still watched.
+    let mut tracked_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for rel in under {
+        let mut cur = rel.as_str();
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if !tracked_dirs.insert(parent.to_owned()) {
+                break;
+            }
+            cur = parent;
+        }
+    }
+    // Best-effort Git ignore matcher so gitignored directories (e.g. custom venvs/outputs) are not walked.
+    let repo = gix::open(real).ok();
+    let index = repo.as_ref().and_then(|r| r.index_or_empty().ok());
+    let mut excludes = repo.as_ref().zip(index.as_ref()).and_then(|(r, idx)| {
+        r.excludes(idx, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped).ok()
+    });
+    let work_prefix = repo.as_ref().and_then(|r| r.workdir()).and_then(|w| dunce::canonicalize(w).ok()).and_then(|w| real.strip_prefix(&w).ok().map(slashed)).unwrap_or_default();
+    let within = |path: &Path| !path.is_symlink() || dunce::canonicalize(path).is_ok_and(|p| p.starts_with(real));
+    let mut level = vec![real.to_path_buf()];
+    let mut seen_dirs = 0usize;
+    while !level.is_empty() {
+        seen_dirs += level.len();
+        if seen_dirs > MAX_DIRS {
+            return false;
+        }
+        let read_listings = Observer::listings_all(|f| observe(|o| f(o)), &level);
+        let mut next = Vec::new();
+        let mut ignore_files = Vec::new();
+        for (dir, listing) in level.into_iter().zip(read_listings) {
+            let Some(listing) = listing else { continue };
+            for (name, is_dir, is_file) in listing {
+                if is_file && (name == ".gitignore" || name == ".rerailignore") {
+                    ignore_files.push(dir.join(&name));
+                    continue;
+                }
+                if !is_dir || name == ".git" {
+                    continue;
+                }
+                let child = dir.join(&name);
+                if !within(&child) {
+                    continue;
+                }
+                let rel = child.strip_prefix(real).map(slashed).unwrap_or_default();
+                let tracked = tracked_dirs.contains(&rel);
+                if !tracked && !listed_directory(&name) {
+                    continue;
+                }
+                if !tracked && let Some(ex) = excludes.as_mut() {
+                    let repo_rel = if work_prefix.is_empty() { rel.clone() } else { format!("{work_prefix}/{rel}") };
+                    if ex.at_path(Path::new(&repo_rel), Some(gix::index::entry::Mode::DIR)).ok().is_some_and(|p| p.is_excluded()) {
+                        continue;
+                    }
+                }
+                next.push(child);
+            }
+        }
+        if !ignore_files.is_empty() {
+            observe(|o| {
+                for f in &ignore_files {
+                    let _ = o.digest(f);
+                }
+            });
+        }
+        level = next;
+    }
+    true
 }
 
 /// Whether the corpus lists files under a directory of this name: every one but those the host's walk never enters
@@ -2599,8 +2734,6 @@ pub fn site_directory(root: &Path) -> bool {
 /// it ignores, such as fetched fixtures), the walk. None lists a file under a directory `listed_directory` refuses, but
 /// in a site directory (`site_directory`).
 pub fn corpus_listing(root: &Path) -> Result<Vec<(String, Option<&'static str>)>> {
-    let enters: fn(&str) -> bool = if site_directory(root) { |_| true } else { listed_directory };
-    let entered = |relative: &str| relative.rsplit_once('/').is_none_or(|(dirs, _)| dirs.split('/').all(enters));
     install_git_inventory();
     if let Some(files) = crate::git_workspace::snapshot::scan_files(root, ThreadStore::git_reads().as_deref()) {
         use crate::git_workspace::snapshot::InventoryError;
@@ -2608,8 +2741,14 @@ pub fn corpus_listing(root: &Path) -> Result<Vec<(String, Option<&'static str>)>
             InventoryError::Source(reason) => Error::Plan(reason),
             InventoryError::Cache(error) => Error::Cache(error),
         })?;
+        // Check `site_directory` after `scan_files` so `git::inventory`'s `prime_root` populates the root tree cache
+        // before `o.listing(root)` inspects it (otherwise a warm frame hit decodes the root tree once eagerly).
+        let enters: fn(&str) -> bool = if site_directory(root) { |_| true } else { listed_directory };
+        let entered = |relative: &str| relative.rsplit_once('/').is_none_or(|(dirs, _)| dirs.split('/').all(enters));
         return Ok(files.into_iter().filter(|(relative, _)| entered(relative)).map(|(relative, grammar)| (relative, grammar.as_deref().and_then(crate::code_rule_dsl::language::label_named))).collect());
     }
+    let enters: fn(&str) -> bool = if site_directory(root) { |_| true } else { listed_directory };
+    let entered = |relative: &str| relative.rsplit_once('/').is_none_or(|(dirs, _)| dirs.split('/').all(enters));
     let paths = match git_files(root) {
         Some((under, overlays)) => {
             let listed: Vec<String> = under.into_iter().filter(|p| entered(p)).collect();

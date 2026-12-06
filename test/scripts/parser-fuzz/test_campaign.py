@@ -6,12 +6,15 @@ import contextlib
 import hashlib
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from . import campaign
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/dev"))
+
+from parser_fuzz import campaign
 
 
 def options(out):
@@ -200,3 +203,7 @@ class CampaignTest(unittest.TestCase):
             self.assertEqual(cfg["targets"], ["json", "aot-json"])
             self.assertEqual((out / "aot-json/seeds" / seed_sha).read_bytes(), seed_data)
             self.assertEqual((out / "aot-json/corpus" / sample_sha1).read_bytes(), sample)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -710,17 +710,17 @@ impl StageDigests {
             for v in row {
                 match v {
                     Value::Str(t) => {
-                        h.update([b's']);
+                        h.update(*b"s");
                         h.update((t.len() as u64).to_le_bytes());
                         h.update(t.as_bytes());
                     }
                     Value::Int(i) => {
-                        h.update([b'i']);
+                        h.update(*b"i");
                         h.update(i.to_le_bytes());
                     }
                     other => {
                         let s = format!("{other:?}");
-                        h.update([b's']);
+                        h.update(*b"s");
                         h.update((s.len() as u64).to_le_bytes());
                         h.update(s.as_bytes());
                     }
@@ -994,9 +994,9 @@ impl StageDigests {
                                 ranges.reserve(prel.rows);
                                 for i in 0..prel.rows {
                                     let start = key_buf.len() as u32;
-                                    for c in 1..prel.width {
+                                    for (c, &ty) in types.iter().enumerate().take(prel.width).skip(1) {
                                         let v = prel.col(c)[i];
-                                        let val = match types[c] {
+                                        let val = match ty {
                                             col::TEXT => tids.of(v)?,
                                             col::PATH => rerail_blocks::located::path(
                                                 tids.of(i64::from(rerail_blocks::located::path_atom(v)))?,
@@ -1016,9 +1016,9 @@ impl StageDigests {
                                 ranges.reserve(prel.rows);
                                 for i in 0..prel.rows {
                                     let start = key_buf.len() as u32;
-                                    for c in 1..prel.width {
+                                    for (c, &ty) in types.iter().enumerate().take(prel.width).skip(1) {
                                         let v = prel.col(c)[i];
-                                        if types[c] == col::TEXT {
+                                        if ty == col::TEXT {
                                             let s = image
                                                 .checked_string(v as u32)
                                                 .map_err(|err| StoreError::Invalid(format!("a corpus memo entry {err}")))?;
@@ -1299,16 +1299,16 @@ fn rel_rows_digest(rows: &[Vec<crate::code_rule_dsl::logic::front::Value>]) -> [
         for v in row {
             match v {
                 Value::Str(s) => {
-                    h.update([b's']);
+                    h.update(*b"s");
                     h.update((s.len() as u64).to_le_bytes());
                     h.update(s.as_bytes());
                 }
                 Value::Int(i) => {
-                    h.update([b'i']);
+                    h.update(*b"i");
                     h.update(i.to_le_bytes());
                 }
                 Value::Branded(a) => {
-                    h.update([b'b']);
+                    h.update(*b"b");
                     h.update(a.value().to_le_bytes());
                 }
             }

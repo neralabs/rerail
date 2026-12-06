@@ -1289,7 +1289,7 @@ impl<'a> P<'a> {
     /// store them.
     #[cfg(test)]
     fn write(&self, v: &V) -> R<Tape> {
-        self.write_into(v, &mut crate::sink()).map(crate::written)
+        Self::write_into(self.src, &self.evs, v, &mut crate::sink()).map(crate::written)
     }
 
     /// [`write`](Self::write), the writer finished by `finish`.

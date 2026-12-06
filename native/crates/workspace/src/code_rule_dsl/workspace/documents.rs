@@ -255,7 +255,10 @@ pub(super) fn current_version(state: &WorkspaceState, path: &str) -> Option<File
 
 /// The exact current version of `path`, loaded from the resident copy, the document cache, the
 /// store, or a reparse of the stored source.
-pub(super) fn source(state: &mut WorkspaceState, path: &str) -> Result<Arc<crate::code_rule_dsl::tape::Text>> {
+pub(super) fn source(
+    state: &mut WorkspaceState,
+    path: &str,
+) -> Result<Arc<crate::code_rule_dsl::tape::Text>> {
     let version = current_version(state, path)
         .ok_or_else(|| invalid(format!("{path} is not a file of this workspace")))?;
     if let Some(document) = state.documents.get(&version) {
@@ -280,14 +283,19 @@ pub(super) fn source(state: &mut WorkspaceState, path: &str) -> Result<Arc<crate
         .objects
         .get(&version.source)
         .ok_or_else(|| invalid(format!("{path}'s current source is not in the store")))?;
-    let bytes = storage.store.get_source(objects.source).map_err(super::api::store_unavailable)?;
+    let bytes = storage
+        .store
+        .get_source(objects.source)
+        .map_err(super::api::store_unavailable)?;
     if HashKey::sha256(&bytes) != version.source {
         return Err(invalid(format!(
             "{path}'s stored source is not its current version"
         )));
     }
     Ok(Arc::new(
-        String::from_utf8(bytes).map_err(|_| invalid(format!("{path} is not UTF-8")))?.into(),
+        String::from_utf8(bytes)
+            .map_err(|_| invalid(format!("{path} is not UTF-8")))?
+            .into(),
     ))
 }
 
@@ -608,7 +616,10 @@ pub(super) fn resolve(state: &mut WorkspaceState, reference: &NodeReference) -> 
         .kind_name(doc.transducer_kind(reference.ordinal))
         .unwrap_or("")
         .to_owned();
-    let lines = LineTable::new(&document.source, crate::code_rule_dsl::lines::terminators(document.language));
+    let lines = LineTable::new(
+        &document.source,
+        crate::code_rule_dsl::lines::terminators(document.language),
+    );
     Ok(json!({
         "path": reference.path,
         "ordinal": reference.ordinal,

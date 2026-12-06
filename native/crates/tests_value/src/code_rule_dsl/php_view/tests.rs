@@ -414,7 +414,11 @@ fn templates_parse_clean_and_read_the_source() {
 
 /// `phpcs-squiz-php-eval`'s JSON document, as the PHP pack shipped it: every `eval` construct.
 fn squiz_php_eval() -> crate::code_rule_dsl::CompiledCodeRuleDsl {
-    crate::code_rule_dsl::rule_api::compile(oracle!("php/php_view/json-rules/phpcs-squiz-php-eval.json"), "json", CAPABILITIES)
+    crate::code_rule_dsl::rule_api::compile(
+        oracle!("php/php_view/json-rules/phpcs-squiz-php-eval.json"),
+        "json",
+        CAPABILITIES,
+    )
     .unwrap_or_else(|error| panic!("{}", error.reason))
 }
 
@@ -427,7 +431,11 @@ fn violation_lines(result: &Value, source: &str) -> Vec<usize> {
         .iter()
         .map(|violation| {
             let start = violation["span"]["startByte"].as_u64().expect("start") as usize;
-            crate::code_rule_dsl::lines::line_of(source, crate::code_rule_dsl::language::GrammarDialect::Php, start)
+            crate::code_rule_dsl::lines::line_of(
+                source,
+                crate::code_rule_dsl::language::GrammarDialect::Php,
+                start,
+            )
         })
         .collect()
 }

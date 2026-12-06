@@ -55,11 +55,8 @@
 RedirectInTry(c, x, t) :- nrt_api_call(c, x), docof(c, d), nrt_next_doc(d), nrt_swallowing_try(t, b),
     nrt_throws_into(c, b), !nrt_client_callback(c, x), !nrt_ends_in(t, x).
 // nrt_next_doc(d): document d is in a package that uses Next.js: the nearest package.json above it lists next
-// (dependencies, devDependencies or peerDependencies), not only an import that names next/navigation. Declared
-// across files, and read by every finding at its own document: RedirectHelperInTry reads another file's helper
-// (nrt_redirects), and the findings are written out together, so a finding read per file would hand its node to the
-// cross-file part.
-.decl nrt_next_doc(d: number) cross_file
+// (dependencies, devDependencies or peerDependencies), not only an import that names next/navigation.
+.decl nrt_next_doc(d: doc)
 nrt_next_doc(d) :- doc(d, p, _), package_for(p, dir), nrt_next_pkg(dir).
 .decl nrt_next_pkg(dir: symbol)
 nrt_next_pkg(dir) :- package_field(dir, k, _),
@@ -76,10 +73,10 @@ nrt_client_callback(c, x) :- nrt_api_call(c, x), (x = "redirect" ; x = "permanen
     program(d, p), directive(p, _, "use client"), nearest(c, f, fn_scope), nearest(f, g, fn_scope),
     !kind(g, "program").
 
-.violation RedirectHelperInTry(at: node, g: symbol, x: symbol, t: node, p: symbol, ol: number)
-    "`{g}()` is called inside the try block at line {t.line} and can call `{x}()` ({p}:{ol}), but that try's catch neither rethrows the caught error nor calls `unstable_rethrow(err)`. `{x}()` works by throwing a Next.js control-flow error, so when `{g}()` redirects the catch swallows it and the code after the try/catch runs instead. Call `{g}()` before the try, or add `unstable_rethrow(err)` from next/navigation as the catch's first statement (or `throw err` for errors the catch does not handle)."
-RedirectHelperInTry(k, g, x, t, p, ol) :- nrt_swallowing_try(t, b), nrt_helper_call(k, q), docof(k, d),
-    nrt_next_doc(d), within_stop(k, b, fn_scope), field(k, "function", fn), text(fn, g), nrt_redirects(q, x, p, ol),
+.violation RedirectHelperInTry(at: node, g: symbol, x: symbol, t: node, w: node_path)
+    "`{g}()` is called inside the try block at line {t.line} and can call `{x}()` ({w.file}:{w.line}), but that try's catch neither rethrows the caught error nor calls `unstable_rethrow(err)`. `{x}()` works by throwing a Next.js control-flow error, so when `{g}()` redirects the catch swallows it and the code after the try/catch runs instead. Call `{g}()` before the try, or add `unstable_rethrow(err)` from next/navigation as the catch's first statement (or `throw err` for errors the catch does not handle)."
+RedirectHelperInTry(k, g, x, t, w) :- nrt_swallowing_try(t, b), nrt_helper_call(k, q), docof(k, d),
+    nrt_next_doc(d), within_stop(k, b, fn_scope), field(k, "function", fn), text(fn, g), nrt_redirects(_, q, x, w),
     !nrt_ends_in(t, x).
 
 .violation RedirectInPromiseCatch(at: node, x: symbol, k: node)
@@ -205,15 +202,15 @@ nrt_sync_method("forEach"). nrt_sync_method("map"). nrt_sync_method("flatMap"). 
 nrt_sync_method("find"). nrt_sync_method("findIndex"). nrt_sync_method("some"). nrt_sync_method("every").
 nrt_sync_method("reduce").
 
-// nrt_helper(q, x, p, l): the top-level function whose symbol is q ("module#name": `function requireUser() {}`,
+// nrt_helper(d, q, x, w): the top-level function whose symbol is q ("module#name": `function requireUser() {}`,
 // `const requireUser = async () => {}`) calls x, a throwing next/navigation function, in its own body (outside any
-// nested function), at line l of the file at path p. Each file states its own helpers, by symbol, path and line.
-.decl nrt_helper(q: symbol, x: symbol, p: symbol, l: number)
-nrt_helper(@qname(m, y), x, p, l) :- top_level(site, y), nrt_fn_of(site, f), nrt_api_call(o, x),
-    within_stop(o, f, fn_scope), docof(site, d), ts_module(d, m), doc(d, p, _), line(o, l).
-// nrt_redirects(q, x, p, l): every file's helpers, read by the file that calls one (across files, by symbol).
-.decl nrt_redirects(q: symbol, x: symbol, p: symbol, l: number) cross_file
-nrt_redirects(q, x, p, l) :- nrt_helper(q, x, p, l).
+// nested function), at node path w. Each file states its own helpers, by symbol and node path.
+.decl nrt_helper(d: doc, q: symbol, x: symbol, w: node_path)
+nrt_helper(d, @qname(m, y), x, w) :- top_level(site, y), nrt_fn_of(site, f), nrt_api_call(o, x),
+    within_stop(o, f, fn_scope), docof(site, d), ts_module(d, m), w = @node_path(o).
+// nrt_redirects(d, q, x, w): every file's helpers, read by the file that calls one (across files, by symbol).
+.decl nrt_redirects(d: doc, q: symbol, x: symbol, w: node_path) cross_file staged
+nrt_redirects(d, q, x, w) :- nrt_helper(d, q, x, w).
 // nrt_helper_call(k, q): call k calls the top-level function whose symbol is q: declared in its own file, or
 // imported by name, its specifier resolved by tsx/names (`resolved_name`: relative paths and tsconfig `paths`).
 .decl nrt_helper_call(k: node, q: symbol)

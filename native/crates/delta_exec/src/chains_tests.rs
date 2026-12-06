@@ -229,7 +229,6 @@ fn real_programs_lower_or_name_their_refusals() {
 /// The data layer's lint programs whose statements are all K0 once their declarations (`.`-lines and `#`-lines) are
 /// left out: no aggregate, disjunction, functor (`@concat`) or arithmetic.
 pub(crate) fn real_programs() -> Vec<(String, String)> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog");
     [
         "authored/data-layer-async-executor",
         "authored/data-layer-dynamic-module-loading",
@@ -251,10 +250,6 @@ pub(crate) fn real_programs() -> Vec<(String, String)> {
         "data-layer-serverplan-bypass",
     ]
     .iter()
-    .map(|f| {
-        let text = std::fs::read_to_string(format!("{dir}/{f}.rerail")).unwrap_or_else(|e| panic!("{f}: {e}"));
-        let kept: String = text.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect();
-        (format!("{}.rerail", f.replace('/', "-")), kept)
-    })
+    .map(|f| (format!("{}.rerail", f.replace('/', "-")), crate::ukl::data_layer_datalog(f)))
     .collect()
 }

@@ -629,24 +629,26 @@ dj_mig_dep_name(d, x) :- dj_mig_attr(d, "dependencies", l), child(l, p, _), kind
 // dj_mig_replaces(s, x): squashed migration s lists `(<app>, x)` in its `replaces`.
 .decl dj_mig_replaces(s: doc, x: symbol)
 dj_mig_replaces(s, x) :- dj_mig_attr(s, "replaces", l), child(l, p, _), kind(p, "tuple"), child(p, n, 1), str(n, x).
-// dj_mig_squashes(s, a): squashed migration s (by key) replaces migration a of its package (by key).
-.decl dj_mig_squashes(s: symbol, a: symbol)
-dj_mig_squashes(s, cat(k, ".", x)) :- dj_mig_replaces(e, x), dj_mig_key(e, s), pkg(e, k).
+// dj_mig_dep_target(d, a, b): migration d (key a) lists migration b of its package (by key) in `dependencies`.
+.decl dj_mig_dep_target(d: doc, a: symbol, b: symbol)
+dj_mig_dep_target(d, a, cat(k, ".", x)) :- dj_mig_dep_name(d, x), dj_mig_key(d, a), pkg(d, k).
+// dj_mig_squashes(e, s, a): squashed migration e (key s) replaces migration a of its package (by key).
+.decl dj_mig_squashes(e: doc, s: symbol, a: symbol)
+dj_mig_squashes(e, s, cat(k, ".", x)) :- dj_mig_replaces(e, x), dj_mig_key(e, s), pkg(e, k).
 // dj_mig_dep(a, b): migration a runs after migration b of its own package (both by key): a lists b, a migration of the
 // run, among its dependencies (`("shop", "0003_book_isbn")` names `shop/migrations/0003_book_isbn.py`, by file name
 // within a's package); or a lists a migration that squashed migration b replaces, unless b replaces a itself (Django
 // reads the dependency as the squash when it uses the squash; the replaced file may be gone).
-// Declared cross_file: the migration graph of an app joins its migration files, which name each other by package and
-// file name. It holds keys alone, so an edit of a migration changes it only when its dependencies or replaces change.
-.decl dj_mig_dep(a: symbol, b: symbol) cross_file
-dj_mig_dep(a, b) :- dj_mig_dep_name(d, x), dj_mig_key(d, a), pkg(d, k), b = cat(k, ".", x), dj_mig_key(_, b).
-dj_mig_dep(a, s) :- dj_mig_dep_name(d, x), dj_mig_key(d, a), pkg(d, k), dj_mig_squashes(s, cat(k, ".", x)),
-    !dj_mig_squashes(s, a).
+// Declared cross_file staged: the migration graph of an app joins its migration files, which name each other by package
+// and file name. It holds keys alone, so an edit of a migration changes it only when its dependencies or replaces change.
+.decl dj_mig_dep(a: symbol, b: symbol) cross_file staged
+dj_mig_dep(a, b) :- dj_mig_dep_target(_, a, b), dj_mig_key(_, b).
+dj_mig_dep(a, s) :- dj_mig_dep_target(_, a, t), dj_mig_squashes(_, s, t), !dj_mig_squashes(_, s, a).
 // dj_mig_ran_before(b, a): migration b is applied before a (by key): dj_mig_dep, transitively. pretix depends on
 // `0050_orderposition_positionid`, which `0050_…_squashed_0061_event_location` replaces. A migration the squash itself
 // replaces never comes after it: pretix's `0120_…` sits inside `0108_…_squashed_0141_…`, whose operations hold 0120's
 // own and later changes.
-.decl dj_mig_ran_before(b: symbol, a: symbol)
+.decl dj_mig_ran_before(b: symbol, a: symbol) cross_file staged
 dj_mig_ran_before(b, a) :- dj_mig_dep(a, b).
 dj_mig_ran_before(b, a) :- dj_mig_dep(a, m), dj_mig_ran_before(b, m).
 // ---- a field's history: the nearest earlier definition of a field, by key ----
@@ -671,26 +673,30 @@ dj_field_def(p, d, i, m, x) :- dj_field_op(p, "RenameField", d, i), dj_mig_model
 .decl dj_alterfield(o: node, d: doc, i: number, m: symbol, x: symbol)
 dj_alterfield(o, d, i, m, x) :- dj_mig_db_op(o, "AlterField", d, i), !dj_test_doc(d), dj_mig_model(o, m),
     dj_mig_arg(o, "name", n), str(n, x).
-// The same, by key, for the history: dj_field_def_at(e, j, m, x), item j of migration e defines field x of model m;
-// dj_field_called(e, j, m, x), with a field call (not a RenameField); dj_field_renamed(e, j, m, x, y), by a RenameField
-// of m's field y onto x.
-.decl dj_field_def_at(e: symbol, j: number, m: symbol, x: symbol)
-dj_field_def_at(e, j, m, x) :- dj_field_def(p, _, j, m, x), dj_key_of(p, e).
-.decl dj_field_called(e: symbol, j: number, m: symbol, x: symbol)
-dj_field_called(e, j, m, x) :- dj_field_def(p, _, j, m, x), dj_mig_field(p, x, _, _), dj_key_of(p, e).
-.decl dj_field_renamed(e: symbol, j: number, m: symbol, x: symbol, y: symbol)
-dj_field_renamed(e, j, m, x, y) :- dj_field_op(p, "RenameField", _, j), dj_mig_model(p, m), dj_mig_arg(p, "new_name", n),
+// The same, by key, for the history: dj_field_def_at(d, e, j, m, x), item j of migration d (key e) defines field x of
+// model m; dj_field_called(d, e, j, m, x), with a field call (not a RenameField); dj_field_renamed(d, e, j, m, x, y),
+// by a RenameField of m's field y onto x; dj_alterfield_at(d, e, i, m, x), AlterField at item i of migration d (key e).
+.decl dj_field_def_at(d: doc, e: symbol, j: number, m: symbol, x: symbol)
+dj_field_def_at(d, e, j, m, x) :- dj_field_def(p, d, j, m, x), dj_key_of(p, e).
+.decl dj_field_called(d: doc, e: symbol, j: number, m: symbol, x: symbol)
+dj_field_called(d, e, j, m, x) :- dj_field_def(p, d, j, m, x), dj_mig_field(p, x, _, _), dj_key_of(p, e).
+.decl dj_field_renamed(d: doc, e: symbol, j: number, m: symbol, x: symbol, y: symbol)
+dj_field_renamed(d, e, j, m, x, y) :- dj_field_op(p, "RenameField", d, j), dj_mig_model(p, m), dj_mig_arg(p, "new_name", n),
     str(n, x), dj_mig_arg(p, "old_name", o), str(o, y), dj_key_of(p, e).
+.decl dj_alterfield_at(d: doc, e: symbol, i: number, m: symbol, x: symbol)
+dj_alterfield_at(d, e, i, m, x) :- dj_alterfield(o, d, i, m, x), dj_key_of(o, e).
 // dj_pk_def(e, j, m, x): item j of migration e defines field x of model m (lowercased) with `primary_key=True`: m's key
 // there. dj_pk_name(m, x): field x is model m's primary key in some migration of the run.
-.decl dj_pk_def(e: symbol, j: number, m: symbol, x: symbol)
-dj_pk_def(e, j, m, x) :- dj_field_def(p, _, j, m, x), dj_mig_field(p, x, f, _), call_arg(f, -1, "primary_key", v),
+.decl dj_pk_def_at(d: doc, e: symbol, j: number, m: symbol, x: symbol) staged
+dj_pk_def_at(d, e, j, m, x) :- dj_field_def(p, d, j, m, x), dj_mig_field(p, x, f, _), call_arg(f, -1, "primary_key", v),
     kind(v, "true"), dj_key_of(p, e).
-.decl dj_pk_name(m: symbol, x: symbol)
+.decl dj_pk_def(e: symbol, j: number, m: symbol, x: symbol) cross_file staged
+dj_pk_def(e, j, m, x) :- dj_pk_def_at(_, e, j, m, x).
+.decl dj_pk_name(m: symbol, x: symbol) cross_file staged
 dj_pk_name(m, x) :- dj_pk_def(_, _, m, x).
-// dj_field_rel(e, j, t): a definition at item j of migration e is a ForeignKey or OneToOneField call to model t.
-.decl dj_field_rel(e: symbol, j: number, t: symbol)
-dj_field_rel(e, j, t) :- dj_field_def(p, _, j, _, y), dj_mig_field(p, y, f, _), dj_fk_target(f, t), dj_key_of(p, e).
+// dj_field_rel(d, e, j, t): a definition at item j of migration d (key e) is a ForeignKey or OneToOneField call to model t.
+.decl dj_field_rel(d: doc, e: symbol, j: number, t: symbol)
+dj_field_rel(d, e, j, t) :- dj_field_def(p, d, j, _, y), dj_mig_field(p, y, f, _), dj_fk_target(f, t), dj_key_of(p, e).
 // dj_field_point(d, i, m, x): the points of migration d whose field history is read: an AlterField at item i (its
 // field x of model m); a RenameField at item i (its old name x, whose definition the new name carries on); and a
 // relation call defined at item i, for its target model m's primary key x (the key's type at that point is the
@@ -698,19 +704,19 @@ dj_field_rel(e, j, t) :- dj_field_def(p, _, j, _, y), dj_mig_field(p, y, f, _), 
 // Declared cross_file: a relation's point names its target's key, which any migration of the run may define
 // (dj_pk_name); it holds keys, item numbers and names alone.
 .decl dj_field_point(d: symbol, i: number, m: symbol, x: symbol) cross_file
-dj_field_point(d, i, m, x) :- dj_alterfield(o, _, i, m, x), dj_key_of(o, d).
-dj_field_point(d, i, m, y) :- dj_field_renamed(d, i, m, _, y).
-dj_field_point(d, i, t, x) :- dj_field_rel(d, i, t), dj_pk_name(t, x).
+dj_field_point(d, i, m, x) :- dj_alterfield_at(_, d, i, m, x).
+dj_field_point(d, i, m, y) :- dj_field_renamed(_, d, i, m, _, y).
+dj_field_point(d, i, t, x) :- dj_field_rel(_, d, i, t), dj_pk_name(t, x).
 // dj_field_prev(d, i, m, x, e, j): definition item j of migration e comes before point (d, i) of model m's field x: in a
 // migration applied before d (dj_mig_ran_before), or earlier in d.
 // Declared cross_file: a field's history joins the definitions of every migration of its app, by key and name; it
 // holds keys, item numbers and names alone.
 .decl dj_field_prev(d: symbol, i: number, m: symbol, x: symbol, e: symbol, j: number) cross_file
-dj_field_prev(d, i, m, x, e, j) :- dj_field_point(d, i, m, x), dj_field_def_at(e, j, m, x), dj_mig_ran_before(e, d).
-dj_field_prev(d, i, m, x, d, j) :- dj_field_point(d, i, m, x), dj_field_def_at(d, j, m, x), j < i.
+dj_field_prev(d, i, m, x, e, j) :- dj_field_point(d, i, m, x), dj_field_def_at(_, e, j, m, x), dj_mig_ran_before(e, d).
+dj_field_prev(d, i, m, x, d, j) :- dj_field_point(d, i, m, x), dj_field_def_at(_, d, j, m, x), j < i.
 // dj_field_shadowed(d, i, m, x, e, j): another earlier definition comes after (e, j), so (e, j) is not the field's
 // definition at point (d, i).
-.decl dj_field_shadowed(d: symbol, i: number, m: symbol, x: symbol, e: symbol, j: number)
+.decl dj_field_shadowed(d: symbol, i: number, m: symbol, x: symbol, e: symbol, j: number) cross_file
 dj_field_shadowed(d, i, m, x, e, j) :- dj_field_prev(d, i, m, x, e, j), dj_field_prev(d, i, m, x, e2, _),
     dj_mig_ran_before(e, e2).
 dj_field_shadowed(d, i, m, x, e, j) :- dj_field_prev(d, i, m, x, e, j), dj_field_prev(d, i, m, x, e, j2), j2 > j.
@@ -720,11 +726,11 @@ dj_field_shadowed(d, i, m, x, e, j) :- dj_field_prev(d, i, m, x, e, j), dj_field
 // state, by this key.
 //   CreateModel("order", [("id", models.AutoField(...))]) … AlterField("order", "id", models.BigAutoField(...))
 //                                                   dj_field_src(<the AlterField's key>, i, "order", "id", "shop.migrations.0001_initial", 0, "id")
-.decl dj_field_src(d: symbol, i: number, m: symbol, x: symbol, e: symbol, j: number, y: symbol)
+.decl dj_field_src(d: symbol, i: number, m: symbol, x: symbol, e: symbol, j: number, y: symbol) cross_file staged
 dj_field_src(d, i, m, x, e, j, x) :- dj_field_prev(d, i, m, x, e, j), !dj_field_shadowed(d, i, m, x, e, j),
-    dj_field_called(e, j, m, x).
+    dj_field_called(_, e, j, m, x).
 dj_field_src(d, i, m, x, e2, j2, y2) :- dj_field_prev(d, i, m, x, e, j), !dj_field_shadowed(d, i, m, x, e, j),
-    dj_field_renamed(e, j, m, x, y), dj_field_src(e, j, m, y, e2, j2, y2).
+    dj_field_renamed(_, e, j, m, x, y), dj_field_src(e, j, m, y, e2, j2, y2).
 // dj_fk_target(f, m): relation field call f (ForeignKey, OneToOneField) points at model m (lowercased): `to="app.M"`,
 // `to="M"`, or the first positional argument as a string.
 .decl dj_fk_target(f: node, m: symbol)
@@ -759,32 +765,32 @@ dj_live_doc(d) :- doc(d, p, _), !dj_test_doc(d), !dj_migration_doc(d), !contains
 // Declared cross_file: the reads are in any file of the application, and the OneToOneField of the per-site row in
 // its models' file; it holds lowercased model names alone, which a rule tests in its output.
 //   if System_Settings.objects.get().enable_jira:      dj_one_row("system_settings")
-.decl dj_one_row(m: symbol) cross_file
+.decl dj_one_row(m: symbol) cross_file staged
 dj_one_row(m) :- dj_one_row_at(_, m).
 dj_one_row(@lower(n)) :- dj_site_row_rel(_, rel), dj_o2o_related(_, rel, n).
-// dj_one_row_at(c, m): call c, in application code, reads model M (lowercased m) as its one row: `M.objects.get()` or
+// dj_one_row_at(d, m): application code in document d reads model M (lowercased m) as its one row: `M.objects.get()` or
 // `M.objects.all().get()` with no arguments (two rows would raise MultipleObjectsReturned); the lazy singleton,
 // `M.objects.first()` (or `.all().first()`) with no arguments in a function that also creates an M when there is none
 // (paperless's `ApplicationConfiguration`: `first()`, then `create()`); or django-solo's `M.get_solo()`. A bare
 // `first()` is no such sign: it reads one row of many (saleor's `Product.objects.first()` in an example file).
-.decl dj_one_row_at(c: node, m: symbol)
-dj_one_row_at(c, @lower(n)) :- kind(c, "call"), field(c, "function", fe), attr_of(fe, q, "get"), py_no_args(c),
+.decl dj_one_row_at(d: doc, m: symbol) staged
+dj_one_row_at(d, @lower(n)) :- kind(c, "call"), field(c, "function", fe), attr_of(fe, q, "get"), py_no_args(c),
     dj_one_row_qs(q, r), kind(r, "identifier"), text(r, n), docof(c, d), dj_live_doc(d).
-dj_one_row_at(c, @lower(n)) :- kind(c, "call"), field(c, "function", fe), attr_of(fe, q, "first"), py_no_args(c),
+dj_one_row_at(d, @lower(n)) :- kind(c, "call"), field(c, "function", fe), attr_of(fe, q, "first"), py_no_args(c),
     dj_one_row_qs(q, r), kind(r, "identifier"), text(r, n), docof(c, d), dj_live_doc(d), nearest(c, h, fdef),
     kind(k, "call"), nearest(k, h, fdef), field(k, "function", ke), (attr_of(ke, km, "create") ;
     attr_of(ke, km, "get_or_create")), dj_manager(km), attr_of(km, kr, _), kind(kr, "identifier"), text(kr, n).
-dj_one_row_at(c, @lower(n)) :- kind(c, "call"), field(c, "function", fe), attr_of(fe, r, "get_solo"),
+dj_one_row_at(d, @lower(n)) :- kind(c, "call"), field(c, "function", fe), attr_of(fe, r, "get_solo"),
     kind(r, "identifier"), text(r, n), docof(c, d), dj_live_doc(d).
-// dj_site_row_rel(a, rel): application code reads the current site's row through related name rel:
-// `Site.objects.get_current().<rel>` (saleor's `SiteSettings`). dj_o2o_related(c, rel, n): model c, named n, declares a
-// OneToOneField with `related_name=rel`.
-.decl dj_site_row_rel(a: node, rel: symbol)
-dj_site_row_rel(a, rel) :- kind(a, "attribute"), attr_of(a, g, rel), kind(g, "call"), field(g, "function", fe),
+// dj_site_row_rel(d, rel): application code in document d reads the current site's row through related name rel:
+// `Site.objects.get_current().<rel>` (saleor's `SiteSettings`). dj_o2o_related(d, rel, n): a model in document d,
+// named n, declares a OneToOneField with `related_name=rel`.
+.decl dj_site_row_rel(d: doc, rel: symbol)
+dj_site_row_rel(d, rel) :- kind(a, "attribute"), attr_of(a, g, rel), kind(g, "call"), field(g, "function", fe),
     attr_of(fe, q, "get_current"), dj_manager(q), docof(a, d), dj_live_doc(d).
-.decl dj_o2o_related(c: node, rel: symbol, n: symbol)
-dj_o2o_related(c, rel, n) :- dj_field(c, _, call, "OneToOneField"), call_arg(call, -1, "related_name", rv), str(rv, rel),
-    field(c, "name", cn), text(cn, n).
+.decl dj_o2o_related(d: doc, rel: symbol, n: symbol)
+dj_o2o_related(d, rel, n) :- dj_field(c, _, call, "OneToOneField"), call_arg(call, -1, "related_name", rv), str(rv, rel),
+    field(c, "name", cn), text(cn, n), docof(c, d).
 // dj_one_row_qs(q, r): q is `r.objects` or `r.objects.all()`.
 .decl dj_one_row_qs(q: node, r: node)
 dj_one_row_qs(q, r) :- dj_manager(q), attr_of(q, r, _).

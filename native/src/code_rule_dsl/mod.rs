@@ -29,9 +29,9 @@ pub mod tools {
 mod napi_tests;
 // The engine's own items: napi.
 use json::{invalid, json_error};
+use model::CompiledCodeRule;
 use napi::Result;
 use napi_derive::napi;
-use model::CompiledCodeRule;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -97,7 +97,8 @@ impl CodeRuleDslRuntime {
         format: String,
         capabilities_json: String,
     ) -> Result<napi::bindgen_prelude::AsyncTask<CompileTask>> {
-        let shared = Arc::clone(&rerail_workspace::code_rule_dsl::workspace::api::environment(&env)?.shared);
+        let shared =
+            Arc::clone(&rerail_workspace::code_rule_dsl::workspace::api::environment(&env)?.shared);
         Ok(napi::bindgen_prelude::AsyncTask::new(CompileTask {
             source,
             format,
@@ -108,8 +109,17 @@ impl CodeRuleDslRuntime {
 }
 
 /// `CodeRuleDslRuntime::compile` under the object already on this thread (a caller that put the environment's there).
-pub(crate) fn compile_here(source: &str, format: &str, capabilities_json: &str) -> Result<CompiledCodeRuleDsl> {
-    compile_contained(source, format, capabilities_json).map(|rule| CompiledCodeRuleDsl { inner: Arc::new(rule) })
+pub(crate) fn compile_here(
+    source: &str,
+    format: &str,
+    capabilities_json: &str,
+) -> Result<CompiledCodeRuleDsl> {
+    let shared = logic::profile::shared_object().unwrap_or_default();
+    let _in = logic::profile::within(Arc::clone(&shared));
+    compile_contained(source, format, capabilities_json).map(|rule| CompiledCodeRuleDsl {
+        inner: Arc::new(rule),
+        shared,
+    })
 }
 
 /// The Node environment's own object on this thread until the guard drops (`api::environment`): the runtime's caller
@@ -168,6 +178,7 @@ impl napi::Task for CompileTask {
     ) -> Result<CompiledCodeRuleDsl> {
         Ok(CompiledCodeRuleDsl {
             inner: Arc::new(output),
+            shared: Arc::clone(&self.shared),
         })
     }
 }

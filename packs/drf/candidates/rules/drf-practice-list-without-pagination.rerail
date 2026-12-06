@@ -75,8 +75,10 @@ lwp_default_value(v, q) :- drf_setting("DEFAULT_PAGINATION_CLASS", v), unparen(v
 lwp_pag_at(e, k, q) :- class_def(c, k), drf_own_attr(c, "pagination_class", e, _), docof(c, d), !dj_test_doc(d),
     unparen(e, u), sym_of(u, q).
 // lwp_page_size_set(): some non-test settings module gives PAGE_SIZE a value other than None.
-.decl lwp_page_size_set()
-lwp_page_size_set() :- drf_setting("PAGE_SIZE", v), unparen(v, u), !kind(u, "none").
+.decl lwp_page_size_set_at(d: doc) staged
+lwp_page_size_set_at(d) :- drf_setting("PAGE_SIZE", v), unparen(v, u), !kind(u, "none"), docof(v, d).
+.decl lwp_page_size_set() cross_file staged
+lwp_page_size_set() :- lwp_page_size_set_at(_).
 // lwp_inert_label(q, x): pagination class q pages nothing by default; x names it for the message.
 .decl lwp_inert_label(q: symbol, x: symbol)
 lwp_inert_label(q, x) :- lwp_ask(q), lwp_builtin(q), split_dot(q, _, x).
@@ -101,13 +103,17 @@ lwp_sized(q) :- drf_method_q(q, "__init__", fq), drf_init_sets(fq, m), (m = "pag
 
 // lwp_open(): the run holds the project's settings, and none of their non-test modules names a default pagination
 // class (absent, or None), nor builds REST_FRAMEWORK in a way that could hide one.
-.decl lwp_open()
+.decl lwp_open() cross_file staged
 lwp_open() :- drf_settings_known(), !lwp_default_set(), !lwp_hidden().
-.decl lwp_default_set()
-lwp_default_set() :- drf_setting("DEFAULT_PAGINATION_CLASS", v), unparen(v, u), !kind(u, "none").
-.decl lwp_hidden()
-lwp_hidden() :- drf_settings_asg(_, v), !kind(v, "dictionary"), !lwp_dict_call(v).
-lwp_hidden() :- drf_settings_dict(m), child(m, s, _), kind(s, "dictionary_splat").
+.decl lwp_default_set_at(d: doc) staged
+lwp_default_set_at(d) :- drf_setting("DEFAULT_PAGINATION_CLASS", v), unparen(v, u), !kind(u, "none"), docof(v, d).
+.decl lwp_default_set() cross_file staged
+lwp_default_set() :- lwp_default_set_at(_).
+.decl lwp_hidden_at(d: doc) staged
+lwp_hidden_at(d) :- drf_settings_asg(_, v), !kind(v, "dictionary"), !lwp_dict_call(v), docof(v, d).
+lwp_hidden_at(d) :- drf_settings_dict(m), child(m, s, _), kind(s, "dictionary_splat"), docof(m, d).
+.decl lwp_hidden() cross_file staged
+lwp_hidden() :- lwp_hidden_at(_).
 .decl lwp_dict_call(v: node)
 lwp_dict_call(v) :- kind(v, "call"), field(v, "function", f), sym_of(f, "builtins.dict").
 

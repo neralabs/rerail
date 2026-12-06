@@ -78,7 +78,7 @@ the file that lacks its pair in one test, as [the module without its test](#a-mo
 | A larger node's source | `node_text(d, t), prefix("@router.", t)` | Test it with `prefix` or `contains`: `match`, and `glob` with a wildcard, find nothing in it |
 | Code only in some context | `nearest(c, f, fdef), op(f, "async")` | `nearest(n, a, set)`: `a` is the closest ancestor of `n` whose kind is in `set`. `inside` and `has` look anywhere above or below |
 | A file by its path | `doc(d, path, _)`, `docof(n, d)` | `doc` is one row per file in scope; `docof` gives the file a node is in |
-| A line of any text file | `.scope text "Justfile"`, `src_line(d, l, sp), text(sp, t)` | For files with no grammar; test the line with `glob` or `prefix`: `match` finds nothing in it |
+| A line of any text file | `.scope text "Justfile"`, `document_line(d, l), line_text(l, t)` | For files with no grammar; test the line with `glob` or `prefix`: `match` finds nothing in it |
 | Across files | joins on `doc`, `!` and `count` | See [Rules across files](#rules-across-files) |
 
 A set of kinds, which `nearest`, `inside` and `has` take, is a relation you declare: `.decl fdef(k: symbol)` and the fact
@@ -99,20 +99,24 @@ another relation, or as JSON.
 
 ## Languages
 
-A code pattern matches a call, an expression or a statement in Python, JavaScript, TypeScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C# or Go, or a node of an HTML, CSS, Markdown or JSON file.
+A code pattern matches a call, an expression or a statement in Python, JavaScript, TypeScript, PHP, Blade, Rust, SQL, Vue, Java, Kotlin, Scala, Swift, C, C++, C# or Go, or a node of an HTML, CSS, Markdown or JSON file.
 
 Rerail parses Python, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`), PHP, Blade, Rust, SQL, Vue,
-Java, C (`.c`), C++ (`.cpp`, `.cc`, `.h` and the like), C# (`.cs`), Go, HTML (`.html`, `.htm`), CSS, Markdown (`.md`,
-`.markdown`) and JSON. For Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a JSON rule for them
-leaves `resolves`, `binds`, `value`, `compare`, `arguments`, `calls` and `formatArgs` out, and `rerail rules test`
-refuses such a draft (`language-not-supported`, or an invalid rule for JSON).
+Java, Kotlin (`.kt`, `.kts`), Scala (`.scala`, `.sc`), Swift (`.swift`), C (`.c`), C++ (`.cpp`, `.cc`, `.h` and the like),
+C# (`.cs`), Go, HTML (`.html`, `.htm`), CSS, Markdown (`.md`, `.markdown`) and JSON. For Java, Kotlin, Scala, Swift, C,
+C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a JSON rule for them leaves `resolves`, `binds`, `value`,
+`compare`, `arguments`, `calls` and `formatArgs` out, and `rerail rules test` refuses such a draft
+(`language-not-supported`, or an invalid rule for JSON).
 
 A `.rerail` rule's `.language` (and a JSON `ast` query's `language`) is set to `python`, `javascript`, `typescript`,
-`php`, `blade`, `rust`, `sql`, `vue`, `java`, `c`, `cpp`, `csharp`, `go`, `html`, `css`, `markdown` or `json`.
+`php`, `blade`, `rust`, `sql`, `vue`, `java`, `kotlin`, `scala`, `swift`, `c`, `cpp`, `csharp`, `go`, `html`, `css`,
+`markdown` or `json`.
 
 ## Rules across files
 
-A rule reads every file in its scope at once, so it can require something of one file that another file supplies:
+A rule reads every file in its scope at once, so it can require something of one file that another file supplies. A
+relation without a qualifier runs per file; declare any relation that gathers facts across files `cross_file staged`
+(holding symbols or `doc` keys, never `node` ids, with a `doc` column when each row comes from one file, read at `_`):
 
 - **A pairing** ("every module has its test"): derive what each side holds, keyed by a shared name, and report the side
   whose pair is missing with `!`.
@@ -359,13 +363,13 @@ Every command module in `src/cli` has a test named after it in `test/cli`.
 .mode steer
 .scope include "src/cli/*-cli.ts", "test/cli/*-cli.test.ts"
 
-.decl module(d: number, name: symbol)
+.decl module(d: doc, name: symbol)
 module(d, N) :- doc(d, p, _), match("^src/cli/(?<N>[^/]+)-cli\\.ts$", p).
-.decl tested(name: symbol)
-tested(N) :- doc(_, p, _), match("^test/cli/(?<N>[^/]+)-cli\\.test\\.ts$", p).
+.decl tested(d: doc, name: symbol) cross_file staged
+tested(d, N) :- doc(d, p, _), match("^test/cli/(?<N>[^/]+)-cli\\.test\\.ts$", p).
 
 .violation NoTest(at: node, name: symbol) "Add test/cli/{name}-cli.test.ts for this module, covering the commands it adds."
-NoTest(r, name) :- module(d, name), !tested(name), kind(r, "program"), docof(r, d).
+NoTest(r, name) :- module(d, name), !tested(_, name), kind(r, "program"), docof(r, d).
 
 .test one_module_lacks_its_test exactly
     .fixture "src/cli/alpha-cli.ts" ```
@@ -409,11 +413,11 @@ The repo creates its database client in one module and imports it everywhere els
 .scope include "src/**/*.ts"
 .scope exclude "**/*.test.ts"
 
-.decl creates(d: number, c: node)
+.decl creates(d: doc, c: node)
 creates(d, c) :- c ~ `new PrismaClient($$$ARGS)`, docof(c, d).
-.decl creator(d: number)
+.decl creator(d: doc)
 creator(d) :- creates(d, _).
-.decl creators(n: number)
+.decl creators(n: number) cross_file staged
 creators(n) :- n = count : { creator(_) }.
 
 .violation SecondClient(at: node) "Create the Prisma client in one module and import it here; each new PrismaClient opens its own connection pool."

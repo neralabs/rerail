@@ -79,6 +79,7 @@ struct Api {
     cu_memcpy_dtoh: unsafe extern "C" fn(*mut c_void, DevPtr, usize) -> CUresult,
     /// The card's own memory (`alloc_private`: a block's replica, 0440 §7.2), and its release.
     cu_mem_alloc: unsafe extern "C" fn(*mut DevPtr, usize) -> CUresult,
+    #[allow(dead_code)] // Loaded CUDA driver symbol paired with `cu_mem_alloc`.
     cu_mem_free: unsafe extern "C" fn(DevPtr) -> CUresult,
     /// The card's free and total memory: a device domain's budget (0440 §7.3).
     cu_mem_get_info: unsafe extern "C" fn(*mut usize, *mut usize) -> CUresult,

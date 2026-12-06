@@ -25,7 +25,7 @@ pub(super) struct Stored {
     distinct: Vec<std::sync::OnceLock<usize>>,
     /// Lexicographic orders over several columns, built on a first `lookup_all` over them (4 bytes a row each;
     /// the table never changes, so an order costs no insert). One serves every search whose columns are its prefix.
-    orders: Mutex<Vec<(Vector<usize>, Arc<Vector<u32>>)>>,
+    orders: Mutex<Vec<StoredOrder>>,
     /// Whether each column is in row order (a table's column read in its order): its probes are ranges found by a
     /// search of the column (`sorted_range`), its distinct values counted along it; no `Sorted` is built for it.
     in_order: Vec<std::sync::OnceLock<bool>>,
@@ -69,10 +69,6 @@ impl Stored {
         (by, ids)
     }
     fn col(&self, c: usize) -> &[i64] { self.values[c].get().map_or(&[], |v| v.as_slice()) }
-    /// Column `c`'s rows ordered by value (4 bytes a row, no allocation per key); a value's rows are one run.
-    fn index(&self, c: usize) -> &[u32] {
-        &self.sorted(c).ids
-    }
     fn sorted(&self, c: usize) -> &Sorted {
         self.index[c].get_or_init(|| {
             let _s = rerail_prof::code_rule_dsl::logic::profile::span(|| format!("sort a stored column ({} rows)", self.col(c).len()));
@@ -242,9 +238,12 @@ impl vtab::Source for Stored {
     fn sorts_rows(&self, c: usize) -> bool { self.values[c].get().is_some() }
 }
 
+type StoredOrder = (Vector<usize>, Arc<Vector<u32>>);
+type StoredTableMap = HashMap<(String, String), Option<Arc<Stored>>>;
+
 /// The stored tables read this run, by database and `schema.table` (dropped with the inputs, `forget`).
 #[derive(Default)]
-struct StoredTables(Mutex<HashMap<(String, String), Option<Arc<Stored>>>>);
+struct StoredTables(Mutex<StoredTableMap>);
 
 /// The stored table `schema.name` of the database at `path` (`conn`'s) with the columns named in `need` loaded
 /// (`None`: not one, or not integers).

@@ -60,7 +60,7 @@ sig_at(f, at) :- receiver(f, _, _), (field(f, "type_parameters", at) ; !field(f,
 // recv_type(t, m): annotation t, or the type its string parses to, bare.
 .decl recv_type(t: node, m: node)
 recv_type(t, t) :- receiver(_, _, t), !str_node(t).
-recv_type(t, m) :- receiver(_, _, t), str_node(t), parsed(t, "annotation", r0), type_bare(r0, m).
+recv_type(t, m) :- receiver(_, _, t), str_node(t), ann_parse(t, r0), type_bare(r0, m).
 // tvar(f, t, e, x): e names a type variable x: a PEP 695 type parameter of f, or a name bound by a plain assignment
 // of a TypeVar call (Ruff's custom_typevar: `statement.as_assign_stmt()?.value.as_call_expr()?`), not an annotated
 // one (`_A: TypeVar = TypeVar("_A")`) or a walrus. A string's parsed tree has no ancestors, so typevar_name cannot

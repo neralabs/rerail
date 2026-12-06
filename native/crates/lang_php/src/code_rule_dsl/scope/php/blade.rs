@@ -58,7 +58,9 @@ impl Visitor<'_, '_> {
                     },
                 );
                 let scope = self.scope;
-                let index = self.builder.table
+                let index = self
+                    .builder
+                    .table
                     .bindings
                     .of(scope, name)
                     .map_or(0, |c| c.len());

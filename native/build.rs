@@ -202,13 +202,23 @@ fn path_crates(manifest: &Path) -> Vec<PathBuf> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut pending = vec![own.clone()];
     while let Some(dir) = pending.pop() {
-        let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else { continue };
+        let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
         for line in text.lines() {
-            let Some(at) = line.find("path = \"") else { continue };
+            let Some(at) = line.find("path = \"") else {
+                continue;
+            };
             let rest = &line[at + "path = \"".len()..];
             let Some(end) = rest.find('"') else { continue };
-            let Ok(dep) = dir.join(&rest[..end]).canonicalize() else { continue };
-            if !dep.join("Cargo.toml").is_file() || dep == own || dep.components().any(|c| c.as_os_str() == "vendor") || seen.contains(&dep) {
+            let Ok(dep) = dir.join(&rest[..end]).canonicalize() else {
+                continue;
+            };
+            if !dep.join("Cargo.toml").is_file()
+                || dep == own
+                || dep.components().any(|c| c.as_os_str() == "vendor")
+                || seen.contains(&dep)
+            {
                 continue;
             }
             seen.push(dep.clone());
@@ -259,7 +269,9 @@ fn build_identities(registry: &[(String, Vec<u8>)]) {
         }
         files.sort();
         for path in &files {
-            let relative = path.strip_prefix(root).expect("a path crate under the workspace root");
+            let relative = path
+                .strip_prefix(root)
+                .expect("a path crate under the workspace root");
             engine.update(relative.to_string_lossy().as_bytes());
             engine.update([0]);
             engine.update(std::fs::read(path).expect("path crate source is readable"));
@@ -294,7 +306,10 @@ fn build_identities(registry: &[(String, Vec<u8>)]) {
     // Their crates hold them now: Forte's (the port and its registry) and the PHP language's (the views).
     let mut view_sources = Vec::new();
     for krate in ["crates/forte", "crates/lang_php"] {
-        collect_sources(&manifest.join(krate).join("src/code_rule_dsl/blade"), &mut view_sources);
+        collect_sources(
+            &manifest.join(krate).join("src/code_rule_dsl/blade"),
+            &mut view_sources,
+        );
     }
     view_sources.push(manifest.join("crates/lang_php/src/code_rule_dsl/php_view.rs"));
     view_sources.push(manifest.join("crates/lang_php/src/code_rule_dsl/php_literal.rs"));
@@ -308,7 +323,10 @@ fn build_identities(registry: &[(String, Vec<u8>)]) {
     view_sources.push(manifest.join("crates/tape_format/src/newlines.rs"));
     // A format 16 tape's codes are numbers in its language's table (decision 0631: the grammar's codes): a table
     // written again makes the stored tapes again.
-    collect_sources(&manifest.join("crates/tape_format/tables"), &mut view_sources);
+    collect_sources(
+        &manifest.join("crates/tape_format/tables"),
+        &mut view_sources,
+    );
     view_sources.push(manifest.join("grammars/token-grammars/rust/grammar.json"));
     view_sources.push(manifest.join("grammars/token-grammars/php/grammar.json"));
     view_sources.push(manifest.join("grammars/token-grammars/java/grammar.json"));
@@ -340,7 +358,9 @@ fn build_identities(registry: &[(String, Vec<u8>)]) {
                 .to_string_lossy()
                 .into_owned();
             let relative = match relative.split_once("/src/code_rule_dsl/") {
-                Some((krate, rest)) if krate.starts_with("crates/") => format!("src/code_rule_dsl/{rest}"),
+                Some((krate, rest)) if krate.starts_with("crates/") => {
+                    format!("src/code_rule_dsl/{rest}")
+                }
                 _ => relative,
             };
             let bytes = std::fs::read(&path).expect("view source is readable");

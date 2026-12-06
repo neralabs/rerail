@@ -153,6 +153,7 @@ pub fn unpack(bytes: &[u8], n: usize) -> Option<Vec<&[u8]>> {
 struct Files {
     answers: PathBuf,
     done: PathBuf,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     lock: PathBuf,
 }
 
@@ -164,9 +165,16 @@ impl Files {
     /// The family's lock, held until dropped; `None` where the file system has none (the compile then
     /// goes on unlocked: its answers are the same either way).
     fn lock(&self) -> Option<std::fs::File> {
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock).ok()?;
-        f.lock().ok()?;
-        Some(f)
+        #[cfg(target_family = "wasm")]
+        {
+            None
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock).ok()?;
+            f.lock().ok()?;
+            Some(f)
+        }
     }
 
     /// `made` added to the kept answers, the file written whole (a reader sees the old or the new).

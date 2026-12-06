@@ -287,7 +287,7 @@ fn wave_job(db: &crate::code_rule_dsl::facts::vtab::Db<'_>, specs: Vec<super::Pl
     move || {
         let scope = scope;
         let _wave = super::super::profile::span(|| "device wave (joins, issued components)".into());
-        let sent = super::super::native::component::prefetch_joins(&scope.0, &specs).map_err(|e| e.to_string())?;
+        let sent = super::super::native::component::prefetch_joins(scope.0, &specs).map_err(|e| e.to_string())?;
         if sent > 0 {
             super::super::profile::decision("level joins (decision 0100 §5)", || format!("{sent} of {} seed joins sent as one batch, by a job of the stream", specs.len()));
         }
@@ -653,8 +653,8 @@ impl<'a> Board<'a> {
     pub(super) fn at_loop(&mut self, j: usize, cpu: f64, phases: [f64; super::PHASES]) {
         if let Some(t) = self.trace.as_mut() {
             t.cpu[j][2] += cpu;
-            for k in 0..super::PHASES {
-                t.loop_phases[j][k] += phases[k];
+            for (dst, &p) in t.loop_phases[j].iter_mut().zip(phases.iter()).take(super::PHASES) {
+                *dst += p;
             }
         }
     }

@@ -8,11 +8,11 @@
 //! parser's tape, and tier 1's records against the interpreter's.
 
 #[rustfmt::skip]
-#[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables)]
+#[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables, unused_assignments)]
 mod tier1;
 
 #[rustfmt::skip]
-#[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables)]
+#[allow(clippy::all, unused_parens, unused_mut, dead_code, unreachable_code, unused_variables, unused_assignments)]
 mod tier2;
 
 pub use tier1::{DERIVED, Lexed, Rec, SPANNED, carried, code_at, derived, lex, spanned};

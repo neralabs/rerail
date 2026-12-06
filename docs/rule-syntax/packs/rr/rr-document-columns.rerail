@@ -260,10 +260,15 @@ dc_stage_cross(c) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relatio
     dc_key(d, k), dc_vis(k, h, oh), dc_qual(_, oh, h, "staged"), field(c, "body", b), kind(a, "atom"), within(a, b),
     field(a, "relation", an), text(an, r), dc_vis(k, r, o), dc_qual(_, o, r, "cross_file"), !dc_qual(_, o, r, "staged"),
     !dc_tested(c).
+// dc_setting_qual(k, r): r, visible to program k, is declared a decision 0710 setting (`setting`, `keyed`, `by_path`),
+// read beside every file, not the cross part's alone (matching `document_rules::check_in`).
+.decl dc_setting_qual(k: symbol, r: symbol)
+dc_setting_qual(k, r) :- dc_vis(k, r, o), dc_qual(_, o, r, q), (q = "setting" ; q = "keyed" ; q = "by_path").
+
 // One reading the run's relation of no document is the stage's cross part too.
 dc_stage_cross(c) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), docof(c, d),
     dc_key(d, k), dc_vis(k, h, oh), dc_qual(_, oh, h, "staged"), field(c, "body", b), kind(a, "atom"), within(a, b),
-    field(a, "relation", an), text(an, r), dc_run(r), !dc_defined(_, k, r), !dc_tested(c).
+    field(a, "relation", an), text(an, r), dc_run(r), !dc_defined(_, k, r), !dc_setting_qual(k, r), !dc_tested(c).
 
 // dc_defined(k, r): a clause of program k derives r (a rule or a fact).
 .decl dc_defined(d: doc, k: symbol, r: symbol) staged
@@ -359,7 +364,7 @@ per_file_reads_cross_file(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), !dc
     "A per-file relation's rule joins the run's relation of no document with a document's rows: the run's lie in the cross part alone. Declare this relation `cross_file` (decision 0729)"
 // Joined with a document's rows: a rule of the run's values alone is a run constant, folded before the program.
 per_file_reads_the_run(a, h, r) :- dc_per_file_rule(c, k, h), field(c, "body", b), kind(a, "atom"), within(a, b),
-    field(a, "relation", an), text(an, r), dc_run(r), !dc_defined(_, k, r), dc_doc_read(c, _, _, _).
+    field(a, "relation", an), text(an, r), dc_run(r), !dc_defined(_, k, r), !dc_setting_qual(k, r), dc_doc_read(c, _, _, _).
 
 .violation per_file_names_two_documents(at: node, h: symbol, r: symbol) code "RR303"
     "A per-file rule names two documents by `doc` columns no place ties: it is read at one document (rule 2). Tie them, or declare the relation `cross_file` for a pair across files (decision 0729)"

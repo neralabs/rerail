@@ -149,7 +149,12 @@ function isTestFile(path) {
 
 /** Exemptions `workbench` and `engine-layout`. */
 function kept(target) {
-  return target.startsWith("docs/rule-syntax/") || target === "docs/parser-generators/lexers/json.bitlex";
+  return (
+    target.startsWith("docs/rule-syntax/") ||
+    target === "docs/parser-generators/lexers/json.bitlex" ||
+    target === "forest/src/mldb/plugins/jml/randomforest_train.scm" ||
+    target === "gpu/src/library_tests.uglykl"
+  );
 }
 
 function testInput(target) {

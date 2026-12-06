@@ -15,7 +15,10 @@
 //! them, so a read never takes another's entry.
 
 use super::held::{MemoBlob, MemoPut};
-use super::{CandidateCatalogIdentity, CandidateClause, ContentStore, DirectoryReuse, HashKey, ObjectBytes, StoreError, StoreResult, StoredLocalResult};
+use super::{
+    CandidateCatalogIdentity, CandidateClause, ContentStore, DirectoryReuse, HashKey, ObjectBytes,
+    StoreError, StoreResult, StoredLocalResult,
+};
 use rusqlite::{Connection, params};
 use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -46,7 +49,11 @@ fn part(keys: &[&[u8]]) -> i64 {
 
 /// An entry's catalog, as its row's document key: what collection asks of a directory's catalog.
 fn catalog_tag(catalog: &CandidateCatalogIdentity) -> i64 {
-    i64::from_le_bytes(Sha256::digest(catalog.key().key_bytes())[..8].try_into().expect("8 bytes"))
+    i64::from_le_bytes(
+        Sha256::digest(catalog.key().key_bytes())[..8]
+            .try_into()
+            .expect("8 bytes"),
+    )
 }
 
 /// One file's results under one context, as a workspace writes them: each clause's result bytes.
@@ -58,11 +65,22 @@ pub struct WorkspaceResults {
 }
 
 fn results_part(catalog: &CandidateCatalogIdentity, source: HashKey, context: HashKey) -> i64 {
-    part(&[RESULTS_MAGIC, &catalog.key().key_bytes(), &source.key_bytes(), &context.key_bytes()])
+    part(&[
+        RESULTS_MAGIC,
+        &catalog.key().key_bytes(),
+        &source.key_bytes(),
+        &context.key_bytes(),
+    ])
 }
 
 fn directory_part(catalog: &CandidateCatalogIdentity, directory: &DirectoryReuse) -> i64 {
-    part(&[DIRECTORY_MAGIC, &catalog.key().key_bytes(), &directory.tree.key_bytes(), &directory.package_markers.key_bytes(), directory.prefix.as_bytes()])
+    part(&[
+        DIRECTORY_MAGIC,
+        &catalog.key().key_bytes(),
+        &directory.tree.key_bytes(),
+        &directory.package_markers.key_bytes(),
+        directory.prefix.as_bytes(),
+    ])
 }
 
 fn put_len(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -72,7 +90,14 @@ fn put_len(out: &mut Vec<u8>, bytes: &[u8]) {
 
 /// The entry's image: its magic, catalog, content and context, then each result's rule, clause and bytes.
 fn results_image(catalog: &CandidateCatalogIdentity, file: &WorkspaceResults) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + 120 + file.results.iter().map(|(c, b)| 48 + c.clause.len() + b.len()).sum::<usize>());
+    let mut out = Vec::with_capacity(
+        4 + 120
+            + file
+                .results
+                .iter()
+                .map(|(c, b)| 48 + c.clause.len() + b.len())
+                .sum::<usize>(),
+    );
     out.extend_from_slice(RESULTS_MAGIC);
     for key in [catalog.key(), file.source, file.context] {
         out.extend_from_slice(&key.key_bytes());
@@ -108,9 +133,21 @@ impl<'a> Image<'a> {
 
 /// The results an entry holds, each read in place where the entry lies; `None` when it is not the entry of `catalog`,
 /// `source` and `context` (or does not read).
-fn results_of(blob: &MemoBlob, catalog: &CandidateCatalogIdentity, source: HashKey, context: HashKey) -> Option<Vec<StoredLocalResult>> {
-    let mut image = Image { bytes: blob.bytes.bytes(), at: 0 };
-    if image.take(4)? != RESULTS_MAGIC || image.key()? != catalog.key() || image.key()? != source || image.key()? != context {
+fn results_of(
+    blob: &MemoBlob,
+    catalog: &CandidateCatalogIdentity,
+    source: HashKey,
+    context: HashKey,
+) -> Option<Vec<StoredLocalResult>> {
+    let mut image = Image {
+        bytes: blob.bytes.bytes(),
+        at: 0,
+    };
+    if image.take(4)? != RESULTS_MAGIC
+        || image.key()? != catalog.key()
+        || image.key()? != source
+        || image.key()? != context
+    {
         return None;
     }
     let n = image.len()?;
@@ -118,11 +155,16 @@ fn results_of(blob: &MemoBlob, catalog: &CandidateCatalogIdentity, source: HashK
     for _ in 0..n {
         let rule = image.key()?;
         let clause_len = image.len()?;
-        let clause = std::str::from_utf8(image.take(clause_len)?).ok()?.to_owned();
+        let clause = std::str::from_utf8(image.take(clause_len)?)
+            .ok()?
+            .to_owned();
         let len = image.len()?;
         let at = image.at;
         image.take(len)?;
-        out.push(StoredLocalResult { candidate: CandidateClause { rule, clause }, bytes: ObjectBytes::Mapped(blob.bytes.range(at, len)?) });
+        out.push(StoredLocalResult {
+            candidate: CandidateClause { rule, clause },
+            bytes: ObjectBytes::Mapped(blob.bytes.range(at, len)?),
+        });
     }
     Some(out)
 }
@@ -141,14 +183,29 @@ impl ContentStore {
     /// Keeps `files`' results under `catalog`, each file's under each of its contexts one entry, in place of what was
     /// kept for them. Busy when the store stays busy past its write deadline: nothing is kept, and the files' results
     /// stay with their workspace.
-    pub fn put_workspace_results(&self, catalog: CandidateCatalogIdentity, files: &[WorkspaceResults]) -> StoreResult<()> {
+    pub fn put_workspace_results(
+        &self,
+        catalog: CandidateCatalogIdentity,
+        files: &[WorkspaceResults],
+    ) -> StoreResult<()> {
         let tag = catalog_tag(&catalog);
         let puts = files
             .iter()
             .map(|file| {
-                let digest = file.source.sha256_bytes().ok_or_else(|| StoreError::Invalid("a workspace result's content is not a SHA-256 key".to_owned()))?;
+                let digest = file.source.sha256_bytes().ok_or_else(|| {
+                    StoreError::Invalid(
+                        "a workspace result's content is not a SHA-256 key".to_owned(),
+                    )
+                })?;
                 let part = results_part(&catalog, file.source, file.context);
-                Ok(MemoPut { part, path: format!("{part:016x}"), digest, key: tag, bytes: results_image(&catalog, file), over: false })
+                Ok(MemoPut {
+                    part,
+                    path: format!("{part:016x}"),
+                    digest,
+                    key: tag,
+                    bytes: results_image(&catalog, file),
+                    over: false,
+                })
             })
             .collect::<StoreResult<Vec<_>>>()?;
         self.put_memo_entries(&results_space(), puts, 1)
@@ -156,44 +213,78 @@ impl ContentStore {
 
     /// The results kept under `catalog` for each (content, context) of `keys` that has some.
     #[allow(clippy::type_complexity)]
-    pub fn workspace_results(&self, keys: &[(HashKey, HashKey)], catalog: CandidateCatalogIdentity) -> StoreResult<HashMap<(HashKey, HashKey), Arc<Vec<StoredLocalResult>>>> {
+    pub fn workspace_results(
+        &self,
+        keys: &[(HashKey, HashKey)],
+        catalog: CandidateCatalogIdentity,
+    ) -> StoreResult<HashMap<(HashKey, HashKey), Arc<Vec<StoredLocalResult>>>> {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
-        let parts: Vec<i64> = keys.iter().map(|&(source, context)| results_part(&catalog, source, context)).collect();
+        let parts: Vec<i64> = keys
+            .iter()
+            .map(|&(source, context)| results_part(&catalog, source, context))
+            .collect();
         let found = self.memo_entries(&results_space(), &parts, true)?;
         Ok(keys
             .iter()
             .zip(&parts)
-            .filter_map(|(&(source, context), part)| Some(((source, context), Arc::new(results_of(found.get(part)?, &catalog, source, context)?))))
+            .filter_map(|(&(source, context), part)| {
+                Some((
+                    (source, context),
+                    Arc::new(results_of(found.get(part)?, &catalog, source, context)?),
+                ))
+            })
             .collect())
     }
 
     /// Records `directories` as evaluated whole under `catalog`: a later scan restores their clean files' results.
-    pub fn complete_directories(&self, catalog: CandidateCatalogIdentity, directories: &[DirectoryReuse]) -> StoreResult<()> {
+    pub fn complete_directories(
+        &self,
+        catalog: CandidateCatalogIdentity,
+        directories: &[DirectoryReuse],
+    ) -> StoreResult<()> {
         let tag = catalog_tag(&catalog);
         let digest: [u8; 32] = Sha256::digest(catalog.key().key_bytes()).into();
         let puts = directories
             .iter()
             .map(|directory| {
                 let part = directory_part(&catalog, directory);
-                MemoPut { part, path: format!("{part:016x}"), digest, key: tag, bytes: directory_image(&catalog, directory), over: false }
+                MemoPut {
+                    part,
+                    path: format!("{part:016x}"),
+                    digest,
+                    key: tag,
+                    bytes: directory_image(&catalog, directory),
+                    over: false,
+                }
             })
             .collect();
         self.put_memo_entries(&directories_space(), puts, 1)
     }
 
     /// The prefixes of `directories` recorded as evaluated whole under `catalog` (`complete_directories`).
-    pub fn reusable_directory_prefixes(&self, catalog: CandidateCatalogIdentity, directories: &[DirectoryReuse]) -> StoreResult<HashSet<String>> {
+    pub fn reusable_directory_prefixes(
+        &self,
+        catalog: CandidateCatalogIdentity,
+        directories: &[DirectoryReuse],
+    ) -> StoreResult<HashSet<String>> {
         if directories.is_empty() {
             return Ok(HashSet::new());
         }
-        let parts: Vec<i64> = directories.iter().map(|d| directory_part(&catalog, d)).collect();
+        let parts: Vec<i64> = directories
+            .iter()
+            .map(|d| directory_part(&catalog, d))
+            .collect();
         let found = self.memo_entries(&directories_space(), &parts, true)?;
         Ok(directories
             .iter()
             .zip(&parts)
-            .filter(|(d, part)| found.get(part).is_some_and(|blob| blob.bytes.bytes() == directory_image(&catalog, d).as_slice()))
+            .filter(|(d, part)| {
+                found.get(part).is_some_and(|blob| {
+                    blob.bytes.bytes() == directory_image(&catalog, d).as_slice()
+                })
+            })
             .map(|(d, _)| d.prefix.clone())
             .collect())
     }
@@ -202,13 +293,20 @@ impl ContentStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn all_workspace_results(&self) -> StoreResult<Vec<(HashKey, String, Vec<u8>)>> {
         let parts: Vec<i64> = {
-            let connection = self.connection.lock().expect("content store mutex poisoned");
+            let connection = self
+                .connection
+                .lock()
+                .expect("content store mutex poisoned");
             let mut st = connection.prepare("SELECT part FROM memo_entries WHERE space = ?1")?;
-            st.query_map([&results_space()[..]], |r| r.get(0))?.collect::<Result<_, _>>()?
+            st.query_map([&results_space()[..]], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
         };
         let mut out = Vec::new();
         for blob in self.memo_entries(&results_space(), &parts, true)?.values() {
-            let mut image = Image { bytes: blob.bytes.bytes(), at: 0 };
+            let mut image = Image {
+                bytes: blob.bytes.bytes(),
+                at: 0,
+            };
             let read = (|| {
                 image.take(4)?;
                 let (catalog, source, context) = (image.key()?, image.key()?, image.key()?);
@@ -223,7 +321,9 @@ impl ContentStore {
                 }
                 Some(got)
             })();
-            out.extend(read.ok_or_else(|| StoreError::Invalid("a workspace results entry does not read".to_owned()))?);
+            out.extend(read.ok_or_else(|| {
+                StoreError::Invalid("a workspace results entry does not read".to_owned())
+            })?);
         }
         out.sort();
         Ok(out)
@@ -232,8 +332,15 @@ impl ContentStore {
     /// How many completed directories the store keeps, of every catalog.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn completed_directory_count(&self) -> StoreResult<usize> {
-        let connection = self.connection.lock().expect("content store mutex poisoned");
-        let n: i64 = connection.query_row("SELECT count(*) FROM memo_entries WHERE space = ?1", [&directories_space()[..]], |r| r.get(0))?;
+        let connection = self
+            .connection
+            .lock()
+            .expect("content store mutex poisoned");
+        let n: i64 = connection.query_row(
+            "SELECT count(*) FROM memo_entries WHERE space = ?1",
+            [&directories_space()[..]],
+            |r| r.get(0),
+        )?;
         Ok(n as usize)
     }
 }
@@ -242,12 +349,22 @@ impl ContentStore {
 /// completed directories of a catalog with no result kept. How many.
 pub(super) fn collect_workspace_results(t: &Connection) -> StoreResult<usize> {
     let results = results_space();
-    let digests: Vec<Vec<u8>> = t.prepare_cached("SELECT DISTINCT digest FROM memo_entries WHERE space = ?1")?.query_map([&results[..]], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let digests: Vec<Vec<u8>> = t
+        .prepare_cached("SELECT DISTINCT digest FROM memo_entries WHERE space = ?1")?
+        .query_map([&results[..]], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     let mut n = 0;
     for digest in digests {
-        let kept = <[u8; 32]>::try_from(digest.as_slice()).is_ok_and(|d| super::objects::source_id_by_hash(t, HashKey::from_sha256_digest(d)).ok().flatten().is_some());
+        let kept = <[u8; 32]>::try_from(digest.as_slice()).is_ok_and(|d| {
+            super::objects::source_id_by_hash(t, HashKey::from_sha256_digest(d))
+                .ok()
+                .flatten()
+                .is_some()
+        });
         if !kept {
-            n += t.prepare_cached("DELETE FROM memo_entries WHERE space = ?1 AND digest = ?2")?.execute(params![&results[..], digest])?;
+            n += t
+                .prepare_cached("DELETE FROM memo_entries WHERE space = ?1 AND digest = ?2")?
+                .execute(params![&results[..], digest])?;
         }
     }
     let directories = directories_space();
@@ -256,4 +373,3 @@ pub(super) fn collect_workspace_results(t: &Connection) -> StoreResult<usize> {
         .execute(params![&directories[..], &results[..]])?;
     Ok(n)
 }
-

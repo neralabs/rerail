@@ -131,7 +131,7 @@ impl ProgramPass for ReachForm {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<()> {
         let v = cx.v();
         let about = About::of(v);
-        let auto = !std::env::var("RERAIL_REACH_INDEX").is_ok_and(|x| x == "off");
+        let auto = !crate::code_rule_dsl::logic::profile::var("RERAIL_REACH_INDEX").is_ok_and(|x| x == "off");
         let words = |word: &str| -> BTreeSet<String> { about.qualifiers.iter().filter(|(_, w)| v.text(*w) == word).map(|(r, _)| v.text(*r).to_owned()).collect() };
         let (asked, refused) = (words(QUALIFIER), words("no_reach"));
         let mut candidates: Vec<String> = v.decls().iter().filter(|d| d.arity() == 2).map(|d| v.text(d.name()).to_owned()).filter(|r| !refused.contains(r)).collect();

@@ -39,6 +39,8 @@ pub enum Form {
     SearchHashLed,
     /// A hashed index in the rows' block: a key's bucket.
     Group,
+    /// A witness whose steps mix forms (`Search<KeyLed>`, `Group`).
+    Mixed,
     /// One row a key (a keyed column).
     Exact,
     /// An input's rows of one column's value, by its value-keyed index.
@@ -82,6 +84,7 @@ impl Form {
             Form::RunsKeyLed => "Runs<KeyLed>",
             Form::SearchHashLed => "Search<HashLed>",
             Form::Group => "Group",
+            Form::Mixed => "Mixed",
             Form::Exact => "Exact",
             Form::ByValue => "ByValue",
             Form::Ranged => "Ranged",

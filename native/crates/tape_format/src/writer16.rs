@@ -3139,17 +3139,27 @@ pub static OPS17: Ops17 = {
 };
 
 /// Whether format 17's finish makes every node's step and place again (a retag changed a closed node's namedness).
+///
+/// # Safety
+/// As `w_open`'s.
 pub unsafe fn w_again17(desc: *const u8) -> bool {
     // SAFETY: the caller's.
     unsafe { state(desc).places_again() }
 }
 
 /// The bytes format 17's finish (`w_finish_tail`) lays its tape in at most (`g17`'s `tail17`).
+///
+/// # Safety
+/// As `w_open`'s.
 pub unsafe fn w_tail17(desc: *const u8) -> u64 {
     // SAFETY: the caller's.
     unsafe { state(desc).tail17() }
 }
 
+/// Records a writer failure on `desc` and returns its status code.
+///
+/// # Safety
+/// As `w_open`'s.
 #[cold]
 pub unsafe fn w_fail(desc: *const u8, failure: u32, node: u32) -> u32 {
     // SAFETY: the caller's.

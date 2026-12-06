@@ -47,26 +47,26 @@
 
 .violation SetQueryDataMutatesCache(at: node, how: symbol, src: symbol, more: symbol)
     "{how} changes the cached query data in place ({src}){more}: TanStack Query keeps the same reference, so components may not re-render, and a snapshot taken for rollback with getQueryData changes with it. Build and return a new value instead: `[...old, item]`, `old.filter((t) => t.id !== id)`, `old.map((t) => (t.id === id ? {{ ...t, done: true }} : t))`, `{{ ...old, items: [...old.items, item] }}`, `old.toSorted(cmp)`, or immer's `produce(old, (draft) => {{ ... }})`; for a value read with getQueryData, change a copy (`structuredClone(value)`) and write the copy with setQueryData."
-SetQueryDataMutatesCache(at, how, src, more) :- smc_gmut(_, g), at = min y : { smc_gmut(y, g) },
+SetQueryDataMutatesCache(at, how, src, more) :- smc_gmut(_, g), docof(g, d), at = min y : { smc_gmut(y, g) },
     s = min z : { smc_mut(at, z, _), smc_root(z, g, _) }, smc_mut(at, s, how), smc_root(s, g, src),
-    n = count : { smc_gmut(y, g) }, smc_more(n, more).
+    n = count : { smc_gmut(y, g) }, smc_more(d, n, more).
 // smc_gmut(y, g): y changes in place a value of group g: one updater or select function, or one getQueryData const.
 .decl smc_gmut(y: node, g: node)
 smc_gmut(y, g) :- smc_mut(y, s, _), smc_root(s, g, _), docof(g, d), smc_tq_pkg(d).
 // smc_tq_pkg(d): document d's package (its nearest package.json; the workspace root's for a file under no other)
 // depends on TanStack Query (any `@tanstack/*query*` package, v3's `react-query`) or tRPC's React Query integration:
 // another library's setQueryData/getQueryData or `x.y.setData` is not this cache.
-.decl smc_tq_pkg(d: number)
+.decl smc_tq_pkg(d: doc)
 smc_tq_pkg(d) :- doc(d, f, _), package_for(f, dir), smc_tq_dep(dir).
 .decl smc_tq_dep(dir: symbol)
 smc_tq_dep(dir) :- package_field(dir, k, _),
     match("(dependencies|devDependencies|peerDependencies)/(@tanstack~1[a-z0-9-]*query[a-z0-9-]*|react-query|@trpc~1(react-query|tanstack-react-query|next))", k).
-.decl smc_more(n: number, more: symbol)
-smc_more(1, "").
-smc_more(n, cat(", and ", to_string(n - 1), " more change(s) of the same cached value follow; fix them together")) :-
-    smc_count(n), n > 1.
-.decl smc_count(n: number)
-smc_count(n) :- smc_gmut(_, g), n = count : { smc_gmut(y, g) }.
+.decl smc_more(d: doc, n: number, more: symbol)
+smc_more(d, 1, "") :- smc_count(d, 1).
+smc_more(d, n, cat(", and ", to_string(n - 1), " more change(s) of the same cached value follow; fix them together")) :-
+    smc_count(d, n), n > 1.
+.decl smc_count(d: doc, n: number)
+smc_count(d, n) :- smc_gmut(_, g), docof(g, d), n = count : { smc_gmut(y, g) }.
 
 // smc_method(c, m, o): call c is `o.m(...)` (also `o?.m(...)`).
 .decl smc_method(c: node, m: symbol, o: node)

@@ -99,7 +99,7 @@ ruff_outer(n, c) :- ruff_want(n), nearest(n, c, lscope), first_for(c, fc), field
 ruff_outer(n, c) :- ruff_want(n), nearest(n, c, lscope), field(c, "parameters", ps), child(ps, p, _),
     field(p, "value", v), (n = v ; within(n, v)).
 .decl ruff_typed(n: node, c: node)
-ruff_typed(n, c) :- ruff_want(n), nearest(n, c, lscope), field(c, "superclasses", al), within(n, al).
+ruff_typed(n, c) :- ruff_want(n), nearest_in_field(n, c, lscope, "superclasses").
 ruff_typed(n, c) :- ruff_want(n), nearest(n, c, lscope), inside(n, _, "type_parameter").
 ruff_typed(n, c) :- ruff_want(n), nearest(n, c, lscope), inside(n, t, "type_alias_statement"), field(t, "right", r),
     (n = r ; within(n, r)).

@@ -94,12 +94,10 @@ fn fork_of(v: &Version, rel: RelId, key: &[usize]) -> Option<Fork> {
     // `pn_path_module(f, d, m)`, a row a node (11.35 M on `all`, of 3,089 documents' `path_module`), and its readers
     // indexed it: 812 G of the dead-code program's run, 591 G without the fork.
     for (r, _) in &reads {
-        let Some(atom) = r.body().find_map(|l| match l.view() {
+        let atom = r.body().find_map(|l| match l.view() {
             Lit::Atom(b) if !b.neg() && b.rel() == d => Some(b),
             _ => None,
-        }) else {
-            return None;
-        };
+        })?;
         let keyed: BTreeSet<_> = at.iter().filter_map(|&c| atom.args().nth(c).and_then(|t| t.var())).collect();
         let others: Vec<_> = atom.args().filter_map(|t| t.var()).filter(|x| !keyed.contains(x)).collect();
         let looked_up = r.body().any(|l| match l.view() {

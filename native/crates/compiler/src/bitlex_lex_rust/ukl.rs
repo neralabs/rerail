@@ -818,7 +818,7 @@ impl Fx<'_> {
                 let wide = self.ty(a) == Ty::U64;
                 let lm = self.ty(a) == Ty::Lm;
                 match m.as_str() {
-                    "wrapping_sub" | "wrapping_add" | "wrapping_mul" if lm => format!("((ukl_lm)({x} {} {}))", &m[9..].replace("sub", "-").replace("add", "+").replace("mul", "*"), arg(0)?),
+                    "wrapping_sub" | "wrapping_add" | "wrapping_mul" if lm => format!("((ukl_lm)({x} {} {}))", m[9..].replace("sub", "-").replace("add", "+").replace("mul", "*"), arg(0)?),
                     "wrapping_sub" => format!("({x} - {})", arg(0)?),
                     "wrapping_add" => format!("({x} + {})", arg(0)?),
                     "wrapping_mul" => format!("({x} * {})", arg(0)?),
@@ -1100,9 +1100,7 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
                     }
                     frames.push(Frame::Loop(Some(label.into())));
                     fx.scopes.push(Vec::new());
-                } else if rest == "unreachable!()," {
-                    let _ = writeln!(out, "{head} {{}}");
-                } else if rest == "{}" {
+                } else if rest == "unreachable!()," || rest == "{}" {
                     let _ = writeln!(out, "{head} {{}}");
                 } else {
                     let x = rest.strip_suffix(',').ok_or_else(|| why("an arm's end".into()))?;
@@ -1389,16 +1387,14 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             }
             // The SIMD group's pass: a lane's block loaded, its rounds beside it (`<ukl/warp.h>`'s `ukl_g_rounds`: the
             // step's bytes a byte a lane, where `UKL_L_BALLOT`), for its compares and classes.
-            if fx.uni_on && fx.ty(&E::Id(name.into())) == Ty::L {
-                if let E::Call(f, args) = &e {
-                    if let (E::Path(m, n), [E::Id(b)]) = (&**f, args.as_slice()) {
-                        if m == "s" && n == "load" {
-                            let r = format!("{name}_rounds");
-                            let _ = writeln!(out, "UklL {r} = ukl_g_rounds(blk, {b}, lane, {name});");
-                            fx.declare(&r, Ty::L);
-                        }
-                    }
-                }
+            if fx.uni_on && fx.ty(&E::Id(name.into())) == Ty::L
+                && let E::Call(f, args) = &e
+                && let (E::Path(m, n), [E::Id(b)]) = (&**f, args.as_slice())
+                && m == "s" && n == "load"
+            {
+                let r = format!("{name}_rounds");
+                let _ = writeln!(out, "UklL {r} = ukl_g_rounds(blk, {b}, lane, {name});");
+                fx.declare(&r, Ty::L);
             }
             continue;
         }
@@ -1933,6 +1929,7 @@ fn find_fn(lines: &[&str], f: &str) -> Result<usize, String> {
 }
 
 /// Function `f` of `lines` printed as `{name}` (its walk's `Out` the C struct `out`, where it takes one).
+#[allow(clippy::too_many_arguments)]
 fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &HashMap<String, String>, returns: &HashMap<String, Ty>, out: &mut String) -> Result<(), String> {
     print_fn_via(lines, f, name, out_c, None, p, names, returns, out)
 }

@@ -594,7 +594,7 @@ fn main() {
             }
             println!("{with} of {} shapes with a class; the rest by why:", report.len());
             let mut whys: Vec<_> = whys.into_iter().collect();
-            whys.sort_by(|a, b| b.1.cmp(&a.1));
+            whys.sort_by_key(|a| std::cmp::Reverse(a.1));
             for (w, n) in whys {
                 println!("  {n:4} {w}");
             }

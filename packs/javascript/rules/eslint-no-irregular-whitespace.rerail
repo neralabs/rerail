@@ -15,12 +15,12 @@
 // A BOM that starts the file is not part of its text, as in ESLint. A run numbers an ECMAScript file's lines as
 // ESLint does, U+2028 and U+2029 ending a line too:
 //   foo<LS><LS>    → two findings, the second on line 2, column 1
-.violation no_irregular_whitespace(at: node) code "no-irregular-whitespace" "Irregular whitespace not allowed."
+.violation no_irregular_whitespace(at: match) code "no-irregular-whitespace" "Irregular whitespace not allowed."
     suppress eslint "no-irregular-whitespace"
     suppress oxlint "no-irregular-whitespace"
     suppress biome "lint/suspicious/noIrregularWhitespace"
 no_irregular_whitespace(W) :- reported(W).
-.decl reported(w: node)
+.decl reported(w: match)
 reported(W) :- found(W), !skipped(W).
 
 // found(W): W is a run of irregular whitespace, or one line separator. match_all over the file's text gives one row
@@ -30,20 +30,20 @@ reported(W) :- found(W), !skipped(W).
 // (docs/rule-syntax/packs/javascript/eslint-no-irregular-whitespace.chars.rerail lists them;
 // check-eslint-no-irregular-whitespace.py checks this regex against it). The group name must be in the literal, so the
 // regex is written out.
-.decl run(w: node)
+.decl run(w: match)
 run(W) :- document_source(_, sp), match_all(
     "(?<W>[\\x{0B}\\x{0C}\\x{85}\\x{FEFF}\\x{A0}\\x{1680}\\x{180E}\\x{2000}-\\x{200B}\\x{202F}\\x{205F}\\x{3000}]+|[\\x{2028}\\x{2029}])",
     sp).
-.decl found(w: node)
+.decl found(w: match)
 found(W) :- run(W), !bom(W).
 // A byte order mark that starts the file is not part of its text, as in ESLint. (A run that only starts with
 // one is still reported; ESLint's columns on that line are one less, as it never sees the mark.)
-.decl bom(w: node)
-bom(W) :- run(W), node_line_number(W, 1), node_start_column(W, 0), match("\\x{FEFF}", W).
+.decl bom(w: match)
+bom(W) :- run(W), match_line_number(W, 1), match_start_column(W, 0), match("\\x{FEFF}", W).
 
 // skipped(W): W starts inside a node the options skip.
-.decl skipped(w: node)
-skipped(W) :- found(W), docof(W, d), node_line_number(W, l), node_start_column(W, c), skip(n), docof(n, d), node_line_number(n, a), stops(n, b, y),
+.decl skipped(w: match)
+skipped(W) :- found(W), match_document(W, d), match_line_number(W, l), match_start_column(W, c), skip(n), docof(n, d), node_line_number(n, a), stops(n, b, y),
     a <= l, l <= b, (a < l ; node_start_column(n, x), x <= c), (l < b ; c < y).
 // stops(n, b, y): n ends on line b before column y, its lines ending where ESLint's do (\r\n, \r, \n, U+2028,
 // U+2029), as W's: `'<LS>'; y<NBSP>` puts y's space past the string.

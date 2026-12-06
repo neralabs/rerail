@@ -47,8 +47,11 @@ const INDEX_BATCH_BYTES: usize = 1024 * 1024;
 const BINARY_PREFIX_BYTES: u64 = 8000;
 
 type SourceClassifier = fn(
-    &Path, &Path, Option<crate::content_store::analysis_scope::AnalysisOwner>,
-    &[String], &git_workspace::snapshot::SourceLanguages,
+    &Path,
+    &Path,
+    Option<crate::content_store::analysis_scope::AnalysisOwner>,
+    &[String],
+    &git_workspace::snapshot::SourceLanguages,
 ) -> std::result::Result<HashMap<String, String>, String>;
 static SOURCE_CLASSIFIER: OnceLock<SourceClassifier> = OnceLock::new();
 
@@ -65,7 +68,8 @@ pub struct TaskRun {
     pub report: fn(&Path, &str) -> std::io::Result<()>,
 }
 /// The registered task run (`TaskRun`): boot's.
-pub static TASK_RUN: rerail_registry::Slot<TaskRun> = rerail_registry::Slot::new("a workspace index task's run (workspace::index::TASK_RUN)");
+pub static TASK_RUN: rerail_registry::Slot<TaskRun> =
+    rerail_registry::Slot::new("a workspace index task's run (workspace::index::TASK_RUN)");
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -355,7 +359,8 @@ fn holding_blob_bytes<'a>(
             let path = &candidate.file.repository_path;
             let verified = match checked_sources {
                 Some(sources) => sources.get(path) == Some(&candidate.stored.source_hash),
-                None if repository.snapshot.is_some() => repository.read_source(path, candidate.length)
+                None if repository.snapshot.is_some() => repository
+                    .read_source(path, candidate.length)
                     .is_ok_and(|bytes| HashKey::sha256(&bytes) == candidate.stored.source_hash),
                 None => repository.holds_blob_bytes(path, candidate.length),
             };
@@ -439,8 +444,19 @@ impl WorkspaceIndexTask {
 
     fn source_languages(&self) -> git_workspace::snapshot::SourceLanguages {
         git_workspace::snapshot::SourceLanguages {
-            suffixes: self.options.source_languages.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            names: self.options.source_names.iter().flatten().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            suffixes: self
+                .options
+                .source_languages
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            names: self
+                .options
+                .source_names
+                .iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         }
     }
 
@@ -472,8 +488,15 @@ impl WorkspaceIndexTask {
             .map(String::as_str)
             .collect::<HashSet<_>>();
         let registry = self.source_languages();
-        let snapshot = repository.snapshot.as_deref().filter(|snapshot| snapshot.uses_source_languages(&registry));
-        let owner = self.lock()?.pending_analysis.as_ref().map(|(owner, _)| owner.clone());
+        let snapshot = repository
+            .snapshot
+            .as_deref()
+            .filter(|snapshot| snapshot.uses_source_languages(&registry));
+        let owner = self
+            .lock()?
+            .pending_analysis
+            .as_ref()
+            .map(|(owner, _)| owner.clone());
         let max_files = self.options.max_files as usize;
         let batch_size = max_files.saturating_add(1).clamp(1, LANGUAGE_BATCH_FILES);
         let mut pending = Vec::new();
@@ -491,29 +514,60 @@ impl WorkspaceIndexTask {
         } else {
             None
         };
-        let append = |pending: &mut Vec<String>, files: &mut Vec<PendingFile>, git_ignore: &mut Option<crate::git_ignore::GitIgnore>, failures: &mut Vec<Value>| -> Result<bool> {
+        let append = |pending: &mut Vec<String>,
+                      files: &mut Vec<PendingFile>,
+                      git_ignore: &mut Option<crate::git_ignore::GitIgnore>,
+                      failures: &mut Vec<Value>|
+         -> Result<bool> {
             if let Some(matcher) = git_ignore {
-                pending.retain(|path| match matcher.ignored(&format!("{prefix}{path}"), false) {
-                    Ok(ignored) => !ignored,
-                    Err(message) => {
-                        failures.push(read_failure(path, "source-incomplete", &message));
-                        true
-                    }
-                });
+                pending.retain(
+                    |path| match matcher.ignored(&format!("{prefix}{path}"), false) {
+                        Ok(ignored) => !ignored,
+                        Err(message) => {
+                            failures.push(read_failure(path, "source-incomplete", &message));
+                            true
+                        }
+                    },
+                );
             }
             if pending.is_empty() {
                 return Ok(false);
             }
             let mut labels = if let Some(snapshot) = snapshot {
-                pending.iter().filter_map(|path| {
-                    Some((path.clone(), snapshot.host_language(&format!("{prefix}{path}"))??))
-                }).collect()
+                pending
+                    .iter()
+                    .filter_map(|path| {
+                        Some((
+                            path.clone(),
+                            snapshot.host_language(&format!("{prefix}{path}"))??,
+                        ))
+                    })
+                    .collect()
             } else {
-                let classify = SOURCE_CLASSIFIER.get().ok_or_else(|| invalid("source language classifier is unavailable"))?;
-                let (private, public): (Vec<_>, Vec<_>) = pending.iter().cloned().partition(|path| secret(path));
-                let mut labels = classify(&repository.worktree_root, storage.store.database_path(), owner.clone(), &public, &registry).map_err(invalid)?;
+                let classify = SOURCE_CLASSIFIER
+                    .get()
+                    .ok_or_else(|| invalid("source language classifier is unavailable"))?;
+                let (private, public): (Vec<_>, Vec<_>) =
+                    pending.iter().cloned().partition(|path| secret(path));
+                let mut labels = classify(
+                    &repository.worktree_root,
+                    storage.store.database_path(),
+                    owner.clone(),
+                    &public,
+                    &registry,
+                )
+                .map_err(invalid)?;
                 if !private.is_empty() {
-                    labels.extend(classify(&repository.worktree_root, Path::new(":memory:"), None, &private, &registry).map_err(invalid)?);
+                    labels.extend(
+                        classify(
+                            &repository.worktree_root,
+                            Path::new(":memory:"),
+                            None,
+                            &private,
+                            &registry,
+                        )
+                        .map_err(invalid)?,
+                    );
                 }
                 labels
             };
@@ -527,7 +581,12 @@ impl WorkspaceIndexTask {
                 if files.len() == max_files {
                     return Ok(true);
                 }
-                files.push(PendingFile { repository_path, path, language, unlisted });
+                files.push(PendingFile {
+                    repository_path,
+                    path,
+                    language,
+                    unlisted,
+                });
             }
             Ok(false)
         };
@@ -535,20 +594,33 @@ impl WorkspaceIndexTask {
             let mut files = Vec::new();
             for entry in &repository.base_files {
                 check_closed(&self.closed)?;
-                let Some(path) = entry.path.strip_prefix(prefix) else { continue };
-                if path.rsplit_once('/').is_some_and(|(parent, _)| parent.split('/').any(|part| ignored.contains(part))) {
+                let Some(path) = entry.path.strip_prefix(prefix) else {
+                    continue;
+                };
+                if path
+                    .rsplit_once('/')
+                    .is_some_and(|(parent, _)| parent.split('/').any(|part| ignored.contains(part)))
+                {
                     continue;
                 }
-                if self.options.paths.as_ref().is_some_and(|paths| !paths.iter().any(|selected| {
-                    selected.is_empty() || path == selected || path.strip_prefix(selected).is_some_and(|rest| rest.starts_with('/'))
-                })) {
+                if self.options.paths.as_ref().is_some_and(|paths| {
+                    !paths.iter().any(|selected| {
+                        selected.is_empty()
+                            || path == selected
+                            || path
+                                .strip_prefix(selected)
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                }) {
                     continue;
                 }
                 if !scoped(path, false) && !scoped(path, true) {
                     continue;
                 }
                 pending.push(path.to_owned());
-                if pending.len() == batch_size && append(&mut pending, &mut files, &mut git_ignore, failures)? {
+                if pending.len() == batch_size
+                    && append(&mut pending, &mut files, &mut git_ignore, failures)?
+                {
                     return Ok((files, Vec::new(), true));
                 }
             }
@@ -596,7 +668,9 @@ impl WorkspaceIndexTask {
                     "" => name.to_string_lossy().into_owned(),
                     relative => format!("{relative}/{}", name.to_string_lossy()),
                 };
-                if !(kind.is_dir() || kind.is_file()) || (kind.is_dir() && ignored.contains(name.to_string_lossy().as_ref())) {
+                if !(kind.is_dir() || kind.is_file())
+                    || (kind.is_dir() && ignored.contains(name.to_string_lossy().as_ref()))
+                {
                     continue;
                 }
                 if kind.is_file() && !scoped(&path, false) && !scoped(&path, true) {
@@ -613,7 +687,9 @@ impl WorkspaceIndexTask {
                 }
                 if kind.is_file() {
                     pending.push(path);
-                    if pending.len() == batch_size && append(&mut pending, &mut files, &mut git_ignore, failures)? {
+                    if pending.len() == batch_size
+                        && append(&mut pending, &mut files, &mut git_ignore, failures)?
+                    {
                         over_budget = true;
                         break 'walk;
                     }
@@ -744,19 +820,34 @@ impl WorkspaceIndexTask {
             .store
             .workspace_results(&keys, catalog)
             .map_err(|error| invalid(error.to_string()))?;
-        let owner = self.lock()?.pending_analysis.as_ref().map(|(owner, _)| owner.clone());
+        let owner = self
+            .lock()?
+            .pending_analysis
+            .as_ref()
+            .map(|(owner, _)| owner.clone());
         let checked_sources = repository.snapshot.as_ref().and_then(|snapshot| {
-            let paths = prepared.iter().filter(|candidate| result_manifest.contains_key(&candidate.key))
-                .map(|candidate| candidate.file.repository_path.clone()).collect::<Vec<_>>();
-            snapshot.checked_sources(storage.store.database_path(), &paths, owner.as_ref()).ok()
+            let paths = prepared
+                .iter()
+                .filter(|candidate| result_manifest.contains_key(&candidate.key))
+                .map(|candidate| candidate.file.repository_path.clone())
+                .collect::<Vec<_>>();
+            snapshot
+                .checked_sources(storage.store.database_path(), &paths, owner.as_ref())
+                .ok()
         });
-        let verified = holding_blob_bytes(repository, prepared, &result_manifest, checked_sources.as_ref());
+        let verified = holding_blob_bytes(
+            repository,
+            prepared,
+            &result_manifest,
+            checked_sources.as_ref(),
+        );
         let mut state = self.lock()?;
         let mut restored = HashSet::new();
         let mut retained = Vec::new();
         for (input, stored, results) in verified {
             let path = input.path.clone();
-            let grammar = crate::code_rule_dsl::eval::file_language(&input).map(super::persisted::grammar_id);
+            let grammar =
+                crate::code_rule_dsl::eval::file_language(&input).map(super::persisted::grammar_id);
             if restore_prepared_file(&mut state, input, stored.clone(), results)? {
                 if !storage.withholds(&path) {
                     retained.push((path.clone(), stored.source_hash, grammar));
@@ -764,9 +855,15 @@ impl WorkspaceIndexTask {
                 restored.insert(path);
             }
         }
-        let owner = state.pending_analysis.as_ref().map(|(owner, _)| owner.clone());
+        let owner = state
+            .pending_analysis
+            .as_ref()
+            .map(|(owner, _)| owner.clone());
         drop(state);
-        let entries: Vec<_> = retained.iter().map(|(path, hash, grammar)| (path.as_str(), *hash, *grammar)).collect();
+        let entries: Vec<_> = retained
+            .iter()
+            .map(|(path, hash, grammar)| (path.as_str(), *hash, *grammar))
+            .collect();
         if let Err(error) = storage.store.retain_snapshot_files(
             storage.snapshot_id,
             &entries,
@@ -803,11 +900,17 @@ impl WorkspaceIndexTask {
                     // An oversized file the host lists no language for is binary, and dropped like
                     // one in budget, where its first bytes hold a NUL.
                     if file.unlisted {
-                        match repository.read_source_prefix(&file.repository_path, BINARY_PREFIX_BYTES) {
+                        match repository
+                            .read_source_prefix(&file.repository_path, BINARY_PREFIX_BYTES)
+                        {
                             Ok(prefix) if prefix.contains(&0) => continue,
                             Ok(_) => {}
                             Err(error) => {
-                                failures.push(read_failure(&file.path, "source-incomplete", &format!("cannot read workspace source: {error}")));
+                                failures.push(read_failure(
+                                    &file.path,
+                                    "source-incomplete",
+                                    &format!("cannot read workspace source: {error}"),
+                                ));
                                 continue;
                             }
                         }
@@ -974,7 +1077,11 @@ impl Task for WorkspaceIndexTask {
             // join it. Its profile is one (0442), written once at the chunk's end, not by each batch over the last.
             let _run = TASK_RUN.try_get().map(|run| (run.scope)());
             use crate::code_rule_dsl::logic::profile;
-            let profiled = if profile::on() { profile::hold_records() } else { None };
+            let profiled = if profile::on() {
+                profile::hold_records()
+            } else {
+                None
+            };
             if profiled.is_some() {
                 profile::reset();
             }
@@ -986,8 +1093,18 @@ impl Task for WorkspaceIndexTask {
                 None => self.plan(&storage, &repository)?,
             };
             let output = self.index_batch(&repository, index)?;
-            if profiled.is_some() && let Some(dir) = profile::directory() && let Some(run) = TASK_RUN.try_get() {
-                let header = format!("Profile of a workspace index chunk{}\n", if planned { ": its walk planned, the language of each file it lists decided, and its first batch read" } else { ": one batch read" });
+            if profiled.is_some()
+                && let Some(dir) = profile::directory()
+                && let Some(run) = TASK_RUN.try_get()
+            {
+                let header = format!(
+                    "Profile of a workspace index chunk{}\n",
+                    if planned {
+                        ": its walk planned, the language of each file it lists decided, and its first batch read"
+                    } else {
+                        ": one batch read"
+                    }
+                );
                 (run.report)(&dir, &header).map_err(|e| invalid(format!("profile: {e}")))?;
             }
             Ok(output)

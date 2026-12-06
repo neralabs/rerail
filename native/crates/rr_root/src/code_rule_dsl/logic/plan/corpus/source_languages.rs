@@ -10,7 +10,25 @@ use std::path::Path;
 use crate::code_rule_dsl::logic::plan::phased::source_languages::{NAME, PATH, REGISTRY, SUFFIX};
 pub(super) use crate::code_rule_dsl::logic::plan::phased::source_languages::is_input;
 
-pub fn inputs(program: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), root: &Path, options: &serde_json::Value) -> BTreeMap<String, Vec<Vec<front::Value>>> {
+pub(super) const REGISTRY_LEAF: &str = REGISTRY;
+
+pub(super) fn current_version(root: &Path) -> String {
+    snapshot::source_languages(root).map_or_else(String::new, |languages| registry_version(&languages))
+}
+
+fn registry_version(languages: &SourceLanguages) -> String {
+    use sha2::Digest;
+    crate::content_store::observe::hex(
+        &sha2::Sha256::digest(serde_json::to_vec(languages).expect("language registry")).into(),
+    )
+}
+
+pub fn inputs(
+    program: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized),
+    root: &Path,
+    options: &serde_json::Value,
+    consulted: &mut Vec<(String, String, String)>,
+) -> BTreeMap<String, Vec<Vec<front::Value>>> {
     use front::Value::Str;
     let mut rows: BTreeMap<String, Vec<Vec<front::Value>>> = program.input_names().into_iter()
         .filter(|name| is_input(name)).map(|name| (name, Vec::new())).collect();
@@ -19,21 +37,23 @@ pub fn inputs(program: &(impl crate::code_rule_dsl::logic::program_image::fields
     {
         paths.extend(input.iter().filter_map(|path| path.as_str()).map(|path| vec![Str(path.into())]));
     }
-    if let Some(registry) = rows.get_mut(REGISTRY)
-        && let Some(languages) = options.get("workspaceLanguageRegistry")
-            .and_then(|value| serde_json::from_value::<SourceLanguages>(value.clone()).ok())
-            .or_else(|| snapshot::source_languages(root))
-    {
-        use sha2::Digest;
-        let version = crate::content_store::observe::hex(
-            &sha2::Sha256::digest(serde_json::to_vec(&languages).expect("language registry")).into(),
-        );
-        registry.push(vec![Str(version.as_str().into())]);
-        for (relation, labels) in [(SUFFIX, languages.suffixes), (NAME, languages.names)] {
-            if let Some(entries) = rows.get_mut(relation) {
-                entries.extend(labels.into_iter().map(|(selector, language)| {
-                    vec![Str(version.as_str().into()), Str(selector.into()), Str(language.into())]
-                }));
+    if let Some(registry) = rows.get_mut(REGISTRY) {
+        let from_options = options.get("workspaceLanguageRegistry")
+            .and_then(|value| serde_json::from_value::<SourceLanguages>(value.clone()).ok());
+        let from_snapshot = from_options.is_none().then(|| snapshot::source_languages(root)).flatten();
+        if from_options.is_none() && snapshot::contains(root) {
+            let digest = from_snapshot.as_ref().map_or_else(String::new, registry_version);
+            consulted.push((REGISTRY.to_owned(), String::new(), digest));
+        }
+        if let Some(languages) = from_options.or(from_snapshot) {
+            let version = registry_version(&languages);
+            registry.push(vec![Str(version.as_str().into())]);
+            for (relation, labels) in [(SUFFIX, languages.suffixes), (NAME, languages.names)] {
+                if let Some(entries) = rows.get_mut(relation) {
+                    entries.extend(labels.into_iter().map(|(selector, language)| {
+                        vec![Str(version.as_str().into()), Str(selector.into()), Str(language.into())]
+                    }));
+                }
             }
         }
     }

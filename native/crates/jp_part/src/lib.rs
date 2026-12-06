@@ -1,7 +1,7 @@
 //! A join class's parts set up (`Part`): what a run's chain of parts is, matched by the generated classes (`jc_*`
 //! crates) to the class of those parts; and the slots a class's chunks hold.
 
-use rerail_join_site::{Bindings, ByValue, Group, KeyLed, Listed, Merge, OneRun, ProbeForm, Ranged, ScanForm, Search};
+use rerail_join_site::{Bindings, ByValue, Group, KeyLed, Listed, Merge, Mixed, OneRun, ProbeForm, Ranged, ScanForm, Search, ViewForm};
 use rerail_jp_agg::AggSetup;
 use rerail_jp_keyed::ProbeSetup;
 use rerail_jp_scan::{FilterSetup, MapSetup, ScanSetup};
@@ -115,6 +115,38 @@ impl<const S: usize> AggKeyed<'_, S> {
     }
 }
 
+/// A witness's setup in its readers' form.
+pub enum Witnessed<'a> {
+    Search(WitnessSetup<'a, Search<KeyLed>>),
+    Group(WitnessSetup<'a, Group>),
+    Mixed(WitnessSetup<'a, Mixed>),
+}
+
+impl Witnessed<'_> {
+    pub fn form(&self) -> &'static str {
+        match self {
+            Witnessed::Search(_) => <Search<KeyLed> as ProbeForm>::NAME,
+            Witnessed::Group(_) => <Group as ProbeForm>::NAME,
+            Witnessed::Mixed(_) => <Mixed as ViewForm>::NAME,
+        }
+    }
+    pub fn lookups(&self) -> &[rerail_join_site::Lookups] {
+        match self {
+            Witnessed::Search(s) => &s.lookups,
+            Witnessed::Group(s) => &s.lookups,
+            Witnessed::Mixed(s) => &s.lookups,
+        }
+    }
+    /// Its first atom's matches tried, then each probe's that held (`WitnessSetup::passed`).
+    pub fn passed(&self) -> Vec<u64> {
+        match self {
+            Witnessed::Search(s) => s.passed.borrow().clone(),
+            Witnessed::Group(s) => s.passed.borrow().clone(),
+            Witnessed::Mixed(s) => s.passed.borrow().clone(),
+        }
+    }
+}
+
 /// A part set up, in its form.
 pub enum Part<'a> {
     Scan(Scans<'a>),
@@ -131,8 +163,8 @@ pub enum Part<'a> {
     MadeText(MadeTextSetup),
     TextCmp(TextCmpSetup),
     TextOp(TextOpSetup),
-    /// A witness of its first atom and probes, each read through its key-led run.
-    Witness(WitnessSetup<'a, Search<KeyLed>>),
+    /// A witness of its first atom and probes, in their form.
+    Witness(Witnessed<'a>),
 }
 
 impl Part<'_> {
@@ -163,7 +195,7 @@ impl Part<'_> {
             Part::Scan(s) => format!("Scan<{}>", s.form()),
             Part::Probe(k) | Part::Anti(k) | Part::Semi(k) => format!("{}<{}>", self.kind(), k.form()),
             Part::Agg(a) => format!("Agg<{}>", a.form()),
-            Part::Witness(_) => format!("Witness<{}>", <Search<KeyLed> as ProbeForm>::NAME),
+            Part::Witness(w) => format!("Witness<{}>", w.form()),
             _ => self.kind().to_owned(),
         }
     }
@@ -173,7 +205,7 @@ impl Part<'_> {
         match self {
             Part::Probe(k) | Part::Anti(k) | Part::Semi(k) => vec![k.lookups()],
             Part::Agg(a) => vec![a.lookups()],
-            Part::Witness(s) => s.lookups.iter().collect(),
+            Part::Witness(w) => w.lookups().iter().collect(),
             _ => Vec::new(),
         }
     }

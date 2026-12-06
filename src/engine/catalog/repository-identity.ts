@@ -962,9 +962,13 @@ const CLONE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 /** The start of an id Rerail makes, `git:<uuid>` in Git and `<uuid>` outside it: `git:`, or a UUID's first group and its dash. */
 const MADE_ID_START = /^(?:git:|[0-9a-f]{8}-)/iu;
 /** An id Rerail makes, whole. */
-const MADE_ID = /^(?:git:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-/** The two forms of an id Rerail makes, filled with zeros: the rest of one completes the text of one cut short. */
-const MADE_ID_FORMS = ["git:00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"] as const;
+const MADE_ID = /^(?:git:(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|fs-[0-9a-f]{64})|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
+/** The forms of an id Rerail makes, filled with zeros: the rest of one completes the text of one cut short. */
+const MADE_ID_FORMS = [
+  "git:00000000-0000-0000-0000-000000000000",
+  `git:fs-${"0".repeat(64)}`,
+  "00000000-0000-0000-0000-000000000000",
+] as const;
 const MAX_IDENTITY_BYTES = 128;
 
 /**
@@ -1101,10 +1105,14 @@ export function folderMarkerCloneId(location: RepositoryIdentityLocation): strin
 }
 
 /** Also used by the native reader before a clone has its first identity file. */
-function directoryCloneId(common: string): string | undefined {
-  const stat = statSync(common, { bigint: true });
-  if (!stat.ino || stat.birthtimeNs <= 0n) return undefined;
-  return "git:fs-" + createHash("sha256").update(`rerail.git-directory/v1\0${stat.dev}/${stat.ino}/${stat.birthtimeNs}`).digest("hex");
+export function directoryCloneId(common: string): string | undefined {
+  try {
+    const stat = statSync(common, { bigint: true, throwIfNoEntry: false });
+    if (!stat || !stat.ino || stat.birthtimeNs <= 0n) return undefined;
+    return "git:fs-" + createHash("sha256").update(`rerail.git-directory/v1\0${stat.dev}/${stat.ino}/${stat.birthtimeNs}`).digest("hex");
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1150,11 +1158,22 @@ function readOrCreateIdentity(identityPath: string, candidate: () => string): st
  * gives no answer for the legacy id throws `GitCouldNotAnswerError` ({@link legacyIdAnswer}) and no id is written.
  * Where the file cannot be written (a read-only repository), the stable id stands.
  */
-function gitCloneId(location: RepositoryIdentityLocation): string {
-  const { id: stable, marked } = checkoutIdentity(location, true);
-  if (stable !== undefined && marked) return stable;
+function gitCloneId(
+  location: RepositoryIdentityLocation,
+  replacedCloneId?: (location: RepositoryIdentityLocation) => string | undefined,
+): string {
+  const marker = sharedGitCloneId(location) ?? readIdentityFile(location.identityPath);
+  if (marker !== undefined) return marker;
+  const legacy = bareFolderCloneId(dirname(location.identityPath))
+    ?? legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
+  const configured = legacy !== undefined && CLONE_ID.test(legacy) ? legacy : undefined;
+  const directory = configured === undefined ? directoryCloneId(dirname(location.identityPath)) : undefined;
+  const stable = configured ?? directory;
+  // When a recorded checkout's id file was removed and the folder is writable, mint a new clone id instead of reusing
+  // its directory-derived id: otherwise re-recording treats the removed id file as the same clone.
+  const candidate = configured ?? (directory !== undefined && directory !== replacedCloneId?.(location) ? directory : undefined);
   try {
-    return readOrCreateIdentity(location.identityPath, () => stable ?? `git:${randomUUID()}`);
+    return readOrCreateIdentity(location.identityPath, () => candidate ?? `git:${randomUUID()}`);
   } catch (error) {
     if (stable && ["EACCES", "EPERM", "EROFS"].includes(errorCode(error) ?? "")) return readIdentityFile(location.identityPath) ?? stable;
     throw error;
@@ -1169,10 +1188,12 @@ function gitCloneId(location: RepositoryIdentityLocation): string {
  * one, else a new one.
  */
 export function resolveCloneId(
-  workspace: string, recordedIdAt?: (location: RepositoryIdentityLocation) => string | undefined,
+  workspace: string,
+  recordedIdAt?: (location: RepositoryIdentityLocation) => string | undefined,
+  replacedCloneId?: (location: RepositoryIdentityLocation) => string | undefined,
 ): { cloneId: string; location: RepositoryIdentityLocation } {
   const location = repositoryIdentityLocation(workspace);
-  if (location.git) return { cloneId: gitCloneId(location), location };
+  if (location.git) return { cloneId: gitCloneId(location, replacedCloneId), location };
   // No identity is made for a folder Git gave no answer for: it may be a checkout, and Git is asked again next time.
   if (location.unanswered !== undefined) throw location.unanswered;
   const shared = sharedGitCloneId(location);

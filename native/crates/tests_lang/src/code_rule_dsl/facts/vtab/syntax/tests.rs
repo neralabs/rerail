@@ -398,8 +398,8 @@ fn a_views_filter_scan_holds_the_rows_a_per_row_read_finds() {
         // other value's its high bits (itself below `1 << 32`), for every column.
         let cells = source.cells().expect("a view's cells");
         let names = source.columns();
-        for c in 0..width {
-            let node = ["n", "p", "c", "par"].contains(&names[c].as_str());
+        for (c, col_name) in names.iter().enumerate().take(width) {
+            let node = ["n", "p", "c", "par"].contains(&col_name.as_str());
             let per_row: Vec<(usize, i64)> = (0..n)
                 .map(|r| (r, source.value(r, c)))
                 .map(|(r, v)| (r, if node && v >= 0 { cells.document(v).expect("a node's document") } else if v >= 1 << 32 { v >> 32 } else { v }))
@@ -543,7 +543,7 @@ fn a_views_rows_of_a_chunk_read_at_once_are_its_one_rows() {
     let store = ContentStore::open(&temp("read-many")).unwrap();
     let mut tried = 0;
     for (name, source) in sources(&store, documents().into_iter().take(4).collect()).unwrap() {
-        tried += chunk_reads_are_one_rows(&name, source.as_ref());
+        tried += chunk_reads_are_one_rows(name, source.as_ref());
     }
     assert!(tried >= 3, "views read a chunk at once: {tried}");
 }
@@ -2752,12 +2752,11 @@ fn a_solved_axis_by_its_outer_node_is_the_scans_rows_of_it() {
     }
 }
 
-/// The join classes plan and run a rule over a kind-set axis or containment probed by a few keys without the batch's
-/// solve: no planner expected many lookups, so a lookup each is the read, as the walk reads it, and neither the class's
-/// plan (which asks how the device would read each atom: `device_readable`, `device_viewed`) nor its run makes the
-/// solve or chooses it (`complete_rows`). Its rows are the axis's lookups, by the node, by the outer node, and by both.
-/// The contract of a class probe of an axis: it never solves the whole axis where the walk would read it a node at a
-/// time.
+/// Join-class planning over a kind-set axis or containment probed by a few keys makes no batch solve: neither the
+/// class's plan (which asks how the device would read each atom: `device_readable`, `device_viewed`) nor its run makes
+/// the solve or chooses it (`complete_rows`). A view made on lookup whose rows lie in no block is read by no CPU class
+/// since d56d445326 (`class_code_calls_nothing_of_setfix`), so the rule walks, counted unfit, and its rows are the
+/// axis's lookups, by the node, by the outer node, and by both.
 #[test]
 fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
     use crate::code_rule_dsl::facts::core::kind_atom;
@@ -2823,10 +2822,11 @@ fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
             let rule = format!("{}\npos {h} v0 v1\nhead v0 v1", read.replace("{q}", &q));
             setfix::open(&db, &format!("name axis_class\nrel h0 ii empty\nseed 0 {}", hex(&rule))).unwrap();
             setfix::run(&db, "axis_class", 0).unwrap();
-            // Its class is planned at its first run, and its shape (a scan of the keys, a probe of the axis) runs by
-            // it: the probe is the class's, which reads the axis as the walk does, a lookup a key.
+            // Its class is planned at its first run (asking `device_readable`/`device_viewed` without solving the
+            // axis); a view made on lookup whose rows lie in no block is read by no CPU class since d56d445326
+            // (`class_code_calls_nothing_of_setfix`), so it walks, counted unfit, and still makes no solve.
             let by_class = setfix::class_runs(&db, "axis_class").unwrap().iter().sum::<u64>();
-            assert!(by_class > 0, "{name} by {by}: the rule ran by its class");
+            assert_eq!(by_class, 0, "{name} by {by}: a view made on lookup is read by no class");
             setfix::close(&db, "axis_class").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();
@@ -4441,6 +4441,9 @@ fn a_value_admitted_into_the_batch_matches_no_file_again() {
         fn len(&self) -> usize {
             1
         }
+        fn accepts(&self, _tag: u8) -> bool {
+            true
+        }
         fn identities(&self) -> Vec<[u8; 32]> {
             vec![[0; 32]]
         }
@@ -4516,6 +4519,9 @@ fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the
     impl AstWave for NoWave {
         fn len(&self) -> usize {
             0
+        }
+        fn accepts(&self, _tag: u8) -> bool {
+            false
         }
         fn identities(&self) -> Vec<[u8; 32]> {
             Vec::new()
@@ -4849,7 +4855,7 @@ fn the_join_programs_view_reads_are_the_jits() {
                 // SAFETY: the directory's document `m`, its homes' bytes where they lie.
                 // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
                 let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
-                let (doc, e, t, mut v, l, c) = unsafe {
+                let (doc, e, t, v, l, c) = unsafe {
                     let w = row(d, m);
                     (doc(hb, d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], u64::from(w.tape)), w.view, home(hb, d, w.homes[1], u64::from(w.lines)), home(hb, d, dir.codes, 0))
                 };

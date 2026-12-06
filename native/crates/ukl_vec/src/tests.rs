@@ -1734,7 +1734,6 @@ fn the_nearest_kernels_rust_is_the_checked_in_one() {
 ///   largest (3);
 /// - a chunk whose lanes all return runs nothing after (4).
 #[test]
-#[test]
 fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
     let text = include_str!("../../device_metal/src/code_rule_dsl/transducer/packed/nearest.uglykl");
     let src = super::source("/<kernels>/nearest.uglykl", text, &[]).unwrap();
@@ -1823,7 +1822,6 @@ fn the_mix_kernels_rust_is_the_checked_in_one() {
 /// - a loop of one bound, after the lanes that returned, runs its rounds of every lane that goes on: its counter one
 ///   value, its test the loop's own condition, no select in its body.
 #[test]
-#[test]
 fn the_mix_kernels_rust_runs_both_sides_and_full_rounds() {
     let rust = mix_rust();
     let f = rust.split("\nunsafe fn ").find(|f| f.starts_with("b0_mix_lanes_f(")).unwrap_or_else(|| panic!("no kernel function of all lanes:\n{rust}"));
@@ -1861,7 +1859,6 @@ fn f16_parent_rust(kernel: &str) -> Result<String, super::Error> {
 /// `f16_parent`'s kernel of one launch as Rust at 8 lanes, as checked in: its barrier parts it in two regions, each
 /// chunk's first region (its steps, in the group's threadgroup memory) before any chunk's second (the chase of their
 /// links there), each chunk's lanes that go on and its values kept between them.
-#[test]
 #[test]
 fn the_f16_parent_kernels_rust_is_the_checked_in_one() {
     let rust = f16_parent_rust("parent_group").unwrap_or_else(|e| panic!("{}", e.0));
@@ -1955,7 +1952,6 @@ fn the_f16_parent_back_kernels_rust_is_the_checked_in_one() {
 /// those C allows, stored once where a lane runs (rerail-ukl-aot's `a_chain_past_seven_links_is_a_corrupt_tape`
 /// runs one).
 #[test]
-#[test]
 fn a_store_of_lanes_values_at_one_address_is_the_last_running_lanes() {
     let text = "#include <ukl/backend.h>\n\
         UKL_DEFINE_KERNEL(t, race, RWBUFFER, uint32_t, c, \"[1]\", GID0, uint32_t, i, )\n\
@@ -1972,7 +1968,6 @@ fn a_store_of_lanes_values_at_one_address_is_the_last_running_lanes() {
 
 /// An atomic add of one value at one address is each running thread's, as in C, in lane order: one atomic add of the
 /// value times the running lanes, each lane's old value the first's and the adds of the lanes before it.
-#[test]
 #[test]
 fn a_uniform_atomic_add_is_each_lanes() {
     let text = "#include <ukl/backend.h>\n\
@@ -2202,7 +2197,6 @@ fn instances_of<'a>(rust: &'a str, f: &str) -> Vec<&'a str> {
 /// lanes, `#[inline(never)]`'s: never inlined in its caller. A call of an inline function on a side few lanes take
 /// (`UKL_UNLIKELY`) is inlined there, the side behind a test of whether a lane takes it (`ssa::branch`).
 #[test]
-#[test]
 fn a_cold_call_is_its_scalar_version_once_a_lane() {
     let at = |w: u32, pre: &str, body: &str| group_rust_at(pre, "LID0,     uint32_t, lid, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
     let rare = "UKL_INLINE uint32_t rare(UKL_GLOBAL uint32_t* out, uint32_t i) { uint32_t s = 0u; for (uint32_t k = 0u; k < i; k++) s += out[k & 63u]; return s; }\n";
@@ -2238,7 +2232,6 @@ fn the_compiler_warns_of_each_lanes_64_bit_operations() {
 /// A whole kernel of SIMD-group operations and barriers (a group's scan and sum, a shuffle, a ballot) is Rust of a
 /// group of one SIMD group at the CPU's natural widths (4, 8 and 16 lanes) as at 32: each operation across the
 /// chunk's lanes, its shuffles' lanes the group's, its barriers met in step.
-#[test]
 #[test]
 fn a_kernel_of_group_operations_is_rust_at_every_width() {
     let body = "    uint32_t v = out[lid];\n    UklScan e = ukl_tg_exclusive_sum(v, lid, lsz, scratch __UKL_ARGS);\n    ukl_tg_barrier();\n    uint32_t s = ukl_tg_sum(v & 1u, lid, lsz, scratch __UKL_ARGS);\n    uint32_t x = ukl_sg_shuffle_xor(v, 1u __UKL_ARGS) + ukl_sg_shuffle_down(v, 1u __UKL_ARGS);\n    uint32_t b = (uint32_t)ukl_sg_ballot(v > 3u __UKL_ARGS);\n    out[lid] = e.exclusive + s + x + b;";
@@ -2398,7 +2391,6 @@ fn atomic_cells_rust() -> String {
 /// store of the lanes (a data race the compiler may hoist, sink, merge, tear or reorder) and never a store of lanes
 /// that do not run (a load, a choice and a store of all of them, which races another thread's read): its own cell, a
 /// load of another's, and its own cell's store where some run.
-#[test]
 #[test]
 fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
     let rust = atomic_cells_rust();

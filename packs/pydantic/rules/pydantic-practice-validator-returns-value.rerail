@@ -156,25 +156,25 @@ pvr_call_stmt(s, q) :- kind(s, "expression_statement"), child(s, e, 0), !child(s
 // function, followed through the run's call graph to any depth (`def fail(msg): raise ValueError(msg)`, `def
 // reject(msg): log(msg); fail(msg)`). Each def's file says how its body ends, by symbol (pvr_ends_q); the chain joins
 // the defs' modules by symbol, on purpose, holding no node. pvr_blocked(ck): a call ck names never returns.
-.decl pvr_noreturn(q: symbol) cross_file
+.decl pvr_noreturn(q: symbol) cross_file staged
 pvr_noreturn("sys.exit"). pvr_noreturn("os._exit"). pvr_noreturn("typing.assert_never").
 pvr_noreturn("typing_extensions.assert_never").
-pvr_noreturn(q) :- pvr_ends_q(q, "raise").
-pvr_noreturn(q) :- pvr_ends_q(q, "never").
-pvr_noreturn(q) :- pvr_ends_call_q(q, q2), q2 != q, pvr_noreturn(q2).
-.decl pvr_blocked(ck: symbol) cross_file
+pvr_noreturn(q) :- pvr_ends_q(_, q, "raise").
+pvr_noreturn(q) :- pvr_ends_q(_, q, "never").
+pvr_noreturn(q) :- pvr_ends_call_q(_, q, q2), q2 != q, pvr_noreturn(q2).
+.decl pvr_blocked(ck: symbol) cross_file staged
 pvr_blocked(ck) :- pvr_noreturn(ck).
-pvr_blocked(ck) :- pvr_conj(ck, c1, _), pvr_blocked(c1).
-pvr_blocked(ck) :- pvr_conj(ck, _, c2), pvr_blocked(c2).
-// pvr_ends_q(q, how): def q of this file ends in a `raise` (how "raise"), or is annotated NoReturn or Never (how
-// "never"); pvr_ends_call_q(q, q2): its last statement is a call of q2.
-.decl pvr_ends_q(q: symbol, how: symbol)
-pvr_ends_q(q, "raise") :- pvr_last_stmt(q, s), kind(s, "raise_statement").
-pvr_ends_q(q, "never") :- kind(g, "function_definition"), qualname(g, q), field(g, "return_type", t),
+pvr_blocked(ck) :- pvr_conj(_, ck, c1, _), pvr_blocked(c1).
+pvr_blocked(ck) :- pvr_conj(_, ck, _, c2), pvr_blocked(c2).
+// pvr_ends_q(d, q, how): def q of this file ends in a `raise` (how "raise"), or is annotated NoReturn or Never (how
+// "never"); pvr_ends_call_q(d, q, q2): its last statement is a call of q2.
+.decl pvr_ends_q(d: doc, q: symbol, how: symbol) staged
+pvr_ends_q(d, q, "raise") :- pvr_last_stmt(q, s), kind(s, "raise_statement"), docof(s, d).
+pvr_ends_q(d, q, "never") :- kind(g, "function_definition"), qualname(g, q), field(g, "return_type", t),
     (n = t ; within(n, t)), sym_of(n, r), (r = "typing.NoReturn" ; r = "typing.Never" ; r = "typing_extensions.NoReturn" ;
-    r = "typing_extensions.Never").
-.decl pvr_ends_call_q(q: symbol, q2: symbol)
-pvr_ends_call_q(q, q2) :- pvr_last_stmt(q, s), pvr_call_stmt(s, q2).
+    r = "typing_extensions.Never"), docof(g, d).
+.decl pvr_ends_call_q(d: doc, q: symbol, q2: symbol)
+pvr_ends_call_q(d, q, q2) :- pvr_last_stmt(q, s), pvr_call_stmt(s, q2), docof(s, d).
 .decl pvr_last_stmt(q: symbol, s: node)
 pvr_last_stmt(q, s) :- kind(g, "function_definition"), qualname(g, q), field(g, "body", b),
     j = max i : { child(b, s0, i), !kind(s0, "comment") }, child(b, s, j).
@@ -212,8 +212,8 @@ pvr_s_open(s, c1) :- pvr_stmt(s), kind(s, "try_statement"), pvr_try_tail_open(s,
 pvr_s_open(s, ck) :- pvr_stmt(s), kind(s, "try_statement"), pvr_try_tail_open(s, c1), c1 != "",
     pvr_try_main_open(s, c2), c2 != "", ck = cat(c1, " & ", c2).
 // pvr_conj(ck, c1, c2): condition ck is c1 and c2 (by value, no node: what pvr_blocked reads).
-.decl pvr_conj(ck: symbol, c1: symbol, c2: symbol)
-pvr_conj(ck, c1, c2) :- pvr_stmt(s), kind(s, "try_statement"), pvr_try_tail_open(s, c1), c1 != "",
+.decl pvr_conj(d: doc, ck: symbol, c1: symbol, c2: symbol)
+pvr_conj(d, ck, c1, c2) :- pvr_stmt(s), docof(s, d), kind(s, "try_statement"), pvr_try_tail_open(s, c1), c1 != "",
     pvr_try_main_open(s, c2), c2 != "", ck = cat(c1, " & ", c2).
 .decl pvr_try_tail_open(t: node, ck: symbol)
 pvr_try_tail_open(t, "") :- kind(t, "try_statement"), !pvr_clause(t, "finally_clause", _).

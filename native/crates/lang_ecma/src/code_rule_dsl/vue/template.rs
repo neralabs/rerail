@@ -465,8 +465,12 @@ pub mod tests {
                     .expect("a tape");
             // Read in a batch of its own: a 16z tape's blocks decoded into a cache made for it.
             let cache = tape.own_cache();
-            let from_tree =
-                classified(Host::new(&tape, &grammar, cache.as_ref()).root().expect("a root"), &wrapped);
+            let from_tree = classified(
+                Host::new(&tape, &grammar, cache.as_ref())
+                    .root()
+                    .expect("a root"),
+                &wrapped,
+            );
             assert_eq!(
                 std::mem::discriminant(&from_tree),
                 std::mem::discriminant(&parse),

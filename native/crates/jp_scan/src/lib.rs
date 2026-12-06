@@ -92,8 +92,8 @@ impl<const S: usize, F: ScanForm> Source<S> for Scan<F> {
                 }
                 s.prog.filter(&r, len, &mut keep, &mut s.passed.borrow_mut());
                 c.live = keep;
-                for k in 0..len.div_ceil(64) {
-                    let mut w = keep[k];
+                for (k, &word) in keep.iter().enumerate().take(len.div_ceil(64)) {
+                    let mut w = word;
                     while w != 0 {
                         let j = k * 64 + w.trailing_zeros() as usize;
                         s.prog.bind(&r, j, |slot, v| c.cols[slot][j] = v);

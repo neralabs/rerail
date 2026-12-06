@@ -43,7 +43,7 @@ export default defineConfig({
     // asks for it.
     globalSetup: [
       "./test/support/temporary/run-folder.ts",
-      ...(process.platform === "win32" ? ["./test/support/windows-store-cleanup.ts"] : []),
+      ...(process.platform === "win32" ? ["./test/support/temporary/windows-store-cleanup.ts"] : []),
       ...(process.env.CI ? ["./test/engine/support/warm-pack-descriptions.ts"] : []),
     ],
     // The setup file mutates process.env to give every test file its own catalog home. Forked

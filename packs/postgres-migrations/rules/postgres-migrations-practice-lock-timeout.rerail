@@ -150,15 +150,19 @@ lt_sets(x) :- kind(s, "statement"), text(s, x),
 lt_sets(x) :- kind(s, "statement"), text(s, x),
     match("(?is).*set_config\\s*\\(\\s*'lock_timeout'\\s*,\\s*'\\s*0*\\.?0*[1-9].*", x).
 // lt_repo_timeout(): a migration sets lock_timeout for the role or the database.
+.decl lt_repo_timeout_at(d: doc) cross_file staged
+lt_repo_timeout_at(d) :- kind(s, "statement"), text(s, x),
+    match("(?is)\\s*alter\\s+(?:role|user|database)\\b.*\\bset\\s+lock_timeout\\b.*", x), docof(s, d).
 .decl lt_repo_timeout()
-lt_repo_timeout() :- kind(s, "statement"), text(s, x),
-    match("(?is)\\s*alter\\s+(?:role|user|database)\\b.*\\bset\\s+lock_timeout\\b.*", x).
+lt_repo_timeout() :- lt_repo_timeout_at(_).
+.decl lt_pkg_dir(a: symbol)
+lt_pkg_dir(a) :- pgm_dir(a, _), a != "", dir_entry(a, "package.json", 0).
 // lt_config_timeout(d): a file of lib's pgm_config sets a non-zero lock_timeout (lt_config_sets), and no package.json
 // lies in a folder above that file that does not also hold migration d: the timeout of another app of a monorepo
 // (`apps/web/.env` for `packages/db/migrations/…`) does not count; a root, CI or Dockerfile setting does.
-.decl lt_config_timeout(d: number)
+.decl lt_config_timeout(d: doc)
 lt_config_timeout(d) :- pgm_pending(d), doc(d, m, _), lt_config_sets(p),
-    count : { pgm_dir(a, _), a != "", prefix(a, p), !prefix(a, m), dir_entry(a, "package.json", 0) } = 0.
+    count : { lt_pkg_dir(a), prefix(a, p), !prefix(a, m) } = 0.
 // lt_config_sets(p): config file p sets a non-zero lock_timeout: `lock_timeout=5s`, `lock_timeout: 5000`,
 // `lock_timeout TO '5s'`, `lock_timeout%3D5s` (a URL), `DB_LOCK_TIMEOUT=5s` (a variable the runner reads), or a value
 // read from elsewhere (`lock_timeout: env.X`).
@@ -172,10 +176,10 @@ lt_config_sets(p) :- pgm_config(p), file_line(p, _, t),
 // that holds a package.json is above the file too): startup code that runs the root `migrations/` folder from
 // `apps/server/src/…`. Runtime code that sets a timeout for its own transactions names no migrations folder; a runner
 // of another package that names a folder only by its last segment does not run d.
-.decl lt_runner_timeout(d: number)
+.decl lt_runner_timeout(d: doc)
 lt_runner_timeout(d) :- pgm_pending(d), doc(d, m, _), pgm_mig(d, g, _), match("(?:.*/)?(?<b>[^/]+)", g),
     lt_runner_names(p, b),
-    count : { pgm_dir(a, _), a != "", prefix(a, m), !prefix(a, p), dir_entry(a, "package.json", 0) } = 0.
+    count : { lt_pkg_dir(a), prefix(a, m), !prefix(a, p) } = 0.
 lt_runner_timeout(d) :- pgm_pending(d), pgm_mig(d, g, _), lt_runner_path(_, g).
 // lt_runner_path(p, g): runner p names folder g by a path that resolves to it (lt_runner_rel), read from p's folder
 // (`join(HERE, "..", "..", "..", "apps", "web", "drizzle")` in `packages/store/scripts/` is `apps/web/drizzle`), or,

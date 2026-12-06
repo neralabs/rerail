@@ -95,7 +95,9 @@ impl Arrives {
 /// that slot, then on the order they came in where that was one run (a batch is a stretch of it), each batch a run.
 ///
 /// `None`: the head's rows carry no order (no head, or none of its columns in the order's lead).
-pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+pub type JoinInput<'a> = dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives> + 'a;
+
+pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut JoinInput<'_>,
                regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Option<Arrives> {
     of_join_in(spec, pre, skip, input, regroup, false, None).head()
 }
@@ -105,7 +107,7 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
 /// a class run reads one wave's), led by the slots the key's columns hold, in turn, a constant's column or a fixed
 /// slot's passed over (one value), one slot at least. A read so is `Merge<KeyLed>`: its order walked forward once,
 /// not searched a key at a time (the Class Executor plan, S4c-r2).
-pub fn merges(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+pub fn merges(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut JoinInput<'_>,
               regroup: &mut dyn FnMut(usize) -> Option<usize>, item: usize, key: &[usize]) -> bool {
     let Walked::Before { order, runs, fixed, same } = of_join_in(spec, pre, skip, input, regroup, false, Some(item)) else { return false };
     if !matches!(runs, Some(Runs::One | Runs::PerWave)) {
@@ -155,7 +157,7 @@ impl Walked {
 /// the view's atom, binding it or testing a slot bound before against it). `None` where no column of
 /// the head is fixed so (the runs as they are give the same order, in fewer runs), or a keyed batch puts the bindings
 /// in order (a batch may hold several documents' rows).
-pub fn of_join_documents(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+pub fn of_join_documents(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut JoinInput<'_>,
                          regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Option<Arrives> {
     // No document of a node to fix: nothing to find.
     let docof = |item: &JoinItem| match item {
@@ -170,7 +172,7 @@ pub fn of_join_documents(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, in
 }
 
 /// The walk of `of_join` (`documents`: `of_join_documents`'), stopped before item `stop` where one is given.
-fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut JoinInput<'_>,
               regroup: &mut dyn FnMut(usize) -> Option<usize>, documents: bool, stop: Option<usize>) -> Walked {
     use std::collections::{HashMap, HashSet};
     let mut bound: HashSet<usize> = pre.iter().copied().collect();
@@ -375,7 +377,7 @@ fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut d
     let cols = carried(&order, at_head);
     if documents {
         let by_lead = head.iter().any(|t| matches!(t, HeadTok::Tok(Tok::Slot(s)) if of_lead.contains(&root(&same, *s))));
-        return Walked::Head((by_lead && !cols.is_empty()).then(|| Arrives { cols, runs: Runs::Documents, fixed, deps }));
+        return Walked::Head((by_lead && !cols.is_empty()).then_some(Arrives { cols, runs: Runs::Documents, fixed, deps }));
     }
     Walked::Head((!cols.is_empty()).then(|| Arrives { cols, runs: runs.unwrap_or(Runs::One), fixed, deps }))
 }

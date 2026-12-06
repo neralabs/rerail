@@ -1410,7 +1410,7 @@ fn json_tier2_is_walks_shape() {
     assert_eq!(places.len() + calls.len(), 3, "a value's decision at three places");
     assert_eq!(tier2.matches("_ => {\ne = unsafe { value_primitive(src, starts, d, &mut i, [").count(), 3, "each place's `_` the primitive");
     let primitive = tier2.split("fn value_primitive<D: Out>(").nth(1).expect("the primitive").split("\nOk(e)\n}").next().expect("its body");
-    for arm in ["0x22 => {\ne = unsafe { string(", "0x74 if src[s..s + 4] == *b\"true\"", "0x66 if src[s..s + 5] == *b\"false\"", "0x6e if src[s..s + 4] == *b\"null\"", "let end = number_end(src, s)?;\ne = token(d, &mut i, "] {
+    for arm in ["0x22 => {\ne = unsafe { string(", "0x74 if src[s..s + 4] == *b\"true\"", "0x66 if src[s..s + 5] == *b\"false\"", "0x6e if src[s..s + 4] == *b\"null\"", "if end == 0 {\nend = number_end(src, s)?;\n}\ne = token(d, &mut i, "] {
         assert!(primitive.contains(arm), "`{arm}` the primitive's:\n{primitive}");
         assert_eq!(tier2.matches(arm).count(), 1, "`{arm}` written once");
     }
@@ -1424,7 +1424,7 @@ fn json_tier2_is_walks_shape() {
     assert!(tier2.contains("fn ends(b: u8) -> bool {\nmatches!(ROWS[usize::from(b)], 0 | 2)\n}"), "the end's test");
     assert!(tier2.contains("Some(j) if ends(src[s + j]) => Ok(s + j),") && tier2.contains("== *b\"true\" && ends(src[s + 4])"), "a number's and an atom's end");
     // A number at a digit or `-` alone (`walk`'s `*v - '0' < 10 || *v == '-'`), any other byte refused.
-    assert!(primitive.contains("0x2d | 0x30..=0x39 => {\nlet end = number_end(src, s)?;"), "the number's arm its check's first bytes:\n{primitive}");
+    assert!(primitive.contains("0x2d | 0x30..=0x39 => {\nlet mut end = 0usize;\nif let Some((te, tn)) = d.short(i) {\nif tn == 1 {\nend = te;\n}\n}\nif end == 0 {\nend = number_end(src, s)?;"), "the number's arm its check's first bytes:\n{primitive}");
     // The number's check reads its bytes with no bound (the padding ends every number, as `number_end` reads), and the
     // exponent's sign in one test.
     let check = tier2.split("fn check_number(b: &[u8]) -> Option<usize> {\n").nth(1).expect("the check").split("\nSome(j)\n}").next().expect("its body");

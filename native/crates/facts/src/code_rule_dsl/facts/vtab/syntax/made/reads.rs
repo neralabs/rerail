@@ -152,9 +152,12 @@ impl Docs {
                 // The device's buffer where the batch's cache is in the device's memory (the pool's lease).
                 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                 let buffer = cache.with_holder(|h| h.downcast_ref::<rerail_accel::gpu::shared::Pooled>().map(|lease| lease.device_buffer().clone()));
-                #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-                let buffer = None;
-                let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };
+                let cache = ZCache {
+                    cache: Arc::clone(cache),
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    buffer,
+                    entry: cache.entry_size(),
+                };
                 // The batch begins to read it: a hit on an entry made before is carried, and what it counts from here
                 // is its own (a cache kept from an earlier batch, `syntax::batch_cache`).
                 // SAFETY: the cache's first byte, which it holds; its header's words are written by atomics alone.
@@ -268,7 +271,7 @@ impl Docs {
         let refs = [
             self.layer.home(tape_home.host, tape_home.at as usize + bytes.len())?,
             self.layer.home(lines_home.host, lines_home.at as usize + line_bytes.len())?,
-            self.layer.home(source_home.host, source_home.at as usize + source.as_bytes().len())?,
+            self.layer.home(source_home.host, source_home.at as usize + source.len())?,
         ];
         // Each one's offset in its home, 32 bits (decision 0740).
         let offsets = [tape_home.at, lines_home.at, source_home.at].map(u32::try_from);

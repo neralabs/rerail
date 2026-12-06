@@ -395,7 +395,7 @@ impl Steps {
     }
     /// `bits`' bits past the last row cleared.
     fn clear_past(&self, bits: &mut [u64]) {
-        if self.n % 64 != 0 && let Some(last) = bits.last_mut() {
+        if !self.n.is_multiple_of(64) && let Some(last) = bits.last_mut() {
             *last &= (1u64 << (self.n % 64)) - 1;
         }
     }
@@ -4752,7 +4752,7 @@ impl Rows0 {
             for w in &mut bits[..n / 64] {
                 *w = !0;
             }
-            if n % 64 != 0 {
+            if !n.is_multiple_of(64) {
                 bits[n / 64] = (1u64 << (n % 64)) - 1;
             }
             return Rows0 { of, lo, bits, n: n as u64, order: None, by: None };
@@ -5441,16 +5441,12 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
                 (table, moved)
             })
             .collect();
-        // Freeze builds the forms its readers' recorded reads were planned (the design "The Order Planner", P4), before
-        // the relations are filed, as before the lock.
-        let frozen: Vec<Arc<InRel>> = moved.iter().map(|(_, rel)| Arc::clone(rel)).collect();
         for (table, rel) in &moved {
             cone_capture::rel(table, rel);
         }
         if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
             cone_capture::reads();
         }
-        serving::build_at_freeze(&frozen);
         on.derived.write().extend(moved);
     }
     drop(comp_guard);
@@ -7144,7 +7140,7 @@ pub fn step_histograms(conn: impl Scoped, name: &str, line: usize, whole: bool, 
             // Rows made per looked-up value (a tree axis, `within`): read whole, every one is made (159 M rows of
             // `within`'s chains on 3,089 files, 2.6 GB, for one histogram). Their counts are the structure's, not a
             // histogram's: no histogram, as for a step that is not a positive atom.
-            Src::In(rel, _) if j.bound(rel).view.as_ref().is_some_and(|v| v.src.made_on_lookup()) => return None,
+            Src::In(rel, _) if j.bound(rel).view.as_ref().is_some_and(|v| v.src.made_on_lookup() || v.src.text_matcher().is_some()) => return None,
             Src::In(rel, _) => {
                 let rel = j.bound(rel);
                 // Counted once per input, constants and columns (`OnConn::histograms`).
@@ -8396,7 +8392,7 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
 impl Csr {
     /// Its block hash index (`block`), or the one its read makes at its first probe (`lazy`), built now if this is it:
     /// counted and named as a read whose form its reader built (P4).
-    fn block_of(&self, rel: &InRel) -> Option<&(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+    pub(super) fn block_of(&self, rel: &InRel) -> Option<&(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         self.block.as_ref().or_else(|| {
             self.lazy.then(|| self.made.get_or_init(|| {
                 let name = rel.name.get().map_or("?", String::as_str);
@@ -9509,7 +9505,7 @@ impl InRel {
     /// a view's, its laid's runs led by values (`HeldView::laid`), made when first asked.
     pub(super) fn orders(&self) -> &runs::Sorted {
         match &self.view {
-            Some(v) => v.orders.get_or_init(|| runs::Sorted::of_laid(&v.laid())),
+            Some(v) => v.orders.get_or_init(|| runs::Sorted::of_laid(v.laid())),
             None => &self.sorted,
         }
     }
@@ -12191,7 +12187,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
     let conn = conn.db();
     let on = on(conn);
     cone_capture::atoms(syms.atoms());
-    if let Some(r) = on.inputs.lock().get(spec).cloned() {
+    if let Some(r) = on.inputs.lock().get(spec).cloned().filter(|r| !r.view.as_ref().is_some_and(|v| v.stale())) {
         // Loaded by an earlier run on this connection: captured for this run too.
         if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
             match &r.view {
@@ -12825,12 +12821,13 @@ pub fn device_readable(rel: &InRel, keys: usize, choose: bool) -> Result<(), &'s
     match &rel.view {
         // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
         // (decision 0353 step 5, `device_read`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
         // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
         Some(v) if keys > 0 && v.src.made_on_lookup() && !(if choose { v.src.complete_rows() } else { v.src.can_complete_rows() }) => Err("an atom read by keys over a relation made on lookup"),
         // A source whose scan reads more than the rows it gives (`Source::scan_cost`: a text test before its batch is
         // made whole tests every string, every document made, where a lookup tests the keys alone).
-        Some(v) if keys > 0 && v.src.scan_cost() > 1.0 => Err("an atom read by keys over a relation whose scan makes more than its rows"),
+        Some(v) if keys > 0 && (v.src.scan_cost() > 1.0 || v.src.text_matcher().is_some()) => Err("an atom read by keys over a relation whose scan makes more than its rows"),
         _ => Ok(()),
     }
 }
@@ -12897,13 +12894,10 @@ pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) 
     if placed_whole(rel) {
         return false;
     }
-    // `device_read`'s `Unread` of a source whose scan reads more than the rows it gives, read by keys.
-    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
-        return false;
-    }
-    // A source whose scan reads more than the rows it gives, read by keys: not viewed, and its rows not counted, which
-    // would make them (`device_read`'s answer, f3cadf5679: a text test's `len` makes every document of the batch).
-    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+    // A source whose scan reads more than the rows it gives, or a text test, read by keys: not viewed, and its rows
+    // not counted, which would make them (`device_read`'s answer, f3cadf5679: a text test's `len` makes every document
+    // of the batch).
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0 || v.src.text_matcher().is_some()) {
         return false;
     }
     if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
@@ -12947,7 +12941,7 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     // A source whose scan reads more than the rows it gives, read by keys (`device_readable`'s refusal): its rows are
     // not counted here, which would make them (a text test's `len` tests every string of the batch, every document
     // made: `a_text_test_bound_by_an_input_is_probed_not_scanned`, asked by a class's chain).
-    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0 || v.src.text_matcher().is_some()) {
         return DeviceRead::Unread;
     }
     // A view filtered by constants, where its stage checks keys and they fit with the constants (decision 0353 step 4):
@@ -13458,7 +13452,7 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     /// values as rows, or a single lying run ordered on the key's columns (`measure_one_in_lying`).
     fn one_row(&self, s: &spec::Source, cols: &[usize]) -> bool {
         let Some(rel) = self.held(s) else { return false };
-        if cols.is_empty() {
+        if cols.is_empty() || rel.view.as_ref().is_some_and(|v| v.ids.is_some() || v.src.made_on_lookup() || v.src.text_matcher().is_some()) {
             return false;
         }
         if rel.len() <= 1 {
@@ -14091,7 +14085,7 @@ fn run_join_each_row(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usi
 /// steps each have every binding of a round at hand.
 fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize], vals: &[i64], rows: &mut Vector<i64>, spans: &mut Vec<(u32, u32)>) -> Result<u64> {
     let ny = ys.len();
-    let n = if ny == 0 { 0 } else { vals.len() / ny };
+    let n = vals.len().checked_div(ny).unwrap_or(0);
     let w = j.out.len();
     rows.clear();
     spans.clear();
@@ -14644,19 +14638,22 @@ fn document_starts(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>,
     use rerail_blocks::located::{Located, is_based_cell};
     let mut out = Vec::new();
     let mut at = lo;
-    let mut last: Option<i64> = None;
+    // Track both the node's own document key (for `Step::DocOf`) and its `docof` file key (for `main.docof`, where a
+    // program guest's file key is its host's and can fall while its own guest document key rises).
+    let mut last: Option<(i64, i64)> = None;
     while at < hi {
         let v = value(at);
         let doc = document_in(cells, v);
+        let file = cells.and_then(|c| c.doc_file(v)).unwrap_or(doc);
         // The cells past the document of `v`'s: the first of the next one's.
         let past = match cells {
             Some(c) if is_based_cell(v) => c.document(v).and_then(|d| c.range(d)).filter(|r| r[0] <= v && v < r[1]).map(|r| r[1]),
             _ => Some(Located::of(Located::key_wide(v) + 1, 0).0),
         };
-        if past.is_none() || last.is_none_or(|l| doc < l) {
+        if past.is_none() || last.is_none_or(|(ld, lf)| doc < ld || file < lf) {
             out.push(at);
         }
-        last = if past.is_some() { Some(doc) } else { None };
+        last = if past.is_some() { Some((doc, file)) } else { None };
         let (mut a, mut b) = (at + 1, hi);
         if let Some(past) = past {
             while a < b {
@@ -14940,7 +14937,7 @@ fn write_planned(j: &JoinRule, store: &Store, head: usize, w: &rerail_exec::Writ
     if sorted && crate::code_rule_dsl::logic::profile::on() && let Some(rel) = store.rels.get(head) {
         let rows = j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
         let order = match &w.arrives {
-            Some(a) => format!("its order {:?}, fixed {:?}, the relation's {:?}", &a.cols, &a.fixed, &rel.idx[0].cols[..]),
+            Some(a) => format!("its order {:?}, fixed {:?}, the relation's {:?}", a.cols, a.fixed, &rel.idx[0].cols[..]),
             None => format!("no order: {}", w.why.as_deref().unwrap_or("none derived")),
         };
         crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {rows:.0} rows, {order} :: {}", rel.table, spec_line(j, store)));
@@ -15016,8 +15013,9 @@ pub(super) fn listing_of(j: &JoinRule, store: &Store, class: bool, step: usize) 
                     None => Listing::Rows,
                 }
             };
+            let lazy_probe = !keys.is_empty() && rel.view.as_ref().is_some_and(|v| v.ids.is_some() || v.src.made_on_lookup() || v.src.text_matcher().is_some());
             let lying = match listing {
-                Listing::Rows | Listing::Led { .. } => Lying { runs: rel.runs(), len: rel.len() as u32 },
+                Listing::Rows | Listing::Led { .. } if !lazy_probe => Lying { runs: rel.runs(), len: rel.len() as u32 },
                 _ => Lying::default(),
             };
             Some((listing, rel.k, lying))
@@ -15377,7 +15375,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         for (at, a) in arrives {
             let led = led_by(&a, first_order);
             if led != Some(None) && crate::code_rule_dsl::prof::on() {
-                crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &first_order[..], spec_line(j, store)), (hi - lo) as usize);
+                crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, first_order, spec_line(j, store)), (hi - lo) as usize);
             }
             runs &= led.is_some();
             // Leading with none of the head's first order: the writer writes that run sorted.
@@ -15435,10 +15433,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// start a planned run of their own, in that run's order.
     #[inline]
     fn order_part(cx: &mut Ctx<'_, '_>, i: usize, id: u32) {
-        let Some(c) = &mut cx.order_check else { return };
-        if c.first != i || c.next >= c.parts.len() || id < c.parts[c.next].0 {
+        if !order_crosses(cx, i, id) {
             return;
         }
+        // Drain any rows buffered in later steps' batches (Own/Held/Keyed) for the previous run before opening the
+        // next run's planned order, so rows from two runs never flush into one planned run out of order.
+        flush_batches(cx);
+        let Some(c) = &mut cx.order_check else { return };
         while c.next < c.parts.len() && id >= c.parts[c.next].0 {
             c.next += 1;
         }
@@ -16832,7 +16833,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     false
                 });
                 charge(Unit::Value, inspected);
-                note_cands(cx.last[i].as_deref_mut(), inspected as u64);
+                note_cands(cx.last[i].as_deref_mut(), inspected);
                 let fused = at.is_some();
                 cx.extreme[i] = at;
                 let Some(v) = best else { return };
@@ -16872,7 +16873,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         false
                     });
                     charge(Unit::Value, inspected);
-                    note_cands(cx.last[i].as_deref_mut(), inspected as u64);
+                    note_cands(cx.last[i].as_deref_mut(), inspected);
                     cx.extreme[i] = Some(at);
                     let Some(v) = best else { return };
                     if *bind { slots[*out] = v } else if slots[*out] != v { return }
@@ -19347,7 +19348,7 @@ impl Drop for SpikeWalk {
         let n = T[0].fetch_add(1, AtomicOrdering::Relaxed);
         T[1].fetch_add(self.1 as u64, AtomicOrdering::Relaxed);
         T[2].fetch_add(self.0.elapsed().as_nanos() as u64, AtomicOrdering::Relaxed);
-        if n % 256 == 0 {
+        if n.is_multiple_of(256) {
             eprintln!("O125 one walks (walks rows ns): {} {} {}", n + 1, T[1].load(AtomicOrdering::Relaxed), T[2].load(AtomicOrdering::Relaxed));
         }
     }

@@ -982,7 +982,7 @@ fn a_nested_quoted_annotation_is_its_code_and_no_any() {
         "from typing import Any, List, Optional\nclass Node: ...\ndef f(n: \"Node\", m: \"Optional['Node']\" = None) -> \"List['int']\":\n    return []\ndef g(a: \"Any\") -> None:\n    pass\n",
     )
     .unwrap();
-    let pack = crate::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-ann401-any-type.rerail");
+    let pack = crate::source_tree::native().join("../packs/python/rules/ruff-ann401-any-type.rerail");
     let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&pack), &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let mut lines: Vec<u64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_u64().unwrap_or(0)).collect();
@@ -1114,7 +1114,7 @@ fn ruff_ruf013_finds_an_implicit_optional() {
         "from typing import Optional\n\ndef f(x: int = None):\n    pass\n\ndef g(x: Optional[int] = None):\n    pass\n",
     )
     .unwrap();
-    let pack = crate::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-ruf013-implicit-optional.rerail");
+    let pack = crate::source_tree::native().join("../packs/python/rules/ruff-ruf013-implicit-optional.rerail");
     let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&pack), &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let lines: Vector<u64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_u64().unwrap_or(0)).collect();
@@ -1557,10 +1557,10 @@ fn the_library_reads_a_nearest_members_child_as_one_literal() {
             let has = |rel: &str, a: &str, p: &str| atoms.iter().any(|(r, x)| r == rel && x.len() == 3 && ((rel == "field" && x[0] == a && x[2] == p) || (rel == "child" && x[0] == a && x[1] == p)));
             for (rel, x) in &atoms {
                 // `nearest(n, a, S, p), field(a, "F", p)`: `nearest_in_field(n, a, S, "F")`, no field read.
-                if rel == "nearest" && x.len() == 4 {
-                    if let Some((_, w)) = atoms.iter().find(|(r, w)| r == "field" && w.len() == 3 && w[0] == x[1] && w[2] == x[3] && w[1].starts_with('"')) {
-                        found.push(format!("{}: {}: write nearest_in_field({}, {}, {}, {}) for nearest(.., {}) and its field", path.strip_prefix(&lib).unwrap().display(), head.trim(), x[0], x[1], x[2], w[1], x[3]));
-                    }
+                if rel == "nearest" && x.len() == 4
+                    && let Some((_, w)) = atoms.iter().find(|(r, w)| r == "field" && w.len() == 3 && w[0] == x[1] && w[2] == x[3] && w[1].starts_with('"'))
+                {
+                    found.push(format!("{}: {}: write nearest_in_field({}, {}, {}, {}) for nearest(.., {}) and its field", path.strip_prefix(&lib).unwrap().display(), head.trim(), x[0], x[1], x[2], w[1], x[3]));
                 }
                 if rel != "nearest" || x.len() != 3 {
                     continue;
@@ -1634,9 +1634,11 @@ fn a_policy_that_reads_the_file_system_finds_in_a_pack_in_either_order_what_it_f
     };
     let lists = policy(
         "lists",
-        ".decl walk(d: symbol)\nwalk(\"\").\nwalk(@join(d, n)) :- walk(d), dir_entry(d, n, 1).\n\
-         .violation Listed(at: node, name: symbol) code \"listed\" \"{name}\"\nListed(c, n) :- kind(c, \"debugger_statement\"), walk(d), dir_entry(d, n, 0).\n\
-         .violation Top(at: node, name: symbol) code \"top\" \"{name}\"\nTop(c, n) :- kind(c, \"debugger_statement\"), dir_entry(\"\", n, 1).",
+        ".decl walk(d: symbol) cross_file\nwalk(\"\").\nwalk(@join(d, n)) :- walk(d), dir_entry(d, n, 1).\n\
+         .decl found_file(name: symbol) cross_file staged\nfound_file(n) :- walk(d), dir_entry(d, n, 0).\n\
+         .decl top_dir(name: symbol) cross_file staged\ntop_dir(n) :- dir_entry(\"\", n, 1).\n\
+         .violation Listed(at: node, name: symbol) code \"listed\" \"{name}\"\nListed(c, n) :- kind(c, \"debugger_statement\"), found_file(n).\n\
+         .violation Top(at: node, name: symbol) code \"top\" \"{name}\"\nTop(c, n) :- kind(c, \"debugger_statement\"), top_dir(n).",
     );
     let stops = policy("stops", ".violation Stop(at: node) code \"stop\" \"stop\"\nStop(n) :- kind(n, \"debugger_statement\").");
     let found = |report: &serde_json::Value| -> Vec<(String, String, u64)> {

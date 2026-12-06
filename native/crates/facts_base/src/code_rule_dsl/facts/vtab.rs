@@ -140,6 +140,7 @@ impl HasWalk {
 #[derive(Clone)]
 pub struct ZCache {
     pub cache: Arc<rerail_tape_format::f16::ZCache>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub buffer: Option<rerail_device::device::Buffer>,
     /// The most bytes an entry takes (`Spec::entry_bytes`): a view's entry size where its reads share the cache.
     pub entry: usize,
@@ -458,6 +459,10 @@ pub trait Source: Send + Sync {
     fn frozen(&self) -> Option<Arc<dyn Source>> { None }
     /// A stable data revision for this source identity; None disables cross-gate reuse.
     fn revision(&self) -> Option<u64> { None }
+    /// Monotone generation for sources that can grow in place after binding (e.g. `values::Layered` after tape-value
+    /// admission). Lazy sources (`MadeRows`, `TextTest`) leave this at 0 so binding or staleness checks do not
+    /// materialize their batch.
+    fn generation(&self) -> usize { 0 }
     fn cell(&self,row:usize,column:usize)->Value { Value::Integer(self.value(row,column)) }
     fn row_id(&self,row:usize)->i64 { row as i64+1 }
     fn writable(&self)->bool {false}
@@ -1125,6 +1130,11 @@ pub trait Cells: Send + Sync + std::any::Any {
     /// The key of the document of cell `cell`: a based cell's from its page, a keyed one's its key; `None` for a
     /// negative value or a based one in no page of the chunk's.
     fn document(&self, cell: i64) -> Option<i64>;
+    /// The file key `docof` gives cell `cell` (decision 0431 §4): a program guest's host file's key, else its own
+    /// document's key (`document`).
+    fn doc_file(&self, cell: i64) -> Option<i64> {
+        self.document(cell)
+    }
     /// The cells of the nodes of the document of key `doc`, as the batch makes them: `[first, past)`. `None` for a
     /// document not the chunk's.
     fn range(&self, doc: i64) -> Option<[i64; 2]>;

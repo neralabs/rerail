@@ -166,9 +166,15 @@ fn finished(input: &InBuffer<'_>, frame: &[u8]) -> io::Result<()> {
 }
 
 /// Runs `read` with this thread's decoder, reset for a new frame. A frame that names a dictionary is refused.
-fn with_decoder<T>(frame: &[u8], read: impl FnOnce(&mut Decoder<'static>) -> io::Result<T>) -> io::Result<T> {
+fn with_decoder<T>(
+    frame: &[u8],
+    read: impl FnOnce(&mut Decoder<'static>) -> io::Result<T>,
+) -> io::Result<T> {
     if let Some(id) = zstd::zstd_safe::get_dict_id_from_frame(frame) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a frame of dictionary {:#x}: the store uses none", id.get())));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a frame of dictionary {:#x}: the store uses none", id.get()),
+        ));
     }
     DECODER.with_borrow_mut(|slot| {
         let decoder = match slot {
@@ -280,7 +286,10 @@ mod tests {
         assert!(decompress_head(&small, python.len() + 1).is_err());
         let large = python.repeat(3000);
         let mut joined = Vec::new();
-        decompress_chunks(&compress(&large, 3).unwrap(), |chunk| joined.extend_from_slice(chunk)).unwrap();
+        decompress_chunks(&compress(&large, 3).unwrap(), |chunk| {
+            joined.extend_from_slice(chunk)
+        })
+        .unwrap();
         assert_eq!(joined, large);
     }
 }

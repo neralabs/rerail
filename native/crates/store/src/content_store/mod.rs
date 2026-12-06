@@ -11,8 +11,8 @@ pub mod analysis_scope;
 /// The atoms (rerail-atoms), at their old path.
 pub use rerail_atoms as atoms;
 mod atoms_store;
-pub use atoms_store::{attach_atoms, install_atoms, install_kept_tables};
 pub use atoms::{ProcessIds, StoreIds, Sym};
+pub use atoms_store::{attach_atoms, install_atoms, install_kept_tables};
 #[cfg(target_os = "macos")]
 mod accel_models;
 // Publication of the prefilter is wired into the scan in a later slice; until then only tests call it.
@@ -22,38 +22,38 @@ pub use collection_guard::CollectionLease;
 mod connection;
 pub use connection::set_connection_functions;
 mod corpus_runs;
-pub use corpus_runs::process_gone;
-pub use corpus_runs::{CorpusKept, CorpusPass, CorpusPolicy};
 #[cfg(not(any(windows, target_family = "wasm")))]
 pub use connection::sqlite_on_jemalloc;
 pub use connection::{flush_of, store_flush};
+pub use corpus_runs::process_gone;
+pub use corpus_runs::{CorpusKept, CorpusPass, CorpusPolicy};
 pub use rerail_blocks::block::Flush;
-mod derivation;
 mod as_fact_store;
+mod derivation;
 mod document_places;
 pub use document_places::{DOCUMENT_WORDS, DocumentPlaces, PLACED_WORDS};
-mod held;
-pub mod kept_facts;
-/// The store as the observer and git below it reach it (`observer_store::base::STORE`), registered at load.
-pub mod observer_store;
-pub mod guest_keys;
-mod object_segments;
-mod plan_set;
 /// The demand's terminal matches' row estimate, a kept fact (t33 step 6).
 mod estimates;
+pub mod guest_keys;
+mod held;
+pub mod kept_facts;
+mod object_segments;
 mod objects;
+/// The store as the observer and git below it reach it (`observer_store::base::STORE`), registered at load.
+pub mod observer_store;
+mod plan_set;
 pub use objects::{ResidentFrames, TapeFrame};
 /// G's positional search index (value and text streams), for G's literal anchors (O21).
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod positional_search;
 #[allow(dead_code)]
 pub mod prefilter;
+pub use atoms::atoms_dir;
+pub use held::pack_dir;
 pub use prefilter::TapePrefilter;
 pub use private_files::check_mapped_folder;
-pub use held::pack_dir;
-pub use atoms::atoms_dir;
-mod publication;
 mod archive;
+mod publication;
 pub use archive::{ARCHIVED, place_archived_tape_at};
 mod reclamation;
 pub use reclamation::Ageing;
@@ -64,21 +64,25 @@ mod schema;
 mod search_index;
 pub mod secret_names;
 mod snapshots;
-mod tree_diff;
-pub mod upkeep;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+mod tree_diff;
+pub mod upkeep;
 mod workspaces;
 pub mod write_back;
 
-pub use held::forget_snapshot as forget_held_snapshot;
-pub use object_segments::{copy_beside, ObjectBytes, ObjectFrame, ObjectMaps, QueuedTape, SourcePlace, TapeBytes, TapeHeld};
-pub use held::{Rel as KeptRel, Stored as KeptStored, local_space, MemoBlob, MemoPut, MemoRow};
 pub use connection::BusyRetries;
 pub use connection::OperationDeadline;
-pub use derivation::{ABSENT, Binding, Derivation, DerivationInput, DerivationRecord, StoredDerivation};
+pub use derivation::{
+    ABSENT, Binding, Derivation, DerivationInput, DerivationRecord, StoredDerivation,
+};
+pub use held::forget_snapshot as forget_held_snapshot;
+pub use held::{MemoBlob, MemoPut, MemoRow, Rel as KeptRel, Stored as KeptStored, local_space};
+pub use object_segments::{
+    ObjectBytes, ObjectFrame, ObjectMaps, QueuedTape, SourcePlace, TapeBytes, TapeHeld, copy_beside,
+};
 pub use plan_set::FactsPlanSet;
 pub use schema::STORE_FILE_NAME;
 pub use tree_diff::{TreeChange, TreeDiff};
@@ -137,6 +141,7 @@ impl OwnFolder {
     /// this store's alone.
     fn make() -> StoreResult<Self> {
         let parent = std::env::temp_dir();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -204,7 +209,11 @@ impl ContentStore {
     fn sibling(&self) -> ContentStore {
         ContentStore {
             database_path: self.database_path.clone(),
-            connection: ThreadConnection::new(self.database_path.clone(), self.connection.identity(), self.connection.flush()),
+            connection: ThreadConnection::new(
+                self.database_path.clone(),
+                self.connection.identity(),
+                self.connection.flush(),
+            ),
             compression_level: self.compression_level,
             atoms: std::sync::Arc::clone(&self.atoms),
             working_set: working_set::WorkingSet::default(),
@@ -247,8 +256,10 @@ impl ContentStore {
             let flush = connection::store_flush()?;
             Self::models_of(path, models);
             return Ok(Self::with_connection(
-                path.to_path_buf(), ThreadConnection::new(path.to_path_buf(), identity, flush),
-                atoms::Atoms::for_database(path, Some(identity)), Some(write_back::register_store(path, identity)),
+                path.to_path_buf(),
+                ThreadConnection::new(path.to_path_buf(), identity, flush),
+                atoms::Atoms::for_database(path, Some(identity)),
+                Some(write_back::register_store(path, identity)),
             ));
         }
         // Create the database with mode 0600 before SQLite copies its mode to the WAL.
@@ -275,8 +286,10 @@ impl ContentStore {
         Self::models_of(path, models);
         // A store created again at its path has atoms and a writer of its own too.
         Ok(Self::with_connection(
-            path.to_path_buf(), thread,
-            atoms::Atoms::for_database(path, Some(identity)), Some(write_back::register_store(path, identity)),
+            path.to_path_buf(),
+            thread,
+            atoms::Atoms::for_database(path, Some(identity)),
+            Some(write_back::register_store(path, identity)),
         ))
     }
 
@@ -303,12 +316,22 @@ impl ContentStore {
         // `:memory:`, every in-memory store shared one folder in the working directory, and each one's write swept away
         // the files another's rows named.
         let folder = OwnFolder::make()?;
-        let mut store = Self::with_connection(folder.path.join("store"), ThreadConnection::memory(connection, identity, flush), atoms, None);
+        let mut store = Self::with_connection(
+            folder.path.join("store"),
+            ThreadConnection::memory(connection, identity, flush),
+            atoms,
+            None,
+        );
         store.own_folder = Some(std::sync::Arc::new(folder));
         Ok(store)
     }
 
-    fn with_connection(database_path: PathBuf, connection: ThreadConnection, atoms: std::sync::Arc<atoms::Atoms>, write_back: Option<std::sync::Arc<write_back::Writer>>) -> Self {
+    fn with_connection(
+        database_path: PathBuf,
+        connection: ThreadConnection,
+        atoms: std::sync::Arc<atoms::Atoms>,
+        write_back: Option<std::sync::Arc<write_back::Writer>>,
+    ) -> Self {
         Self {
             database_path,
             connection,
@@ -374,4 +397,3 @@ pub struct WorkspaceRegistration<'a> {
     /// may take any time.
     pub lease_seconds: i64,
 }
-

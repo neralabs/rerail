@@ -58,6 +58,9 @@ pub fn run(request: &str) -> Result<String, String> {
 /// findings its caller may set against the next run's.
 pub fn run_kept(request: &str) -> Result<String, String> {
     let request = read(request)?;
+    // One observer batch for the listing and the run together: `corpus_files` clears stale per-run Git state and
+    // watches roots under the same epoch that `ran` reads, so `paths` and the run see the exact same tree.
+    let _observed = crate::code_rule_dsl::logic::plan::corpus::ObservedBatch::begin();
     let listed = crate::code_rule_dsl::logic::plan::corpus::corpus_files(&request.root).map_err(|e| e.to_string())?;
     let secret = request.secret_names.as_ref().map(SecretNamePatterns::compiled).transpose().map_err(|e| e.reason)?;
     let at = secret.as_ref().map(|names| names.at(&request.root));

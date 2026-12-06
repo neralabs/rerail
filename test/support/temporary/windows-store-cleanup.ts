@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestProject } from "vitest/node";
-import { removeFolder } from "./platform/remove-folder.js";
+import { removeFolder } from "../platform/remove-folder.js";
 
 declare module "vitest" {
   interface ProvidedContext {

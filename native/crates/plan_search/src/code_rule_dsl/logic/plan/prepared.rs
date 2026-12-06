@@ -391,7 +391,7 @@ impl Estimate {
 /// reads have distinct values, or a comparison), with a recursive rule's deltas: its head's estimate from the plan
 /// (`None` where it is not planned). The rows are the plan's; a head column's distinct values those of the body column
 /// that binds it, at most the rows (one for a constant).
-fn prepare_rule(model: &mut Model, f: super::fields::Fields<'_>, layouts: &crate::code_rule_dsl::logic::program_image::layouts::Layouts, b: &super::body::Body<'_>, scc: &HashMap<&str, usize>, estimated: &HashSet<String>, out: &mut HashMap<u128, PreparedPlan>) -> Option<Estimate> {
+fn prepare_rule(model: &mut Model, f: super::fields::Fields<'_>, layouts: &crate::code_rule_dsl::logic::program_image::layouts::Layouts, b: &super::body::Body<'_>, scc: &HashMap<&str, usize>, _estimated: &HashSet<String>, out: &mut HashMap<u128, PreparedPlan>) -> Option<Estimate> {
     let known = |model: &Model, i: usize| -> bool {
         match b.view(i) {
             Lit::Cmp { .. } => true,

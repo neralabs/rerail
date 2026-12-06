@@ -9,7 +9,7 @@ use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::matcher::{GrammarMatcher, MatchTree, Stop, match_tree, node_at};
 use crate::code_rule_dsl::model::{ClauseKind, Query};
 use crate::code_rule_dsl::tape::{Grammar, TapeImage};
-use crate::code_rule_dsl::test_support::{CAPABILITIES, json_rule_documents};
+use crate::code_rule_dsl::test_support::{CAPABILITIES, json_originals, json_rule_documents};
 use ast_grep_core::AstGrep as Root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -2413,5 +2413,5 @@ fn a_kind_domains_nodes_are_listed_from_the_codes_as_each_nodes_kind_reads() {
         assert_eq!(listed, read, "{names:?}");
         assert_eq!(d.kind_nodes(&tape).map(|nodes| nodes.len()), Some(read.len()), "{names:?}");
     }
-    assert!(tape.transducer_len() > 4 * rerail_tape_format::f16::Z as usize, "the tape spans several blocks");
+    assert!(tape.transducer_len() > 4 * rerail_tape_format::f16::Z, "the tape spans several blocks");
 }

@@ -334,14 +334,19 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   }
 
   /**
-   * The point after which the owners answer from the file system as it is now (`CheckoutOwners.lookAgain`), and take no
-   * change until the next one. `git worktree add`, from any repository, can make a folder this session looked up while
-   * it was plain a checkout, a nested checkout's `.git` can move away, and a gitlink can be staged: the answers kept from
-   * before would route a call's edits to the wrong checkout.
+   * Has the owners look again at each of `paths`, a tool call's files, and the folders above it
+   * (`CheckoutOwners.lookAgainAt`), or without `paths` at every folder kept (`CheckoutOwners.lookAgain`).
+   * `git worktree add`, from any repository, can make a folder this session looked up while it was plain a checkout, a
+   * nested checkout's `.git` can move away, and a gitlink can be staged: the answers kept from before would route a
+   * call's edits to the wrong checkout.
    */
-  refreshOwners(): void {
+  refreshOwners(paths?: readonly string[]): void {
     if (this.#closing) return;
-    this.#options.owners.lookAgain();
+    if (paths === undefined) {
+      this.#options.owners.lookAgain();
+      return;
+    }
+    for (const path of paths) this.#options.owners.lookAgainAt(resolve(this.#sessionRoot, path));
   }
 
   updateSettings(settings: Required<AuditSettings>): void {
@@ -387,7 +392,13 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
       ignoresPath: (path, directory) =>
         (directory ? owners.ignored(path, owner => this.#ignores(owner, true, look)) : this.#ignores(owners.file(path), false, look)),
       sourceRoot: path => owners.file(path)?.checkoutRoot,
-      folderListed: (path, holdsGitEntry) => owners.listed(path, holdsGitEntry),
+      folderListed: (path, holdsGitEntry) => {
+        if (holdsGitEntry) {
+          const absolute = resolve(this.#sessionRoot, path);
+          this.#options.owners.noticeGitEntry(absolute, real(absolute));
+        }
+        owners.listed(path, holdsGitEntry);
+      },
     };
   }
 
@@ -875,8 +886,8 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
       presentPath: path => relative(this.#sessionRoot, join(root, path)).split(sep).join("/"),
       nestedCheckouts: () => this.#options.revisionSource === undefined ? this.#nestedCheckoutsOf(root) : [],
       ...(this.#options.revisionSource === undefined ? {} : { revisionSource: this.#options.revisionSource }),
-      ...(this.#options.analysisStore === undefined ? {} : { analysisStore: this.#options.analysisStore }),
-      ...(this.#options.analysisRun === undefined ? {} : { analysisRun: this.#options.analysisRun }),
+      ...(this.#options.analysisStore === undefined ? {} : { analysisStore: root === this.#options.startingCheckout ? this.#options.analysisStore : ":memory:" }),
+      ...(this.#options.analysisRun === undefined || root !== this.#options.startingCheckout ? {} : { analysisRun: this.#options.analysisRun }),
       analysisGeneration: store => acquireDirectoryAnalysisRegistration(this.#options.catalogs.databasePath, root, store),
       analysisHome: analysisScopeHome(this.#options.catalogs.databasePath),
     });

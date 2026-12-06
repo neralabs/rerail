@@ -458,16 +458,24 @@ pub fn rule_pattern(
 /// the compilation's and goes with it: nothing outlives the query (no process-wide memo, decision 0104). One that
 /// does not compile is compiled again when asked, for its error.
 #[derive(Default)]
-pub struct Patterns(std::cell::RefCell<std::collections::HashMap<(GrammarDialect, String), Pattern>>);
+pub struct Patterns(
+    std::cell::RefCell<std::collections::HashMap<(GrammarDialect, String), Pattern>>,
+);
 
 impl Patterns {
     /// `rule_pattern`, compiled once for this compilation.
-    pub fn get(&self, source: PatternSource<'_>, language: GrammarDialect) -> Result<Pattern, PatternError> {
+    pub fn get(
+        &self,
+        source: PatternSource<'_>,
+        language: GrammarDialect,
+    ) -> Result<Pattern, PatternError> {
         let key = (
             language,
             match source {
                 PatternSource::Plain(text) => pattern_key(text, None),
-                PatternSource::Contextual { context, selector } => pattern_key(context, Some(selector)),
+                PatternSource::Contextual { context, selector } => {
+                    pattern_key(context, Some(selector))
+                }
             },
         );
         if let Some(pattern) = self.0.borrow().get(&key) {
@@ -509,7 +517,13 @@ impl Via {
     pub fn host_family(self) -> Family {
         GrammarDialect::ALL
             .iter()
-            .find(|dialect| dialect.embeds().iter().chain(dialect.demand_embeds()).any(|&(via, _)| via == self))
+            .find(|dialect| {
+                dialect
+                    .embeds()
+                    .iter()
+                    .chain(dialect.demand_embeds())
+                    .any(|&(via, _)| via == self)
+            })
             .map(|&dialect| Family::of(dialect))
             .expect("an embedding has a host dialect")
     }
@@ -521,10 +535,8 @@ const TEST_DIALECT_FAMILY: Family = Family::Ecma;
 
 /// Grammars only tests parse (tape round trips over other shapes); no file or code rule selects them.
 #[cfg(any(test, feature = "test-hooks"))]
-const TEST_TAPE_TAGS: &[(GrammarDialect, u8)] = &[
-    (GrammarDialect::Go, 5),
-    (GrammarDialect::TestHtml, 250),
-];
+const TEST_TAPE_TAGS: &[(GrammarDialect, u8)] =
+    &[(GrammarDialect::Go, 5), (GrammarDialect::TestHtml, 250)];
 
 /// The embeddings of the test-only grammars (`GrammarDialect::embeds`): an HTML file's scripts and
 /// event handlers, one TypeScript, TSX or JavaScript program (`embed::TestScript`), so tests
@@ -549,12 +561,18 @@ fn dialect(lang: GrammarDialect) -> Option<&'static Dialect> {
 /// A fragment grammar the registry declares (decisions 0082, 0466): its dialect, and the node kind its parse starts
 /// at (Python's `annotation`: a `type`).
 pub fn fragment(name: &str) -> Option<(GrammarDialect, &'static str)> {
-    FRAGMENTS.iter().find(|(n, ..)| *n == name).map(|(_, dialect, start, _)| (*dialect, *start))
+    FRAGMENTS
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|(_, dialect, start, _)| (*dialect, *start))
 }
 
 /// A fragment's tape tag (decision 0466): its tapes are stored under it, never under its dialect's.
 pub fn fragment_tag(name: &str) -> Option<u8> {
-    FRAGMENTS.iter().find(|(n, ..)| *n == name).map(|(.., tag)| *tag)
+    FRAGMENTS
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|(.., tag)| *tag)
 }
 
 /// Every fragment the registry declares: name, dialect, start kind, tape tag.
@@ -566,13 +584,20 @@ pub fn fragments() -> &'static [(&'static str, GrammarDialect, &'static str, u8)
 /// demand (`vue-expression`: TypeScript, decision 0597) or at the file's load (`compiled-view`: a Blade template's
 /// PHP), else the grammar itself (a dialect's label).
 pub fn kinds_label(grammar: &str) -> &str {
-    fragment(grammar).and_then(|(dialect, _)| label(dialect)).or_else(|| embedding_dialect(grammar).and_then(label)).unwrap_or(grammar)
+    fragment(grammar)
+        .and_then(|(dialect, _)| label(dialect))
+        .or_else(|| embedding_dialect(grammar).and_then(label))
+        .unwrap_or(grammar)
 }
 
 /// The one dialect an embedding of id `via` gives, built on demand or at its host's load; `None` for another name,
 /// or an embedding of several.
 pub fn embedding_dialect(via: &str) -> Option<GrammarDialect> {
-    let mut of = GrammarDialect::ALL.iter().flat_map(|d| d.embeds().iter().chain(d.demand_embeds())).filter(|(v, _)| v.id() == via).map(|&(_, d)| d);
+    let mut of = GrammarDialect::ALL
+        .iter()
+        .flat_map(|d| d.embeds().iter().chain(d.demand_embeds()))
+        .filter(|(v, _)| v.id() == via)
+        .map(|&(_, d)| d);
     let first = of.next()?;
     of.all(|d| d == first).then_some(first)
 }
@@ -580,7 +605,11 @@ pub fn embedding_dialect(via: &str) -> Option<GrammarDialect> {
 /// The one dialect an on-demand embedding of id `via` gives (`GrammarDialect::demand_embeds`); `None` for another
 /// name, or an embedding of several (`vue-script`: a script's `lang` says).
 pub fn demand_dialect(via: &str) -> Option<GrammarDialect> {
-    let mut of = GrammarDialect::ALL.iter().flat_map(|d| d.demand_embeds().iter()).filter(|(v, _)| v.id() == via).map(|&(_, d)| d);
+    let mut of = GrammarDialect::ALL
+        .iter()
+        .flat_map(|d| d.demand_embeds().iter())
+        .filter(|(v, _)| v.id() == via)
+        .map(|&(_, d)| d);
     let first = of.next()?;
     of.all(|d| d == first).then_some(first)
 }
@@ -591,9 +620,12 @@ pub fn demand_dialect(via: &str) -> Option<GrammarDialect> {
 pub fn is_grammar(name: &str) -> bool {
     fragment(name).is_some()
         || dialect_by_label(name).is_some()
-        || GrammarDialect::ALL
-            .iter()
-            .any(|d| d.embeds().iter().chain(d.demand_embeds()).any(|(via, _)| via.id() == name))
+        || GrammarDialect::ALL.iter().any(|d| {
+            d.embeds()
+                .iter()
+                .chain(d.demand_embeds())
+                .any(|(via, _)| via.id() == name)
+        })
 }
 
 /// A dialect by its label. A grammar named as main's rules name theirs, in camel case (`percentFormat`), is the
@@ -628,8 +660,15 @@ pub fn label(lang: GrammarDialect) -> Option<&'static str> {
 
 /// The suffix registry as input to source selection rules.
 pub fn source_grammar_suffixes() -> impl Iterator<Item = (&'static str, &'static str, i64, bool)> {
-    DIALECTS.iter().flat_map(|d| d.suffixes.iter().map(move |suffix| (d.label, *suffix, d.lang)))
-        .enumerate().map(|(order, (label, suffix, lang))| (label, suffix, order as i64, lang.built()))
+    DIALECTS
+        .iter()
+        .flat_map(|d| {
+            d.suffixes
+                .iter()
+                .map(move |suffix| (d.label, *suffix, d.lang))
+        })
+        .enumerate()
+        .map(|(order, (label, suffix, lang))| (label, suffix, order as i64, lang.built()))
 }
 
 /// The file label a path's suffix selects, as the host's table does for dialect files: the
@@ -684,7 +723,12 @@ pub fn from_tape_tag(tag: u8) -> Option<GrammarDialect> {
         .iter()
         .find(|dialect| dialect.tape_tag == tag)
         .map(|dialect| dialect.lang)
-        .or_else(|| FRAGMENTS.iter().find(|(.., t)| *t == tag).map(|(_, dialect, ..)| *dialect));
+        .or_else(|| {
+            FRAGMENTS
+                .iter()
+                .find(|(.., t)| *t == tag)
+                .map(|(_, dialect, ..)| *dialect)
+        });
     #[cfg(any(test, feature = "test-hooks"))]
     let lang = lang.or_else(|| {
         TEST_TAPE_TAGS
@@ -936,7 +980,13 @@ pub trait Answerer: Sync {
     }
     /// The rows of the relations `wanted` says the program reads, for the request `key`: `out(relation, columns after
     /// the key)`.
-    fn answer(&self, key: &[&str], files: &mut dyn Reader, wanted: &dyn Fn(&str) -> bool, out: &mut dyn FnMut(&'static str, &[Cell]));
+    fn answer(
+        &self,
+        key: &[&str],
+        files: &mut dyn Reader,
+        wanted: &dyn Fn(&str) -> bool,
+        out: &mut dyn FnMut(&'static str, &[Cell]),
+    );
 }
 
 static ANSWERERS: std::sync::OnceLock<Vec<&'static dyn Answerer>> = std::sync::OnceLock::new();
@@ -1605,15 +1655,19 @@ pub mod tests {
         use sha2::{Digest, Sha256};
         let rows: Vec<_> = source_grammar_suffixes().collect();
         let version = Sha256::digest(serde_json::to_vec(&rows).unwrap());
-        assert_eq!(SOURCE_GRAMMAR_REGISTRY, rerail_observe::content_store::observe::hex(&version.into()));
+        assert_eq!(
+            SOURCE_GRAMMAR_REGISTRY,
+            rerail_observe::content_store::observe::hex(&version.into())
+        );
     }
 
     /// The host reads the registry through `src/engine/code-rule/code-rule-language-registry.generated.ts`, which a script
     /// generates; the engine reads it through `build.rs`. Both must read the same registry.
     #[test]
     fn the_host_registry_module_matches_the_engine_tables() {
-        let module =
-            include_str!("../../../../../src/engine/code-rule/code-rule-language-registry.generated.ts");
+        let module = include_str!(
+            "../../../../../src/engine/code-rule/code-rule-language-registry.generated.ts"
+        );
         let start = module.find("/* registry */").expect("registry start") + 14;
         let end = module.find("/* end registry */").expect("registry end");
         let entries: Vec<serde_json::Value> =

@@ -520,10 +520,13 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
     let _ = writeln!(r, "\n== Warnings");
     let mut warned = 0;
     // The Metal budget passed (decision 0728): the leases and reservations taken past it, a warning, never a refusal.
-    let (passed, most) = rerail_accel::gpu::shared::budget_passed();
-    if passed > 0 {
-        let _ = writeln!(r, "- the Metal budget ({} MB) was passed {passed} times, by {} MB at most: the device's leases and reservations went on past it (decision 0728). RERAIL_METAL_MB moves the line.", rerail_accel::budget::metal() >> 20, most >> 20);
-        warned += 1;
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        let (passed, most) = rerail_accel::gpu::shared::budget_passed();
+        if passed > 0 {
+            let _ = writeln!(r, "- the Metal budget ({} MB) was passed {passed} times, by {} MB at most: the device's leases and reservations went on past it (decision 0728). RERAIL_METAL_MB moves the line.", rerail_accel::budget::metal() >> 20, most >> 20);
+            warned += 1;
+        }
     }
     // A device path that failed and ran on the CPU instead.
     for ((topic, why), n) in &state.decisions {
@@ -741,7 +744,7 @@ fn kept_writes(r: &mut String) {
     let (rows_dup, bytes_dup, ticks_dup) = dup.values().fold((0, 0, 0), |(a, b, c), d| (a + d.1, b + d.2, c + d.3));
     let _ = writeln!(r, "  the same content under several names: {} sets, {} rows, {:.1} MB, {:.1} ms written again", dup.len(), rows_dup, bytes_dup as f64 / 1e6, ticks_dup as f64 * ns / 1e6);
     let mut dups: Vec<_> = dup.into_iter().collect();
-    dups.sort_by(|a, b| b.1.2.cmp(&a.1.2));
+    dups.sort_by_key(|a| std::cmp::Reverse(a.1.2));
     for (names, (n, rows, bytes, ticks)) in dups.iter().take(20) {
         let _ = writeln!(r, "    {:>8.2} MB again {:>9} rows {:>7.1} ms  {} puts of the same content: {}", *bytes as f64 / 1e6, rows, *ticks as f64 * ns / 1e6, n, names.join(" = "));
     }

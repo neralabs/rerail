@@ -117,7 +117,7 @@ impl<const S: usize> Chunk<S> {
         let full = n / 64;
         self.live[..full].fill(!0);
         if full < WORDS {
-            self.live[full] = if n % 64 == 0 { 0 } else { (1u64 << (n % 64)) - 1 };
+            self.live[full] = if n.is_multiple_of(64) { 0 } else { (1u64 << (n % 64)) - 1 };
             self.live[full + 1..].fill(0);
         }
     }

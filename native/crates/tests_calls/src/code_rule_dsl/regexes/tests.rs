@@ -45,11 +45,25 @@ fn each_shared_object_holds_its_own_regexes_and_a_handle_returns_to_its_own() {
         regex("^regexes-objects$")
     };
     let (held, apart) = (made(&one), made(&other));
-    assert!(!Arc::ptr_eq(shared(&held), shared(&apart)), "two callers never hold one regex");
-    assert!(Arc::ptr_eq(shared(&held), shared(&made(&one))), "one caller's holders hold one");
-    let holds = |object: &Arc<profile::Shared>| object.get::<Tables>().read().contains_key("^regexes-objects$");
+    assert!(
+        !Arc::ptr_eq(shared(&held), shared(&apart)),
+        "two callers never hold one regex"
+    );
+    assert!(
+        Arc::ptr_eq(shared(&held), shared(&made(&one))),
+        "one caller's holders hold one"
+    );
+    let holds = |object: &Arc<profile::Shared>| {
+        object
+            .get::<Tables>()
+            .read()
+            .contains_key("^regexes-objects$")
+    };
     assert!(holds(&one) && holds(&other));
-    assert!(!table().read().contains_key("^regexes-objects$"), "the tests' object compiled none");
+    assert!(
+        !table().read().contains_key("^regexes-objects$"),
+        "the tests' object compiled none"
+    );
     // Dropped while the other caller's run is on the thread, the handle leaves its own table alone.
     {
         let _in = profile::within(Arc::clone(&other));

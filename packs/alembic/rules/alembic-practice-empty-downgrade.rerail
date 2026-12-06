@@ -87,29 +87,29 @@ ed_does_something(g) :- al_step(g, "downgrade"), field(g, "body", b), body_stmt(
 // ed_explained(g): downgrade g carries its author's own comment below its `def` line (not Alembic's `# ### ... ###`
 // markers, not a `# noqa` on the def line, and not a TODO, FIXME or XXX note, which records no decision) or a docstring.
 .decl ed_explained(g: node)
-ed_explained(g) :- al_step(g, "downgrade"), kind(cm, "comment"), within(cm, g), line(cm, l), line(g, lg), l > lg,
+ed_explained(g) :- al_step(g, "downgrade"), kind(cm, "comment"), within(cm, g), node_line_number(cm, l), node_line_number(g, lg), l > lg,
     text(cm, x), !prefix("# ###", x), y = @lower(@replace_all(x, "^#\\s*", "")), !prefix("todo", y),
     !prefix("fixme", y), !prefix("xxx", y).
 ed_explained(g) :- al_step(g, "downgrade"), docstring(g, _).
 // ed_counted(d, p, g): revision d in tree p, with downgrade g, is one the tree's convention is measured on.
-.decl ed_counted(d: number, p: symbol, g: node)
+.decl ed_counted(d: doc, p: symbol, g: node)
 // A downgrade() that does nothing is excused (and not counted) when upgrade() reads the live schema first or the
 // downgrade explains itself.
-.decl ed_excused(d: number, g: node)
+.decl ed_excused(d: doc, g: node)
 ed_excused(d, g) :- al_step(g, "downgrade"), docof(g, d), !ed_does_something(g), (ed_reflects(d) ; ed_explained(g)).
 ed_counted(d, p, g) :- al_rev_dir(d, p), !ed_merge(d), ed_schema_up(d), al_step(g, "downgrade"), docof(g, d),
     !ed_excused(d, g).
-.decl ed_empty(d: number, p: symbol, g: node)
+.decl ed_empty(d: doc, p: symbol, g: node)
 ed_empty(d, p, g) :- ed_counted(d, p, g), !ed_does_something(g).
 // ed_tree(p, k, n): tree p has n counted revisions, k of them with a downgrade that does something. It counts the
 // revision files of a directory, so it spans files on purpose (cross_file): each file states its own counted
 // downgrade by the directory path and the downgrade's term (ed_counted_at, ed_doing_at), and the tree's counts hold
 // paths and numbers alone.
-.decl ed_counted_at(d: number, p: symbol, g: symbol)
+.decl ed_counted_at(d: doc, p: symbol, g: symbol)
 ed_counted_at(d, p, gt) :- ed_counted(d, p, g), al_term(g, d, gt).
-.decl ed_doing_at(d: number, p: symbol, g: symbol)
+.decl ed_doing_at(d: doc, p: symbol, g: symbol)
 ed_doing_at(d, p, gt) :- ed_counted(d, p, g), ed_does_something(g), al_term(g, d, gt).
-.decl ed_tree(p: symbol, k: number, n: number) cross_file
+.decl ed_tree(p: symbol, k: number, n: number) cross_file staged
 ed_tree(p, k, n) :- ed_counted_at(_, p, _), n = count : { ed_counted_at(_, p, _) },
     k = count : { ed_doing_at(_, p, _) }.
 

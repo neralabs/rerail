@@ -40,7 +40,10 @@ pub struct Ageing {
 
 impl Default for Ageing {
     fn default() -> Self {
-        Ageing { bytes: 384 << 20, backstop_secs: 30 * 86_400 }
+        Ageing {
+            bytes: 384 << 20,
+            backstop_secs: 30 * 86_400,
+        }
     }
 }
 
@@ -102,13 +105,30 @@ impl ContentStore {
     }
 
     /// `source_lease` of many sources, in their order, under one hold of the connection.
-    pub fn source_leases(&self, source_ids: &[SourceId], owner: &str) -> StoreResult<Vec<Option<i64>>> {
-        let connection = self.connection.lock().expect("content store mutex poisoned");
+    pub fn source_leases(
+        &self,
+        source_ids: &[SourceId],
+        owner: &str,
+    ) -> StoreResult<Vec<Option<i64>>> {
+        let connection = self
+            .connection
+            .lock()
+            .expect("content store mutex poisoned");
         let mut statement = connection.prepare_cached(
             "SELECT p.lease_until FROM object_pins p JOIN strings s ON s.string_id=p.owner_string_id \
              WHERE p.object_kind_id=?1 AND p.object_id=?2 AND s.domain_id=?3 AND s.value=?4",
         )?;
-        source_ids.iter().map(|id| statement.query_row(params![OBJECT_SOURCE, id.0, STRING_OWNER, owner], |row| row.get(0)).optional().map_err(StoreError::from)).collect()
+        source_ids
+            .iter()
+            .map(|id| {
+                statement
+                    .query_row(params![OBJECT_SOURCE, id.0, STRING_OWNER, owner], |row| {
+                        row.get(0)
+                    })
+                    .optional()
+                    .map_err(StoreError::from)
+            })
+            .collect()
     }
 
     pub fn pin_tape(&self, tape_id: TapeId, owner: &str, lease_until: i64) -> StoreResult<()> {
@@ -160,16 +180,29 @@ impl ContentStore {
     pub fn release_pins(&self, owner: &str) -> StoreResult<usize> {
         // A write: it waits out other writers as every store write does, the connection held by each attempt alone.
         retry_busy(&mut BusyRetries::default(), || {
-            let connection = self.connection.lock().expect("content store mutex poisoned");
+            let connection = self
+                .connection
+                .lock()
+                .expect("content store mutex poisoned");
             let Some(owner_id) = connection
-                .query_row_cached("SELECT string_id FROM strings WHERE domain_id=?1 AND value=?2", params![STRING_OWNER, owner], |r| r.get::<_, i64>(0))
+                .query_row_cached(
+                    "SELECT string_id FROM strings WHERE domain_id=?1 AND value=?2",
+                    params![STRING_OWNER, owner],
+                    |r| r.get::<_, i64>(0),
+                )
                 .optional()?
             else {
                 return Ok(0);
             };
-            let released = connection.execute_cached("DELETE FROM object_pins WHERE owner_string_id=?1", [owner_id])?;
+            let released = connection.execute_cached(
+                "DELETE FROM object_pins WHERE owner_string_id=?1",
+                [owner_id],
+            )?;
             // Released by its owner, what it pinned is not aged (decision 0450 step 3): its session goes with its pins.
-            connection.execute_cached("DELETE FROM store_sessions WHERE kind=?1 AND key=?2", params![SESSION_PINS, owner_id])?;
+            connection.execute_cached(
+                "DELETE FROM store_sessions WHERE kind=?1 AND key=?2",
+                params![SESSION_PINS, owner_id],
+            )?;
             Ok(released)
         })
     }
@@ -197,8 +230,18 @@ impl ContentStore {
             }
         }
         let beside: i64 = {
-            let connection = self.connection.lock().expect("content store mutex poisoned");
-            connection.query_row_cached("SELECT bytes FROM store_bytes WHERE singleton = 1", [], |r| r.get(0)).optional()?.unwrap_or(0)
+            let connection = self
+                .connection
+                .lock()
+                .expect("content store mutex poisoned");
+            connection
+                .query_row_cached(
+                    "SELECT bytes FROM store_bytes WHERE singleton = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0)
         };
         let bytes = bytes.saturating_add(beside.max(0) as u64);
         Ok(StoreCapacity {
@@ -270,7 +313,8 @@ impl ContentStore {
             .connection
             .lock()
             .expect("content store mutex poisoned");
-        let transaction = super::connection::begin(&mut connection, TransactionBehavior::Immediate)?;
+        let transaction =
+            super::connection::begin(&mut connection, TransactionBehavior::Immediate)?;
         Self::discard_abandoned_analysis(&transaction)?;
         let mut report = CollectionReport::default();
         execute_collect(
@@ -324,7 +368,12 @@ impl ContentStore {
                 " r ON r.kind=?1 AND r.key=w.root_path_id \
                  WHERE w.state_id=2 AND (r.key IS NULL OR r.ended <= ?2 - ?3 OR r.held > ?4))"
             ),
-            params![SESSION_WORKSPACE, now, ageing.backstop_secs, i64::try_from(ageing.bytes).unwrap_or(i64::MAX)],
+            params![
+                SESSION_WORKSPACE,
+                now,
+                ageing.backstop_secs,
+                i64::try_from(ageing.bytes).unwrap_or(i64::MAX)
+            ],
         )?;
         // A lapsed pin goes at once unless it is a source's or tape's and its owner's session is aged: a live owner's
         // lapsed pins are not its latest data, and a plan's hold lapses (`corpus_runs::lapsed_plan_hold`).
@@ -338,7 +387,15 @@ impl ContentStore {
                  WHERE p.lease_until < ?2 AND (p.object_kind_id NOT IN (?5,?6) OR r.key IS NULL OR r.ended <= ?2 - ?3 OR r.held > ?4) \
                  ORDER BY p.object_kind_id,p.object_id,p.owner_string_id LIMIT ?7)"
             ),
-            params![SESSION_PINS, now, ageing.backstop_secs, i64::try_from(ageing.bytes).unwrap_or(i64::MAX), OBJECT_SOURCE, OBJECT_TAPE, limit],
+            params![
+                SESSION_PINS,
+                now,
+                ageing.backstop_secs,
+                i64::try_from(ageing.bytes).unwrap_or(i64::MAX),
+                OBJECT_SOURCE,
+                OBJECT_TAPE,
+                limit
+            ],
         )?;
         execute_collect(
             &transaction,

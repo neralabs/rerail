@@ -256,9 +256,9 @@ function usage(): string {
     internalTesting(`Not part of the ${packageManifest(packageRoot).version} release:`),
     "  rerail scan --session <id> [--scope repository|git-diff] [--wait] [--json]   experimental: the daemon needs RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1",
     "  rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revision <commit-or-tree> --analysis-scope <name>] [--rules-ref <ref>] [--pack <id>]... [--rr <file>]... [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]",
-    "  rerail scope delete <name> [--store <file>]   experimental: needs RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1",
-    "  rerail scope stores   experimental: needs RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1",
-    "  rerail scope retire-store <identity>   experimental: needs RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1",
+    "  rerail scope delete <name> [--store <file>]",
+    "  rerail scope stores",
+    "  rerail scope retire-store <identity>",
     "  rerail remote add <url> [--name <name>] [--label <machine label>] (--token-stdin | --token-file <file>) [--no-content]   experimental: add and push need RERAIL_EXPERIMENTAL_REMOTE_SINK=1",
     "  rerail remote list|status [--json]",
     "  rerail remote remove <name|url>",
@@ -1096,7 +1096,6 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     case "state": return runStateCommand(args);
     // Internal testing: a headless scan's analysis scopes.
     case "scope": {
-      requireExperiment("HEADLESS_SCAN");
       const [action, name, flag, path] = args;
       if (action === "stores" && args.length === 1) {
         for (const route of listAnalysisStores(defaultRerailDatabasePath())) process.stdout.write(`${route.identity}\t${JSON.stringify(route.path)}\n`);

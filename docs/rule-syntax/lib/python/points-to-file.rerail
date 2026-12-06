@@ -850,3 +850,11 @@ pt_scope_tm(f, @path_spelling(@node_path(f))) :- kind(f, "lambda").
 // its symbol through it (`call_target(c, q), pt_def(g, q)`).
 .decl pt_def(f: node, q: symbol)
 pt_def(f, q) :- pt_rdefn(_, _, f), pt_scope_tm(f, q).
+
+// pt_tm(n, t): stable symbol for node n (compatibility view over pt_scope_tm and decision 0722's @node_path).
+.decl pt_tm(n: node, t: symbol)
+.pragma "magic-transform" "pt_tm"
+pt_tm(s, q) :- pt_scope_tm(s, q), !kind(s, "module").
+pt_tm(m, cat("module:", q)) :- pt_modname(m, q), q != "".
+pt_tm(m, cat("module-path:", p)) :- pt_modnode(d, m), doc(d, p, "").
+pt_tm(n, @path_spelling(@node_path(n))) :- node(_, n, k, _, _), !pt_tm_def(k), k != "module", k != "lambda".

@@ -18,7 +18,7 @@ const priorGitConfig = { GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM, G
 // fails the run rather than leaving the person's coding agents pointing at a folder that is about to be deleted.
 const realSettingsLeaks = watchRealAgentSettings(homedir(), tmpdir());
 const rerailHome = mkdtempSync(join(tmpdir(), "rerail-vitest-home-"));
-// On Windows the stores live under one root the global setup made (`windows-store-cleanup.ts`), which removes it.
+// On Windows the stores live under one root the global setup made (`temporary/windows-store-cleanup.ts`), which removes it.
 const windowsStoreRoot = process.platform === "win32" ? inject("windowsStoreRoot") : undefined;
 const contentStoreDirectory = mkdtempSync(join(windowsStoreRoot ?? tmpdir(), "rerail-vitest-store-"));
 const userHome = mkdtempSync(join(tmpdir(), "rerail-vitest-user-"));

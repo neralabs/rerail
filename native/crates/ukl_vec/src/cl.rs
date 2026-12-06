@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F32, F32X4, F32X8, F64, F64X2, F64X4, I8, I8X16, I8X32, I16, I16X8, I16X16, I32, I32X4, I32X8, I64, I64X2, I64X4};
+use cranelift_codegen::ir::types::{F32, F32X4, F32X8, F64, F64X2, F64X4, I8, I8X16, I16, I16X8, I32, I32X4, I32X8, I64, I64X2, I64X4};
 use cranelift_codegen::ir::{self, AbiParam, BlockArg, ConstantData, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, Type, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
@@ -166,6 +166,7 @@ pub(crate) fn wide_registers(w: u32) -> bool {
 }
 
 /// Whether 256-bit registers are used where they can be (`wide_registers`).
+#[cfg(target_arch = "x86_64")]
 const WIDE: bool = true;
 
 /// The target, its vector constants made again in each loop that uses them where `remat` (`pressure::
@@ -707,18 +708,12 @@ impl Regs {
         if self.w == 1 { I32 } else { self.i32s() }
     }
 
-    /// A register of 32-, 64-, 8- or 16-bit integer lanes, of 32- or 64-bit floats.
+    /// A register of 32- or 64-bit integer lanes, or 32- or 64-bit floats.
     fn i32s(self) -> Type {
         if self.bits == 256 { I32X8 } else { I32X4 }
     }
     fn i64s(self) -> Type {
         if self.bits == 256 { I64X4 } else { I64X2 }
-    }
-    fn i8s(self) -> Type {
-        if self.bits == 256 { I8X32 } else { I8X16 }
-    }
-    fn i16s(self) -> Type {
-        if self.bits == 256 { I16X16 } else { I16X8 }
     }
     fn f32s(self) -> Type {
         if self.bits == 256 { F32X8 } else { F32X4 }

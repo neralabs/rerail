@@ -471,11 +471,11 @@ fn the_table_gives_the_serial_walks_calls() {
         let mut got: Vec<(Ev, u32)> = Vec::new();
         let mut e = 0u64;
         let mut ended = false;
-        for i in 0..=lx.count {
+        for (i, &place) in places.iter().enumerate().take(lx.count + 1) {
             if ended {
                 break;
             }
-            let p = usize::from(places[i]);
+            let p = usize::from(place);
             let (w, a) = if i == lx.count {
                 (STEP_END[p], [STEP_END_ARGS[2 * p], STEP_END_ARGS[2 * p + 1]])
             } else {
@@ -534,12 +534,13 @@ fn the_table_gives_the_serial_walks_calls() {
         let mut calls_in = Vec::with_capacity(serial.0.len());
         let mut x = 0;
         while x < serial.0.len() {
-            if let [Ev::Open(c, s), Ev::Leaf(STEP_TOKEN_CHILD, cs, ce), Ev::Close(e)] = serial.0[x..serial.0.len().min(x + 3)] {
-                if cs == s + 1 && e == ce + 1 {
-                    calls_in.push(Ev::LeafIn(c, STEP_TOKEN_CHILD, s, cs, ce, e));
-                    x += 3;
-                    continue;
-                }
+            if let [Ev::Open(c, s), Ev::Leaf(STEP_TOKEN_CHILD, cs, ce), Ev::Close(e)] = serial.0[x..serial.0.len().min(x + 3)]
+                && cs == s + 1
+                && e == ce + 1
+            {
+                calls_in.push(Ev::LeafIn(c, STEP_TOKEN_CHILD, s, cs, ce, e));
+                x += 3;
+                continue;
             }
             calls_in.push(serial.0[x]);
             x += 1;

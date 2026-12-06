@@ -706,6 +706,7 @@ impl ProgramPass for SourcesOnRequest {
             let mut keys: Vec<String> = Vec::new();
             let mut readers: Vec<BTreeSet<String>> = Vec::new();
             let mut explained: Vec<String> = Vec::new();
+            let mut attr_demands: BTreeMap<String, (Vec<New>, Vec<BTreeSet<String>>)> = BTreeMap::new();
             for rule in v.rules() {
                 let reader = v.rel_name(rule.head().rel());
                 for (i, lit) in rule.body().enumerate() {
@@ -766,7 +767,7 @@ impl ProgramPass for SourcesOnRequest {
                             whole = Some((New { src: rule.id(), head: req.to_owned(), args: Head::Node(n), body, wild, rename: None, demand: None }, all));
                         }
                         let dem = format!("{req}_by_{reader}_{col}");
-                        demands.entry(dem.clone()).or_insert_with(|| asks.into_iter().map(|(a, by)| (New { head: dem.clone(), ..a }, by)).unzip());
+                        attr_demands.entry(dem.clone()).or_insert_with(|| asks.into_iter().map(|(a, by)| (New { head: dem.clone(), ..a }, by)).unzip());
                         dem
                     });
                     // A variable the request reads once, outside its head, is a witness: a wildcard.
@@ -806,6 +807,7 @@ impl ProgramPass for SourcesOnRequest {
             if !readers.is_empty() {
                 asked.insert(req.to_owned(), readers);
             }
+            demands.extend(attr_demands);
             answered.push(attr);
         }
         let demanded: Vec<String> = demands.keys().cloned().collect();

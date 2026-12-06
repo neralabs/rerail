@@ -1094,6 +1094,7 @@ enum ReservedKind {
     /// the pages, unmapped after the wraps are dropped (field order).
     Wrapped(std::sync::Mutex<Vec<(Buffer, usize)>>, Device, std::sync::Arc<HostPages>),
     /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map.
+    #[cfg(not(target_os = "macos"))]
     Fixed(usize),
 }
 
@@ -1251,7 +1252,14 @@ impl Reserved {
     /// Whether `map` can grow it: not an allocation of its first bytes (`Fixed`: a discrete CUDA device's memory). A
     /// caller whose room must grow then sizes its first bytes for what it will reach.
     pub fn grows(&self) -> bool {
-        !matches!(self.kind, ReservedKind::Fixed(_))
+        #[cfg(not(target_os = "macos"))]
+        {
+            !matches!(self.kind, ReservedKind::Fixed(_))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            true
+        }
     }
 
     /// Whether `map` grows it at its address: Metal's sparse buffer, the CPU backend's pages, CUDA's host memory at
@@ -1260,6 +1268,7 @@ impl Reserved {
     /// program's arena is, `Kit::rebase`).
     pub fn grows_in_place(&self) -> bool {
         match &self.kind {
+            #[cfg(not(target_os = "macos"))]
             ReservedKind::Fixed(_) => false,
             ReservedKind::Wrapped(_, Device::OpenCl(_), _) => false,
             ReservedKind::Wrapped(..) => !cfg!(target_os = "macos"),
@@ -1276,6 +1285,7 @@ impl Reserved {
             ReservedKind::Host(p, _) | ReservedKind::Wrapped(_, _, p) => (p.ptr, p.len),
             #[cfg(target_os = "macos")]
             ReservedKind::Sparse(..) => (std::ptr::null_mut(), 0),
+            #[cfg(not(target_os = "macos"))]
             ReservedKind::Fixed(n) => {
                 let at = self.buffer.contents().cast::<u8>();
                 (at, if at.is_null() { 0 } else { *n })
@@ -1290,6 +1300,7 @@ impl Reserved {
             ReservedKind::Sparse(s, _) => s.mapped(),
             ReservedKind::Host(_, m) => m.load(std::sync::atomic::Ordering::Acquire),
             ReservedKind::Wrapped(w, _, _) => w.lock().expect("the wraps").last().expect("a wrap").1,
+            #[cfg(not(target_os = "macos"))]
             ReservedKind::Fixed(n) => *n,
         }
     }

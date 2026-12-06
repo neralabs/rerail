@@ -288,7 +288,7 @@ fn data_layer_fixtures() {
             if std::env::var_os("RERAIL_DL_W").is_some() {
                 let names = full.inner.clauses.iter().map(|c| format!("{}/{}", policies[0].0, c.id)).collect::<BTreeSet<_>>();
                 let texts = event["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["source"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
-                let (ws, _) = ws_keys(&[(policies[0].0.clone(), CompiledCodeRuleDsl { inner: std::sync::Arc::clone(&full.inner) })], &names, &texts);
+                let (ws, _) = ws_keys(&[(policies[0].0.clone(), CompiledCodeRuleDsl { inner: std::sync::Arc::clone(&full.inner), shared: std::sync::Arc::clone(&full.shared) })], &names, &texts);
                 let ws = ws.into_iter().map(|(_, code, path, line)| (code, path, line + 1)).collect::<BTreeSet<_>>();
                 w_agree += usize::from(ws == expected);
                 if ws != expected && verbose {

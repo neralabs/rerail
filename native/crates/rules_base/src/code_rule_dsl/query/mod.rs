@@ -136,10 +136,7 @@ pub fn regex_query_matches(
 /// it was cut from. A `file.content` regex reads past a leading byte order mark the file's family
 /// strips (`Adapter::STRIPS_BOM`: ESLint's `SourceCode` does); a match's offsets are moved back by
 /// as much, so spans, columns and fixes stay over the file's own bytes, as every AST witness's do.
-pub fn regex_haystack<'a>(
-    source: &RegexSource,
-    file: &'a FileInput,
-) -> (&'a str, usize) {
+pub fn regex_haystack<'a>(source: &RegexSource, file: &'a FileInput) -> (&'a str, usize) {
     match source {
         RegexSource::Content => {
             let start = if strips_bom(&file.language) && file.source.starts_with('\u{feff}') {

@@ -186,6 +186,12 @@ fn graphs_line(graphs: &[Option<[u8; 32]>]) -> String {
 /// The root's settings (`<root>/rerail.env`, the `env` option), as the rows the run adds (decision 0249).
 fn settings(root: &Path, options: &serde_json::Value) -> Result<super::added::Added> {
     let flags: Vec<String> = options.get("env").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    if crate::git_workspace::snapshot::contains(root) {
+        // A Git snapshot's `<root>/rerail.env` is fixed by the tree OID already hashed into `snapshot::run_identity`:
+        // reading it here decodes the root tree before the frame check even on a warm reuse hit or metadata-only scan.
+        let settings = crate::code_rule_dsl::logic::settings::settings_with_file(root, &flags, false).map_err(Error::Plan)?;
+        return Ok(super::added::Added::of(&settings, options));
+    }
     // A snapshot's settings file that does not read is keyed as unreadable: the run reads it only if its program needs it.
     let (mut settings, unread) = crate::code_rule_dsl::logic::settings::settings_as_read(root, &flags).map_err(Error::Plan)?;
     settings.extend(unread.map(|why| ("rerail.env unread".to_owned(), why)));
@@ -319,11 +325,18 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     // What the frame names by its digest, first: an edit's document or rule file differs here, before the rule
     // files are listed again (each phase program parsed). Batch-check digests in parallel once and skip re-checking
     // `"doc"` / `"phase_doc"` inside `changes_of_checked` below.
+    // Under a Git snapshot whose blob objects are recorded as `git_object_request` leaves, relative workspace
+    // documents are fixed by the snapshot's tree (already in `snapshot::run_identity`) and verified via their
+    // `git_object_request` storage stamps in `changes_of_checked` below without decoding Git trees eagerly here.
+    let git_verified = crate::git_workspace::snapshot::contains(root) && rest.iter().any(|c| c.0 == super::git::OBJECT);
     let check_docs: Vec<&(String, String, String)> = rules.iter().chain(rest.iter().filter(|c| c.0 == "doc" || c.0 == "phase_doc")).collect();
     let to_digest: Vec<usize> = check_docs
         .iter()
         .enumerate()
-        .filter(|(_, c)| !((c.0 == "doc" || c.0 == "phase_doc") && c.2.is_empty()))
+        .filter(|(_, c)| {
+            let is_doc = c.0 == "doc" || c.0 == "phase_doc";
+            !(is_doc && (c.2.is_empty() || (git_verified && crate::git_workspace::snapshot::contains(&root.join(&c.1)))))
+        })
         .map(|(i, _)| i)
         .collect();
     if !to_digest.is_empty() {
@@ -355,16 +368,9 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         miss("a leaf changed");
         return Ok(None);
     }
-    if let Some(owner) = &owner {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let owned = crate::code_rule_dsl::logic::profile::around_the_run(|| -> Result<usize> {
-            let Some(store) = super::tape_cache().map_err(|e| Error::Plan(format!("the tape cache: {e}")))? else { return Ok(0) };
-            store.own_recorded_manifests(&super::manifest_root(root), &plans, owner, now).map_err(|e| Error::Plan(format!("the recorded run's manifests: {e}")))
-        })?;
-        if owned == 0 {
-            miss("the recorded run's manifests are gone, or its owner may no longer publish");
-            return Ok(None);
-        }
+    if owner.is_some() && !own_frame_manifests(root, &plans)? {
+        miss("the recorded run's manifests are gone, or its owner may no longer publish");
+        return Ok(None);
     }
     let Some(bytes) = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, image read".into()); super::frame::get_image(store, key, image_size) }) else {
         miss("the frame's image does not read");
@@ -395,6 +401,38 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     report.files = read.len();
     report.consulted = rest;
     Ok(Some(report))
+}
+
+/// Re-owns the manifests recorded for a reused frame under the current staged analysis owner (decision 0547).
+/// Requires the frame's own manifest (`plans[0]`) to still be present and owned before re-owning nested plans
+/// (`plans[1..]`), so a freshly created nested helper manifest (e.g. `prime_root`) never masks a deleted outer
+/// manifest after `delete_analysis_scope`.
+pub(super) fn own_frame_manifests(root: &Path, plans: &[[u8; 32]]) -> Result<bool> {
+    let Some(owner) = super::ThreadStore::owner(root).filter(|owner| owner.is_staged()) else {
+        return Ok(true);
+    };
+    let Some((first, rest)) = plans.split_first() else {
+        return Ok(false);
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let manifest_root = super::manifest_root(root);
+    crate::code_rule_dsl::logic::profile::around_the_run(|| -> Result<bool> {
+        let Some(store) = super::tape_cache().map_err(|e| Error::Plan(format!("the tape cache: {e}")))? else {
+            return Ok(false);
+        };
+        let own = store
+            .own_recorded_manifests(&manifest_root, std::slice::from_ref(first), &owner, now)
+            .map_err(|e| Error::Plan(format!("the recorded run's manifests: {e}")))?;
+        if own == 0 {
+            return Ok(false);
+        }
+        if !rest.is_empty() {
+            store
+                .own_recorded_manifests(&manifest_root, rest, &owner, now)
+                .map_err(|e| Error::Plan(format!("the recorded run's manifests: {e}")))?;
+        }
+        Ok(true)
+    })
 }
 
 /// Why the frame did not apply: a profile line, and stderr under `RERAIL_REUSE_TRACE`.

@@ -358,11 +358,10 @@ impl crate::contract::PortSet for Order {
 fn k_order_over_boot_and_doc_keeps_the_laws() {
     let mut fx = Fx::new();
     let ch = lowered(&mut fx, &[("bootstrap-l0.rerail", crate::L0)]);
-    let datalog = |src: &'static str| src.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect::<String>();
     let files = [
         ("bootstrap-l0.rerail", crate::L0.to_string()),
-        ("data-layer-classvar-check.rerail", datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-classvar-check.rerail"))),
-        ("data-layer-forwardref.rerail", datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-forwardref.rerail"))),
+        ("data-layer-classvar-check.rerail", crate::ukl::data_layer_datalog("data-layer-classvar-check")),
+        ("data-layer-forwardref.rerail", crate::ukl::data_layer_datalog("data-layer-forwardref")),
     ];
     // Each file's tape row in two versions (the second edited), as document `d`.
     let mut rows = Vec::new();

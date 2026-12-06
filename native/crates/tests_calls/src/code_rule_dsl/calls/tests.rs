@@ -203,11 +203,21 @@ fn a_name_a_thread_interned_is_answered_from_its_cache() {
     let first = Name::new(Family::Python, "pkg.cached.name");
     let held = Name::cached_here();
     assert!(held >= 1, "the name is cached: {held}");
-    assert!(Name::new(Family::Python, "pkg.cached.name") == first, "one entry");
+    assert!(
+        Name::new(Family::Python, "pkg.cached.name") == first,
+        "one entry"
+    );
     assert!(Name::get(Family::Python, "pkg.cached.name") == Some(first.clone()));
-    assert_eq!(Name::cached_here(), held, "found in the cache, not added again");
+    assert_eq!(
+        Name::cached_here(),
+        held,
+        "found in the cache, not added again"
+    );
     let parent = Name::get(Family::Python, "pkg.cached").expect("the prefix is interned");
-    assert!(first.parent() == Some(&parent), "its parent is the prefix's entry");
+    assert!(
+        first.parent() == Some(&parent),
+        "its parent is the prefix's entry"
+    );
 }
 
 #[test]
@@ -616,19 +626,15 @@ fn a_chain_across_files_reaches_the_blocking_call() {
         ),
     ]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "app.services.fetch")),
+        graph.status(&closure, Name::new(Family::Python, "app.services.fetch")),
         REACH
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "app.util.idle")),
+        graph.status(&closure, Name::new(Family::Python, "app.util.idle")),
         NONE
     );
     assert_eq!(
-        graph.chain(
-            &closure,
-            &Name::new(Family::Python, "app.services.fetch"),
-            0
-        ),
+        graph.chain(&closure, Name::new(Family::Python, "app.services.fetch"), 0),
         vec!["app.services.impl.fetch", "app.util.pause"]
     );
 }
@@ -649,11 +655,11 @@ fn a_namespace_package_file_is_found_by_its_path() {
         ),
     ]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "app.tests.kit.make")),
+        graph.status(&closure, Name::new(Family::Python, "app.tests.kit.make")),
         REACH
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "test_x.case")),
+        graph.status(&closure, Name::new(Family::Python, "test_x.case")),
         REACH
     );
 }
@@ -667,11 +673,11 @@ fn chains_stop_at_definitions_the_term_does_not_pass_through() {
     )]);
     // `slow` is async: a sync-only term neither starts nor passes there.
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.slow")),
+        graph.status(&closure, Name::new(Family::Python, "m.slow")),
         NONE
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.via")),
+        graph.status(&closure, Name::new(Family::Python, "m.via")),
         NONE
     );
 }
@@ -687,11 +693,11 @@ fn recursion_terminates_and_colours_every_member() {
         ),
     ]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "a.ping")),
+        graph.status(&closure, Name::new(Family::Python, "a.ping")),
         REACH
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "b.pong")),
+        graph.status(&closure, Name::new(Family::Python, "b.pong")),
         REACH
     );
 }
@@ -713,26 +719,26 @@ fn unknown_callees_are_open_never_absent() {
         ),
     ]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.a")),
+        graph.status(&closure, Name::new(Family::Python, "m.a")),
         OPEN_STATUS
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.b")),
+        graph.status(&closure, Name::new(Family::Python, "m.b")),
         OPEN_STATUS
     );
     // A member of a module that star-imports, which no star import gives.
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "n.d")),
+        graph.status(&closure, Name::new(Family::Python, "n.d")),
         OPEN_STATUS
     );
     // `obj.method()` (a local's method) and a module's value no name denotes have no static
     // callee: unknown, never absent.
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "n.e")),
+        graph.status(&closure, Name::new(Family::Python, "n.e")),
         OPEN_STATUS
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "n.f")),
+        graph.status(&closure, Name::new(Family::Python, "n.f")),
         OPEN_STATUS
     );
 }
@@ -745,7 +751,7 @@ fn reaching_wins_over_open() {
         "import time\n\ndef f():\n    unknown_name()\n    time.sleep(1)\n",
     )]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.f")),
+        graph.status(&closure, Name::new(Family::Python, "m.f")),
         REACH
     );
 }
@@ -758,11 +764,11 @@ fn constructing_a_class_calls_its_init() {
         "import time\n\nclass Client:\n    def __init__(self):\n        self.connect()\n    def connect(self):\n        time.sleep(1)\n\ndef make():\n    Client()\n",
     )]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.make")),
+        graph.status(&closure, Name::new(Family::Python, "m.make")),
         REACH
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.Client")),
+        graph.status(&closure, Name::new(Family::Python, "m.Client")),
         REACH
     );
 }
@@ -833,13 +839,17 @@ def wrapped():
 
 /// The definitions a call of `name` links to, by label and line, and whether it is open.
 fn linked(graph: &Graph, sources: &[(&str, &str)], name: &str) -> (Vec<String>, bool) {
-    let (defs, open) = graph.link_of(&Name::new(Family::Python, name));
+    let (defs, open) = graph.link_of(Name::new(Family::Python, name));
     let labels = defs
         .iter()
         .map(|def| {
             let (path, start) = graph.def_site(*def);
             let source = sources.iter().find(|(p, _)| *p == path.as_ref()).unwrap().1;
-            let line = crate::code_rule_dsl::lines::line_of(source, crate::code_rule_dsl::language::GrammarDialect::Python, start as usize);
+            let line = crate::code_rule_dsl::lines::line_of(
+                source,
+                crate::code_rule_dsl::language::GrammarDialect::Python,
+                start as usize,
+            );
             format!("{}:{line}", graph.def_label(*def))
         })
         .collect();
@@ -927,7 +937,7 @@ fn callees_are_named_under_nfkc() {
         "import 𝐭𝐢𝐦𝐞\n\ndef 𝐰𝐚𝐢𝐭():\n    time.𝐬𝐥𝐞𝐞𝐩(1)\n\ndef make():\n    wait()\n",
     )]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "m.make")),
+        graph.status(&closure, Name::new(Family::Python, "m.make")),
         REACH
     );
 }
@@ -939,7 +949,7 @@ fn a_file_with_syntax_errors_opens_its_definitions() {
         ("b.py", "b", "def g(:\n    pass\n"),
     ]);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "a.f")),
+        graph.status(&closure, Name::new(Family::Python, "a.f")),
         OPEN_STATUS
     );
 }
@@ -1187,11 +1197,11 @@ fn an_updated_graph_answers_as_linking_afresh() {
     // Something reached, so the comparison is not vacuous.
     let closure = graph.close(&seeds_by_direct_call(&graph, &BLOCKING), sync_only, 1);
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "app.api.handler")),
+        graph.status(&closure, Name::new(Family::Python, "app.api.handler")),
         NONE
     );
     assert_eq!(
-        graph.status(&closure, &Name::new(Family::Python, "app.services.fetch")),
+        graph.status(&closure, Name::new(Family::Python, "app.services.fetch")),
         REACH
     );
     // The hierarchy kept across edits has a subclass through a re-export, and a class whose base

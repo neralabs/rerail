@@ -172,6 +172,7 @@ pub fn parse<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], finish: &mut dyn Sin
 }
 
 /// [`parse`] within an explicit `guard`.
+#[cfg(test)]
 pub(crate) fn parse_guarded<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], guard: Guard<'_>, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
     parse_from_guarded(src, lexed, joins, Start::Module, Some(guard), finish)
 }
@@ -2682,12 +2683,14 @@ impl<'a> P<'a> {
     /// there (the annotation's rule: a generic's union a `union_type`, any other `|` an expression's). No extra lies
     /// outside the root: a fragment's tape has one root.
     fn type_fragment(&mut self) -> R<()> {
-        let (first, last) = match (self.toks.first(), self.toks.iter().rev().find(|t| t.kind != T::Eof)) {
+        let (first, _last) = match (self.toks.first(), self.toks.iter().rev().find(|t| t.kind != T::Eof)) {
             (Some(f), Some(l)) if f.kind != T::Eof => (f.start, l.end),
             _ => return self.refuse(),
         };
-        if self.extras.iter().any(|x| x.start < first || x.start >= last) {
-            return Err(Refusal::Parse(first));
+        // Leading or trailing comments (e.g. `"""\n list[int] # Comment"""`) sit outside tree-sitter's `type` node;
+        // skip leading extras here and stop before `T::Eof` so trailing extras are never emitted outside the one root.
+        while self.e < self.extras.len() && self.extras[self.e].start < first {
+            self.e += 1;
         }
         self.annotation(f::NONE)?;
         if self.peek() != T::Eof {

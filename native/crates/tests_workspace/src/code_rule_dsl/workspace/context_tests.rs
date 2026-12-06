@@ -4,11 +4,13 @@
 
 use super::super::matcher::UtilLimit;
 use super::api::{CodeRuleDslWorkspace, WorkspaceApplyTask};
+use super::fixtures::{
+    PACKAGE_SOURCE, TempDir, WORKSPACE_TEST_SLOT, git, package_repository, result_page,
+};
 use super::index::{WorkspaceIndexTask, repository_module, repository_package};
 use super::ingest::{BINARY_REQUEST_MAGIC, PACKAGE_CONTEXT_PATH_VISITS};
 use super::persisted::{decode_local_result, encode_local_result};
 use super::storage::{StorageContext, storage_context_in};
-use super::fixtures::{PACKAGE_SOURCE, TempDir, WORKSPACE_TEST_SLOT, git, package_repository, result_page};
 use super::*;
 use crate::code_rule_dsl::CompiledCodeRuleDsl;
 use crate::content_store::{ContentStore, GitTree, HashKey};
@@ -36,13 +38,17 @@ const MAXIMUM_PAGE_BYTES: u32 = 64 * 1024 * 1024;
 
 /// `from . import helper` resolves to `alpha.helper` only in a module of the `alpha` package.
 fn compile(id: &str, clauses: Value) -> CompiledCodeRuleDsl {
-    crate::code_rule_dsl::rule_api::compile(&json!({
+    crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": id, "revision": 1,
             "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] },
             "clauses": clauses,
         })
-        .to_string(), "json", CAPABILITIES)
+        .to_string(),
+        "json",
+        CAPABILITIES,
+    )
     .unwrap()
 }
 
@@ -210,7 +216,6 @@ fn package_files(first: &str) -> Value {
 fn expected_package_violations() -> Vec<(String, String, u64)> {
     vec![("alpha/x.py".to_owned(), "alpha-helper".to_owned(), 21)]
 }
-
 
 fn package_marker_code_rule() -> CompiledCodeRuleDsl {
     compile(
@@ -852,15 +857,16 @@ fn a_server_graph_change_evaluates_again_only_the_files_whose_membership_it_chan
 fn a_syntax_error_is_no_failure_where_the_file_gates_exclude_the_file() {
     let _slot = WORKSPACE_TEST_SLOT.lock();
     // A negated outward relation: unsound under syntax errors, so an admitted errored file fails.
-    let gated = |file: Option<Value>| {
-        let mut ast = json!({ "language": "typescript",
+    let gated =
+        |file: Option<Value>| {
+            let mut ast = json!({ "language": "typescript",
             "when": { "sourceType": "commonjs" },
             "rule": { "kind": "identifier",
                 "not": { "inside": { "kind": "function_declaration", "stopBy": "end" } } } });
-        if let Some(file) = file {
-            ast["file"] = file;
-        }
-        crate::code_rule_dsl::rule_api::compile(&json!({
+            if let Some(file) = file {
+                ast["file"] = file;
+            }
+            crate::code_rule_dsl::rule_api::compile(&json!({
                 "format": "rerail.policy/v1", "id": "gated", "revision": 1, "mode": "steer",
                 "scope": { "include": ["**/*"], "exclude": [] },
                 "clauses": [{ "id": "gated",
@@ -869,7 +875,7 @@ fn a_syntax_error_is_no_failure_where_the_file_gates_exclude_the_file() {
             })
             .to_string(), "json", CAPABILITIES)
         .unwrap()
-    };
+        };
     let failures = |compiled: &CompiledCodeRuleDsl, files: Value| {
         let mut workspace = CodeRuleDslWorkspace::new();
         workspace.add_code_rule(compiled, None).unwrap();
@@ -2427,14 +2433,20 @@ fn a_quadratic_compare_over_the_siblings_runs_out_of_its_allowance_making_the_ga
                 "compare": { "left": "A", "op": "le", "right": "B" } } } } } }
     });
     let code_rule = compile("compare-allowance", json!([costly]));
-    let numbers = (0..20_000).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+    let numbers = (0..20_000)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let file = json!([{ "path": "generated.py", "language": "python", "source": format!("x = [{numbers}]\n") }]);
     let workspace = stored_workspace(&store, "/compare-allowance", &code_rule);
     // About 500 walks' worth of the allowance (the full one is 50,000 polls, 6,125 walks).
     TEST_CLAUSE_WORK_BUDGET.set(Some(4_000));
-    let made = crate::code_rule_dsl::matcher::gap::GAPS_MADE.load(std::sync::atomic::Ordering::Relaxed);
+    let made =
+        crate::code_rule_dsl::matcher::gap::GAPS_MADE.load(std::sync::atomic::Ordering::Relaxed);
     let evaluated = apply_json(&workspace, 1, file);
-    let made = crate::code_rule_dsl::matcher::gap::GAPS_MADE.load(std::sync::atomic::Ordering::Relaxed) - made;
+    let made = crate::code_rule_dsl::matcher::gap::GAPS_MADE
+        .load(std::sync::atomic::Ordering::Relaxed)
+        - made;
     TEST_CLAUSE_WORK_BUDGET.set(None);
     let failures = evaluated["evaluation"]["failures"].as_array().unwrap();
     assert_eq!(failures.len(), 1, "{evaluated}");
@@ -2453,27 +2465,53 @@ fn a_token_test_on_an_implied_comma_reads_the_parents_tokens() {
     let _slot = WORKSPACE_TEST_SLOT.lock();
     let directory = TempDir::new("implied-comma");
     let store = StdArc::new(ContentStore::open(&directory.store()).unwrap());
-    let clause = |id: &str, rule: Value| json!({
-        "id": id, "violation": { "anchor": "witness.span", "code": id.to_uppercase(), "message": id },
-        "forbid": { "ast": { "language": "javascript", "rule": rule } }
-    });
-    let code_rule = compile("implied-comma", json!([
-        clause("second", json!({ "kind": "identifier", "inside": { "kind": "array_pattern", "stopBy": "neighbor" },
-            "follows": { "stopBy": "neighbor", "regex": "^,$", "not": { "follows": { "stopBy": "end", "regex": "^,$" } } } })),
-        clause("third", json!({ "kind": "identifier", "inside": { "kind": "arguments", "stopBy": "neighbor" },
-            "count": { "follows": { "regex": "^,$", "stopBy": "end" }, "min": 2, "max": 2 } })),
-    ]));
+    let clause = |id: &str, rule: Value| {
+        json!({
+            "id": id, "violation": { "anchor": "witness.span", "code": id.to_uppercase(), "message": id },
+            "forbid": { "ast": { "language": "javascript", "rule": rule } }
+        })
+    };
+    let code_rule = compile(
+        "implied-comma",
+        json!([
+            clause(
+                "second",
+                json!({ "kind": "identifier", "inside": { "kind": "array_pattern", "stopBy": "neighbor" },
+            "follows": { "stopBy": "neighbor", "regex": "^,$", "not": { "follows": { "stopBy": "end", "regex": "^,$" } } } })
+            ),
+            clause(
+                "third",
+                json!({ "kind": "identifier", "inside": { "kind": "arguments", "stopBy": "neighbor" },
+            "count": { "follows": { "regex": "^,$", "stopBy": "end" }, "min": 2, "max": 2 } })
+            ),
+        ]),
+    );
     let source = "const [a, b, c] = x;\nf(p, q, r, s);\n";
     let file = json!([{ "path": "a.js", "language": "javascript", "source": source }]);
     let workspace = stored_workspace(&store, "/implied-comma", &code_rule);
     let evaluated = apply_json(&workspace, 1, file);
-    let mut found: Vec<(String, String)> = evaluated["evaluation"]["violations"].as_array().unwrap().iter().map(|v| {
-        let (start, end) = (v["span"]["startByte"].as_u64().unwrap() as usize, v["span"]["endByte"].as_u64().unwrap() as usize);
-        let text = source[start..end].to_owned();
-        (v["clauseId"].as_str().unwrap().to_owned(), text)
-    }).collect();
+    let mut found: Vec<(String, String)> = evaluated["evaluation"]["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let (start, end) = (
+                v["span"]["startByte"].as_u64().unwrap() as usize,
+                v["span"]["endByte"].as_u64().unwrap() as usize,
+            );
+            let text = source[start..end].to_owned();
+            (v["clauseId"].as_str().unwrap().to_owned(), text)
+        })
+        .collect();
     found.sort();
-    assert_eq!(found, [("second".to_owned(), "b".to_owned()), ("third".to_owned(), "r".to_owned())], "{evaluated}");
+    assert_eq!(
+        found,
+        [
+            ("second".to_owned(), "b".to_owned()),
+            ("third".to_owned(), "r".to_owned())
+        ],
+        "{evaluated}"
+    );
     workspace.close();
 }
 
@@ -2927,7 +2965,12 @@ fn stored_local_results(store: &ContentStore, files: &Value) -> Vec<(String, Str
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| (HashKey::sha256(f["source"].as_str().unwrap().as_bytes()), f["path"].as_str().unwrap().to_owned()))
+        .map(|f| {
+            (
+                HashKey::sha256(f["source"].as_str().unwrap().as_bytes()),
+                f["path"].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     let mut rows: Vec<_> = store
         .all_workspace_results()
@@ -3057,7 +3100,8 @@ fn selector_index_misses_keep_input_budget_failures() {
         &mut None,
     );
     // `plain.py` has no lambda, but it is over this code rule's source-byte cap.
-    let capped = crate::code_rule_dsl::rule_api::compile(&json!({
+    let capped = crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": "capped-lambdas", "revision": 1,
             "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] },
@@ -3067,7 +3111,10 @@ fn selector_index_misses_keep_input_budget_failures() {
                 "forbid": { "ast": { "language": "python", "rule": { "kind": "lambda" } } }
             }],
         })
-        .to_string(), "json", &CAPABILITIES.replace("\"maxSourceBytes\": 1000000", "\"maxSourceBytes\": 4"))
+        .to_string(),
+        "json",
+        &CAPABILITIES.replace("\"maxSourceBytes\": 1000000", "\"maxSourceBytes\": 4"),
+    )
     .unwrap();
     let narrowed = stored_workspace(&store, "/selector-limits-second", &capped);
     let applied = apply_json(&narrowed, 1, files.clone());
@@ -4204,13 +4251,19 @@ fn stored_presences_skip_only_error_free_tapes_that_cannot_match() {
     let fresh = apply_json(&unstored, 1, files);
     unstored.close();
     for key in ["violations", "failures"] {
-        assert_eq!(applied["evaluation"][key], fresh["evaluation"][key], "{key}");
+        assert_eq!(
+            applied["evaluation"][key], fresh["evaluation"][key],
+            "{key}"
+        );
     }
     assert_eq!(located(&applied["evaluation"]["violations"]).len(), 1);
     let skipped = |workspace: &CodeRuleDslWorkspace, path: &str| {
         workspace.state.lock().unwrap().files[path].selector_skipped
     };
-    assert!(skipped(&narrowed, "plain.py"), "no lambda, no error node: skipped by its presence");
+    assert!(
+        skipped(&narrowed, "plain.py"),
+        "no lambda, no error node: skipped by its presence"
+    );
     assert!(!skipped(&narrowed, "broken.py"));
     assert!(!skipped(&narrowed, "lambda.py"));
     narrowed.close();
@@ -4467,7 +4520,8 @@ fn derived_documents_code_rule(id: &str) -> CompiledCodeRuleDsl {
             "forbid": { "ast": ast }
         })
     };
-    crate::code_rule_dsl::rule_api::compile(&json!({
+    crate::code_rule_dsl::rule_api::compile(
+        &json!({
             "format": "rerail.policy/v1", "id": id, "revision": 1, "mode": "steer",
             "scope": { "include": ["**/*"], "exclude": [] },
             "clauses": [
@@ -4478,7 +4532,10 @@ fn derived_documents_code_rule(id: &str) -> CompiledCodeRuleDsl {
                 clause("python", json!({ "language": "python", "rule": { "kind": "call" } })),
             ],
         })
-        .to_string(), "json", include_str!("../../../../../src/code_rule_dsl/capabilities.json"))
+        .to_string(),
+        "json",
+        include_str!("../../../../../src/code_rule_dsl/capabilities.json"),
+    )
     .unwrap()
 }
 

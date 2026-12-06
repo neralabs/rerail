@@ -89,13 +89,24 @@ pub(in crate::code_rule_dsl) struct Files {
 }
 
 impl Files {
-    /// For a program of `settings` that reads `read`, over the corpus's `paths`; `None` where it reads neither
-    /// relation.
-    pub(in crate::code_rule_dsl) fn new(settings: &[(String, String)], read: &BTreeSet<String>, paths: &[String]) -> Result<Option<Self>> {
+    /// For a program of `settings` that reads `read`, over the corpus's `paths` and observed `package_markers`
+    /// (`package_root_modules`: directories holding `__init__.py`, including markers outside the selected revision
+    /// paths); `None` where it reads neither relation.
+    pub(in crate::code_rule_dsl) fn new(
+        settings: &[(String, String)],
+        read: &BTreeSet<String>,
+        paths: &[String],
+        package_markers: &HashMap<String, bool>,
+    ) -> Result<Option<Self>> {
         if !RELATIONS.iter().any(|r| read.contains(*r)) {
             return Ok(None);
         }
-        let packages = paths.iter().filter_map(|p| package_marker_directory(p)).map(str::to_owned).collect();
+        let mut packages: HashSet<String> = paths.iter().filter_map(|p| package_marker_directory(p)).map(str::to_owned).collect();
+        for (directory, &present) in package_markers {
+            if present && !directory.is_empty() {
+                packages.insert(directory.clone());
+            }
+        }
         Ok(Some(Files { config: Config::of(settings)?, packages, files: Mutex::new(Vec::new()) }))
     }
 

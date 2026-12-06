@@ -176,7 +176,8 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
             }
             m
         };
-        let mut own: Vec<((String, usize), (usize, usize), Calls)> = ssa.funcs[1..].iter().map(|f| (key_of(f), (f.insts.len(), f.made), HashMap::new())).collect();
+        type OwnEntry = ((String, usize), (usize, usize), Calls);
+        let mut own: Vec<OwnEntry> = ssa.funcs[1..].iter().map(|f| (key_of(f), (f.insts.len(), f.made), HashMap::new())).collect();
         for b in v.children(0).skip(1) {
             own.push((key(prog, v.w(b, 1)), (0, 0), calls_in(b)));
         }

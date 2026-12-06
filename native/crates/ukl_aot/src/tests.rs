@@ -1,7 +1,10 @@
 //! Each kernel's three versions on the same inputs: the same answers.
 
-use crate::{Forest, NearestArgs, scalar};
+#[cfg(target_arch = "aarch64")]
+use crate::NearestArgs;
+use crate::{Forest, scalar};
 
+#[cfg(target_arch = "aarch64")]
 fn args(f: &Forest) -> NearestArgs {
     NearestArgs { nodes: f.nodes, cells: f.cells(), pad0: 0, pad1: 0 }
 }

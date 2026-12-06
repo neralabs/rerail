@@ -22,8 +22,8 @@
 PTH205(f, cat("Use `Path(", s, ").stat().st_ctime` instead of `os.path.getctime(", s, ")` (without the `Path(...)` wrapper if `", s,
         "` is already a path); leave it where the argument is a bytes path or a file descriptor.")) :-
     single_arg(_, "os.path.getctime", "filename", f, a), text(a, s), !tdef_single_arg(_, "os.path.getctime", "filename", f, _).
-PTH205(f, "Use `Path(...).stat().st_ctime` instead of `os.path.getctime(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
-    tdef_single_arg(_, "os.path.getctime", "filename", f, _).
+PTH205(s, "Use `Path(...).stat().st_ctime` instead of `os.path.getctime(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
+    tdef_single_arg(_, "os.path.getctime", "filename", f, _), ann_in(f, s).
 
 .test nested_string_annotation
     .fixture "a.py" `import os

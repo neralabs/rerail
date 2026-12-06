@@ -1,5 +1,4 @@
 .policy "react-practice-cache-update-in-mutate-call" revision 2
-.guests off
 .description "Update the query cache in a mutation's own options, not in callbacks passed to mutate(); those are dropped if the component unmounts before the mutation finishes."
 .language typescript
 .mode steer

@@ -250,8 +250,14 @@ pub struct BladeSource {
 
 impl BladeSource {
     fn new(bytes: Vec<u8>) -> Self {
-        let lines = crate::code_rule_dsl::lines::LineTable::of_bytes(&bytes, crate::code_rule_dsl::lines::Terminators::Lf);
-        Self { bytes, lines: std::sync::Arc::new(lines) }
+        let lines = crate::code_rule_dsl::lines::LineTable::of_bytes(
+            &bytes,
+            crate::code_rule_dsl::lines::Terminators::Lf,
+        );
+        Self {
+            bytes,
+            lines: std::sync::Arc::new(lines),
+        }
     }
 
     /// The line holding byte `at` and where it starts.

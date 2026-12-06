@@ -7,7 +7,7 @@
 
 pub use rerail_boot::code_rule_dsl::rr_host::{describe, run};
 #[cfg(test)]
-pub use rerail_boot::code_rule_dsl::rr_host::{findings, fixes, spans, suppressions};
+pub use rerail_boot::code_rule_dsl::rr_host::spans;
 mod session;
 #[cfg(test)]
 mod tests;

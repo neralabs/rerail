@@ -1887,7 +1887,7 @@ pub mod tests {
             .replace("read line | block", "last (f_line & ~next(f_line)) | (prev(f_block) & ~f_block) | (f_block & last_byte)")
             .replace("read t1 | t2 | t3", "last (prev(f_t1) & ~f_t1) | (prev(f_t2, 2) & ~prev(f_t2)) | (prev(f_t3, 3) & ~prev(f_t3, 2)) | prev(e_t2) | ((f_t1 | f_t3) & last_byte)")
             // The gap pass's clauses need the loop; this compares the starts and lasts alone.
-            .replace("lf unless after \",\", end", "lf, end")
+            .replace("eol unless after \",\", end", "eol, end")
             // The marks' token tests need the loop too: their masks alone.
             .replace(", at number when count(dot) at least 1", "")
             .replace("mark json_bad    = ff,", "mark json_bad    = ff")

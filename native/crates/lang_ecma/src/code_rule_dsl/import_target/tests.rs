@@ -1,6 +1,6 @@
-use rerail_store::Canonical as _;
 use super::fs::{HeldFiles, View};
 use super::{ModuleType, Style, target};
+use rerail_store::Canonical as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

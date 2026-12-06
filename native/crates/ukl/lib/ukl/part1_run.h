@@ -77,22 +77,36 @@ UKL_INLINE UklBWords ukl_p1_area(UKL_PRIVATE const UklB* b)
 {
     return UKL_B_M(b) + UKL_B_M(b)[UKL_LEX_P1];
 }
-// Node `x` of the tree: coherent while WALK merges it (another threadgroup's, in this launch), plain in SUM.
-UKL_INLINE UklLexPool ukl_p1_node(UKL_PRIVATE const UklB* b, uint32_t x)
+// Node `x`, place `l` of the tree: a message under the run's epoch (`<ukl/msg.h>`, the second child to arrive reads
+// the first's while both run).
+UKL_INLINE UklMsg ukl_p1_node(UKL_PRIVATE const UklB* b, uint32_t x, uint32_t l)
 {
-    return (UklLexPool)(b->blk + b->pool + UKL_B_M(b)[UKL_LEX_P1]) + UKL_P1_W * UKL_P1_PLACES * x;
+    return ukl_msg((UKL_COHERENT uint32_t*)(b->blk + b->pool + UKL_B_M(b)[UKL_LEX_P1]) + (UKL_P1_PLACES * x + l) * UKL_MSG_WORDS(UKL_P1_W));
 }
-UKL_INLINE UklBWords ukl_p1_node_p(UKL_PRIVATE const UklB* b, uint32_t x)
+UKL_INLINE void ukl_p1_set(UKL_PRIVATE const UklB* b, uint32_t x, uint32_t l, UKL_PRIVATE const uint32_t* v)
 {
-    return ukl_p1_area(b) + UKL_P1_W * UKL_P1_PLACES * x;
+    UklMsg n = ukl_p1_node(b, x, l);
+    uint32_t tag = ukl_b_tag(b);
+    for (uint32_t k = 0u; k < UKL_P1_W; k++)
+        ukl_msg_set(n, k, v[k], tag);
+}
+UKL_INLINE void ukl_p1_get(UKL_PRIVATE const UklB* b, uint32_t x, uint32_t l, UKL_PRIVATE uint32_t* v)
+{
+    UklMsg n = ukl_p1_node(b, x, l);
+    uint32_t tag = ukl_b_tag(b);
+    for (uint32_t k = 0u; k < UKL_P1_W; k++) {
+        v[k] = 0u;
+        for (uint32_t i = 0u; i < UKL_B_SPIN && !ukl_msg_get(n, k, tag, &v[k]); i++) {
+        }
+    }
 }
 UKL_INLINE UklBWords ukl_p1_sum(UKL_PRIVATE const UklB* b, uint32_t c)
 {
-    return ukl_p1_area(b) + UKL_P1_W * UKL_P1_PLACES * b->tree + UKL_P1_W * c;
+    return ukl_p1_area(b) + UKL_MSG_WORDS(UKL_P1_W) * UKL_P1_PLACES * b->tree + UKL_P1_W * c;
 }
 UKL_INLINE UklBWords ukl_p1_span_place(UKL_PRIVATE const UklB* b)
 {
-    return ukl_p1_area(b) + UKL_P1_W * UKL_P1_PLACES * b->tree + UKL_P1_W * (b->lspans / UKL_SIMD_WIDTH + 1u);
+    return ukl_p1_area(b) + UKL_MSG_WORDS(UKL_P1_W) * UKL_P1_PLACES * b->tree + UKL_P1_W * (b->lspans / UKL_SIMD_WIDTH + 1u);
 }
 UKL_INLINE UklBWords ukl_p1_map(UKL_PRIVATE const UklB* b, uint32_t s)
 {
@@ -236,20 +250,14 @@ UKL_INLINE void ukl_p1_up(UKL_PRIVATE const UklB* b, uint32_t i, uint32_t l __UK
         if (go == 0u)
             return;
         if (l < UKL_P1_PLACES) {
-            UklLexPool a = ukl_p1_node(b, base + 2u * p) + UKL_P1_W * l;
             uint32_t x[UKL_P1_W];
-            for (uint32_t k = 0u; k < UKL_P1_W; k++)
-                x[k] = a[k];
+            ukl_p1_get(b, base + 2u * p, l, x);
             if (two && x[0] < UKL_P1_PLACES) {
-                UklLexPool y = ukl_p1_node(b, base + 2u * p + 1u) + UKL_P1_W * x[0];
                 uint32_t z[UKL_P1_W];
-                for (uint32_t k = 0u; k < UKL_P1_W; k++)
-                    z[k] = y[k];
+                ukl_p1_get(b, base + 2u * p + 1u, x[0], z);
                 UKL_P1_THEN(x, z);
             }
-            UklLexPool to = ukl_p1_node(b, up + p) + UKL_P1_W * l;
-            for (uint32_t k = 0u; k < UKL_P1_W; k++)
-                to[k] = x[k];
+            ukl_p1_set(b, up + p, l, x);
         }
         base = up;
         lv = (lv + 1u) >> 1;
@@ -272,10 +280,8 @@ UKL_INLINE void ukl_p1_prefix(UKL_PRIVATE const UklB* b, uint32_t c, UKL_PRIVATE
     for (uint32_t k = n; k > 0u; k--) {
         if (x[0] >= UKL_P1_PLACES)
             return;
-        UklBWords y = ukl_p1_node_p(b, at[k - 1u]) + UKL_P1_W * x[0];
         uint32_t z[UKL_P1_W];
-        for (uint32_t q = 0u; q < UKL_P1_W; q++)
-            z[q] = y[q];
+        ukl_p1_get(b, at[k - 1u], x[0], z);
         UKL_P1_THEN(x, z);
     }
 }
@@ -626,7 +632,8 @@ UKL_INLINE void ukl_p1_part(UKL_PRIVATE const UklB* b, uint32_t x, uint32_t lo, 
         *last = UKL_P1_NONE;
         return;
     }
-    UklBWords w = ukl_p1_node_p(b, x) + UKL_P1_W * s[0];
+    uint32_t w[UKL_P1_W];
+    ukl_p1_get(b, x, s[0], w);
     *low = (int32_t)s[2] + (int32_t)w[3];
     *n = w[4];
     *last = w[5] == UKL_P1_NONE ? UKL_P1_NONE : s[1] + w[5];
@@ -773,9 +780,7 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
                 ukl_p1_row(sh, s, x[0], y);
                 UKL_P1_THEN(x, y);
             }
-            UklLexPool leaf = ukl_p1_node(&b, c) + UKL_P1_W * sg;
-            for (uint32_t q = 0u; q < UKL_P1_W; q++)
-                leaf[q] = x[q];
+            ukl_p1_set(&b, c, sg, x);
         }
         ukl_p1_up(&b, c, sg __UKL_ARGS);
         return;
@@ -792,10 +797,8 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
             for (uint32_t k = 0u; k < UKL_P1_W; k++)
                 y[k] = x[k];
             if (y[0] < UKL_P1_PLACES) {
-                UklBWords z = ukl_p1_node_p(&b, c) + UKL_P1_W * y[0];
                 uint32_t v[UKL_P1_W];
-                for (uint32_t k = 0u; k < UKL_P1_W; k++)
-                    v[k] = z[k];
+                ukl_p1_get(&b, c, y[0], v);
                 UKL_P1_THEN(y, v);
             }
             UklBWords all = ukl_p1_sum(&b, b.chunks);

@@ -587,7 +587,7 @@ fn a_paren_on_the_next_line_is_not_arguments() {
 /// `fixtures/blade/blade/json-rules/`) reports on `source`, which must evaluate without a failure.
 fn pack_rule_lines(document: &str, source: &str) -> Vec<u64> {
     let compiled = crate::code_rule_dsl::rule_api::compile(document, "json", CAPABILITIES)
-    .unwrap_or_else(|error| panic!("{}", error.reason));
+        .unwrap_or_else(|error| panic!("{}", error.reason));
     let result = evaluate_file(&compiled, "blade", "resources/views/view.blade.php", source);
     assert_eq!(result["failures"], json!([]), "{result}");
     result["violations"]

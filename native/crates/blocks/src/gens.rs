@@ -138,6 +138,7 @@ pub fn device_rows(rows: &[Desc], pins: &[&BlockPin], device: &rerail_device::de
 /// `delta_work`). Its own row stays where its id puts it.
 pub const WORK_ROW: u32 = u32::MAX;
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn with_work_row(rows: &mut Vec<Desc>) {
     if let Some(w) = rows.iter().find(|d| d.kind == crate::block::kind::WORK).copied() {
         rows.push(Desc { id: WORK_ROW, ..w });

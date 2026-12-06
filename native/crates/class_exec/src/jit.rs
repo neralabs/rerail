@@ -958,6 +958,7 @@ mod native {
     /// - **Dense words (`popcnt(word) >= 16`)**: branchless `I64X2` SIMD loop processing 4 lanes per iteration
     ///   (2× `I64X2` NEON/SSE2 vectors) and packing surviving bits via `vhigh_bits`.
     /// - **Sparse words (`popcnt(word) < 16`)**: `ctz` bit-skip scalar loop touching only active lanes.
+    ///
     /// Returns an `I32` `Value` holding the total number of surviving live lanes across the chunk.
     fn emit_fused_ops_body(
         f: &mut FunctionBuilder<'_>,
@@ -1659,6 +1660,7 @@ mod native {
         (ps[0], ps[1], ps[2])
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_check_code_filters(
         f: &mut FunctionBuilder<'_>,
         ptr_ty: types::Type,

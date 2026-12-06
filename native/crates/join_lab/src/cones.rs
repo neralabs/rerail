@@ -277,7 +277,7 @@ pub enum Dom {
 pub struct Program {
     pub outputs: String,
     /// Each text constant's kind and field atoms, by dialect tag (`names.tsv`).
-    pub names: HashMap<String, Vec<(u32, Option<i64>, Option<i64>)>>,
+    pub names: HashMap<String, Vec<NameBounds>>,
     pub rules: BTreeMap<String, Vec<Rule>>,
     pub facts: BTreeMap<String, Vec<Vec<Term>>>,
     /// The rules the lab does not read (an aggregate's), by relation: a cone holding one is not run.
@@ -1518,6 +1518,7 @@ impl Gen<'_> {
     }
 
     /// The rows of facts relation `rel`, as a SELECT.
+    #[allow(dead_code)]
     fn facts(&self, rows: &[Vec<Term>]) -> Res<String> {
         let rows: Res<Vec<String>> = rows.iter().map(|r| Ok(format!("({})", r.iter().map(|t| self.konst(t, Dom::Name)).collect::<Res<Vec<_>>>()?.join(", ")))).collect();
         Ok(format!("VALUES {}", rows?.join(", ")))
@@ -2072,7 +2073,10 @@ fn sqlite_plan(db: &rusqlite::Connection, select: &str) -> Res<Vec<(i64, i64, St
 
 /// The steps of `sql` before its statement, run in order; with `plans`, each step's plan that makes a table, before it
 /// runs.
-fn sqlite_steps(db: &rusqlite::Connection, sql: &Sql, mut plans: Option<&mut Vec<(String, Vec<(i64, i64, String)>)>>) -> Res<()> {
+pub type NameBounds = (u32, Option<i64>, Option<i64>);
+type SqlitePlan = (String, Vec<(i64, i64, String)>);
+
+fn sqlite_steps(db: &rusqlite::Connection, sql: &Sql, mut plans: Option<&mut Vec<SqlitePlan>>) -> Res<()> {
     let e = |x: rusqlite::Error| x.to_string();
     for s in &sql.before {
         match s {

@@ -4,7 +4,9 @@
 //!
 //! `cargo run -p rerail-ukl-aot --profile profiling --example nearest_bench [NODES SETS SPARSE deep|shallow]`
 
-use rerail_ukl_aot::{Forest, NearestArgs};
+use rerail_ukl_aot::Forest;
+#[cfg(target_arch = "aarch64")]
+use rerail_ukl_aot::NearestArgs;
 use std::time::{Duration, Instant};
 
 const REPS: usize = 7;

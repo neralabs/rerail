@@ -529,8 +529,9 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web, web)).toBe(2);
   });
 
-  it("asks Git at every ask while a lookup variable is set, under each one Rerail reads", async () => {
+  it("keeps its answer under repository variables Rerail's Git drops, and asks Git at every ask while a lookup variable it reads is set", async () => {
     const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web)).toBe(1);
     const variables: Array<[string, string]> = [
       ["GIT_DIR", join(top, ".git")],
       ["GIT_WORK_TREE", top],
@@ -542,7 +543,8 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     for (const [name, value] of variables) {
       vi.unstubAllEnvs();
       vi.stubEnv(name, value);
-      expect(expectGitsAnswers(web, web), `${name}=${value}`).toBe(2);
+      if (isRepositoryVariable(name)) expect(expectOwnAnswers(web, web), `${name}=${value}`).toBe(0);
+      else expect(expectGitsAnswers(web, web), `${name}=${value}`).toBe(2);
     }
   });
 
@@ -1043,7 +1045,7 @@ describe("a kept answer is placed again once Git's answer can move, whatever fil
     await rename(join(root, "p1"), join(root, "p2"));
     await relink(link, join(root, "p2"));
     // The recorded checkouts change: the owners forget what they kept.
-    recordCheckout(catalogs.database, physicalPath(join(root, "p2", "w")));
+    recordCheckout(catalogs.database, physicalPath(join(root, "p2", "w")), "person");
     expect(owners.ownerOf(file)).toEqual({ checkoutRoot: physicalPath(join(root, "p2", "w")), path: "src/x.ts" });
     expectGitsRegistries(join(link, "w"));
   });

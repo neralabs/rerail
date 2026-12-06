@@ -1,14 +1,13 @@
 //! Benchmark-only attribution for the existing workspace evaluator.
 //! Disabled in production builds. Reports worker CPU separately from wall time.
 
-#[path = "../../../facts_base/src/code_rule_dsl/profile/clock.rs"]
-pub mod clock;
+pub use rerail_prof::code_rule_dsl::sql_frame::clock;
 pub mod memory;
 pub use clock::thread_cpu_ns;
 pub mod navigation;
 pub mod semantic;
-#[allow(unused_imports)]
-pub use super::sql_profile as sql;
+#[path = "../../../sql_profile/src/code_rule_dsl/sql_profile.rs"]
+pub mod sql;
 pub mod trace;
 use ast_grep_core::matcher::{DumpPattern, Matcher};
 use serde_json::{Value, json};

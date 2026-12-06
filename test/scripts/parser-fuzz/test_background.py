@@ -15,7 +15,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from . import background, build, campaign
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/dev"))
+
+from parser_fuzz import background, build, campaign
 
 FAKE_DRIVER = """#!/usr/bin/env python3
 import hashlib, json, os, signal, sys, time
@@ -140,7 +142,7 @@ class BackgroundFuzzerTest(unittest.TestCase):
             root = Path(tmp)
             state = root / "state"
             driver = _write_fake_driver(root / "fake-driver")
-            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            cli = Path(__file__).resolve().parents[3] / "scripts/dev/fuzz-background"
 
             for use_pgid in (False, True):
                 proc = subprocess.Popen(
@@ -213,7 +215,7 @@ class BackgroundFuzzerTest(unittest.TestCase):
             root = Path(tmp)
             state = root / "state"
             driver = _write_fake_driver(root / "fake-driver")
-            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            cli = Path(__file__).resolve().parents[3] / "scripts/dev/fuzz-background"
 
             # 1. --stop-on-eof stops promptly when supervisor closes stdin pipe.
             proc = subprocess.Popen(
@@ -300,7 +302,7 @@ class BackgroundFuzzerTest(unittest.TestCase):
             root = Path(tmp)
             state = root / "state"
             driver = _write_fake_driver(root / "fake-driver")
-            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            cli = Path(__file__).resolve().parents[3] / "scripts/dev/fuzz-background"
             with subprocess.Popen(
                 [
                     sys.executable,
@@ -378,7 +380,7 @@ class BackgroundFuzzerTest(unittest.TestCase):
             (work / "in/json/corpus" / pushed_sha1).write_bytes(pushed)
 
             driver = _write_fake_driver(root / "fake-driver")
-            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            cli = Path(__file__).resolve().parents[3] / "scripts/dev/fuzz-background"
             env = dict(
                 os.environ,
                 RERAIL_FARM_IDLE="1",
@@ -457,3 +459,7 @@ class BackgroundFuzzerTest(unittest.TestCase):
             self.assertEqual(len(collected["hosts"]), 1)
             self.assertGreaterEqual(collected["corpus_added"], 3)
             self.assertEqual((central / "json/corpus" / pushed_sha1).read_bytes(), pushed)
+
+
+if __name__ == "__main__":
+    unittest.main()

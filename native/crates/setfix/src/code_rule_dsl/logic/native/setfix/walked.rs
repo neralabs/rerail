@@ -114,7 +114,7 @@ pub(super) fn record(j: &JoinRule, component: &str, head: &str, probe: &str) -> 
             })
         })
         .collect();
-    debug_assert!(LOOKUPS > 0);
+    const { assert!(LOOKUPS > 0) };
     Some(json!({
         "v": 1,
         "component": component,

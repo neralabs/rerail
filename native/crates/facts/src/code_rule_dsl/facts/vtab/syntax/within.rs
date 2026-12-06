@@ -1197,7 +1197,7 @@ impl Source for Within {
             // solving for a count alone; forcing `solved` also switches `by_outer` on later lookups by `a`).
             for doc in 0..self.batch.docs.len() {
                 let n = match self.mode {
-                    Mode::Tree => self.batch.docs[doc].places().map(|(_, _, depth)| u32::from(depth)).sum::<u32>(),
+                    Mode::Tree => self.batch.docs[doc].places().map(|(_, _, depth)| depth).sum::<u32>(),
                     Mode::Axis(Axis::Nearest) => self.axis_counts(doc).covered as u32,
                     Mode::Axis(Axis::Inside) => self.axis_counts(doc).below as u32,
                     _ => unreachable!(),

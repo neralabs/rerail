@@ -44,6 +44,7 @@ impl Atoms {
 
 
     /// The atoms read by ranges where they lie: a lookup brings the bytes it reads, and no more of the block.
+    #[allow(clippy::type_complexity)]
     fn ranged(self, dir: &Directory) -> Result<Ranged<impl FnMut(usize, usize) -> Result<RangePin, String> + '_>, String> {
         Ranged::of(move |at, len| dir.read_range("atoms", self.0, at, len))
     }
