@@ -91,3 +91,10 @@
 {"id":"cpp-enum-variadic-declarator-table","dialect":"cpp","issue":"c_lean emitted VariadicDeclarator with C_D outside variadic parameter context, missing in format 16 table","text":"enum class E : unsigned ...chkr { A, B };\nstructfrietexpr auto s = sv;\n"}
 {"id":"scala-annotation-literal-type-table","dialect":"scala","issue":"scala_lean annotation allowed LiteralType in f::NAME, missing in format 16 table","text":"class A @\nfalse\n"}
 {"id":"scala-assign-indented-cases-table","dialect":"scala","issue":"scala_lean indented_block emitted IndentedCases in f::RIGHT, missing in format 16 table","text":"  case$t=\nase$t=\n  case _ => y13"}
+{"id":"phpdoc-is-html-eof-infinite-loop","dialect":"literal-phpDoc","issue":"phpdoc Parser::is returned false for T::End past tokens.len(), causing infinite loop in is_html on trailing <","text":"/** @return a<b><"}
+{"id":"aot-rr-aggregate-word-named-arg","dialect":"aot-rr","issue":"rr.bitlex named_on matched aggregate keywords like max: instead of leaving them as variables","text":"p(max:r)."}
+{"id":"blade-attr-endswitch-sibling-order","dialect":"blade","issue":"forte build_attributes did not save open_switches, letting @endswitch inside an open tag corrupt sibling spans","text":"@switch<t\n@endswitch\n"}
+{"id":"blade-attr-open-switch-writer-bounds","dialect":"blade","issue":"forte build_attributes did not close open_switches at tag end, corrupting open_elements and failing writer BOUNDS","text":"<g\n@switch/\n"}
+{"id":"blade-view-php-lean-e-float","dialect":"blade","issue":"php_lean lexed e3 as name while tree-sitter-php lexed it as float via \\d* prefix","text":"@foreach([e3]as$l)"}
+{"id":"php-lean-e-float-parity","dialect":"php","issue":"php_lean lexed e3/e+1 as name while tree-sitter-php lexed them as float","text":"<?php [e3, e+1];"}
+{"id":"php-lean-u2028-space-name-overlap","dialect":"php","issue":"php_lean skipped U+2028/U+2029 as whitespace even though they overlap tree-sitter-php name chars","text":"<?php echo \u2028 a;"}

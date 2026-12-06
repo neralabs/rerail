@@ -1178,6 +1178,8 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                     # Poll active workers and advance active-only timers (SIGSTOP/SIGCONT safe).
                     finished_ids = []
                     for slot_idx, slot in list(slots.items()):
+                        if stop_event.is_set():
+                            break
                         tick_now = time.monotonic()
                         dt = min(max(0.0, tick_now - slot.last_tick), MAX_TICK_SECONDS)
                         slot.last_tick = tick_now
@@ -1189,6 +1191,8 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
 
                         exited = slot.proc.poll() is not None
                         if exited:
+                            if stop_event.is_set():
+                                break
                             finished_ids.append(slot_idx)
                             continue
 
@@ -1240,7 +1244,12 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                                 with contextlib.suppress(ProcessLookupError):
                                     slot.proc.kill()
                                 slot.proc.wait()
-                        state = _finalize_slot(db, slot, preempted=False, json_events=args.json_events)
+                        state = _finalize_slot(
+                            db,
+                            slot,
+                            preempted=stop_event.is_set(),
+                            json_events=args.json_events,
+                        )
                         _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
                         if state == "done":
                             turns_completed += 1

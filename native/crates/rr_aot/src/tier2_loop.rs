@@ -1993,6 +1993,11 @@ impl<L: Layout> P<'_, L> {
                                 st = 3;
                                 continue 'run;
                             }
+                            w::MIN_55..=w::JOIN_60 => {
+                                self.bump_as(k::VARIABLE)?;
+                                st = 3;
+                                continue 'run;
+                            }
                             _ if self.kind() == t::IDENTIFIER => {
                                 self.open(k::NAMED_ARGUMENT);
                                 self.tk_as(true, k::IDENTIFIER, f::NAME)?;

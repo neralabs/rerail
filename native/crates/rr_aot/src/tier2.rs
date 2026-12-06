@@ -1526,6 +1526,9 @@ impl<L: Layout> P<'_, L> {
                 w::X_51 => {
                     self.bump_as(k::WILDCARD)?;
                 }
+                w::MIN_55..=w::JOIN_60 => {
+                    self.bump_as(k::VARIABLE)?;
+                }
                 _ if self.kind() == t::IDENTIFIER => {
                     self.open(k::NAMED_ARGUMENT);
                     self.tk_as(true, k::IDENTIFIER, f::NAME)?;

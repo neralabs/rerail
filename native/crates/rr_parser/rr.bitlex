@@ -471,7 +471,7 @@ tree rr {
   choice minus_primary  = neg_number '-' (float_at merge float number | merge number number) | unary_expression
   choice name_primary   = '_' as wildcard | count_on aggregate | agg_call aggregate | agg_word aggregate
                         | call_on ('_' as wildcard | identifier wrap call function arguments: argument_list)
-                        | unless no_named (named_on ('_' as wildcard | identifier wrap named_argument name ':' value: term))
+                        | unless no_named (named_on ('_' as wildcard | 'min' as variable | 'max' as variable | 'sum' as variable | 'product' as variable | 'mean' as variable | 'join' as variable | identifier wrap named_argument name ':' value: term))
                         | identifier as variable
   node unary_expression nested = implied '-' operand: primary
   node parenthesized_expression = '(' expression: term ')'
