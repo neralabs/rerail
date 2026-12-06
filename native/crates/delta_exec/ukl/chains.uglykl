@@ -11,12 +11,12 @@
 
 // The K-form relations' states: the table, and each relation's head (NONE: empty).
 typedef struct Kf {
-    CBlk t;
+    DT t;
     uint32_t rule, step, arg, var, str_, num, wild, order, shape;
 } Kf;
 
 UKL_INLINE uint32_t ch_head(uint64_t h) { return h == 0xFFFFFFFFFFFFFFFFull ? NONE : (uint32_t)h; }
-UKL_INLINE Kf ch_kf(CBlk t, ChainsP q) {
+UKL_INLINE Kf ch_kf(DT t, ChainsP q) {
     Kf k;
     k.t = t;
     k.rule = ch_head(q.k_rule);
@@ -32,7 +32,7 @@ UKL_INLINE Kf ch_kf(CBlk t, ChainsP q) {
 }
 
 // The first live row of the state at `head` whose first two columns are `a` and `b` (NONE: none).
-UKL_INLINE uint32_t ch_first2(CBlk t, uint32_t head, int64_t a, int64_t b) {
+UKL_LARGE uint32_t ch_first2(DT t, uint32_t head, int64_t a, int64_t b) {
     if (head == NONE) return NONE;
     Probe p = probe_of2(t, head, 0u, a, 1u, b);
     return probe_next(&p);
@@ -84,7 +84,7 @@ UKL_INLINE uint32_t ch_arity(Kf k, int64_t m, int64_t rule, int64_t kk, int64_t 
 UKL_INLINE bool ch_before(int64_t a, int64_t b, int64_t c, int64_t d) { return a < c || (a == c && b < d); }
 
 // The step of rule `rule` whose key is the least past `(ak, aj)` (`from`: from the first), in key order (NONE: none).
-UKL_INLINE uint32_t ch_next_step(Kf k, int64_t m, int64_t rule, bool from, int64_t ak, int64_t aj) {
+UKL_LARGE uint32_t ch_next_step(Kf k, int64_t m, int64_t rule, bool from, int64_t ak, int64_t aj) {
     if (k.step == NONE) return NONE;
     uint32_t best = NONE;
     int64_t bk = 0, bj = 0;
@@ -803,7 +803,7 @@ UKL_INLINE uint32_t ch_lower_fn(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m,
 }
 
 // Rule `rule`'s `x`-th step in key order (NONE: none).
-UKL_INLINE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
+UKL_LARGE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
     uint32_t id = ch_next_step(k, m, rule, true, 0, 0);
     for (uint32_t q = 0u; q < x && id != NONE; q++) id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id));
     return id;
@@ -880,7 +880,7 @@ UKL_INLINE bool ch_pv_joins(Kf k, CBlk ch, Pv v, uint32_t x) {
 // join the first left in it: its places the bytes `ob[oat..]` (`ordered` false: key order; the memo's entry, written
 // by `plan_order`). A comparison or negation first left in key order and no test is taken there, as key order takes it
 // (its refusal).
-UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, CBlk ob, uint32_t oat, bool ordered) {
+UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, CBlk ob, uint32_t oat, bool ordered) {
     Pv v;
     if (!ch_pv_of(k, ch, item, c, &v)) return 0u;
     int64_t m = v.m, rule = v.rule;
@@ -1132,7 +1132,7 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
 #undef CW
 
 // The rules: the `k_rule` state's rows, live or not (a row id an item).
-UKL_INLINE uint32_t ch_rules(CBlk t, ChainsP q) { return ch_head(q.k_rule) == NONE ? 0u : state_end(t, ch_head(q.k_rule)); }
+UKL_INLINE uint32_t ch_rules(DT t, ChainsP q) { return ch_head(q.k_rule) == NONE ? 0u : state_end(t, ch_head(q.k_rule)); }
 
 // `names`: one item. The names' symbols, found in the atoms (0: none): the language's last names, `chains`', the step
 // kinds, then the aggregates' operators; the block's counters laid out.
@@ -1766,7 +1766,7 @@ DELTA_ONE(chains_finish)
 // ---- plan_order: each line's joins in their priced order (the *Priced Chain Orders* page, §3–§4; the twin's
 // `plan_order`) ---------------------------------------------------------------------------------------------------
 
-UKL_INLINE Kf po_kf(CBlk t, PlanP q) {
+UKL_INLINE Kf po_kf(DT t, PlanP q) {
     Kf k;
     k.t = t;
     k.rule = ch_head(q.k_rule);
@@ -1781,7 +1781,7 @@ UKL_INLINE Kf po_kf(CBlk t, PlanP q) {
     return k;
 }
 
-UKL_INLINE Kf pl_kf(CBlk t, LinesP q) {
+UKL_INLINE Kf pl_kf(DT t, LinesP q) {
     Kf k;
     k.t = t;
     k.rule = ch_head(q.k_rule);
@@ -2196,7 +2196,7 @@ UKL_INLINE uint64_t po_added(PoPriced p, uint64_t pr, uint64_t b) { return sk_sa
 // products (joins placed with no column bound) in `crosses`, and false when a step is not priced. With `write`, its
 // order, bases and rows written at the memo's entry, and its joins in `joins`. A given order is read from the entry's
 // order, which a write rewrites in the same sequence as it is read.
-UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIVATE uint64_t* price, UKL_PRIVATE uint32_t* crosses, Blk memo, bool write, UKL_PRIVATE uint32_t* joins) {
+UKL_LARGE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIVATE uint64_t* price, UKL_PRIVATE uint32_t* crosses, Blk memo, bool write, UKL_PRIVATE uint32_t* joins) {
     uint32_t e = l.e;
     uint64_t pr = 0u, b = PO_Q, jm = 0u;
     uint32_t nj = 0u, nc = 0u;

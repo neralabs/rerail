@@ -9,7 +9,7 @@
 #include <ukl/delta/cache.h>
 
 // The blob named by the four words at column `at` of the selection's row `k`.
-UKL_INLINE bool row_blob(CBlk t, uint32_t blobs, CBlk rows, uint32_t k, uint32_t at, UKL_PRIVATE Blob* b) {
+UKL_INLINE bool row_blob(DT t, uint32_t blobs, CBlk rows, uint32_t k, uint32_t at, UKL_PRIVATE Blob* b) {
     int64_t w[4];
     for (uint32_t c = 0u; c < 4u; c++) w[c] = runs_get(rows, k, at + c);
     return blob_find(t, blobs, w, b);
@@ -66,9 +66,9 @@ DELTA_GROUPS(docs_of_docs_of)
 
 // Whether node `n` of document `r` is a statement: a counted child of the root.
 UKL_INLINE bool k0_is_statement(UKL_PRIVATE const Rr* r, uint32_t n) {
-    return n != 0u && clif_f16_parent(r->tape, r->v, n) == 0u && rr_counted(r, n);
+    return n != 0u && clif_tape_parent(r->tape, r->v, r->tape, n) == 0u && rr_counted(r, n);
 }
-UKL_INLINE uint32_t k0_nodes(CBlk t, CBlk docs, uint32_t k) { return rr_tape_u32(blk(t, (uint32_t)DOC(docs, k, 2u)) + DOC(docs, k, 6u), TAPE_NODES_AT); }
+UKL_INLINE uint32_t k0_nodes(DT t, CBlk docs, uint32_t k) { return rr_tape_u32(blk(t, (uint32_t)DOC(docs, k, 2u)) + DOC(docs, k, 6u), TAPE_NODES_AT); }
 
 // Document `d`'s sizes, if the cache holds them, added to `need`, by relation.
 UKL_INLINE void room_add(CBlk cache, uint32_t d, UKL_PRIVATE uint32_t* need) {
@@ -101,7 +101,7 @@ DELTA_GROUPS(room_of_room_of)
 }
 
 // Row `id`'s blobs (source, tape, symbols) found: a bit each, their blocks into `b`.
-UKL_INLINE uint32_t named_row(CBlk t, NamedP q, uint32_t id, UKL_PRIVATE uint32_t* b) {
+UKL_INLINE uint32_t named_row(DT t, NamedP q, uint32_t id, UKL_PRIVATE uint32_t* b) {
     uint32_t at[3] = {q.source, q.tape, q.syms}, found = 0u;
     for (uint32_t k = 0u; k < 3u; k++) {
         int64_t w[4];
@@ -155,7 +155,7 @@ UKL_INLINE uint32_t k_arity(uint32_t r) {
 }
 
 // Document `k` of the docs block, read where it lies.
-UKL_INLINE Rr k0_doc(CBlk t, CBlk docs, CBlk lang, uint32_t k) {
+UKL_INLINE Rr k0_doc(DT t, CBlk docs, CBlk lang, uint32_t k) {
     return rr_of(blk(t, (uint32_t)DOC(docs, k, 1u)), DOC(docs, k, 4u), blk(t, (uint32_t)DOC(docs, k, 2u)), DOC(docs, k, 6u), DOC(docs, k, 7u), blk(t, (uint32_t)DOC(docs, k, 3u)), lang);
 }
 
@@ -221,7 +221,7 @@ UKL_INLINE uint32_t k0_term(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
 }
 
 // An argument list's arguments, as step `(k, j)`'s of clause `c`.
-UKL_INLINE uint32_t k0_args(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, int32_t j, uint32_t list, UKL_PRIVATE uint32_t* bad) {
+UKL_LARGE uint32_t k0_args(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, int32_t j, uint32_t list, UKL_PRIVATE uint32_t* bad) {
     int32_t i = 0;
     RR_CHILDREN(&w->r, list, a) {
         if (!rr_counted(&w->r, a)) continue;
@@ -240,7 +240,7 @@ UKL_INLINE uint32_t k0_relation(UKL_PRIVATE const Walk* w, uint32_t n, UKL_PRIVA
 }
 
 // An atom's or a negated atom's step `(i, j)` of clause `c` (`kind`: its step kind's symbol), and its arguments.
-UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int32_t j, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
+UKL_LARGE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int32_t j, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
     int64_t rel;
     TRY(k0_relation(w, a, &rel, bad));
     PUT(1u, w->d, c, i, j, kind, rel);
@@ -256,7 +256,7 @@ UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
 #define K0_KINDS_AT K0_PLACES_AT
 #define K0_DOCN_AT (K0_PLACES_AT + 40u)
 
-UKL_INLINE CBlk k0_docs(CBlk t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
+UKL_INLINE CBlk k0_docs(DT t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
 UKL_INLINE uint32_t k0_total(CBlk control, uint32_t nd) { return U32(control, K0_DOCN_AT + 4u * nd); }
 UKL_INLINE uint32_t k0_places(uint32_t nd) { return K0_DOCN_AT + 4u * (nd + 1u); }
 
@@ -397,7 +397,7 @@ UKL_INLINE uint32_t k0_agg(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32
 }
 
 // Statement `c`'s rows (`k0::statement`): a hint's, else its head, then its body's literals in the order written.
-UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
+UKL_LARGE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
     UKL_PRIVATE const Rr* r = &w->r;
     if (k0_is_shape(w, c)) return k0_shape(w, o, c, bad);
     if (rr_kind(r, c) != KIND_CLAUSE) REFUSE(c, 4u);
@@ -437,7 +437,7 @@ UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
 
 
 // Statement `item`'s walk's reads, its document's place and its node (from the statements' list).
-UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, uint32_t item, UKL_PRIVATE Walk* w, UKL_PRIVATE uint32_t* k) {
+UKL_INLINE uint32_t k0_item(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, uint32_t item, UKL_PRIVATE Walk* w, UKL_PRIVATE uint32_t* k) {
     K0_CTL;
     *k = STMT(control, item, 0u);
     w->r = k0_doc(t, docs, lang, *k);

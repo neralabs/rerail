@@ -179,7 +179,7 @@ fn stage1_wide(src: &[u8]) -> (Vec<[u64; 5]>, Option<usize>) {
                 let mut b = [0u8; 64];
                 let n = src.len() - at;
                 b[..n].copy_from_slice(&src[at..]);
-                let [word, blank, eol, stop, space] = unsafe { masks::<rerail_simd8::Vector>(&b) };
+                let ([word, blank, eol, stop, space], _) = unsafe { masks::<rerail_simd8::Vector>(&b) };
                 let past = !0u64 << n;
                 out[n_blocks] = [word & !past, blank & !past, eol | past, stop | past, space & !past];
             }
