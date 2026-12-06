@@ -2,6 +2,9 @@
 // evaluator of the whole table, its twin `rerail_delta_twins::functions` step for step, for every device. A function's
 // number and its signature are the twin's (`FN_*`, `FN_SIGS`: `<ukl/delta/layout.h>`).
 //
+// The pieces copied at many sites, or large, are calls (`UKL_LARGE`: `uc_word`, `sv_put`, `sv_range`, `fn_convert`,
+// ...): forced inlining made the wave module's functions large enough that ptxas took 115 s on it (`wave.uglykl`).
+//
 // A text argument is an atom's bytes, read where the atoms hold them (always UTF-8: the atoms hold `str`s). A text
 // result is made by `Fo`: counted (a `map` step's `count`: its length), written into the room the count gave (its
 // `write`), or compared as it is made with a bound result's text (a test): the same code all three times.
@@ -35,7 +38,7 @@ UKL_INLINE uint32_t ft_byte(Ft x, uint32_t k) { return (uint32_t)x.b[x.at + k]; 
 UKL_INLINE Ft ft_cut(Ft x, uint32_t a, uint32_t b) { return ft_of(x.b, x.at + a, b - a); }
 
 // The character at byte `*k` of `x` (its UTF-8 read), `*k` moved past it.
-UKL_INLINE uint32_t ft_char(Ft x, UKL_PRIVATE uint32_t* k) {
+UKL_LARGE uint32_t ft_char(Ft x, UKL_PRIVATE uint32_t* k) {
     uint32_t b0 = ft_byte(x, *k);
     if (b0 < 0x80u) { *k += 1u; return b0; }
     if (b0 < 0xE0u) { uint32_t c = (b0 & 0x1Fu) << 6 | (ft_byte(x, *k + 1u) & 0x3Fu); *k += 2u; return c; }
@@ -1207,7 +1210,7 @@ UKL_RARE void fn_to_precision(uint64_t b, uint32_t p, UKL_PRIVATE Fo* o) {
 // (`unicode-normalization`'s): the decompositions (three: the character, where its characters lie in 9, how many),
 // their characters (one), the combining classes' runs (three: first, last, class), the primary composites (three:
 // first, second, composite); 12 the ranges CPython 3.13's `str.isprintable` rejects (two: first, last).
-UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
+UKL_LARGE uint32_t uc_word(uint32_t t, uint32_t i) {
     switch (t) {
     case 0u: return UC_LOWER_RUNS[i];
     case 1u: return UC_LOWER_MULTI[i];
@@ -1224,7 +1227,7 @@ UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
     default: return UC_PY_NOT_PRINTABLE[i];
     }
 }
-UKL_INLINE uint32_t uc_count(uint32_t t) {
+UKL_LARGE uint32_t uc_count(uint32_t t) {
     switch (t) {
     case 0u: return UC_LOWER_RUNS_N;
     case 1u: return UC_LOWER_MULTI_N;
@@ -1335,7 +1338,7 @@ UKL_INLINE bool uc_sep(uint32_t on, uint32_t c) {
     return j < 6u && (on >> j & 1u) != 0u;
 }
 // A word of `convert`'s case `mode` (3: camel, 4: pascal, 5: snake, 6: kebab), the first or after one.
-UKL_INLINE void uc_word_out(uint32_t mode, Ft w, bool first, UKL_PRIVATE Fo* o) {
+UKL_LARGE void uc_word_out(uint32_t mode, Ft w, bool first, UKL_PRIVATE Fo* o) {
     if (mode == 3u && first) {
         uc_lower(w, o);
     } else if (mode == 3u || mode == 4u) {
@@ -1349,7 +1352,7 @@ UKL_INLINE void uc_word_out(uint32_t mode, Ft w, bool first, UKL_PRIVATE Fo* o) 
 }
 // `@convert(s, to, seps)` (the twin's `convert`): `s` in case `to`, its words split at the separators `seps` names and,
 // with `caseChange`, before a capital after a lower-case letter or a digit.
-UKL_INLINE void fn_convert(Ft s, Ft to, Ft seps, UKL_PRIVATE Fo* o) {
+UKL_LARGE void fn_convert(Ft s, Ft to, Ft seps, UKL_PRIVATE Fo* o) {
     uint32_t mode = 7u;
     for (uint32_t k = 0u; k < 7u && mode == 7u; k++)
         if (uc_named(to, k)) mode = k;
@@ -1619,7 +1622,7 @@ UKL_INLINE void ed_const(UKL_PRIVATE Ed* e, uint32_t o, uint32_t k) {
     for (uint32_t i = 0u; i < 16u; i++) e->g[16u * o + i] = (int64_t)ED_GF[16u * k + i];
 }
 // Each limb back under 2^16, its carry into the next, the top's times 38 (2^256 = 38) into the lowest.
-UKL_INLINE void ed_carry(UKL_PRIVATE Ed* e, uint32_t o) {
+UKL_LARGE void ed_carry(UKL_PRIVATE Ed* e, uint32_t o) {
     for (uint32_t i = 0u; i < 16u; i++) {
         e->g[16u * o + i] += 65536;
         int64_t c = e->g[16u * o + i] >> 16;
@@ -1629,7 +1632,7 @@ UKL_INLINE void ed_carry(UKL_PRIVATE Ed* e, uint32_t o) {
     }
 }
 // `o = a × b` (`o` may be `a` or `b`: the product is made before it is written).
-UKL_INLINE void ed_mul(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a, uint32_t b) {
+UKL_LARGE void ed_mul(UKL_PRIVATE Ed* e, uint32_t o, uint32_t a, uint32_t b) {
     int64_t t[31];
     for (uint32_t i = 0u; i < 31u; i++) t[i] = 0;
     for (uint32_t i = 0u; i < 16u; i++)
@@ -1932,7 +1935,7 @@ UKL_RARE bool fn_ed25519_ok(Ft key, Ft m, Ft sig) {
 #define SV_PRE_AT 2u
 
 // JS `\s` at byte `i` of `t`: its length in UTF-8, else 0.
-UKL_INLINE uint32_t sv_ws(Ft t, uint32_t i) {
+UKL_LARGE uint32_t sv_ws(Ft t, uint32_t i) {
     uint32_t c = ft_byte(t, i);
     uint32_t c1 = i + 1u < t.len ? ft_byte(t, i + 1u) : 0u;
     uint32_t c2 = i + 2u < t.len ? ft_byte(t, i + 2u) : 0u;
@@ -1982,7 +1985,7 @@ typedef struct SvCmp {
     uint64_t n0, n1, n2;
 } SvCmp;
 // A comparator moves only by its address, copied field by field.
-UKL_INLINE void sv_cmp_set(UKL_PRIVATE SvCmp* c, uint32_t op, uint64_t n0, uint64_t n1, uint64_t n2, uint32_t pk, CBlk pb, uint32_t pat, uint32_t plen) {
+UKL_LARGE void sv_cmp_set(UKL_PRIVATE SvCmp* c, uint32_t op, uint64_t n0, uint64_t n1, uint64_t n2, uint32_t pk, CBlk pb, uint32_t pat, uint32_t plen) {
     c->op = op;
     c->n0 = n0;
     c->n1 = n1;
@@ -2017,7 +2020,7 @@ typedef struct SvRd {
 
 // A comparator added (`v`: its version written with a `v`): none for `>=0.0.0`, which is ANY; a failure for a number
 // past `SV_MAX_SAFE` or a version text past `SV_MAX_LENGTH`.
-UKL_INLINE void sv_put(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, SvNum a, SvNum b, SvNum c, uint32_t pk, uint32_t pat, uint32_t plen, uint32_t v) {
+UKL_LARGE void sv_put(UKL_PRIVATE SvRd* r, Ft t, uint32_t op, SvNum a, SvNum b, SvNum c, uint32_t pk, uint32_t pat, uint32_t plen, uint32_t v) {
     if (op == SV_GTE && v == 0u && pk == SV_PRE_NO && a.v == 0u && b.v == 0u && c.v == 0u) return;
     uint32_t pre_len = pk == SV_PRE_NO ? 0u : pk == SV_PRE_ZERO ? 2u : 1u + plen;
     if (a.v > SV_MAX_SAFE || b.v > SV_MAX_SAFE || c.v > SV_MAX_SAFE || v + a.len + b.len + c.len + 2u + pre_len > SV_MAX_LENGTH) {
@@ -2230,7 +2233,7 @@ UKL_INLINE void sv_reader_one(UKL_PRIVATE SvRd* r, bool null, CBlk b) {
     sv_cmp_set(&r->c0, null ? SV_LT : SV_GTE, 0u, 0u, 0u, null ? SV_PRE_ZERO : SV_PRE_NO, b, 0u, 0u);
 }
 // The next comparator into `*out` (1), none left (0), or one outside the grammar (2).
-UKL_INLINE uint32_t sv_next(UKL_PRIVATE SvRd* r, Ft t, UKL_PRIVATE SvCmp* out) {
+UKL_LARGE uint32_t sv_next(UKL_PRIVATE SvRd* r, Ft t, UKL_PRIVATE SvCmp* out) {
     for (;;) {
         if (r->ok == 0u) {
             r->ok = 1u;
@@ -2266,7 +2269,7 @@ typedef struct SvAlt {
     uint32_t lo, hi, ok, null, any;
 } SvAlt;
 // The alternative from `at`; `*next`: where the next starts (past the text's end for the last).
-UKL_INLINE SvAlt sv_alt(Ft t, uint32_t at, UKL_PRIVATE uint32_t* next) {
+UKL_LARGE SvAlt sv_alt(Ft t, uint32_t at, UKL_PRIVATE uint32_t* next) {
     uint32_t e = at;
     while (e < t.len && !(ft_byte(t, e) == 0x7Cu && e + 1u < t.len && ft_byte(t, e + 1u) == 0x7Cu)) e++;
     *next = e + 2u;
@@ -2296,7 +2299,7 @@ UKL_INLINE SvAlt sv_alt(Ft t, uint32_t at, UKL_PRIVATE uint32_t* next) {
     return x;
 }
 // Its comparators as `subset` reads them: the null set alone, `>=0.0.0` for ANY.
-UKL_INLINE void sv_each(UKL_PRIVATE SvRd* r, Ft t, SvAlt x) {
+UKL_LARGE void sv_each(UKL_PRIVATE SvRd* r, Ft t, SvAlt x) {
     if (x.null != 0u || x.any != 0u) sv_reader_one(r, x.null != 0u, t.b);
     else sv_reader(r, t, x.lo, x.hi);
 }
@@ -2386,7 +2389,7 @@ UKL_INLINE bool sv_tighter(UKL_PRIVATE const SvCmp* a, UKL_PRIVATE const SvCmp* 
 }
 
 // `simpleSubset(x, y)`: 1 or 0, or 2 where `x` holds no version.
-UKL_INLINE uint32_t sv_simple_subset(Ft t, SvAlt x, Ft u, SvAlt y) {
+UKL_LARGE uint32_t sv_simple_subset(Ft t, SvAlt x, Ft u, SvAlt y) {
     if ((x.null == 0u && y.null == 0u && sv_same(t, x, u, y)) || (x.any != 0u && y.any != 0u)) return 1u;
     SvRd r;
     SvCmp c, eq, gt, lt;
@@ -2452,7 +2455,7 @@ UKL_INLINE uint32_t sv_simple_subset(Ft t, SvAlt x, Ft u, SvAlt y) {
 typedef struct SvRange {
     uint32_t ok, n, all_null, not_null, first_any;
 } SvRange;
-UKL_INLINE SvRange sv_range(Ft t) {
+UKL_LARGE SvRange sv_range(Ft t) {
     SvRange g;
     g.ok = 1u;
     g.n = 0u;
@@ -2482,7 +2485,7 @@ UKL_INLINE bool sv_keeps(SvRange g, uint32_t i, SvAlt x) {
 }
 
 // node-semver's `validRange(t)`: whether `t` parses.
-UKL_INLINE bool fn_semver_valid(Ft t) { return sv_range(t).ok != 0u; }
+UKL_LARGE bool fn_semver_valid(Ft t) { return sv_range(t).ok != 0u; }
 // node-semver's `subset(t, u)`: 1 where every version `t` admits `u` admits too, else 0; 2 where either does not parse.
 UKL_RARE uint32_t fn_semver_subset(Ft t, Ft u) {
     SvRange gs = sv_range(t), gd = sv_range(u);

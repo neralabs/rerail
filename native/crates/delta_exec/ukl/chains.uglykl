@@ -1483,9 +1483,9 @@ UKL_INLINE PoPriced po_price_of(Kf k, PoLine l, uint32_t x, uint64_t placed) {
 }
 
 // `po_price_of`, one copy in the module: the walks and the search each price, and forced inlining made each of its six
-// call sites a copy of 170 KB of CUDA source (NVRTC's time is in its front end, by the source's inlined bytes). With
+// call sites a copy of 170 KB of CUDA source (the time is ptxas's, past linear in a function's size: `wave.uglykl`). With
 // `po_admitted`, `po_cols` and `po_group_walk` calls too, the module compiles in 6 s, not 80 (sm_121). `po_estimate`
-// stays inline: as a call beside these, NVRTC faults (SIGSEGV in its front end, every time); `po_close` as a call is
+// stays inline: as a call beside these, NVRTC faults (SIGSEGV, every time); `po_close` as a call is
 // slower to compile, not faster. Written through a pointer: a large struct returned from a call failed the M3's back
 // end (`enc_sizes`).
 UKL_LARGE void po_price_into(Kf k, PoLine l, uint32_t x, uint64_t placed, UKL_PRIVATE PoPriced* out) { *out = po_price_of(k, l, x, placed); }
