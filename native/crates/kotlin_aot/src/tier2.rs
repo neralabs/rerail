@@ -5435,7 +5435,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     fn nx_3(&self, j: usize, prev: usize) -> bool {
-        if matches!(self.word_at(j), w::AS_1 | w::COMMA_27 | w::COLON_28 | w::RBRACE_30 | w::SEMI_32..=w::QUEST_37 | w::LT_39..=w::LT_EQ_41 | w::AMP_AMP_44 | w::BAR_BAR_45 | w::STAR_EQ_48..=w::PERCENT_EQ_50 | w::QUEST_COLON_52..=w::DOT_59 | w::LPAREN_61..=w::COLON_COLON_63 | w::LBRACE_69 | w::WHERE_117..=w::FINALLY_119) {
+        if (matches!(self.word_at(j), w::SEMI_32 | w::RBRACE_30 | w::COMMA_27 | w::DOT_59 | w::DOT_DOT_53 | w::DOT_DOT_LT_54 | w::COLON_28 | w::COLON_COLON_63 | w::STAR_33 | w::STAR_EQ_48 | w::PERCENT_35 | w::PERCENT_EQ_50 | w::GT_40 | w::LT_39 | w::LT_EQ_41 | w::EQ_36 | w::EQ_EQ_55 | w::EQ_EQ_EQ_57 | w::LBRACE_69 | w::LBRACK_62 | w::LPAREN_61 | w::QUEST_37 | w::QUEST_COLON_52 | w::BAR_BAR_45 | w::AMP_AMP_44 | w::SLASH_34 | w::SLASH_EQ_49 | w::BANG_EQ_56 | w::BANG_EQ_EQ_58 | w::AS_1 | w::WHERE_117 | w::CATCH_118 | w::FINALLY_119) || self.kind_at(j) == t::REAL_LITERAL) {
             return true;
         }
         return self.word_at(j) == w::ELSE_3 && self.nx_27(j + 1, j);
@@ -5449,7 +5449,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     fn nx_2(&self, j: usize, prev: usize) -> bool {
-        if matches!(self.word_at(j), w::AS_1 | w::COMMA_27 | w::COLON_28 | w::RBRACE_30 | w::SEMI_32..=w::QUEST_37 | w::LT_39..=w::LT_EQ_41 | w::AMP_AMP_44 | w::BAR_BAR_45 | w::STAR_EQ_48..=w::PERCENT_EQ_50 | w::QUEST_COLON_52..=w::DOT_59 | w::LPAREN_61..=w::COLON_COLON_63 | w::LBRACE_69 | w::BY_73 | w::WHERE_117..=w::FINALLY_119) {
+        if (matches!(self.word_at(j), w::SEMI_32 | w::RBRACE_30 | w::COMMA_27 | w::DOT_59 | w::DOT_DOT_53 | w::DOT_DOT_LT_54 | w::COLON_28 | w::COLON_COLON_63 | w::STAR_33 | w::STAR_EQ_48 | w::PERCENT_35 | w::PERCENT_EQ_50 | w::GT_40 | w::LT_39 | w::LT_EQ_41 | w::EQ_36 | w::EQ_EQ_55 | w::EQ_EQ_EQ_57 | w::LBRACE_69 | w::LBRACK_62 | w::LPAREN_61 | w::QUEST_37 | w::QUEST_COLON_52 | w::BAR_BAR_45 | w::AMP_AMP_44 | w::SLASH_34 | w::SLASH_EQ_49 | w::BANG_EQ_56 | w::BANG_EQ_EQ_58 | w::AS_1 | w::WHERE_117 | w::CATCH_118 | w::FINALLY_119 | w::BY_73) || self.kind_at(j) == t::REAL_LITERAL) {
             return true;
         }
         return self.word_at(j) == w::ELSE_3 && self.nx_27(j + 1, j);

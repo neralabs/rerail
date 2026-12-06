@@ -186,6 +186,7 @@ error "a backtick name open at the end of the file" by tokens when f_tick & last
 # string over a line is: the lean lexer reads it to its quote.
 escape "a character or a backtick name over a line" when (f_chr | f_tick) & eol
 escape "an empty character literal" when o_chr & next(sq)
+escape "an empty backtick name" when o_tick & next(bt)
 escape "a character literal with more than one character" when o_chr & (~next(backslash) & ~next(high) & ~next(sq, 2) | next(backslash) & ~next(u_letter, 2) & ~next(sq, 3) | next(backslash) & next(u_letter, 2) & ~next(sq, 7))
 
 # --- Strings -----------------------------------------------------------------------------------
@@ -437,7 +438,7 @@ mark by_lf      = eol & code, before "by"
 # it settles nothing and asks no question, so a comment after the annotation is the next
 # token's node's. Before `semi`, so a level that takes it takes it before it ends at `semi`;
 # taken, it passes `semi`.
-mark ann_lf     = eol & code unless after ";", unless before ";" | "}" | "," | "." | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally" | "by", unless before "else" ~"->", unless before "else" end, passes semi
+mark ann_lf     = eol & code unless after ";", unless before ";" | "}" | "," | "." | real_literal | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally" | "by", unless before "else" ~"->", unless before "else" end, passes semi
 # A block comment first on the line after a line break where a semicolon may come (not after a
 # `;`): the lean lexer's `asi` reads it through, then decides by the token after it, as `semi`'s
 # questions do at that token (decision 0451), the comment's record holding `semi`'s bit of its
@@ -465,7 +466,7 @@ mark ann_lf     = eol & code unless after ";", unless before ";" | "}" | "," | "
 #   it is the last before the token, neither dropped nor lost, though a line break is before it.
 # - Before `catch` or `finally`, the scanner inserts a semicolon of no width before the
 #   comment, which the parser of a `try` never asks: the comment is the `try`'s, as any other.
-mark semi       = eol & code unless after ";", unless before ";" | "}" | "," | "." | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally", unless before "else" ~"->", unless before "else" end, end, settles, ends,
+mark semi       = eol & code unless after ";", unless before ";" | "}" | "," | "." | real_literal | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally", unless before "else" ~"->", unless before "else" end, end, settles, ends,
   drops after ~";" multiline_comment with semi before starting "aew",
   drops unless after multiline_comment before "as" | "where",
   drops unless after multiline_comment before "else" ~"->",

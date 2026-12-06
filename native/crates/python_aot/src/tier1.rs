@@ -405,13 +405,13 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         let k_t95 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
         let k_m_rbrace = cur[10];
-        let k_t90 = (cur[11] | cur[0]);
+        let k_t90 = (((cur[11] | cur[0]) | cur[12]) | cur[13]);
         let k_t82 = (!(!0u64 & valid(n, base as isize + 1)) & lv);
-        let k_m_ws = cur[12];
-        let k_t71 = (cur[13] & (!(cur[0] >> 1 | bits_after(src, n, base, 1, |c| (c == b'\n'))) & lv));
-        let k_t73_a = cur[14];
-        let k_t77 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
-        let k_m_hash = cur[15];
+        let k_m_ws = cur[14];
+        let k_t71 = (cur[12] & (!(cur[0] >> 1 | bits_after(src, n, base, 1, |c| (c == b'\n'))) & lv));
+        let k_t73_a = cur[15];
+        let k_t77 = (cur[15] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[16];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 {
         let s = base + firsts.trailing_zeros() as usize;
@@ -777,7 +777,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         };
                         let c = e - 1;
                         if bfirst_in(n, base, k_t90, s, c, |p: isize, esc: &mut u64| unsafe { w_t90(src, n, p, esc) }).is_some() {
-                            // a `{` or a line break in a format spec
+                            // a `{`, carriage return, NUL or line break in a format spec
                             refused = true;
                             break 'tokens;
                         }
@@ -1441,11 +1441,19 @@ unsafe fn cls_lbrace(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
+/// Class `cr`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_cr(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x0d);
+    padded(b, q, p)
+}
+
 /// `t90`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
 unsafe fn w_t90(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    (unsafe { cls_lbrace(src, n, p) } | unsafe { cls_lf(src, n, p) })
+    (((unsafe { cls_lbrace(src, n, p) } | unsafe { cls_lf(src, n, p) }) | unsafe { cls_cr(src, n, p) }) | unsafe { cls_nul(src, n, p) })
 }
 
 /// `t82`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
@@ -1460,14 +1468,6 @@ unsafe fn w_t82(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
 unsafe fn cls_bslash(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x5c);
-    padded(b, q, p)
-}
-
-/// Class `cr`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_cr(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x0d);
     padded(b, q, p)
 }
 
@@ -1607,10 +1607,10 @@ unsafe fn l_t92(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64
     ((live & (!unsafe { cls_bslash(src, n, p) } & valid(n, p))) & (!{ let a = escaped_step(unsafe { cls_bslash(src, n, p) }, esc); if a == 0 { 0 } else { a & ((unsafe { cls_quote(src, n, p) } | unsafe { cls_bslash(src, n, p) }) | unsafe { cls_lf(src, n, p) }) } } & valid(n, p)))
 }
 
-/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `rbrace`, `lbrace`, `ws`, `cr`, `tab_ff`, `hash`), each's bits in the block at `base`, a byte of the file: one load, and one
+/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `rbrace`, `lbrace`, `cr`, `nul`, `ws`, `tab_ff`, `hash`), each's bits in the block at `base`, a byte of the file: one load, and one
 /// classify a pair of nibble tables, as the lean lexer's `Window`. None past the file.
 #[inline(always)]
-unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 16] {
+unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 17] {
     let block: &[u8; 64] = src[base..base + 64].try_into().expect("the padded source");
     let lv = valid(n, base as isize);
     // The block's load and its tables (safe: `std::simd`'s operations).
@@ -1620,7 +1620,7 @@ unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 16] {
         let c1 = s::classify(v, &LO_1, &HI_1);
         let c2 = s::classify(v, &LO_2, &HI_2);
         let c4 = s::classify(v, &LO_4, &HI_4);
-        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::eq_mask(v, 0x0d) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv, s::eq_mask(v, 0x23) & lv]
+        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::eq_mask(v, 0x0d) & lv, s::eq_mask(v, 0x00) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv, s::eq_mask(v, 0x23) & lv]
     }
 }
 
@@ -2039,7 +2039,7 @@ unsafe fn w_m_ws(src: &[u8], n: usize, p: isize, _esc: &mut u64) -> u64 {
         return 0;
     }
     let base = p as usize & !63;
-    (unsafe { block_classes(src, n, base) })[12] >> (p as usize - base)
+    (unsafe { block_classes(src, n, base) })[14] >> (p as usize - base)
 }
 
 /// An interpolation's kind of string: its level's kind (251: none, a string no interpolation is in).
@@ -2390,13 +2390,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let k_t95 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
         let k_m_rbrace = cur[10];
-        let k_t90 = (cur[11] | cur[0]);
+        let k_t90 = (((cur[11] | cur[0]) | cur[12]) | cur[13]);
         let k_t82 = (!(!0u64 & valid(n, base as isize + 1)) & lv);
-        let k_m_ws = cur[12];
-        let k_t71 = (cur[13] & (!(cur[0] >> 1 | bits_after(src, n, base, 1, |c| (c == b'\n'))) & lv));
-        let k_t73_a = cur[14];
-        let k_t77 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
-        let k_m_hash = cur[15];
+        let k_m_ws = cur[14];
+        let k_t71 = (cur[12] & (!(cur[0] >> 1 | bits_after(src, n, base, 1, |c| (c == b'\n'))) & lv));
+        let k_t73_a = cur[15];
+        let k_t77 = (cur[15] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[16];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 || force.is_some() {
         let s = match force {
@@ -2790,7 +2790,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         };
                         let c = e - 1;
                         if bfirst_in(n, base, k_t90, s, c, |p: isize, esc: &mut u64| unsafe { w_t90(src, n, p, esc) }).is_some() {
-                            // a `{` or a line break in a format spec
+                            // a `{`, carriage return, NUL or line break in a format spec
                             refused = true;
                             break 'tokens;
                         }
@@ -6015,7 +6015,7 @@ pub mod strata {
                 | (((m.dw(28, q) & m.b(q).rbrace) & (!m.dw(14, q) & m.lv(q))) & (!(m.dw(14, q) << 1 | m.dw(14, q.wrapping_sub(1)) >> 63) & m.lv(q)))
                 | (m.dw(29, q) & m.b(q).hash)
                 | m.r(q).deep
-                | ((m.r(q).f[13] | ((m.r(q).f[13] << 1 | m.r(q.wrapping_sub(1)).f[13] >> 63) & (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63))) & (m.b(q).lbrace | m.b(q).lf))
+                | ((m.r(q).f[13] | ((m.r(q).f[13] << 1 | m.r(q.wrapping_sub(1)).f[13] >> 63) & (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63))) & (((m.b(q).lbrace | m.b(q).lf) | m.b(q).cr) | m.b(q).nul))
                 | ((m.r(q).f[13] | ((m.r(q).f[13] << 1 | m.r(q.wrapping_sub(1)).f[13] >> 63) & (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63))) & (!((!0u64 & m.lv(q)) >> 1 | (!0u64 & m.lv(q.wrapping_add(1))) << 63) & m.lv(q)))
                 | (((m.dw(27, q) | m.r(q).o[13]) | m.dw(16, q)) & ((m.dw(30, q) << 1 | m.dw(30, q.wrapping_sub(1)) >> 63) | ((m.b(q).blank << 1 | m.b(q.wrapping_sub(1)).blank >> 63) & (m.dw(30, q) << 2 | m.dw(30, q.wrapping_sub(1)) >> 62))))
                 | (m.r(q).f[0] & m.b(q).nul)

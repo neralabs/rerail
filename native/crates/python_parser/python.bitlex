@@ -120,7 +120,7 @@ regions hidden {
     refuse "a `}` alone in an f-string's text" at brace alone
     refuse "a comment in an interpolation" at code hash
     refuse "past 7 frames (f-strings and brackets) or 4 f-strings deep in an interpolation" at deep
-    refuse "a `{` or a line break in a format spec" at spec lbrace | lf
+    refuse "a `{`, carriage return, NUL or line break in a format spec" at spec lbrace | lf | cr | nul
     refuse "a format spec open at the end of the file" at spec ~next(~empty)
     refuse "an interpolation's `=`" at end prev(eq_end) | prev(blank) & prev(eq_end, 2)
   }
