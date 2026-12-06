@@ -1166,7 +1166,7 @@ impl ProgramPass for BooleanRelations {
         nullary.extend(names.iter().cloned());
         let had: Vec<(String, Vec<crate::code_rule_dsl::logic::front::List<crate::code_rule_dsl::logic::front::Value>>)> =
             names.iter().filter(|n| ProgramFields::states_facts(v, n)).map(|n| (n.clone(), ProgramFields::fact_rows(v, n))).collect();
-        let b = w.derive()?;
+        let b = if touched.is_empty() { w.on()? } else { w.derive()? };
         b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Nullary(&nullary));
         for name in &names {
             b.fields().declare(name, &[("rr_unit", "int")]);
@@ -1175,7 +1175,9 @@ impl ProgramPass for BooleanRelations {
             let rows: Vec<_> = rows.iter().map(|row| row.iter().cloned().chain([crate::code_rule_dsl::logic::front::Value::Int(1)]).collect::<Vec<_>>().into()).collect();
             b.fields().set_facts(name, &rows);
         }
-        b.rewrite_all(&input, &mut Unit1 { v: &input, names: &names, touched: &touched })?;
+        if !touched.is_empty() {
+            b.rewrite_all(&input, &mut Unit1 { v: &input, names: &names, touched: &touched })?;
+        }
         Ok(())
     }
 }
@@ -1775,6 +1777,11 @@ impl ProgramPass for Findings {
             return Ok(());
         }
         let five = |r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>| v.rel_name(r.head().rel()) == "violation" && r.head().args().count() == 5;
+        if !input.rules().any(five) {
+            let b = w.on()?;
+            findings_on(b, &self.pending, seen).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         let b = w.derive()?;
         use crate::code_rule_dsl::logic::program_image::build::t_of;
         for r in input.rules() {
