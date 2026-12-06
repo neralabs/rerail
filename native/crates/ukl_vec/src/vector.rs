@@ -40,8 +40,11 @@ pub struct Kernel {
     pub gid: bool,
     /// Its code tape compiled (`jit`), on its first launch that asks for it, or why it could not be.
     pub jit: std::sync::OnceLock<Result<crate::jit::Jit, String>>,
-    /// Its SSA compiled (`cl`), on its first launch that asks for it, or why it could not be.
+    /// Its SSA compiled (`cl`), on its first launch that asks for it, or why it could not be: for launches that fill
+    /// a SIMD group's 32 lanes (`exec::lanes_filled`).
     pub cl: std::sync::OnceLock<Result<crate::cl::Compiled, String>>,
+    /// The same for launches that fill 1, 2, 4, 8 or 16 lanes of it: compiled at the width those lanes cost least at.
+    pub cl_fill: [std::sync::OnceLock<Result<crate::cl::Compiled, String>>; 5],
 }
 
 type R<T> = Result<T, Error>;
@@ -100,7 +103,7 @@ impl Kernel {
         }
         let code = tapes.pop()?;
         let tape = tapes.pop()?;
-        Some(Kernel { tape, code, name, lid, gid, jit: Default::default(), cl: Default::default() })
+        Some(Kernel { tape, code, name, lid, gid, jit: Default::default(), cl: Default::default(), cl_fill: Default::default() })
     }
 }
 
@@ -187,7 +190,7 @@ fn vectorize_with(p: &Program, kernel: u32, join_nodes: usize, gid: bool) -> R<K
     }
     let tape = b.finish();
     let code = crate::code::compile(&tape)?;
-    Ok(Kernel { tape, code, name: f.name.clone(), lid: lid || gid, gid, jit: Default::default(), cl: Default::default() })
+    Ok(Kernel { tape, code, name: f.name.clone(), lid: lid || gid, gid, jit: Default::default(), cl: Default::default(), cl_fill: Default::default() })
 }
 
 /// The nodes past which a function is written once for its calls (`joins`).

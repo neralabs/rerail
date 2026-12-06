@@ -267,45 +267,55 @@ fn width_mask(m: M) -> i64 {
 }
 
 /// Compiles kernel `ssa` (named `name`) at width `w`, or for `w` 0 the width its register pressure chooses
-/// (`pressure`): the code, and its kept form (`load`), if its relocations are ones it can hold. A kernel with a
-/// cross-lane operation below 32 lanes runs its SIMD groups as chunks (`Compiled::chunked`); one that calls a function
-/// with one runs at 32 lanes only.
+/// (`pressure`): the code, and its kept form (`load`), if its relocations are ones it can hold. For launches that
+/// fill a SIMD group's 32 lanes (`compile_filled`).
 pub fn compile(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
-    compile_with(ssa, name, w, places, false)
+    compile_with(ssa, name, w, 32, places, false)
+}
+
+/// `compile`, for launches whose groups fill `fill` lanes of a SIMD group (`exec::lanes_filled`): lanes past them
+/// never run. A kernel with a cross-lane operation at a width below the fill runs its SIMD groups as chunks
+/// (`Compiled::chunked`); one that calls a function with one runs at the fill's width at least, its lanes one chunk.
+pub fn compile_filled(ssa: &Ssa, name: &str, w: u32, fill: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
+    compile_with(ssa, name, w, fill, places, false)
 }
 
 /// `compile`, with each function's machine code as text (`Compiled::listing`): for tests of the code's shape.
 #[cfg(feature = "test-hooks")]
 pub fn compile_listed(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
-    compile_with(ssa, name, w, places, true)
+    compile_with(ssa, name, w, 32, places, true)
 }
 
-fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) -> R<(Compiled, Option<Vec<u8>>)> {
+fn compile_with(ssa: &Ssa, name: &str, w: u32, fill: u32, places: &Places, listed: bool) -> R<(Compiled, Option<Vec<u8>>)> {
+    if !matches!(fill, 1 | 2 | 4 | 8 | 16 | 32) {
+        return Err(Error(format!("{name}: launches filling {fill} lanes")));
+    }
     let w = if w == 0 {
         let ps = crate::pressure::of(ssa);
         let files = crate::pressure::Files::host();
-        let w = crate::pressure::width(&ps, files);
+        let w = crate::pressure::width_at(&ps, files, fill);
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
             let row: Vec<String> = crate::pressure::WIDTHS
                 .iter()
                 .enumerate()
                 .map(|(k, &w)| {
                     let (v, i) = ps.iter().fold((0, 0), |(v, i), p| (v.max(p.at[k].vec + p.at[k].float), i.max(p.at[k].int)));
-                    format!("w{w} {v}v {i}i {:.1}", crate::pressure::lane_cost(&ps, k, files))
+                    format!("w{w} {v}v {i}i {:.1}", crate::pressure::lane_cost_at(&ps, k, files, fill))
                 })
                 .collect();
             let ops: Vec<String> = ps.iter().map(|p| format!("{:.0} lanes {:.0} each {:.0} bytes {:.0} other", p.lanes, p.scalar, p.bytes, p.other)).collect();
-            eprintln!("PRESSURE {name}: {} -> w{w} ({})", row.join(", "), ops.join("; "));
+            eprintln!("PRESSURE {name}: fill {fill}: {} -> w{w} ({})", row.join(", "), ops.join("; "));
         }
-        // The chunks of a SIMD group take turns at the kernel's own exchanges, not at its callees'.
-        if ssa.funcs[1..].iter().any(|f| f.cross) { 32 } else { w }
+        // The chunks of a SIMD group take turns at the kernel's own exchanges, not at its callees': a callee's runs
+        // at the lanes the launches fill, one chunk.
+        if w < fill && ssa.funcs[1..].iter().any(|f| f.cross) { fill } else { w }
     } else {
         w
     };
     if !matches!(w, 1 | 2 | 4 | 8 | 16 | 32) {
         return Err(Error(format!("{name}: a width of {w} lanes")));
     }
-    let chunked = ssa.funcs[0].cross && w < 32;
+    let chunked = ssa.funcs[0].cross && w < fill;
     let r = Regs { w, bits: if wide_registers(w) { 256 } else { 128 } };
     if chunked && let Some(f) = ssa.funcs[1..].iter().find(|f| f.cross) {
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at 32 lanes, not {w}", f.name)));
@@ -382,6 +392,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
                 let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
                 let mut g = Cg::new(b, ssa, f, *k == 0, r, places, cc, Vec::new(), &can_fail);
                 g.full = *full;
+                g.one_chunk = w >= fill;
                 if chunked && *k == 0 {
                     g.chunked = true;
                     g.group_dec = crate::ssa::group_decisions(ssa, f);
@@ -444,6 +455,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
                 let refs = Vec::new();
                 let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs, &can_fail);
                 g.full = full;
+                g.one_chunk = w >= fill;
                 if chunked && k == 0 {
                     g.chunked = true;
                     g.group_dec = crate::ssa::group_decisions(ssa, f);
@@ -523,7 +535,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
                         false
                     };
                     let frame = matches!(i.op, O::Load | O::Store | O::Copy | O::Zero) && (from_frame(i.a) || (i.op == O::Copy && from_frame(i.b)));
-                    format!("{:?}/{}{}", i.op, i.sub, if frame { "@frame" } else { "" })
+                    format!("{:?}/{}{}:{:?}", i.op, i.sub, if frame { "@frame" } else { "" }, i.shape)
                 } else {
                     "-".into()
                 };
@@ -1035,6 +1047,9 @@ struct Cg<'a, 'b> {
     /// Whether the function runs a chunk of its SIMD group's lanes, as a fiber of its own (`Compiled::chunked`), and
     /// then which blocks' branches are the group's (`ssa::group_decisions`); the block being made.
     chunked: bool,
+    /// Whether a SIMD group's lanes that run are all in its first chunk (the width at least the lanes its launches
+    /// fill, `compile_filled`): its first lane 0.
+    one_chunk: bool,
     group_dec: Vec<bool>,
     /// A masked load of lanes evenly apart being made for a chunk not all of whose lanes run (`load_lanes`).
     strided_off: bool,
@@ -1129,6 +1144,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             entry_bits: dummy,
             helper_sigs: HashMap::new(),
             chunked: false,
+            one_chunk: false,
             group_dec: Vec::new(),
             strided_off: false,
             cur_block: 0,
@@ -1186,8 +1202,9 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.sg = ps[0];
         self.fp = ps[1];
         self.env = self.b.ins().load(I64, mf(), self.sg, self.pl.env);
-        // A SIMD group of 32 lanes at 32 is one chunk, its first lane 0.
-        self.lane0 = if w == 32 { self.b.ins().iconst(I64, 0) } else { ps[2] };
+        // A SIMD group of 32 lanes at 32 is one chunk, its first lane 0; so is one whose launches fill no more lanes
+        // than the width.
+        self.lane0 = if w == 32 || self.one_chunk { self.b.ins().iconst(I64, 0) } else { ps[2] };
         let mp = self.r.mask_parts();
         if self.full {
             // Every lane of the chunk: as `mask_of_bits` of all its lanes' bits.
@@ -5142,10 +5159,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             O::Any if self.lane_test(i.a).is_some() => {
                 // Whether lane `u` is in the chunk: `u - lane0 < w`.
                 let uv = self.lane_test(i.a).expect("a lane's test");
-                if self.w == 32 {
-                    // A SIMD group's one chunk: a lane under 32 runs.
+                if self.w == 32 || self.one_chunk {
+                    // A SIMD group's one chunk: a lane under the width runs.
                     if let Some(k) = self.konst(uv) {
-                        return Ok(Rp::U(self.b.ins().iconst(I64, i64::from(k < 32))));
+                        return Ok(Rp::U(self.b.ins().iconst(I64, i64::from(k < u64::from(self.w)))));
                     }
                 }
                 let u = self.u(uv);
@@ -5458,6 +5475,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                         Some(r) => self.b.ins().band(r, on),
                         None => on,
                     };
+                    // Unchunked below 32 lanes, a lane past the width is off (no bit of it in `bits`): its load kept
+                    // in the stack slot of the width's lanes.
+                    let src = if l0.is_none() && w < 32 { self.b.ins().band_imm(src, i64::from(w) - 1) } else { src };
                     let s64 = self.b.ins().uextend(I64, src);
                     let off = self.b.ins().imul_imm(s64, size);
                     let at = self.b.ins().iadd(base, off);

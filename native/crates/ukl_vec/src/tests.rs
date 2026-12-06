@@ -1130,6 +1130,62 @@ fn thirty_two_bit_lanes_divide_as_each_lanes_integer() {
     assert_eq!(out, want);
 }
 
+/// `run_on`, for one group of `block` threads: `out` as the kernel left it.
+fn run_block(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::run::Exec, block: u32) -> Vec<u32> {
+    let mut out = vec![0u32; 64];
+    let ptr = (out.as_mut_ptr() as u64).to_le_bytes().to_vec();
+    let args = [super::run::Arg::Bytes(ptr), super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4])];
+    super::run::run(p, k, &args, super::run::Launch { grid: [1, 1, 1], block: [block, 1, 1], local: 0, resident: 1, exec }).unwrap_or_else(|e| panic!("{exec:?}: {}", e.0));
+    out
+}
+
+/// A kernel launched in groups of 8 threads compiles for the 8 lanes they fill (`exec::lanes_filled`,
+/// `pressure::width_at`), at 8 lanes or fewer where filling all 32 it takes 32, and runs as interpreted: no lane's
+/// work done for the 24 lanes no thread has.
+#[test]
+fn a_kernel_launched_in_groups_of_8_compiles_for_8_lanes() {
+    let (p, k) = kernel_of(concat!(
+        "    uint32_t a = lid * 0x9e3779b9u;\n",
+        "    for (uint32_t j = 0u; j < 8u; j++) { a = (a ^ (a >> 7)) * 3u + j; if ((a & 4u) != 0u) a += lid; }\n",
+        "    out[lid] = a;"
+    ));
+    let ssa = super::rsa::jit_ssa(&p, &k, super::exec::kept_inline()).unwrap();
+    let ps = super::pressure::of(&ssa);
+    let files = super::pressure::Files::host();
+    assert_eq!(super::pressure::width(&ps, files), 32, "filling 32 lanes, the kernel takes 32");
+    assert!(super::pressure::width_at(&ps, files, 8) <= 8, "filling 8 lanes, at most 8");
+    let want = run_block(&p, &k, super::run::Exec::Interpret, 8);
+    assert_eq!(run_block(&p, &k, super::run::Exec::Ssa, 8), want, "the JIT's against the interpreter");
+    let c = k.cl_fill[3].get().expect("compiled for a fill of 8").as_ref().unwrap();
+    assert!(c.width <= 8 && !c.chunked, "compiled at {} lanes, chunked {}", c.width, c.chunked);
+    assert!(k.cl.get().is_none(), "nothing compiled for 32 lanes");
+}
+
+/// A kernel whose callee shuffles, sums and ballots its SIMD group's lanes, launched in groups of 8 threads: compiled
+/// at the 8 lanes they fill (not the 32 a cross-lane callee took), its SIMD group one chunk, unchunked; each lane's
+/// as interpreted, a shuffle from a lane past the 8 (none runs there) included.
+#[test]
+fn a_cross_lane_callee_in_groups_of_8_runs_at_8_lanes() {
+    let (p, k) = kernel_of_with(
+        "static __attribute__((noinline)) uint32_t mix(uint32_t x, uint32_t lane __UKL_PARAMS) {\n\
+             uint32_t a = ukl_sg_shuffle(x, (lane + 3u) % 8u __UKL_ARGS);\n\
+             uint32_t b = ukl_sg_shuffle(x, lane + 12u __UKL_ARGS);\n\
+             return a * 7u + b + ukl_sg_sum(x __UKL_ARGS) + ukl_sg_ballot((x & 1u) != 0u __UKL_ARGS);\n\
+         }\n",
+        "    out[lid] = mix(lid * lid + 5u, lane __UKL_ARGS);",
+    );
+    let want = run_block(&p, &k, super::run::Exec::Interpret, 8);
+    let x = |l: u32| l * l + 5;
+    let sum = (0..8).fold(0u32, |a, l| a.wrapping_add(x(l)));
+    let ballot = (0..8).filter(|&l| x(l) & 1 != 0).fold(0u32, |a, l| a | 1 << l);
+    for l in 0..8u32 {
+        assert_eq!(want[l as usize], x((l + 3) % 8) * 7 + sum + ballot, "lane {l}, interpreted");
+    }
+    assert_eq!(run_block(&p, &k, super::run::Exec::Ssa, 8), want, "the JIT's against the interpreter");
+    let c = k.cl_fill[3].get().expect("compiled for a fill of 8").as_ref().unwrap();
+    assert!(c.width == 8 && !c.chunked, "compiled at {} lanes, chunked {}", c.width, c.chunked);
+}
+
 /// A cross-lane kernel run as chunks of its SIMD groups' lanes (every width below 32, `ran`'s), as the interpreter
 /// runs it: lanes that end before the group's operations, a branch that varies between them (each chunk its own
 /// way), a loop whose count is a group's maximum (its test the group's decision), shuffles across chunks in it, a

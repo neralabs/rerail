@@ -370,7 +370,8 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
         fp.lanes_on += w[7];
     }
     fp.work = work;
-    // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at 32 lanes).
+    // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at the lanes
+    // its launches fill, one chunk).
     let chunked = f.cross && f.body == 0;
     let dec = if chunked { crate::ssa::group_decisions(ssa, f) } else { vec![false; nb] };
     let (_, resume) = if chunked { crate::ssa::regions(f, &dec) } else { (Vec::new(), vec![false; nb]) };
@@ -599,7 +600,12 @@ pub const WEIGHTS: Weights = Weights {
 /// The cost a lane of the kernel's functions at width `WIDTHS[k]`, the target's `files` (in cycles, per lane, each
 /// operation and spill times how often its block runs).
 pub fn lane_cost(ps: &[FuncPressure], k: usize, files: Files) -> f64 {
-    lane_parts(ps, k, files).iter().map(|c| c.cycles(&WEIGHTS)).sum()
+    lane_cost_at(ps, k, files, 32)
+}
+
+/// The same, of a SIMD group whose launches fill `fill` of its lanes (`exec::lanes_filled`): chunked only below the fill.
+pub fn lane_cost_at(ps: &[FuncPressure], k: usize, files: Files, fill: u32) -> f64 {
+    lane_parts_at(ps, k, files, fill).iter().map(|c| c.cycles(&WEIGHTS)).sum()
 }
 
 /// A function's work a lane at a width (`lane_parts`), by its parts, each times how often its block runs: what
@@ -626,7 +632,7 @@ pub struct LaneCost {
     /// Of those, the registers of the values each loop carries round (its header's parameters) past the target's,
     /// each time round.
     pub spilled_carried: f64,
-    /// Below 32 lanes, a chunked kernel's region boundaries, and the registers live across them.
+    /// Below the lanes a launch fills, a chunked kernel's region boundaries, and the registers live across them.
     pub region_ops: f64,
     pub region_regs: f64,
     /// Calls, for each of the width's sets of lanes, and the registers live across them.
@@ -726,6 +732,11 @@ pub fn parts_json(ps: &[FuncPressure], w: u32, files: Files) -> String {
 
 /// Each function's `LaneCost` at width `WIDTHS[k]`.
 pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> {
+    lane_parts_at(ps, k, files, 32)
+}
+
+/// The same, of a SIMD group whose launches fill `fill` of its lanes: a width below it runs the group in chunks.
+pub fn lane_parts_at(ps: &[FuncPressure], k: usize, files: Files, fill: u32) -> Vec<LaneCost> {
     let w = WIDTHS[k];
     let past = |p: u32, have: u32| f64::from(p.saturating_sub(have));
     ps.iter()
@@ -744,7 +755,7 @@ pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> 
             let spilled: f64 = peak.iter().map(|r| r.1 * r.2).sum();
             let spilled_carried: f64 = p.carried.iter().map(|&(fr, at)| fr * over(at[k])).sum();
             let wide = w >= 2;
-            let chunked = w < 32;
+            let chunked = w < fill;
             let w = f64::from(w);
             LaneCost {
                 // At more than one lane a byte access some bytes apart is a window's load and its shuffle: two.
@@ -787,9 +798,16 @@ pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
 /// The width a kernel runs at on a target of `files`: the least cost a lane, the widest of equal ones (fewer
 /// chunks, each its call and its masks).
 pub fn width(ps: &[FuncPressure], files: Files) -> u32 {
+    width_at(ps, files, 32)
+}
+
+/// The width a kernel runs at whose launches fill `fill` lanes of a SIMD group (`exec::lanes_filled`): the least cost a SIMD
+/// group, `max(w, fill)` lanes' (a width below the fill runs `fill / w` chunks, one above it runs its lanes past the
+/// fill dead), the widest of equal ones. At a fill of 32, `width`'s.
+pub fn width_at(ps: &[FuncPressure], files: Files, fill: u32) -> u32 {
     let mut best = (f64::INFINITY, 1);
     for k in (0..WIDTHS.len()).rev() {
-        let c = lane_cost(ps, k, files);
+        let c = f64::from(WIDTHS[k].max(fill)) * lane_cost_at(ps, k, files, fill);
         if c < best.0 {
             best = (c, WIDTHS[k]);
         }

@@ -164,9 +164,15 @@ fn width() -> u32 {
 /// The most threads a group has in each dimension: the compiled code bounds a thread's id by it (`cl`'s `bound`).
 pub const MAX_DIM: u32 = 65_535;
 
-/// Kernel `k`'s SSA compiled: on its first launch, then kept with it.
-pub fn compiled<'k>(p: &Program, k: &'k Kernel) -> R<&'k Compiled> {
-    compiled_kept(p, k, || None, |_| {})
+/// The lanes of a SIMD group a launch of groups of `threads` threads can fill: its threads, at most the group's 32,
+/// rounded up to a power of two. Its code is compiled for them (`cl::compile_filled`).
+pub fn lanes_filled(threads: usize) -> u32 {
+    threads.clamp(1, W).next_power_of_two() as u32
+}
+
+/// Kernel `k`'s SSA compiled for launches that fill `fill` lanes (`lanes_filled`): on its first such launch, then kept with it.
+pub fn compiled<'k>(p: &Program, k: &'k Kernel, fill: u32) -> R<&'k Compiled> {
+    compiled_kept(p, k, fill, || None, |_| {})
 }
 
 /// The inlining budget the CPU's JIT uses (`RERAIL_UKL_JIT_INLINE`), else `rsa::JIT_INLINED_VALUES`.
@@ -227,8 +233,9 @@ pub fn kernel_digest(p: &Program, k: &Kernel) -> String {
 }
 
 /// The same, from its kept form (`cl::load`), which `kept` reads back, else compiled, its kept form given to `keep`.
-pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Option<Vec<u8>>, keep: impl FnOnce(&[u8])) -> R<&'k Compiled> {
-    k.cl.get_or_init(|| {
+pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, fill: u32, kept: impl FnOnce() -> Option<Vec<u8>>, keep: impl FnOnce(&[u8])) -> R<&'k Compiled> {
+    let at = if fill >= W as u32 { &k.cl } else { &k.cl_fill[fill.trailing_zeros() as usize] };
+    at.get_or_init(|| {
         if let Some(c) = kept().and_then(|b| cl::load(&b)) {
             return Ok(c);
         }
@@ -243,7 +250,7 @@ pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Opti
             let _ = std::fs::write(format!("{dir}/{}.ssa", k.name), ssa.listing());
         }
         let st = t.elapsed().as_secs_f64();
-        let (c, bytes) = cl::compile(&ssa, &k.name, width(), &places()).map_err(|e| e.0)?;
+        let (c, bytes) = cl::compile_filled(&ssa, &k.name, width(), fill, &places()).map_err(|e| e.0)?;
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
             let values = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>();
             let made = ssa.funcs.iter().map(|f| f.made).max().unwrap_or(0);
@@ -300,8 +307,8 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
     if let Some(res) = try_ukl_library_fast_path(k, args, &launch) {
         return res;
     }
-    let c = compiled(p, k)?;
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
+    let c = compiled(p, k, lanes_filled(threads))?;
     let nsg = threads.div_ceil(W);
     let frame = frame_bytes.next_multiple_of(16) * W;
     let groups = grid.iter().map(|&g| g as usize).product::<usize>();

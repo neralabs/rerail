@@ -154,9 +154,11 @@ impl CpuInterpreter for Interpreted {
             // The key is made only for a kernel not compiled yet on this `Kernel` (`compiled_kept` calls neither
             // closure once it is).
             static MEM_SSA: std::sync::OnceLock<Mutex<HashMap<String, Vec<u8>>>> = std::sync::OnceLock::new();
+            // Compiled for the lanes of a SIMD group its groups fill (`exec::lanes_filled`), one form for each.
+            let fill = rerail_ukl_vec::exec::lanes_filled(block.iter().map(|&b| b as usize).product());
             let key = || {
                 let digest = rerail_ukl_vec::exec::kernel_digest(&self.program, &vk);
-                let width = rerail_ukl_vec::exec::kept_width().to_string();
+                let width = format!("{} fill {fill}", rerail_ukl_vec::exec::kept_width());
                 let budget = rerail_ukl_vec::exec::kept_inline().to_string();
                 rerail_device::store::key(&[b"ssa", digest.as_bytes(), width.as_bytes(), budget.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
             };
@@ -164,6 +166,7 @@ impl CpuInterpreter for Interpreted {
             rerail_ukl_vec::exec::compiled_kept(
                 &self.program,
                 &vk,
+                fill,
                 || {
                     let k = key();
                     let mem = MEM_SSA.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&k).cloned());
