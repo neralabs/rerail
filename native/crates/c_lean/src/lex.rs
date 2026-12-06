@@ -990,17 +990,19 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     let mut is_float = c0 == b'.';
     if at(i) == b'.' {
         is_float = true;
-        i = digits(src, i + 1, hexd).unwrap_or(i + 1);
+        i = digits(src, i + 1, if cpp && !is_hex { dec } else { hexd }).unwrap_or(i + 1);
     }
     // The longest match: a hex run's last `e`/`p` is the exponent's where a sign and a digit
     // follow it (`1.5E-3`, `0x1e+5`). In C++, `p`/`P` binary exponents only apply to hex numbers
-    // (decimal `00p000_` is `00` + user-defined literal suffix `p000_`).
-    if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && hexd(at(i + 1)) {
+    // (decimal `00p000_` is `00` + user-defined literal suffix `p000_`), and exponent digits are
+    // decimal (`1.5e-constexpr` must not consume `c` as a hex exponent digit).
+    let exp_d = if cpp { dec } else { hexd };
+    if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && exp_d(at(i + 1)) {
         is_float = true;
-        i = digits(src, i + 1, hexd).unwrap_or(i + 1);
+        i = digits(src, i + 1, exp_d).unwrap_or(i + 1);
     } else if if cpp { matches!(at(i), b'e' | b'E') || (is_hex && matches!(at(i), b'p' | b'P')) } else { matches!(at(i), b'e' | b'E' | b'p' | b'P') } {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
-        if let Some(e) = digits(src, k, if cpp { dec } else { hexd }) {
+        if let Some(e) = digits(src, k, exp_d) {
             is_float = true;
             i = e;
         }

@@ -546,12 +546,9 @@ impl<'a> P<'a> {
 
     /// Whether `#error`, `#warning` or `#sourceLocation` is next (`/(error|warning|sourceLocation)[^\r\n]*/`).
     fn diagnostic_next(&mut self) -> bool {
-        if self.peek() != T::Hash || !self.adjacent(0) {
-            return false;
-        }
-        let s = self.peek_at(1).start as usize;
-        let rest = &self.src[s..];
-        rest.starts_with(b"error") || rest.starts_with(b"warning") || rest.starts_with(b"sourceLocation")
+        self.peek() == T::Hash
+            && self.adjacent(0)
+            && matches!(self.word_at(1), w::ERROR | w::WARNING | w::SOURCELOCATION)
     }
 
     /// `diagnostic`: `#` and the rest of its line (the grammar's `/error([^\r\n]*)/`).
