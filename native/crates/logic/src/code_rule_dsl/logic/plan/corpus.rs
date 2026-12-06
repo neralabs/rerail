@@ -5586,10 +5586,19 @@ fn run_observed_within(
     let tape_texts: parking_lot::Mutex<BTreeMap<String, (usize, usize, std::collections::HashSet<[u8; 32]>)>> = Default::default();
     // The file-local program pruned to each set of relations partial hits miss (`cone_of`), made once a run.
     let cones: parking_lot::Mutex<HashMap<BTreeSet<String>, Arc<lower::Lowered>>> = parking_lot::Mutex::new(HashMap::new());
-    // A file's facts and tape, built once for the run's paths of one text and grammar (a host file's own grammar is
-    // its path's): the paths that share them take them. The durable store keys them by the full tape key.
-    type BuiltSource = (Arc<core::Facts>, Option<crate::code_rule_dsl::tape::TapeDoc>);
-    let built_sources = crate::content_store::working_set::WorkingSet::default();
+    // A file's facts, restored tape, and facts digest, built once for the run's paths of one text and grammar
+    // (shared across all stages of the run via `profile::shared`, bounded by `budget::share(256 MiB)` without
+    // cyclic FIFO eviction thrash, decision 0442).
+    type BuiltSource = (Arc<core::Facts>, Option<crate::code_rule_dsl::tape::TapeDoc>, [u8; 32]);
+    #[derive(Default)]
+    struct RunBuiltSourcesInner {
+        entries: HashMap<[u8; 32], (Arc<BuiltSource>, usize)>,
+        bytes: usize,
+    }
+    #[derive(Default)]
+    struct RunBuiltSources(parking_lot::RwLock<RunBuiltSourcesInner>);
+    let built_sources = crate::code_rule_dsl::logic::profile::shared::<RunBuiltSources>();
+    let built_cap = rerail_accel::budget::share(256 << 20);
     let claims: [parking_lot::Mutex<()>; 64] = std::array::from_fn(|_| parking_lot::Mutex::new(()));
     let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
@@ -5633,10 +5642,46 @@ fn run_observed_within(
             key.update(own.as_bytes());
             key.finalize().into()
         };
-        let held = {
+        let fast_hit = built_sources
+            .0
+            .read()
+            .entries
+            .get(&shared)
+            .filter(|(h, _)| !keep_tapes || h.1.is_some())
+            .map(|(h, _)| Arc::clone(h));
+        let held = if let Some(held) = fast_hit {
+            if tapes.is_some() {
+                if tape.is_none()
+                    && let Some((source, _)) = if host(path) { &host_text } else { &by_text }.get(&crate::content_store::HashKey::from_sha256_digest(source_digest))
+                {
+                    late_sources.lock().expect("the late sources").push(*source);
+                }
+                if tape.is_some() {
+                    file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            held
+        } else {
             let _claim = claims[usize::from(shared[0]) % claims.len()].lock();
-            if let Some(held) = built_sources.tape(shared) {
-                held.downcast::<BuiltSource>().expect("the corpus's built source")
+            let cached = built_sources
+                .0
+                .read()
+                .entries
+                .get(&shared)
+                .filter(|(h, _)| !keep_tapes || h.1.is_some())
+                .map(|(h, _)| Arc::clone(h));
+            if let Some(held) = cached {
+                if tapes.is_some() {
+                    if tape.is_none()
+                        && let Some((source, _)) = if host(path) { &host_text } else { &by_text }.get(&crate::content_store::HashKey::from_sha256_digest(source_digest))
+                    {
+                        late_sources.lock().expect("the late sources").push(*source);
+                    }
+                    if tape.is_some() {
+                        file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                held
             } else {
                 // Tapes kept across runs where the run has the persistent store (`tape_cache`).
                 let (built, tape) = match &tapes {
@@ -5664,13 +5709,29 @@ fn run_observed_within(
                 }
                 .map_err(|e| Error::Plan(format!("{path}: {e:?}")))?;
                 let Built::Facts(facts) = built else { return Err(Error::Plan(format!("{path} did not parse"))) };
+                let digest_span = crate::code_rule_dsl::logic::profile::span(|| "digest".into());
+                let fdigest = core::digest(&facts);
+                drop(digest_span);
                 let bytes = facts.tape_bytes() + facts.source.len() + std::mem::size_of::<BuiltSource>();
-                let result = Arc::new((Arc::new(facts), tape));
-                built_sources.put_tape(shared, result.clone(), bytes);
+                let result = Arc::new((Arc::new(facts), tape, fdigest));
+                {
+                    let mut inner = built_sources.0.write();
+                    let RunBuiltSourcesInner { entries, bytes: total } = &mut *inner;
+                    if let Some((old, old_bytes)) = entries.get_mut(&shared) {
+                        if old.1.is_none() && result.1.is_some() {
+                            *total = total.saturating_sub(*old_bytes) + bytes;
+                            *old = Arc::clone(&result);
+                            *old_bytes = bytes;
+                        }
+                    } else if total.saturating_add(bytes) <= built_cap {
+                        entries.insert(shared, (Arc::clone(&result), bytes));
+                        *total += bytes;
+                    }
+                }
                 result
             }
         };
-        let (facts, tape) = held.as_ref();
+        let (facts, tape, digest) = held.as_ref();
         let tape = tape.as_ref();
         if let Some(w) = &w_graph
             && own == "python"
@@ -5681,10 +5742,7 @@ fn run_observed_within(
         // The tape, in the file's context: kept only for a program that reads W's values, f-string trees or string
         // annotations off it, or runs matchers over it (decision 0106).
         let tape = tape.cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
-        let digest_span = crate::code_rule_dsl::logic::profile::span(|| "digest".into());
-        let digest = core::digest(facts);
-        drop(digest_span);
-        Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
+        Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest: *digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
     };
     // Files resolved a window at a time (`resolve`), each window decoded in parallel across the pool so large
     // warm/incremental corpora saturate all cores instead of serializing 256 files at a time.
