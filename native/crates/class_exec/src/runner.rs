@@ -2028,7 +2028,7 @@ fn probe_source<R: RunAt + ?Sized>(
                     let ni = ib.relation().node_index(ix);
                     let mut hint = 0u32;
                     matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                    return;
+                    return false;
                 }
                 if can_block_hash
                     && let Some(ib) = &one_block
@@ -2042,11 +2042,11 @@ fn probe_source<R: RunAt + ?Sized>(
                                 matches.push(id);
                             }
                         });
-                        return;
+                        return false;
                     }
                 }
                 let Some(o) = rel.get_or_build_order(key_cols, None, hashed) else {
-                    return;
+                    return false;
                 };
                 orders.push(o);
                 orders.len() - 1
