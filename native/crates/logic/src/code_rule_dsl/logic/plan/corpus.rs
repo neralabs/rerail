@@ -3364,6 +3364,12 @@ fn run_observed_within(
         });
     }
     phase_runs.splice(0..0, phase_one_run.take());
+    // Phase 1's cached document list and digests have already been read by this run and every upstream phase
+    // (`phases_under_way` has joined): release the `PhaseOne` payload before `main`'s waves begin while keeping
+    // the context `Bound` guard in LIFO order.
+    if let Some(ref held) = _phase_one {
+        held.clear();
+    }
     // The plans of the runs nested in this one (`Report::plans`): its phases', its constants' and phase 0's.
     let nested_plans: Vector<[u8; 32]> = {
         let mut p: Vector<[u8; 32]> = phase_runs.iter().flat_map(|r| r.report.plans.iter().copied())
@@ -4721,7 +4727,7 @@ fn run_observed_within(
         // neither read nor hashed. One it must read is recorded with it once read below (`digest_read`).
         let mut pending: HashMap<usize, crate::content_store::observe::DigestRead> = HashMap::new();
         let mut observed: Vec<Option<[u8; 32]>> = vec![None; window.len()];
-        if let (true, true, Some(memo)) = (observing, reading, memo) {
+        if let (true, true, Some(memo)) = (observing, reading || !keep, memo) {
             let _observe = crate::code_rule_dsl::logic::profile::span(|| "observe".into());
             let steps: Vec<crate::content_store::observe::DigestStep> = observe(|o| window.iter().map(|(_, path, _)| o.digest_step(&root.join(path))).collect());
             let mut answered: Vec<(usize, [u8; 32])> = Vec::new();
@@ -4737,7 +4743,7 @@ fn run_observed_within(
                     }
                 }
             }
-            if !answered.is_empty() {
+            if reading && !answered.is_empty() {
                 let digests: Vec<_> = answered.iter().map(|(_, d)| *d).collect();
                 for ((i, _), content) in answered.into_iter().zip(memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?) {
                     known[i] = content.and_then(|c| c.stored());
@@ -4764,6 +4770,7 @@ fn run_observed_within(
         // A known file's digest is the observer's: its entry's write needs it, and no read gives it.
         // When a `CorpusMemoLayer` is loaded and some `known` sources lack an observer digest (e.g. from the stat
         // index without an active observer), batch-resolve their SHA-256 digests so cold `CONTENT_UNSTORED` rows match.
+        let observed_checked: Vec<Option<[u8; 32]>> = if reading { observed.clone() } else { Vec::new() };
         let mut digest: Vec<Option<[u8; 32]>> = observed;
         if reading && (loaded_memo_layer.is_some() || loaded_partial_layer.is_some()) {
             let need: Vec<(usize, crate::content_store::SourceId)> = (0..window.len())
@@ -4953,6 +4960,14 @@ fn run_observed_within(
                     .map(|i| {
                         let _in = carry.enter();
                         let path = &window[*i].1;
+                        // When the observer (or git blob alias) already vouched for this file's current SHA-256
+                        // digest, reuse it directly during pre-wave `!keep` lookup instead of re-reading and
+                        // re-hashing every file across phases (non-grammar text files still validate UTF-8 below).
+                        if let Some(d) = digest[*i]
+                            && !text_document(root, path, label)
+                        {
+                            return Ok(Some((0, d)));
+                        }
                         let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
                         if let Some(source) = source_texts.text(&root.join(path), false) {
                             let bytes = source.as_bytes();
@@ -5000,8 +5015,29 @@ fn run_observed_within(
                 }
             };
             // A content the store does not hold is new: its source is written with its tape, behind the run.
+            // Reuse `memo.found` answers already checked above for observer-vouched digests.
             let contents: Vec<Option<memo::Content>> = if reading {
-                memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?.into_iter().zip(&digests).map(|(c, d)| c.or(Some(memo::Content::Unstored(*d)))).collect()
+                let mut out: Vec<Option<memo::Content>> = Vec::with_capacity(digests.len());
+                let mut need_idx: Vec<usize> = Vec::new();
+                let mut need_digests: Vec<[u8; 32]> = Vec::new();
+                for (r, (&i, &d)) in rest.iter().zip(&digests).enumerate() {
+                    if observed_checked.get(i).copied().flatten() == Some(d) {
+                        out.push(Some(known[i].map_or(memo::Content::Unstored(d), memo::Content::Stored)));
+                    } else {
+                        out.push(None);
+                        need_idx.push(r);
+                        need_digests.push(d);
+                    }
+                }
+                if !need_digests.is_empty() {
+                    for (r, (c, d)) in need_idx
+                        .into_iter()
+                        .zip(memo.found(&need_digests).map_err(|e| Error::Plan(e.to_string()))?.into_iter().zip(need_digests))
+                    {
+                        out[r] = c.or(Some(memo::Content::Unstored(d)));
+                    }
+                }
+                out
             } else {
                 digests.iter().map(|d| Some(memo::Content::Unstored(*d))).collect()
             };
@@ -6205,6 +6241,21 @@ fn run_observed_within(
     // Cap at 128 MiB regardless of `RERAIL_MEMORY_MB` so large budgets (e.g. 8 GiB) do not scale `RunBuiltSources`
     // to 2 GiB of pinned anonymous `FACTS` blocks across phases (`tape decompress` over 30k files costs <0.4s CPU).
     let built_cap = rerail_accel::budget::share(256 << 20).min(128 << 20);
+    // Before the final outer run's waves begin, drop any Phase 1 / upstream `built_sources` entries that lack
+    // tapes when this run requires `keep_tapes`, since they can never hit below.
+    if !nested && keep_tapes {
+        let mut inner = built_sources.0.write();
+        let RunBuiltSourcesInner { entries, bytes } = &mut *inner;
+        entries.retain(|_, (h, sz)| {
+            if h.1.is_some() {
+                true
+            } else {
+                *bytes = bytes.saturating_sub(*sz);
+                false
+            }
+        });
+        entries.shrink_to_fit();
+    }
     let claims: [parking_lot::Mutex<()>; 64] = std::array::from_fn(|_| parking_lot::Mutex::new(()));
     let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
@@ -7511,8 +7562,14 @@ fn run_observed_within(
         }
         // Handed on to the corpus batch (decision 0458): the same documents, not their rows.
         let documents = if stored.is_empty() { Vec::new() } else { documents };
-        // Its documents' projections, its rounds' with them (the grower's last batch holds every one).
-        let projections = grower.as_ref().and_then(syntax::Grower::batch).or(chunk_batch.as_ref()).map(|b| b.projections());
+        // Its documents' projections, its rounds' with them (the grower's last batch holds every one):
+        // only needed for the corpus batch (decision 0683), which is skipped when `stored` is empty.
+        let projections = if stored.is_empty() {
+            None
+        } else {
+            grower.as_ref().and_then(syntax::Grower::batch).or(chunk_batch.as_ref()).map(|b| b.projections())
+        };
+        drop(grower);
         drop(chunk_batch);
         // The rows of its exports not handed off, read out before its relations are forgotten. A relation the engine
         // holds is read from it (an output is not written to a table to be read back); one a SQL stratum derived is in
@@ -8038,8 +8095,10 @@ fn run_observed_within(
         chunk_counts.add(base_counts);
         totals.absorb(&export_totals);
         drop(export_totals);
-        corpus_docs.extend(documents);
-        corpus_projections.extend(projections);
+        if !stored.is_empty() {
+            corpus_docs.extend(documents);
+            corpus_projections.extend(projections);
+        }
         for (rel, rows, measured) in &totals_add {
             totals.add(rel, *rows, measured);
         }

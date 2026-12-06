@@ -811,7 +811,9 @@ fn run_doc(
                     for rule in seed_rules {
                         run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
                     }
-                    let mut d_start: Vec<usize> = vec![0; heads.len()];
+                    let mut d_start_stack = [0usize; 8];
+                    let mut d_start_heap: Vec<usize> = if heads.len() > d_start_stack.len() { vec![0; heads.len()] } else { Vec::new() };
+                    let d_start: &mut [usize] = if heads.len() <= d_start_stack.len() { &mut d_start_stack[..heads.len()] } else { &mut d_start_heap };
                     loop {
                         let mut any_new = false;
                         for (hi, &h) in heads.iter().enumerate() {
@@ -856,13 +858,14 @@ fn run_doc(
                 }
             }
         }
-        // Release dead internal relations immediately after their final consumer stratum finishes so large
-        // per-doc buffers (e.g. `head_by_node` / `rows` / `KeyIndex`) don't accumulate across 300+ strata.
+        // Reset dead internal relations immediately after their final consumer stratum finishes, and release only
+        // mega-file outlier capacities (`> 64k` elements) per-doc; normal capacities stay warm across the shard
+        // and are trimmed in `WorkerState::finish_and_recycle`.
         for &rid in &cone.stratum_dead_rels[si] {
             if !ws.is_static_rel[rid] {
                 let st = &mut stores[rid];
                 st.reset(0);
-                st.shrink_if_huge();
+                st.shrink_if_outlier();
             }
         }
     }

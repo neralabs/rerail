@@ -1572,6 +1572,104 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         }
     }
 
+    // Extend `static_str_sets` across 1-col `Sym` kind-set externals already closed by lowering (`v.kindsets()`,
+    // e.g. `lscope` split into constants) AND derived 1-col `Sym` cone relations defined purely by ground facts
+    // and copy rules (`scope`, `lfscope`, `fdef`), so `kind(n, k), lscope(k)` fuses into `ScanInKs` / `CheckInKs`
+    // instead of scanning all AST nodes in `ScanKindVar` or `ScanNearest`.
+    {
+        let lowered_kindsets = v.kindsets();
+        for ext in &externals {
+            if ext.cols.as_slice() == [ColType::Sym]
+                && !static_str_sets.contains_key(&ext.rel_id)
+                && !ext.name.contains("__")
+                && let Some(ks) = lowered_kindsets.get(&ext.name)
+                && !ks.is_empty()
+                && ks.len() <= 64
+                && v.rules().all(|r| v.rel_name(r.head().rel()) != ext.name)
+            {
+                static_str_sets.insert(ext.rel_id, ks.clone());
+            }
+        }
+        let mut ground_str_facts: FxHashMap<String, (Vec<String>, bool)> = FxHashMap::default();
+        for f in v.all_facts() {
+            let fname = v.text(f.name());
+            if !rel_id_of.contains_key(fname) {
+                continue;
+            }
+            let entry = ground_str_facts.entry(fname.to_owned()).or_insert_with(|| (Vec::new(), true));
+            for row in f.rows() {
+                let cells: Vec<Cell> = row.collect();
+                if cells.len() == 1
+                    && let Cell::Str(a) = cells[0]
+                {
+                    entry.0.push(v.text(a).to_owned());
+                } else {
+                    entry.1 = false;
+                }
+            }
+        }
+        for scc in &cone_sccs {
+            if scc.len() != 1 {
+                continue;
+            }
+            let r = scc[0];
+            let name = v.rel_name(r);
+            let rid = rel_id_of[name];
+            if static_str_sets.contains_key(&rid) || rels[rid].cols.as_slice() != [ColType::Sym] {
+                continue;
+            }
+            let mut strs: Vec<String> = Vec::new();
+            let mut ok = true;
+            if let Some((fvals, fok)) = ground_str_facts.get(name) {
+                if !*fok {
+                    ok = false;
+                } else {
+                    strs.extend(fvals.iter().cloned());
+                }
+            }
+            if ok {
+                for rule in rules_by_head.get(&r).into_iter().flatten() {
+                    let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+                    let body: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+                    if hargs.len() != 1 {
+                        ok = false;
+                        break;
+                    }
+                    if body.is_empty() {
+                        if let TermRef::Str(sa) = hargs[0] {
+                            strs.push(v.text(sa).to_owned());
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else if body.len() == 1
+                        && let Lit::Atom(a) = &body[0]
+                        && !a.neg()
+                        && let TermRef::Var(hx) = hargs[0]
+                        && {
+                            let mut it = a.args();
+                            it.next().and_then(TermRef::var) == Some(hx) && it.next().is_none()
+                        }
+                        && let Some(&src_rid) = rel_id_of.get(v.rel_name(a.rel()))
+                        && let Some(src_strs) = static_str_sets.get(&src_rid)
+                    {
+                        strs.extend(src_strs.iter().cloned());
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                strs.sort();
+                strs.dedup();
+                if !strs.is_empty() && strs.len() <= 64 {
+                    static_str_sets.insert(rid, strs);
+                }
+            }
+        }
+    }
+
     // Re-order `cone_sccs` cleanly by Kahn's topological sort prioritizing strata that do NOT scan bare
     // `kind(_, "identifier")` before strata that do (e.g., ensures `tp_owner` runs before `tp_decl` and `tp_decl_id`,
     // allowing runtime upstream-relation skipping to bypass 3.8M rows of `tp_decl`/`tp_decl_id`!).
@@ -1961,6 +2059,11 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                     let s = &const_strs[row[0] as usize];
                     tape_schema.intern_kind(s);
                 }
+            }
+        }
+        for strs in static_str_sets.values().chain(kind_sets_map.values()) {
+            for s in strs {
+                tape_schema.intern_kind(s);
             }
         }
         for sp in &strata_plans {
