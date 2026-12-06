@@ -470,6 +470,7 @@ native/crates/setfix/src/code_rule_dsl/logic/native/setfix/walked.rs::DIR	review
 native/crates/setfix/src/code_rule_dsl/logic/native/setfix/walked.rs::FILES	review	
 native/crates/setfix/src/code_rule_dsl/waves/owner/database.rs::SETUP	stays	code registered at load
 native/crates/setfix/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the crate's own test binary boots the program)
+native/crates/simd8/src/lib.rs::CACHED	stays	cached runtime CPU feature check (avx512f + avx512bw): a constant of the machine read once
 native/crates/slabs/src/lib.rs::EVICTOR	stays	registers the residency's evictor in the pool's order once (code registered at load, a hook)
 native/crates/slabs/src/lib.rs::ONE	stays	a test lock
 native/crates/sql_profile/src/code_rule_dsl/sql_profile.rs::CTAS	stays	a regex of a literal

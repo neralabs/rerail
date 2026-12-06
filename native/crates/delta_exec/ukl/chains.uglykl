@@ -30,8 +30,10 @@ UKL_INLINE Kf ch_kf(DT t, ChainsP q) {
     return k;
 }
 
-// The first live row of the state at `head` whose first two columns are `a` and `b` (NONE: none).
-UKL_INLINE uint32_t ch_first2(DT t, uint32_t head, int64_t a, int64_t b) {
+// The first live row of the state at `head` whose first two columns are `a` and `b` (NONE: none). This and the step
+// walks below are probe walks, calls (`UKL_LARGE`): inlined at each site, `po_line` was 6 MB of source and NVRTC did
+// not finish the module in 15 minutes.
+UKL_LARGE uint32_t ch_first2(DT t, uint32_t head, int64_t a, int64_t b) {
     if (head == NONE) return NONE;
     Probe p = probe_of2(t, head, 0u, a, 1u, b);
     return probe_next(&p);
@@ -96,7 +98,7 @@ UKL_INLINE uint32_t ch_span(Kf k, int64_t m, int64_t rule, int64_t kk, int64_t j
 UKL_INLINE bool ch_before(int64_t a, int64_t b, int64_t c, int64_t d) { return a < c || (a == c && b < d); }
 
 // The step of rule `rule` whose key is the least past `(ak, aj)` (`from`: from the first), in key order (NONE: none).
-UKL_INLINE uint32_t ch_next_step(Kf k, int64_t m, int64_t rule, bool from, int64_t ak, int64_t aj) {
+UKL_LARGE uint32_t ch_next_step(Kf k, int64_t m, int64_t rule, bool from, int64_t ak, int64_t aj) {
     if (k.step == NONE) return NONE;
     uint32_t best = NONE;
     int64_t bk = 0, bj = 0;
@@ -494,7 +496,7 @@ UKL_INLINE uint32_t ch_lower_rows(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t 
 }
 
 // Rule `rule`'s `x`-th step in key order (NONE: none).
-UKL_INLINE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
+UKL_LARGE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
     uint32_t id = ch_next_step(k, m, rule, true, 0, 0);
     for (uint32_t q = 0u; q < x && id != NONE; q++) id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id));
     return id;
@@ -542,7 +544,7 @@ UKL_INLINE bool ch_is_test(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int6
 // join the first left in it: its places the bytes `ob[oat..]` (`ordered` false: key order; the memo's entry, written
 // by `plan_order`). A comparison or negation first left in key order and no test is
 // taken there, as key order takes it (its refusal).
-UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, CBlk ob, uint32_t oat, bool ordered) {
+UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, CBlk ob, uint32_t oat, bool ordered) {
     if (ch_rule_row(k, item) == NONE) return 0u;
     int64_t m = state_get(k.t, k.rule, item, 0u), rule = state_get(k.t, k.rule, item, 1u), head = state_get(k.t, k.rule, item, 2u);
     bool single = ch_single(k, ch, m, rule);
@@ -1662,7 +1664,7 @@ UKL_INLINE uint64_t po_added(PoPriced p, uint64_t pr, uint64_t b) { return sk_sa
 // products (joins placed with no column bound) in `crosses`, and false when a step is not priced. With `write`, its
 // order, bases and rows written at the memo's entry, and its joins in `joins`. A given order is read from the entry's
 // order, which a write rewrites in the same sequence as it is read.
-UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIVATE uint64_t* price, UKL_PRIVATE uint32_t* crosses, Blk memo, bool write, UKL_PRIVATE uint32_t* joins) {
+UKL_LARGE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIVATE uint64_t* price, UKL_PRIVATE uint32_t* crosses, Blk memo, bool write, UKL_PRIVATE uint32_t* joins) {
     uint32_t e = l.e;
     uint64_t pr = 0u, b = PO_Q, jm = 0u;
     uint32_t nj = 0u, nc = 0u;

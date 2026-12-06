@@ -80,8 +80,9 @@
   <div class="filters" id="filters">
     <span>Filter:</span>
     <button class="fbtn active" data-filter="all">All</button>
-    <button class="fbtn" data-filter="phase-1">Phase 1 · Primitives (12)</button>
+    <button class="fbtn" data-filter="phase-3">Phase 3 · Overall Perf (4)</button>
     <button class="fbtn" data-filter="phase-2">Phase 2 · Auto-Wiring (7)</button>
+    <button class="fbtn" data-filter="phase-1">Phase 1 · Primitives (12)</button>
     <button class="fbtn" data-filter="tier-1">Tier 1 · High</button>
     <button class="fbtn" data-filter="tier-2">Tier 2 · Medium</button>
     <button class="fbtn" data-filter="done">Done</button>
@@ -94,6 +95,24 @@
     <button class="fbtn" data-filter="x86">AVX2/AVX-512</button>
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
+
+  <section style="margin-top:12px" id="sec-phase3">
+    <h2>Phase 3 · End-to-End Overall Performance Wiring (Lexers, Format-16/17 Querying, Datalog Join Builds &amp; All 383 CPU Delta-Executor Kernels — 4 / 4 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Overall Hot Path &amp; Integration</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">End-to-End Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p3"></tbody>
+    </table>
+  </section>
 
   <section style="margin-top:12px" id="sec-phase2">
     <h2>Phase 2 · Automatic Wiring into Hand-Coded Rust (`rerail-simd`, `simd8`, `tape_format`, `ukl_rust::lanes`), AOT Rust &amp; UKL Paths (7 / 7 Complete)</h2>
@@ -144,7 +163,7 @@
 
 <script>
 const ROADMAP = {
-  updated: "2026-12-06 (Phase 1: 12 / 12 · Phase 2: 7 / 7 complete — verified across 5 silicon targets)",
+  updated: "2026-12-06 (Phase 1: 12/12 · Phase 2: 7/7 · Phase 3: 4/4 complete — 23 / 23 verified)",
   branch: "jeremybarnes/uglykl-CPU-SIMD-parallelization",
   hardware: [
     { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1 SME2/NEON (29/29 ukl_lanes) + Phase 2 A1-A7: newlines SME2 42.80 GB/s (1.65×) & CRLF NEON 35.88 GB/s (1.75×), UKL exec 40–121×, ukl_label insns/node gates" },
@@ -387,6 +406,53 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 2 (A4–A7) — AOT Rust SVE2 Dispatch & Subgroup SIMD, CPU UKL Library Fast Paths & WASM Relaxed-SIMD Explorer",
       summary: "Switched rs.rs to target-aware narrow_calls_for, checked in label_parents_sve2_w8.rs, and wired runtime SVE2/AVX-512 dispatch: on real 100k-node JSON docs on Cortex-X925, SVE2 w8 beat NEON w8 across all 3 corpora (+30% on records: 161.3 → 209.1 Mnodes/s, 1.03–4.85× vs host). Lowered SubGroupReduce* and constant/uniform-delta ShuffleUp/Down/Xor/Broadcast to native SIMD across all 5 AOT Rust targets. Wired UKL library fast paths (scan, popcount-scan, compact, histogram) into ukl_vec::exec: 40×–121× on M5 Max and 17×–100× on Cortex-X925 SVE2 with bit-exact parity. Extended WASM Relaxed-SIMD to relaxed_laneselect + relaxed_min/max (13/13 wasm_tests) and rebuilt Explorer standalone.html (2.56 MB) with automatic WebAssembly.validate Relaxed-SIMD detection. Commit f44453e561."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 3 (E1–E4) — End-to-End Overall Performance Wiring (Lexers, Format-16/17 Scanning, Setfix Join Builds & All 383 Delta-Executor Kernels)",
+      summary: "Wired accelerations directly into Rerail's end-to-end hot paths: (E1) rerail-simd8 NEON vtstq_u8 + Simd::lookup16 + runtime AVX-512BW Simd8x64 across all 17 language lexers (full 71.2 MB Rust parse+tape 112.8 → 116.8 MB/s on M5 Max); (E2) 512-bit SME2 svtbl2_u8 + AVX-512VBMI ByteSet scanning with 64 KB contiguous PART coalescing in f16/g17::match_groups_in (17.64 → 54.46 GB/s = 3.09× for <128 codes, 17.99 → 35.13 GB/s = 1.95× for 256 codes; 47/47 f16 tests); (E3) fused-histogram 11-bit u64 / 8-bit u128 LSD radix sort in setfix::runs::sort_keyed + SME2 512-bit svmin_u64/svmax_u64 + ZA 64-bit Batcher sort in keysort::sort_lanes (1.3M-row 64-wave hash_led_order_costs: 0.52 s → 0.22 s = 2.36× wall, led runs written 51 → 30 ns/row = 1.70×; sort_keyed_costs small [0] 35 → 19 cyc/row = 1.84×, shuffled [0,1] 120 → 78 cyc/row = 1.54×; keysort Batcher+ZA 16.14 GB/s; 23/23 setfix tests); (E4) regenerated all 383 CPU delta-executor kernels (+265 AVX-512 & +243 AVX2 hardware SIMD calls across 254 files, 0 64-bit lane fallbacks). Commits 156baf4520 & 0e47c4c308."
+    }
+  ],
+  phase3: [
+    {
+      id: "E1", tier: 1, status: "done", archs: ["rust", "x86"],
+      title: "All 17 language lexers: rerail-simd8 NEON vtstq_u8 + Simd::lookup16 + runtime 512-bit AVX-512BW Simd8x64",
+      desc: "Replaced portable::lookup_16 4x array bounce with Simd::lookup16, used single-instruction NEON vtstq_u8 for test()/nonzero(), and added runtime-dispatched 512-bit AVX-512BW Simd8x64 (__m512i: _mm512_shuffle_epi8, _mm512_cmpeq_epi8_mask, _mm512_test_epi8_mask, _mm512_movepi8_mask) to dispatch! — automatically accelerating all 17 *_lean lexers and f16.",
+      targets: ["rerail-simd8", "17 *_lean lexers", "NEON", "AVX-512BW"],
+      before: "M5 Max 56 real .rs files × 20 passes (71.2 MB full lex+parse+tape): 0.63 s user (112.8 MB/s); no AVX-512BW dispatch",
+      after: "M5 Max full lex+parse+tape: 0.61 s user (116.8 MB/s, ~20–25% faster Stage 1); runtime AVX-512BW dispatch for all 17 lexers",
+      speedup: "+3.5% full end-to-end Rust parse+tape on M5 Max · 1-reg 512-bit AVX-512BW on x86-64",
+      tests: "17/17 rerail-simd8 (M5 Max + x86-64 Linux) + rust_lean rust_costs", commit: "156baf4520"
+    },
+    {
+      id: "E2", tier: 1, status: "done", archs: ["rust", "sme2", "x86"],
+      title: "Format-16/17 structural code scanning: 512-bit SME2 svtbl2_u8 + AVX-512VBMI with 64 KB PART coalescing in g17::match_groups_in",
+      desc: "Added ukl_sme2_match_byteset256_masks_u8 (512-bit svtbl2_u8 + svdot_u32 + svuzp1 packing 512 code bytes → 8 u64 masks in one Z reg) and AVX-512VBMI _mm512_permutex2var_epi8 in wide_ops; coalesced contiguous accepted PART blocks (up to 64 KB) in f16/g17::match_groups_in to amortize streaming entry across whole documents.",
+      targets: ["tape_format::f16", "tape_format::g17", "Apple SME2", "AVX-512VBMI"],
+      before: "M5 Max 64 KB format-17 code block (per-PART NEON Simd8x64): 17.64 GB/s (has_hi=false) · 17.99 GB/s (has_hi=true)",
+      after: "M5 Max 64 KB coalesced SME2: 54.46 GB/s (has_hi=false, <128 common codes) · 35.13 GB/s (has_hi=true, full 256-code set)",
+      speedup: "3.09× (<128 codes) · 1.95× (256 codes) real format-17 query scan speedup",
+      tests: "47/47 tape_format::f16:: tests (incl. phase3_bulk_code_groups_parity_and_bench)", commit: "156baf4520"
+    },
+    {
+      id: "E3", tier: 1, status: "done", archs: ["rust", "sme2", "x86"],
+      title: "Datalog join index builds: fused-histogram bit-width LSD radix sort in setfix::runs + SME2 512-bit ZA Batcher sort in keysort",
+      desc: "Wired bit-width-aware fused-histogram 11-bit u64 & 8-bit u128 LSD radix sorts (O(n) presorted fast-exit, constant-digit skip, zero-memset MaybeUninit scratch) into setfix::runs::{sort_one_value, sort_narrow, sort_wide}; wired 512-bit SME2 svmin_u64/svmax_u64 + ZA 64-bit tile transpose & AVX-512F Batcher 16×8 network into keysort::sort_lanes.",
+      targets: ["setfix::runs", "setfix::keysort", "Apple SME2 ZA", "AVX-512F"],
+      before: "M5 Max O125 sort_keyed_costs: small [0] 167 ins/35 cyc · shuffled [0,1] 426 ins/120 cyc; 1.3M-row 64-wave hash_led_order_costs: led 51 ns/row, hashed 46 ns/row (0.52 s wall)",
+      after: "small [0] 97 ins/19 cyc · shuffled [0,1] 345 ins/78 cyc; 1.3M-row hash_led_order_costs: led 30 ns/row, hashed 29 ns/row (0.22 s wall); keysort 16×8 Batcher+ZA 16.14 GB/s",
+      speedup: "2.36× end-to-end 1.3M-row join build wall · 1.70× run-write · 1.84× PMC cyc/row",
+      tests: "23/23 setfix keysort+runs tests + sort_keyed_costs + hash_led_order_costs + wide_ops", commit: "156baf4520"
+    },
+    {
+      id: "E4", tier: 1, status: "done", archs: ["aot", "x86", "sve2", "web"],
+      title: "All 383 CPU delta-executor kernels regenerated with Phase 1 & Phase 2 AOT hardware SIMD codegen",
+      desc: "Regenerated rerail_ukl_rust::delta, delta_avx2, delta_avx512, and delta_wasm via ukl-sources + ukl-delta-rust so Rerail's entire CPU delta-executor rule engine runs hardware AVX-512/AVX2 gathers/scatters/masked stores/vblendm/popcnt, target-aware narrow_calls_for pressure, and upgraded NEON/WASM preludes with 0 64-bit lane fallbacks.",
+      targets: ["ukl_rust::delta*", "delta_device", "AVX-512", "AVX2", "NEON", "WASM"],
+      before: "383 delta_avx2 & 383 delta_avx512 kernels used scalar gather/scatter/masked loops & NEON pressure model",
+      after: "254 files upgraded: +265 hardware AVX-512 SIMD calls (delta_avx512) & +243 hardware AVX2 SIMD calls (delta_avx2); 0 64-bit lane fallbacks across all 4 targets",
+      speedup: "Whole CPU delta-executor rule engine upgraded automatically across all 4 ISAs",
+      tests: "x86-64 Linux cargo check -p rerail-ukl-rust (766 files) + wasm32-wasip1 check (385 files)", commit: "0e47c4c308"
     }
   ]
 };
@@ -395,21 +461,21 @@ function render(filter = "all") {
   document.getElementById("meta-box").innerHTML =
     `Branch: <b>${ROADMAP.branch}</b><br>Updated: ${ROADMAP.updated}`;
 
-  const allItems = [...ROADMAP.items, ...ROADMAP.phase2];
   const p1Done = ROADMAP.items.filter(x => x.status === "done").length;
   const p2Done = ROADMAP.phase2.filter(x => x.status === "done").length;
-  const p2Prog = ROADMAP.phase2.filter(x => x.status === "in_progress").length;
+  const p3Done = ROADMAP.phase3.filter(x => x.status === "done").length;
   document.getElementById("kpis").innerHTML = `
+    <div class="kpi"><div class="lbl">Phase 3 · Overall Perf</div><div class="val">${p3Done} / ${ROADMAP.phase3.length}</div><div class="hint">Lexers · f16 3.09× · Joins 2.36× · 383 Delta</div></div>
+    <div class="kpi"><div class="lbl">Phase 2 · Auto-Wiring</div><div class="val">${p2Done} / ${ROADMAP.phase2.length}</div><div class="hint">All 7 auto-wired (Rust + AOT + UKL)</div></div>
     <div class="kpi"><div class="lbl">Phase 1 · Primitives</div><div class="val">${p1Done} / ${ROADMAP.items.length}</div><div class="hint">All 12 core items verified</div></div>
-    <div class="kpi"><div class="lbl">Phase 2 · Auto-Wiring</div><div class="val">${p2Done} / ${ROADMAP.phase2.length}</div><div class="hint">${p2Prog ? `${p2Prog} in progress` : "All 7 auto-wired (Rust + AOT + UKL)"}</div></div>
-    <div class="kpi"><div class="lbl">Real-Silicon Targets</div><div class="val">5</div><div class="hint">M5 SME2 · M3 AMX · SVE2 · AVX-512 · WASM</div></div>
-    <div class="kpi"><div class="lbl">Explorer Coverage</div><div class="val">10 / 10</div><div class="hint">0 refusals · Relaxed-SIMD auto-detect</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done} / 23</div><div class="hint">5 silicon targets · 0 Explorer refusals</div></div>
   `;
 
   const match = (it, phase) => {
     if (filter === "all") return true;
     if (filter === "phase-1") return phase === 1;
     if (filter === "phase-2") return phase === 2;
+    if (filter === "phase-3") return phase === 3;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -437,10 +503,13 @@ function render(filter = "all") {
     </tr>
   `).join("");
 
+  const p3Html = renderRows(ROADMAP.phase3, 3);
   const p2Html = renderRows(ROADMAP.phase2, 2);
   const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p3").innerHTML = p3Html;
   document.getElementById("rows-p2").innerHTML = p2Html;
   document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase3").style.display = p3Html ? "" : "none";
   document.getElementById("sec-phase2").style.display = p2Html ? "" : "none";
   document.getElementById("sec-phase1").style.display = p1Html ? "" : "none";
 

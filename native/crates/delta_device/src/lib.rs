@@ -351,7 +351,9 @@ impl GpuBound {
             return Ok(*p);
         }
         let text = program_text(source, group_on(&self.shared.device));
-        let p = rerail_gpu::kernels::program(&format!("delta_{entry}.uglykl"), &text)?;
+        // Named by its module (every operation of it is given the module's source): one compile for all of them.
+        let name = rerail_delta_exec::ukl::module_of(source).unwrap_or(entry);
+        let p = rerail_gpu::kernels::program(&format!("delta_{name}.uglykl"), &text)?;
         self.programs.insert(source.as_ptr() as usize, p);
         Ok(p)
     }
