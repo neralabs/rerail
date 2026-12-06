@@ -101,10 +101,9 @@ fn keyed() -> &'static BTreeSet<String> {
 
 /// The run's relations of no document (the lints' `dc_run`): the repository's facts and a load's answers (the file
 /// system's, the engine's, each language's, `loaded`), but the options, the keyed settings and the functions of
-/// strings, which are read beside every file. W's reference graph (`w_reference_edge`, `w_reference_open`, the
-/// logic crate's `w_references::RELATIONS`) is made over every file's tape: the run's too.
+/// strings, which are read beside every file.
 pub fn the_runs(r: &str) -> bool {
-    let answer = r == "loaded" || matches!(r, "w_reference_edge" | "w_reference_open") || super::lower::WORLD.iter().any(|&(a, _)| a == r);
+    let answer = r == "loaded" || super::lower::WORLD.iter().any(|&(a, _)| a == r);
     answer || (THE_RUNS.contains(&r) && !matches!(r, "option" | "option_item") && !keyed().contains(r) && !FUNCTIONS.contains(&r))
 }
 
@@ -384,7 +383,7 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
         // one whose group reads a document's relation at `_` beside its own read (`known(x) :- named(_, x), n = count :
         // { named(_, x) }, n = 1`: every file's rows), as `phases::stage`'s `one_document` places them.
         let every_doc = c.atoms.iter().filter(|a| !a.top && doc_rows(&a.rel) && has_doc(&a.rel) && places(a).is_empty()).count();
-        // The run's relation read at `_` alone (`w_reference_edge(_, _, _)`: is there any edge) is the run's rows too,
+        // The run's relation read at `_` alone (`dir_entry(_, _, _)`: is there any entry) is the run's rows too,
         // which lie in the cross part alone.
         let stage_cross = c.named.iter().any(|r| every_file(r) || run(r)) || named_documents(c).len() + every_doc > 1;
         let per_document = c.atoms.iter().any(|a| a.binds && doc_rows(&a.rel)) || c.eqs.iter().any(|(x, _)| x == PATTERN);

@@ -2485,7 +2485,7 @@ pub(in crate::code_rule_dsl) fn includes_and_phases(src: &str) -> Result<(Vec<(i
     let mut names = Vec::new();
     for st in &statements {
         if let Some(S::Include(name)) = st.what() {
-            names.push((st.start() as i64, include_switched(&name)));
+            names.push((st.start() as i64, name));
         }
     }
     Ok((names, t_shape(&statements), phases_named(&statements)))
@@ -2608,46 +2608,13 @@ impl LibraryFile {
 /// The relations `core.rerail` declares for libraries to derive for the engine to read: the documents they load (t21 E2).
 pub const LIBRARY_DERIVED: [&str; 1] = ["load"];
 /// The relations `core.rerail` declares that one library file derives, and that file (decision 0483: the reference graph).
-/// A definition's symbol (`reference_def`) is `python/references-defs.rerail`'s, which both graphs include; the graph
-/// itself is `python/references.rerail`'s rules, or `python/references_w.rerail`'s from W's Rust graph, which the engine
-/// binds (`RERAIL_REFERENCES`).
-pub const DERIVED_BY: [(&str, &str); 5] = [
+/// A definition's symbol (`reference_def`) is `python/references-defs.rerail`'s, and the graph itself is
+/// `python/references.rerail`'s rules.
+pub const DERIVED_BY: [(&str, &str); 3] = [
     ("reference_def", "python/references-defs.rerail"),
     ("reference_edge", "python/references.rerail"),
     ("reference_open", "python/references.rerail"),
-    ("reference_edge", REFERENCES_W),
-    ("reference_open", REFERENCES_W),
 ];
-
-/// The library file whose `reference_edge` and `reference_open` are W's Rust graph (`corpus::w_references`).
-pub const REFERENCES_W: &str = "python/references_w.rerail";
-
-/// An include's name as the run reads it: `python/references.rerail` uses the rules' graph by default (decision 0483),
-/// switching to `REFERENCES_W` (W's Rust graph) only when `RERAIL_REFERENCES=rust` or `RERAIL_REFERENCES=w` is set
-/// (kept as an opt-in fallback).
-pub(in crate::code_rule_dsl) fn include_switched(name: &str) -> String {
-    if name == "python/references.rerail" && !references_by_rules() {
-        return REFERENCES_W.to_owned();
-    }
-    name.to_owned()
-}
-
-/// Whether the run's reference graph is the rules' (`python/references.rerail`), not W's Rust's.
-pub fn references_by_rules() -> bool {
-    match rerail_prof::code_rule_dsl::logic::profile::bound::<ReferencesByRules>().0 {
-        Some(rules) => rules,
-        None => !std::env::var("RERAIL_REFERENCES").is_ok_and(|v| matches!(v.as_str(), "rust" | "w")),
-    }
-}
-
-/// A caller's choice of the reference graph (a test's of the rules), over the environment's.
-#[derive(Clone, Copy, Default)]
-struct ReferencesByRules(Option<bool>);
-
-/// The reference graph by the rules (`python/references.rerail` as written), until the guard drops.
-pub fn set_references_rules() -> rerail_prof::code_rule_dsl::logic::profile::Bound {
-    rerail_prof::code_rule_dsl::logic::profile::bind(ReferencesByRules(Some(true)))
-}
 /// The library's programs the engine adds to a run itself (decision 0076's import components).
 const ENGINE_FILES: [&str; 1] = ["components.rerail"];
 
@@ -3268,7 +3235,7 @@ fn t_shape(statements: &Statements) -> bool {
 
 /// Each `#include`'s name and line, in order.
 fn include_names(statements: &Statements) -> Vec<(String, usize)> {
-    statements.iter().filter_map(|s| if let Some(S::Include(name)) = s.what() { Some((include_switched(&name), s.line())) } else { None }).collect()
+    statements.iter().filter_map(|s| if let Some(S::Include(name)) = s.what() { Some((name, s.line())) } else { None }).collect()
 }
 
 /// `path` and what it includes, each once (`seen`), includes first, added to `out`; every library file read or
