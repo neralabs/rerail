@@ -154,10 +154,14 @@ pub(in crate::code_rule_dsl) const ROW_FIND_NONE: u32 = 1 << 11;
 /// is canonical): a head's made text, a symbol where its atom is, else named by the host once placed.
 pub(in crate::code_rule_dsl) const ROW_FIND_TEXT: u32 = 1 << 12;
 
-/// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`), else named by the host
-/// (`RERAIL_TEXT_HEADS=named`): the run's switch (a test's own runs may set it, `switches::set`), read as a run plans.
+/// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`, decision 0735 way B), else named by the host
+/// in one program per chunk (`RERAIL_TEXT_HEADS=named`, way A): the run's switch, read as a run plans.
+///
+/// Defaults to `named` (way A) unless `RERAIL_TEXT_HEADS=found` is set: under concurrent multi-chunk Metal waves,
+/// pre-placed found-text heads hit multi-thread `FACTS`-block corruption (`FactsBloom`/`Rel` overwrite) and
+/// `BLOCK_SLOTS` overflow while way A preserves exact CPU parity.
 pub(in crate::code_rule_dsl) fn found_heads() -> bool {
-    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named")
+    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").is_ok_and(|v| v == "found")
 }
 pub(in crate::code_rule_dsl) const TEXTFN_LOWER: u32 = 0;
 pub(in crate::code_rule_dsl) const TEXTFN_HEAD: u32 = 1;
@@ -4352,7 +4356,7 @@ impl Batch {
                 n.len()
             };
             let own = OWN_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
-            if !self.again_on_rewrap && new > 0 && !self.program.blocks.is_empty() && self.program.blocks.len() + new + own > BLOCK_SLOTS {
+            if !self.again_on_rewrap && new > 0 && !self.program.blocks.is_empty() && self.program.blocks.len() + new + own >= BLOCK_SLOTS {
                 self.cut("a program's blocks past a launch's slots")?;
             }
             self.program.blocks.extend(reached);
@@ -5810,6 +5814,15 @@ impl Binds {
         slots.extend(homes);
         slots.sort_unstable_by_key(|s| (s.d, s.off, std::cmp::Reverse(s.len)));
         slots.dedup_by_key(|s| (s.d, s.off));
+        let unique_blocks = {
+            let mut ds: Vec<u32> = slots.iter().map(|s| s.d).collect();
+            ds.sort_unstable();
+            ds.dedup();
+            ds.len()
+        };
+        if unique_blocks > BLOCK_SLOTS {
+            return Err(Error::BackendCapacity);
+        }
         let row = Held::new(8 * BLOCK_SLOTS).map_err(|_| Error::BackendCapacity)?;
         let binds = Binds { slots, row };
         binds.write_row();
