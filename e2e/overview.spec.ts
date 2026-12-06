@@ -266,6 +266,13 @@ test("multi-repo: without a repo the page lists every repo Rerail has seen, and 
   // Set up with packs, no session yet: the welcome banner.
   await expect(content(page).locator(".welcome")).toHaveCount(1);
 
-  await page.locator('#sidenav [data-i="history"]').click();
+  const history = page.locator('#sidenav [data-i="history"]');
+  await history.click();
   await expect(page).toHaveURL(/#history$/u);
+  await page.locator("#repopick .repopill").click();
+  const { repositoryKey } = manifest.primary;
+  await page.locator(`#repolayer [role="option"][data-i="${repositoryKey}"]`).click();
+  await expect(content(page)).toHaveAttribute("data-view", "overview");
+  await history.click();
+  await expect(page).toHaveURL(url => url.searchParams.get("repository") === repositoryKey && url.hash === "#history");
 });

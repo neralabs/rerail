@@ -242,9 +242,11 @@ let pendingRule = null;
 /** The hash the page last read as a route or wrote itself. A different hash still has a `hashchange` to deliver. */
 let appliedHash = null;
 
+const canSyncUrl = () => pendingSession === null && location.hash === appliedHash;
+
 /** Mirror the page into the URL (`replaceState`), without overwriting a link the page has yet to apply. */
 export function syncUrl() {
-  if (pendingSession !== null || location.hash !== appliedHash) return;
+  if (!canSyncUrl()) return;
   const route = {
     view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, attribution: ui.histAttribution ?? undefined,
     sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined,
