@@ -7,7 +7,7 @@
 // `runs_set_in` and `RunsW::push` do.
 #pragma once
 #include <ukl/delta/op.h>
-// The fence between groups (`ukl_share_fence`): `<ukl/msg.h>`'s alone.
+// The fence between groups (`ukl_share_release` / `ukl_share_acquire`): `<ukl/msg.h>`'s alone.
 #include <ukl/msg.h>
 #include <ukl/reads/relation.h>
 
@@ -67,11 +67,15 @@ UKL_INLINE bool runs_same(CBlk r, uint32_t a, uint32_t b) {
 }
 
 // Place `k`'s value indexed, its diff `d` (its cells written): its slot claimed by compare-and-swap, a slot another
-// place holds compared by that place's cells (fenced: written before its claim), its diff into the slot's net, its
-// digest's move into the block's, the low word's carry into the high one (`RunsW::index`).
+// place holds compared by that place's cells (fenced on `UKL_SHARE` backends: written before its claim; on
+// `UKL_SHARE == 0` backends like OpenCL C 1.2 / WebGPU, indexed in a separate dispatch after the writer dispatch's
+// boundary via `runs_index_deferred`), its diff into the slot's net, its digest's move into the block's, the low
+// word's carry into the high one (`RunsW::index`).
 UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     uint64_t h = runs_row_digest(r, k);
-    ukl_share_fence();
+#if UKL_SHARE
+    ukl_share_release();
+#endif
     UKL_GLOBAL uint32_t* keys = runs_keys(r);
     uint32_t mask = U32(r, RUNS_MASK_AT), s = (uint32_t)h & mask;
     bool first = false;
@@ -86,7 +90,9 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
             // A weak exchange that failed spuriously throughout (`~0`): the slot tried again.
             if (cur == 0xFFFFFFFFu) continue;
         }
-        ukl_share_fence();
+#if UKL_SHARE
+        ukl_share_acquire();
+#endif
         if (runs_same(r, cur - 1u, k)) break;
         s = (s + 1u) & mask;
     }
@@ -122,11 +128,19 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_DIGEST_HI_AT), (uint32_t)(g >> 32) + carry);
 }
 
-// Place `k`'s diff, the last of its pair written: its value indexed.
+// Place `k`'s diff, the last of its pair written: on `UKL_SHARE` backends, its value indexed immediately; on
+// `UKL_SHARE == 0` backends (OpenCL C 1.2 / WebGPU), indexing runs after the writer dispatch boundary via
+// `runs_index_deferred` so no group reads another group's plain cells within the same dispatch.
 UKL_INLINE void runs_diff(Blk r, uint32_t k, int32_t d) {
     I32(r, U64(r, RUNS_DIFF_AT) + 4u * k) = d;
+#if UKL_SHARE
     runs_index(r, k, d);
+#endif
 }
+
+// Deferred value indexing for `UKL_SHARE == 0` backends (OpenCL C 1.2 / WebGPU): called in a post-write dispatch once
+// all `runs_set` and `runs_diff` writes from the writer dispatch are ordered by the dispatch boundary.
+UKL_INLINE void runs_index_deferred(Blk r, uint32_t k) { runs_index(r, k, runs_sign(r, k)); }
 
 // Its pairs' move of the state digest.
 UKL_INLINE uint64_t runs_digest(CBlk r) { return (uint64_t)U32(r, RUNS_DIGEST_HI_AT) << 32 | (uint64_t)U32(r, RUNS_DIGEST_LO_AT); }

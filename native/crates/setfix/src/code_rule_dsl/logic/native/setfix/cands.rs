@@ -475,7 +475,8 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
                 if stream && need == 0 && v.keys_tested(&ix.cols) {
                     let found = v.tests_keys(&ix.cols, key, ix.lead, &mut last.cursor).unwrap_or_else(|| {
                         let mut hit = false;
-                        v.each_keyed(&ix.cols, key, ix.lead, &mut |r| hit = hit || ix.cols.iter().zip(key).all(|(&c, &k)| v.src.value(r as usize, v.cols[c]) == k));
+                        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                        v.each_keyed(&ix.cols, key, ix.lead, &mut |r| hit = hit || ix.cols.iter().zip(key).all(|(&c, &k)| v.src.value_memo(r as usize, v.cols[c], &mut memo) == k));
                         hit
                     });
                     return (Rows::Source(v), Cands::Range(0, u32::from(found)));

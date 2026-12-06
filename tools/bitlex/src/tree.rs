@@ -1021,23 +1021,16 @@ pub fn nodes(decl: &TreeDecl, tokens: &[Token], n: usize) -> Result<Vec<Node>, S
     // The extras the settling marks taken drop: no node.
     let dropped: Vec<usize> = p.settled.iter().filter_map(|i| drops.get(i).copied()).collect();
     // The extras a mark asked for loses (`ask`): the last before its token, of no width at the
-    // token's start and after it, as the lean lexer's `asi` leaves it.
+    // token's start and before it, so siblings stay in byte order.
     let mut lost = vec![false; extras.len()];
     for &j in p.settled.iter().filter(|&&j| !plain[j].mark) {
         let real = plain[..j].iter().filter(|t| !t.mark).count();
         let at = plain[j].start;
         if let Some(e) = (0..extras.len()).rev().find(|&e| extras[e].0 == real && !lost[e]) {
             (extras[e].1.start, extras[e].1.end) = (at, at);
-            extras[e].0 = real + 1;
             lost[e] = true;
         }
     }
-    // Moved past the token: the extras stay in order.
-    let mut order: Vec<usize> = (0..extras.len()).collect();
-    order.sort_by_key(|&e| (extras[e].0, usize::from(!lost[e])));
-    let extras: Vec<(usize, Token)> = order.iter().map(|&e| extras[e].clone()).collect();
-    let lost: Vec<bool> = order.iter().map(|&e| lost[e]).collect();
-    let dropped: Vec<usize> = dropped.iter().map(|d| order.iter().position(|e| e == d).expect("an extra")).collect();
     let mut out = match matched {
         Some(next) if next == plain.len() => p.out,
         Some(next) => return Err(format!("the token at byte {} is past the grammar's end", plain[next].start)),
@@ -1085,9 +1078,8 @@ pub fn nodes(decl: &TreeDecl, tokens: &[Token], n: usize) -> Result<Vec<Node>, S
     let real_tokens: Vec<&Token> = plain.iter().filter(|t| !t.mark).collect();
     // The deepest node holding token `k - 1` and extra `t` (by spans: a token the grammar implies
     // has no leaf, but its node holds it): one holding token `k` too, or one a settling mark
-    // ended past `t`; and where among its children `t` goes: before the first that starts after it.
-    // A lost extra (of no width at token `k - 1`'s start, after it): the deepest node holding
-    // that token and the next.
+    // ended past `t`; and where among its children `t` goes: before the first that starts at or
+    // after it (for a zero-width lost extra) or after it.
     let between = |k: usize, t: &Token, lost: bool| -> (usize, usize) {
         let a = real_tokens[k - 1];
         let reach = if lost { real_tokens.get(k).map_or(t.end, |b| b.start + 1) } else { t.end };
@@ -1104,7 +1096,7 @@ pub fn nodes(decl: &TreeDecl, tokens: &[Token], n: usize) -> Result<Vec<Node>, S
             break;
         }
         let mut at = o + 1;
-        while at < o + out[o].size && (out[at].start < t.start || lost && out[at].start == t.start) {
+        while at < o + out[o].size && out[at].start < t.start {
             at += out[at].size.max(1);
         }
         (at, o)

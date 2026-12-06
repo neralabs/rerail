@@ -572,6 +572,10 @@ pub trait Sink<Out> {
     fn again(&mut self) -> bool {
         false
     }
+    /// Whether the caller's time or cancellation budget has been exhausted.
+    fn exhausted(&self) -> bool {
+        false
+    }
 }
 
 /// A sink's output kept aside, so that a parser writes through `Sink<()>`: its code is then one instance, compiled in
@@ -607,6 +611,9 @@ impl<T> Sink<()> for Kept<'_, T> {
     }
     fn again(&mut self) -> bool {
         self.sink.again()
+    }
+    fn exhausted(&self) -> bool {
+        self.sink.exhausted()
     }
 }
 

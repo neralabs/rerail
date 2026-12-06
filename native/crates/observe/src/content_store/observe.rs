@@ -520,8 +520,8 @@ impl Observer {
         let spelled = spellings(&dir);
         // Kept for later processes only where their journal reports from: under a root the store has a cursor for.
         // Elsewhere (phase 0's scratch outputs in the temporary directory) it is own for this process alone.
+        self.digested.1.retain(|p, _| !spelled.iter().any(|o| owned_by(o, p)));
         self.own.extend(spelled);
-        self.digested.1.clear();
         // Its root may be watched later in the run: then it is kept at the run's end (`flush`).
         if !self.reported(&dir) {
             self.unreported.push(dir);
@@ -548,7 +548,13 @@ impl Observer {
 
     /// Whether `path` is one of rerail's own files (decision 0284): this observer's or the process's.
     fn is_own(&self, path: &Path) -> bool {
-        self.own.iter().any(|o| owned_by(o, path)) || rerail_prof::code_rule_dsl::logic::profile::machine::<OwnFiles>().0.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
+        if self.own.iter().any(|o| owned_by(o, path)) {
+            return true;
+        }
+        if OWN_FILES_COUNT.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return false;
+        }
+        rerail_prof::code_rule_dsl::logic::profile::machine::<OwnFiles>().0.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
     }
 
     /// The kind and stat of an own file, asked of the system each time: no answer is kept (decision 0284).
@@ -569,6 +575,11 @@ impl Observer {
     /// `path` made absolute, as entries are kept.
     fn abs(&self, path: &Path) -> PathBuf {
         if path.is_absolute() { path.to_owned() } else { self.cwd.join(path) }
+    }
+
+    /// Zero-allocation `abs` when `path` is already absolute.
+    fn abs_cow<'a>(&self, path: &'a Path) -> std::borrow::Cow<'a, Path> {
+        if path.is_absolute() { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(self.cwd.join(path)) }
     }
 
     /// The entry kept for `path` (its root's answers read from the store first, `ensure`).
@@ -907,12 +918,13 @@ impl Observer {
     /// `digest` up to its read: the answer where none is needed, else the file to read and hash (`DigestRead::hash`,
     /// which needs no observer, so many files are read at once, outside its lock) and then record (`digest_read`).
     pub fn digest_step(&mut self, path: &Path) -> DigestStep {
-        let path = &self.abs(path);
+        let path_cow = self.abs_cow(path);
+        let path: &Path = path_cow.as_ref();
         if source::contains(path) {
             let Some(blob) = source::blob(path) else { return DigestStep::Answered(None) };
             let key = blob.key_bytes();
             if let Some(digest) = self.alias(&key) { return DigestStep::Answered(Some(digest)); }
-            return DigestStep::Read(DigestRead { path: path.clone(), stat: None, started: 0, known: None, blob: Some(key) });
+            return DigestStep::Read(DigestRead { path: path.to_path_buf(), stat: None, started: 0, known: None, blob: Some(key) });
         }
         if self.is_own(path) {
             return DigestStep::Answered(self.read(path).map(|(_, d)| d));
@@ -946,7 +958,7 @@ impl Observer {
             cache(&mut self.digested, self.open, self.flushes, path, None);
             return DigestStep::Answered(None);
         }
-        let read = |known, blob| DigestStep::Read(DigestRead { path: path.clone(), stat: Some(now), started, known, blob });
+        let read = |known, blob| DigestStep::Read(DigestRead { path: path.to_path_buf(), stat: Some(now), started, known, blob });
         if let Some(e) = self.known(path).filter(|e| e.kind == Kind::File && e.holds(&now)) {
             if !self.checks(path) {
                 self.counts.reused += 1;
@@ -2188,6 +2200,9 @@ const OWN_OUTPUT: &str = "own:";
 #[derive(Default)]
 struct OwnFiles(Mutex<Vec<PathBuf>>);
 
+/// Fast-path count of process-level `OwnFiles` entries so `is_own` avoids locking the mutex per file when empty.
+static OWN_FILES_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Names `path` as one of rerail's own files for every observer on the machine (decision 0284): it, what is under
 /// it, and every file named after it beside it (`<path>-wal`, `<path>.upkeep`) are outside the observer.
 pub fn own(path: &Path) {
@@ -2196,6 +2211,7 @@ pub fn own(path: &Path) {
     for p in spellings(path) {
         if !own.contains(&p) {
             own.push(p);
+            OWN_FILES_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }

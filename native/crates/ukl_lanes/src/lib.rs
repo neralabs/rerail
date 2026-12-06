@@ -170,14 +170,12 @@ pub trait Shape: Copy + Default + 'static {
     /// Each lane's `op` of `a` and `b` (`f` its scalar form): one vector instruction of several lanes where the
     /// target has the operation for the element ([`vector`]), so that lanes stay in vector registers.
     #[inline(always)]
-    fn bin<T: El, const N: usize>(op: Op2, a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> T) -> Self::R<T, N> {
-        let _ = op;
+    fn bin<const OP: u8, T: El, const N: usize>(a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> T) -> Self::R<T, N> {
         Self::map2(a, b, f)
     }
     /// Each lane's comparison `op` (`f` its scalar form), as [`Shape::bin`].
     #[inline(always)]
-    fn cmpo<T: El, const N: usize>(op: Cmp, a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> bool) -> Self::C<N> {
-        let _ = op;
+    fn cmpo<const OP: u8, T: El, const N: usize>(a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> bool) -> Self::C<N> {
         Self::cmp(a, b, f)
     }
     /// Each lane's truth (for a loop of the lanes, one at a time).
@@ -242,13 +240,13 @@ pub trait Shape: Copy + Default + 'static {
 
 /// Each lane's `a op b`, `a` and `b` of shapes `A` and `B`.
 #[inline(always)]
-fn zip<T: El, A: Shape, B: Shape, const N: usize>(a: A::R<T, N>, b: B::R<T, N>, op: Op2, f: impl Fn(T, T) -> T) -> [T; N] {
+fn zip<const OP: u8, T: El, A: Shape, B: Shape, const N: usize>(a: A::R<T, N>, b: B::R<T, N>, f: impl Fn(T, T) -> T) -> [T; N] {
     let (a, b) = (A::lanes::<T, N>(a), B::lanes::<T, N>(b));
     if !A::LANES && !B::LANES {
         let x = f(a[0], b[0]);
         return core::array::from_fn(|_| x);
     }
-    L::bin::<T, N>(op, a, b, f)
+    L::bin::<OP, T, N>(a, b, f)
 }
 
 /// One value for every lane.
@@ -289,7 +287,7 @@ impl Shape for U {
     }
     #[inline(always)]
     fn sub_to<T: El, O: Shape, const N: usize>(a: T, b: O::R<T, N>) -> <O::Plain as Shape>::R<T, N> {
-        <O::Plain as Shape>::of(zip::<T, U, O, N>(a, b, Op2::Sub, T::sub))
+        <O::Plain as Shape>::of(zip::<{ op::SUB }, T, U, O, N>(a, b, T::sub))
     }
     #[inline(always)]
     fn mul_to<T: El, O: Shape, const N: usize>(a: T, b: O::R<T, N>) -> <O::MulU as Shape>::R<T, N> {
@@ -401,27 +399,27 @@ impl Shape for L {
     }
     #[inline(always)]
     fn add_to<T: El, O: Shape, const N: usize>(a: [T; N], b: O::R<T, N>) -> [T; N] {
-        zip::<T, L, O, N>(a, b, Op2::Add, T::add)
+        zip::<{ op::ADD }, T, L, O, N>(a, b, T::add)
     }
     #[inline(always)]
     fn sub_to<T: El, O: Shape, const N: usize>(a: [T; N], b: O::R<T, N>) -> [T; N] {
-        zip::<T, L, O, N>(a, b, Op2::Sub, T::sub)
+        zip::<{ op::SUB }, T, L, O, N>(a, b, T::sub)
     }
     #[inline(always)]
     fn mul_to<T: El, O: Shape, const N: usize>(a: [T; N], b: O::R<T, N>) -> [T; N] {
-        zip::<T, L, O, N>(a, b, Op2::Mul, T::mul)
+        zip::<{ op::MUL }, T, L, O, N>(a, b, T::mul)
     }
     #[inline(always)]
     fn add_of<T: El, S: Shape, const N: usize>(a: S::R<T, N>, b: [T; N]) -> [T; N] {
-        zip::<T, S, L, N>(a, b, Op2::Add, T::add)
+        zip::<{ op::ADD }, T, S, L, N>(a, b, T::add)
     }
     #[inline(always)]
     fn sub_of<T: El, S: Shape, const N: usize>(a: S::R<T, N>, b: [T; N]) -> [T; N] {
-        zip::<T, S, L, N>(a, b, Op2::Sub, T::sub)
+        zip::<{ op::SUB }, T, S, L, N>(a, b, T::sub)
     }
     #[inline(always)]
     fn mul_of<T: El, S: Shape, const N: usize>(a: S::R<T, N>, b: [T; N]) -> [T; N] {
-        zip::<T, S, L, N>(a, b, Op2::Mul, T::mul)
+        zip::<{ op::MUL }, T, S, L, N>(a, b, T::mul)
     }
     #[inline(always)]
     fn lanes<T: El, const N: usize>(x: [T; N]) -> [T; N] {
@@ -448,12 +446,12 @@ impl Shape for L {
         core::array::from_fn(|i| (f(a[i], b[i]) as u32).wrapping_neg())
     }
     #[inline(always)]
-    fn bin<T: El, const N: usize>(op: Op2, a: [T; N], b: [T; N], f: impl Fn(T, T) -> T) -> [T; N] {
-        vector::bin(op, a, b).unwrap_or_else(|| core::array::from_fn(|i| f(a[i], b[i])))
+    fn bin<const OP: u8, T: El, const N: usize>(a: [T; N], b: [T; N], f: impl Fn(T, T) -> T) -> [T; N] {
+        vector::bin::<OP, T, N>(a, b).unwrap_or_else(|| core::array::from_fn(|i| f(a[i], b[i])))
     }
     #[inline(always)]
-    fn cmpo<T: El, const N: usize>(op: Cmp, a: [T; N], b: [T; N], f: impl Fn(T, T) -> bool) -> [u32; N] {
-        vector::cmp(op, a, b).unwrap_or_else(|| L::cmp(a, b, f))
+    fn cmpo<const OP: u8, T: El, const N: usize>(a: [T; N], b: [T; N], f: impl Fn(T, T) -> bool) -> [u32; N] {
+        vector::cmp::<OP, T, N>(a, b).unwrap_or_else(|| L::cmp(a, b, f))
     }
     #[inline(always)]
     fn sel<T: El, const N: usize>(c: [u32; N], a: [T; N], b: [T; N]) -> [T; N] {
@@ -480,13 +478,23 @@ impl Shape for L {
         let w = (b as u32).wrapping_neg();
         core::array::from_fn(|_| w)
     }
+    // The conditions' operations a loop over a copy, not `core::array::from_fn`: its guard and unwinding made each
+    // `&` of 8 lanes a call LLVM priced past inlining (13 calls in `label_parents`' loops, left to the compiler).
     #[inline(always)]
     fn cmap1<const N: usize>(a: [u32; N], f: impl Fn(u32) -> u32) -> [u32; N] {
-        core::array::from_fn(|i| f(a[i]))
+        let mut r = a;
+        for x in &mut r {
+            *x = f(*x);
+        }
+        r
     }
     #[inline(always)]
     fn cmap2<const N: usize>(a: [u32; N], b: [u32; N], f: impl Fn(u32, u32) -> u32) -> [u32; N] {
-        core::array::from_fn(|i| f(a[i], b[i]))
+        let mut r = a;
+        for i in 0..N {
+            r[i] = f(a[i], b[i]);
+        }
+        r
     }
     #[inline(always)]
     fn any<const N: usize>(c: [u32; N]) -> bool {
@@ -523,12 +531,12 @@ macro_rules! via_lanes {
             Self::of::<T, N>(L::sel(c, Self::lanes::<T, N>(a), Self::lanes::<T, N>(b)))
         }
         #[inline(always)]
-        fn bin<T: El, const N: usize>(op: Op2, a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> T) -> Self::R<T, N> {
-            Self::of::<T, N>(L::bin(op, Self::lanes::<T, N>(a), Self::lanes::<T, N>(b), f))
+        fn bin<const OP: u8, T: El, const N: usize>(a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> T) -> Self::R<T, N> {
+            Self::of::<T, N>(L::bin::<OP, T, N>(Self::lanes::<T, N>(a), Self::lanes::<T, N>(b), f))
         }
         #[inline(always)]
-        fn cmpo<T: El, const N: usize>(op: Cmp, a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> bool) -> [u32; N] {
-            L::cmpo(op, Self::lanes::<T, N>(a), Self::lanes::<T, N>(b), f)
+        fn cmpo<const OP: u8, T: El, const N: usize>(a: Self::R<T, N>, b: Self::R<T, N>, f: impl Fn(T, T) -> bool) -> [u32; N] {
+            L::cmpo::<OP, T, N>(Self::lanes::<T, N>(a), Self::lanes::<T, N>(b), f)
         }
         #[inline(always)]
         fn words<const N: usize>(c: [u32; N]) -> [u32; N] {
@@ -564,15 +572,15 @@ macro_rules! via_lanes {
         type MulOf<S: Shape> = L;
         #[inline(always)]
         fn add_of<T: El, S: Shape, const N: usize>(a: S::R<T, N>, b: Self::R<T, N>) -> [T; N] {
-            zip::<T, S, Self, N>(a, b, Op2::Add, T::add)
+            zip::<{ op::ADD }, T, S, Self, N>(a, b, T::add)
         }
         #[inline(always)]
         fn sub_of<T: El, S: Shape, const N: usize>(a: S::R<T, N>, b: Self::R<T, N>) -> [T; N] {
-            zip::<T, S, Self, N>(a, b, Op2::Sub, T::sub)
+            zip::<{ op::SUB }, T, S, Self, N>(a, b, T::sub)
         }
         #[inline(always)]
         fn mul_of<T: El, S: Shape, const N: usize>(a: S::R<T, N>, b: Self::R<T, N>) -> [T; N] {
-            zip::<T, S, Self, N>(a, b, Op2::Mul, T::mul)
+            zip::<{ op::MUL }, T, S, Self, N>(a, b, T::mul)
         }
         // Its own on the left: the right side's second dispatch (one value keeps it).
         type AddWith<O: Shape> = O::AddOf<Self>;
@@ -826,15 +834,15 @@ impl<T: El, S: Shape, const N: usize> V<T, S, N> {
     #[inline(always)]
     pub fn nz(self) -> C<Pl<S>, N> {
         let x = up::<S, Pl<S>, T, N>(self.0);
-        C(Pl::<S>::cmpo(Cmp::Ne, x, Pl::<S>::one(T::default()), |x, z| x != z))
+        C(Pl::<S>::cmpo::<{ cmp_op::NE }, T, N>(x, Pl::<S>::one(T::default()), |x, z| x != z))
     }
     #[inline(always)]
     pub fn min<B: Shape>(self, o: V<T, B, N>) -> V<T, J<S, B>, N> {
-        V(J::<S, B>::bin(Op2::Min, up::<S, J<S, B>, T, N>(self.0), up::<B, J<S, B>, T, N>(o.0), T::lmin))
+        V(J::<S, B>::bin::<{ op::MIN }, T, N>(up::<S, J<S, B>, T, N>(self.0), up::<B, J<S, B>, T, N>(o.0), T::lmin))
     }
     #[inline(always)]
     pub fn max<B: Shape>(self, o: V<T, B, N>) -> V<T, J<S, B>, N> {
-        V(J::<S, B>::bin(Op2::Max, up::<S, J<S, B>, T, N>(self.0), up::<B, J<S, B>, T, N>(o.0), T::lmax))
+        V(J::<S, B>::bin::<{ op::MAX }, T, N>(up::<S, J<S, B>, T, N>(self.0), up::<B, J<S, B>, T, N>(o.0), T::lmax))
     }
     #[inline(always)]
     pub fn mul_hi<B: Shape>(self, o: V<T, B, N>) -> V<T, J<S, B>, N> {
@@ -870,13 +878,13 @@ macro_rules! shiftop {
             type Output = V<T, J<A, B>, N>;
             #[inline(always)]
             fn $f(self, o: V<T, B, N>) -> Self::Output {
-                V(J::<A, B>::bin(Op2::$op, up::<A, J<A, B>, T, N>(self.0), up::<B, J<A, B>, T, N>(o.0), T::$f))
+                V(J::<A, B>::bin::<{ op::$op }, T, N>(up::<A, J<A, B>, T, N>(self.0), up::<B, J<A, B>, T, N>(o.0), T::$f))
             }
         }
     )*};
 }
 shiftop! {
-    Shl shl Shl; Shr shr Shr;
+    Shl shl SHL; Shr shr SHR;
 }
 // `+`, `-` and `*` keep a shape of known lanes where the other side is one value (`Shape::AddWith`).
 macro_rules! arith {
@@ -899,7 +907,7 @@ macro_rules! bitop {
             type Output = V<T, J<A, B>, N>;
             #[inline(always)]
             fn $f(self, o: V<T, B, N>) -> Self::Output {
-                V(J::<A, B>::bin(Op2::$op, up::<A, J<A, B>, T, N>(self.0), up::<B, J<A, B>, T, N>(o.0), T::$m))
+                V(J::<A, B>::bin::<{ op::$op }, T, N>(up::<A, J<A, B>, T, N>(self.0), up::<B, J<A, B>, T, N>(o.0), T::$m))
             }
         }
         impl<A: Shape, B: Shape, const N: usize> $tr<C<B, N>> for C<A, N> {
@@ -912,20 +920,20 @@ macro_rules! bitop {
     )*};
 }
 bitop! {
-    BitAnd bitand and And; BitOr bitor or Or; BitXor bitxor xor Xor;
+    BitAnd bitand and AND; BitOr bitor or OR; BitXor bitxor xor XOR;
 }
 impl<T: El, S: Shape, const N: usize> Neg for V<T, S, N> {
     type Output = V<T, Pl<S>, N>;
     #[inline(always)]
     fn neg(self) -> Self::Output {
-        V(Pl::<S>::bin(Op2::Sub, Pl::<S>::one(T::default()), up::<S, Pl<S>, T, N>(self.0), T::sub))
+        V(Pl::<S>::bin::<{ op::SUB }, T, N>(Pl::<S>::one(T::default()), up::<S, Pl<S>, T, N>(self.0), T::sub))
     }
 }
 impl<T: El, S: Shape, const N: usize> Not for V<T, S, N> {
     type Output = V<T, Pl<S>, N>;
     #[inline(always)]
     fn not(self) -> Self::Output {
-        V(Pl::<S>::bin(Op2::Xor, up::<S, Pl<S>, T, N>(self.0), Pl::<S>::one(T::default().not()), T::xor))
+        V(Pl::<S>::bin::<{ op::XOR }, T, N>(up::<S, Pl<S>, T, N>(self.0), Pl::<S>::one(T::default().not()), T::xor))
     }
 }
 impl<S: Shape, const N: usize> Not for C<S, N> {
@@ -942,12 +950,12 @@ macro_rules! cmpop {
             /// Each lane's comparison.
             #[inline(always)]
             pub fn $f<B: Shape>(self, o: V<T, B, N>) -> C<J<A, B>, N> {
-                C(J::<A, B>::cmpo(Cmp::$c, up::<A, J<A, B>, T, N>(self.0), up::<B, J<A, B>, T, N>(o.0), |x, y| x $op y))
+                C(J::<A, B>::cmpo::<{ cmp_op::$c }, T, N>(up::<A, J<A, B>, T, N>(self.0), up::<B, J<A, B>, T, N>(o.0), |x, y| x $op y))
             }
         )*}
     };
 }
-cmpop! { lt < Lt; le <= Le; gt > Gt; ge >= Ge; eq == Eq; ne != Ne; }
+cmpop! { lt < LT; le <= LE; gt > GT; ge >= GE; eq == EQ; ne != NE; }
 
 impl<S: Shape, const N: usize> C<S, N> {
     /// Whether a lane is true.
@@ -1344,39 +1352,39 @@ pub fn mask_words<const N: usize>(c: C<L, N>) -> [u32; N] {
     c.0
 }
 
-/// A lanes' operation of two elements ([`Shape::bin`]): its vector form's.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Op2 {
-    Add,
-    Sub,
-    Mul,
-    And,
-    Or,
-    Xor,
-    Shl,
-    Shr,
-    Min,
-    Max,
+/// A lanes' operation ([`Shape::bin`]), a const parameter, so that each call's Rust is its own operation's alone:
+/// `rerail-simd`'s chunk operations' numbers.
+pub mod op {
+    pub use rerail_simd::chunks::{ADD, AND, MAX, MIN, MUL, OR, SHL, SHR, SUB, XOR};
 }
 
-/// A lanes' comparison ([`Shape::cmpo`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Cmp {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
+/// A lanes' comparison ([`Shape::cmpo`]), a const parameter as [`op`]'s.
+pub mod cmp_op {
+    pub const EQ: u8 = 0;
+    pub const NE: u8 = 1;
+    pub const LT: u8 = 2;
+    pub const LE: u8 = 3;
+    pub const GT: u8 = 4;
+    pub const GE: u8 = 5;
 }
 
 /// The lanes' operations as vector instructions.
 pub mod vector;
 
+/// Hardware matrix units for UglyKL's 16×16 tile MMA (`ukl/matrix.h`): Apple/ARM SME2
+/// (`FMOPA`/`BFMOPA`/`SMOPA`/`BMOPA` on M4/M5), Apple AMX (`FMA32`/`MAC16` on M1–M3), and
+/// portable fallback.
+pub mod matrix;
+
 /// The UglyKL library's functions, generic over their elements, their arguments' shapes and the lanes (generated).
 pub mod lib_ukl;
 #[cfg(target_arch = "aarch64")]
 pub mod neon;
+/// AArch64's SVE2 operations of the kernels' Rust, NEON's names using SVE/SVE2 instructions
+/// (`umulh`, `smulh`, `cnt`, predicated `ld1w`/`st1w` gathers/scatters/masked loads, `compact`, `eor3`)
+/// on the shared 128-bit `v`/`z` register file, and the kernels' preludes at each width (`w{w}`).
+#[cfg(target_arch = "aarch64")]
+pub mod sve2;
 /// x86-64's operations of the kernels' Rust, NEON's names at AVX2's 8 lanes and AVX-512's 16 (decision 0747), and the
 /// kernels' preludes at each width there (`avx2_w{w}`, `avx512_w{w}`), as `neon`'s.
 #[cfg(target_arch = "x86_64")]
@@ -1385,8 +1393,8 @@ pub mod x86;
 /// and the kernels' preludes at each width there (`w{w}`), as `neon`'s.
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
-/// The operations of a register's lanes one at a time, which `x86` and `wasm` write alike.
-#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+/// The operations of a register's lanes one at a time, which `x86`, `wasm`, and `sve2` tests use.
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32", all(target_arch = "aarch64", test)))]
 mod each;
 
 #[cfg(test)]

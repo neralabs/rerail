@@ -2410,6 +2410,10 @@ impl Rel {
     }
     /// Rows `indexed..n` counted in the sketches; `pending` emptied (they are in the orders now).
     fn indexed_to_n(&mut self) {
+        if self.indexed == self.n {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let _reads_for = rerail_blocks::col::reads::tag(2);
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
         // Its live rows only: one killed before it is counted is never counted (`uncount_row`); every value is its
@@ -2451,6 +2455,12 @@ impl Rel {
     /// if its probes paid for it (`Index::settle`).
     fn set_delta(&mut self, lo: usize, hi: usize) {
         let w = self.wave + 1;
+        if self.n == 0 {
+            self.lo = lo;
+            self.hi = hi;
+            self.wave = w;
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
         // A delta of rows already in runs (a closure gone semi-naive from its seeds, `set_delta(0, n)` after the
@@ -2500,6 +2510,10 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
+        if self.n == 0 {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let profiled = crate::code_rule_dsl::logic::profile::on();
         for (i, ix) in self.idx.iter_mut().enumerate() {
@@ -7921,6 +7935,9 @@ pub enum Ver {
 pub struct View {
     held: Arc<rerail_exec::plan_at::held::HeldView>,
     orders: OnceLock<runs::Sorted>,
+    /// Zero-copy `Rows` wrapper when this whole identity view is backed by a `Facts` block (`in_block_made`),
+    /// allowing CPU join classes (`class_site::rel_rows`) to read block-backed views directly without bailing out.
+    block_rows: OnceLock<Option<Rows>>,
 }
 
 impl std::ops::Deref for View {
@@ -7937,7 +7954,24 @@ impl View {
     }
     /// A view the run bound (`plan_at::held::Held::bind`), held as setfix's.
     fn of_held(held: Arc<rerail_exec::plan_at::held::HeldView>) -> View {
-        View { held, orders: OnceLock::new() }
+        View { held, orders: OnceLock::new(), block_rows: OnceLock::new() }
+    }
+    /// Zero-copy `Rows` view of this view's underlying block when it is a whole, unfiltered identity projection of a
+    /// block-backed source (`in_block_made`), enabling CPU join classes to scan/probe it directly.
+    pub(super) fn block_rows(&self, k: usize) -> Option<&Rows> {
+        self.block_rows
+            .get_or_init(|| {
+                if !self.whole() || !self.eqs.is_empty() || self.cols.len() != k || !self.cols.iter().enumerate().all(|(i, &c)| i == c) {
+                    return None;
+                }
+                let ib = self.src.in_block_made()?;
+                if ib.dead != 0 {
+                    return None;
+                }
+                let part = ib.part?;
+                Some(Rows::of_parts(k, crate::code_rule_dsl::facts::rows::Life::default(), vec![part]))
+            })
+            .as_ref()
     }
     /// The run's record of it, shared.
     pub fn held(&self) -> &Arc<rerail_exec::plan_at::held::HeldView> {
@@ -8177,7 +8211,7 @@ impl View {
                 let all: &[usize] = &self.cols;
                 let mut got = vec![0i64; all.len()];
                 for row in rows {
-                    self.src.row_at(row, all, &mut got);
+                    self.src.row_at_memo(row, all, &mut got, &mut cursor.hint[0]);
                     let mut vals = [0i64; READ];
                     for c in 0..all.len() {
                         if need >> c & 1 != 0 {
@@ -8239,8 +8273,9 @@ impl View {
             return;
         }
         let eqs = &self.eqs;
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
         self.src.lookup_each(self.cols[c], &[v], &mut |r| {
-            if eqs.iter().all(|&(c, v)| self.src.value(r, c) == v) {
+            if eqs.iter().all(|&(c, v)| self.src.value_memo(r, c, &mut memo) == v) {
                 each(r as u32);
             }
         });
@@ -9212,8 +9247,82 @@ pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, type
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
-    holds_sorted(conn, table, InRel::of_cells(cells, n, types));
+    holds_sorted(conn, table, InRel::of_cells_unsorted_flag(cells, n, types, false));
     Ok(())
+}
+
+/// Like `retain_cells`, and also computes column sketches in-place (attaching them to the `InRel`) and returns the
+/// relation's `Live` statistics directly — avoiding a redundant `stated_sorted` pass and a full `measured()` HashMap
+/// pass over every column on form outputs.
+pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<(usize, Live)> {
+    let conn = conn.db();
+    let k = types.len();
+    if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
+    let n = sort_cells(cells.as_mut_slice(), k);
+    cells.truncate(n * k);
+    let mut sketches: Vec<Sketch> = Vec::with_capacity(k);
+    if n > 0 {
+        let flat = cells.as_slice();
+        // Column 0 is already sorted by `sort_cells`: count exact NDV in one unhashed pass, pre-size the bloom
+        // filter once (`Sketch::expecting(2 * ndv)` — zero `grow()` pass!), and hash each distinct run once via
+        // `add_n_by`.
+        let mut ndv0 = 1usize;
+        let mut prev0 = flat[0];
+        for i in 1..n {
+            let v = flat[i * k];
+            if v != prev0 {
+                ndv0 += 1;
+                prev0 = v;
+            }
+        }
+        let mut sk0 = Sketch::expecting(ndv0.saturating_mul(2));
+        with_stat_hash(false, |stat| {
+            let mut cur = flat[0];
+            let mut run = 1u64;
+            for i in 1..n {
+                let v = flat[i * k];
+                if v == cur {
+                    run += 1;
+                } else {
+                    sk0.add_n_by(cur, run, stat);
+                    cur = v;
+                    run = 1;
+                }
+            }
+            sk0.add_n_by(cur, run, stat);
+        });
+        sketches.push(sk0);
+        // Remaining columns `1..k`: collapse consecutive equal runs (common on sorted `(col0, col1)` pairs and
+        // low-NDV columns) and pre-size/fit to avoid redundant second-pass re-hashing.
+        for c in 1..k {
+            let mut sk = Sketch::expecting(n.min(4096));
+            with_stat_hash(false, |stat| {
+                let mut cur = flat[c];
+                let mut run = 1u64;
+                for i in 1..n {
+                    let v = flat[i * k + c];
+                    if v == cur {
+                        run += 1;
+                    } else {
+                        sk.add_n_by(cur, run, stat);
+                        cur = v;
+                        run = 1;
+                    }
+                }
+                sk.add_n_by(cur, run, stat);
+            });
+            sk.grow(|| (0..n).map(|i| flat[i * k + c]));
+            sk.fit();
+            sketches.push(sk);
+        }
+    } else {
+        sketches.resize_with(k, Sketch::default);
+    }
+    let live = live_from(n, n, &sketches);
+    let mut rel = InRel::of_cells_unsorted_flag(cells, n, types, false);
+    Arc::get_mut(&mut rel).expect("a new relation").sketches = sketches;
+    holds_sorted(conn, table, rel);
+    Ok((n, live))
 }
 
 /// Sorts `cells`' rows of `k` cells and moves each row once to the front: the rows kept.
@@ -9239,11 +9348,15 @@ fn holds_sorted(conn: impl Scoped, table: &str, mut rel: Arc<InRel>) {
 fn sort_cells(cells: &mut [i64], k: usize) -> usize {
     fn sorted<const K: usize>(cells: &mut [i64]) -> usize {
         let (rows, _) = cells.as_chunks_mut::<K>();
-        rows.sort_unstable();
+        if !rows.is_sorted() {
+            rows.sort_unstable();
+        }
         let mut n = 0;
         for i in 0..rows.len() {
             if n == 0 || rows[i] != rows[n - 1] {
-                rows[n] = rows[i];
+                if n != i {
+                    rows[n] = rows[i];
+                }
                 n += 1;
             }
         }
@@ -9554,6 +9667,12 @@ impl InRel {
     pub fn types(&self) -> &[u8] {
         &self.types
     }
+    /// If this relation is an unfiltered zero-copy view of a source (no dead rows, no equality filters, no row-id
+    /// subset), returns its underlying source and projected column indexes.
+    pub fn plain_view(&self) -> Option<(&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, &[usize])> {
+        let v = self.view.as_ref()?;
+        (self.ndead == 0 && v.eqs.is_empty() && v.ids.is_none()).then_some((&v.src, v.cols.as_slice()))
+    }
     /// A relation of `rows` (each of `types.len()` values), for one a run left in a table rather than in the engine.
     pub fn flat(rows: &[Vector<i64>], types: Vec<u8>) -> Arc<InRel> {
         let flat: Vector<i64> = rows.iter().flat_map(|r| r.iter().copied()).collect();
@@ -9561,9 +9680,12 @@ impl InRel {
     }
     /// A relation of `n` rows given flat, `types.len()` cells each, held where they lie.
     pub fn of_cells(flat: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
+        Self::of_cells_unsorted_flag(flat, n, types, true)
+    }
+    fn of_cells_unsorted_flag(flat: Vector<i64>, n: usize, types: Vec<u8>, scan_sorted: bool) -> Arc<InRel> {
         let k = types.len();
         let rows = Rows::frozen(k, flat, n);
-        let sorted = stated_sorted(&rows, k, n);
+        let sorted = if scan_sorted { stated_sorted(&rows, k, n) } else { runs::Sorted::no_rows() };
         Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a
@@ -10643,6 +10765,19 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
+        if rel.n == 0 && rel.from.is_none() {
+            return InRel {
+                vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: 0,
+                rows: Rows::new(rel.k), view: None, base: false, types: rel.types, syms: rel.syms,
+                stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(),
+                sorted: runs::Sorted::no_rows(), sketches: rel.sketches, serves: rel.serves,
+                dead: rel.dead, ndead: 0, summaries: rel.summaries, measured: Default::default(),
+                ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(),
+                tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(),
+                name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(),
+                level: rel.level, stats: rel.stats, record: None,
+            };
+        }
         {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its rows' orders finished (index_rest)".into());
             rel.index_rest();
@@ -11587,7 +11722,7 @@ impl InRel {
     /// them in place by. `None` where some row is not known so.
     /// The longest column list its rows lie in order on whole (`lies_on` answers a key whose columns are a prefix of
     /// it): what the join search prices a key's read in place by (`serving::Shapes`).
-    fn lying_lead(&self) -> Vec<usize> {
+    pub(super) fn lying_lead(&self) -> Vec<usize> {
         let n = self.n as u32;
         let Some(lying) = (n > 0).then(|| self.sorted.lying(0, n)).flatten() else { return Vec::new() };
         let whole = |len: usize| self.sorted.within(&lying[..len], 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() == u64::from(n);

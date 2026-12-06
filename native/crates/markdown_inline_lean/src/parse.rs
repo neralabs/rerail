@@ -861,9 +861,11 @@ impl<'a> P<'a> {
                     T::P(b'<') => {
                         // Text, or a tag (hidden here).
                         self.leaf(&mut w, K::TLt, t.s, t.e);
-                        let mut tag = w.clone();
-                        tag.f.push(F::Tag { st: Tg::Open0, hidden: true });
-                        out.push(tag);
+                        if self.src.get(t.e).is_some_and(|&c| c == b'/' || word_char(c)) {
+                            let mut tag = w.clone();
+                            tag.f.push(F::Tag { st: Tg::Open0, hidden: true });
+                            out.push(tag);
+                        }
                     }
                     T::P(c) => self.leaf(&mut w, punct(c), t.s, t.e),
                     _ => return,
@@ -930,9 +932,12 @@ impl<'a> P<'a> {
                 self.open(&mut w, s);
                 self.leaf(&mut w, K::EmphasisDelimiter, s, e);
                 if d != D::Tilde {
-                    let mut strong = w.clone();
-                    strong.f.push(F::Strong { d, closing: false, no_link });
-                    out.push(strong);
+                    let delim = if d == D::Star { b'*' } else { b'_' };
+                    if self.src.get(e) == Some(&delim) {
+                        let mut strong = w.clone();
+                        strong.f.push(F::Strong { d, closing: false, no_link });
+                        out.push(strong);
+                    }
                 }
                 w.f.push(F::Emph { d, inner: false, no_link });
                 w.f.push(F::Seq { excl: Some(d), no_link, any: false });
@@ -997,8 +1002,10 @@ impl<'a> P<'a> {
                     short.score += if image { 30 } else { 10 };
                     out.push(short);
                 }
-                *Self::top(&mut w) = F::After { image };
-                out.push(w);
+                if matches!(self.src.get(e), Some(b'(' | b'[')) {
+                    *Self::top(&mut w) = F::After { image };
+                    out.push(w);
+                }
             }
             T::P(b']')
                 if !no_link => {
@@ -1012,14 +1019,21 @@ impl<'a> P<'a> {
                 // Text, or an image's or a tag's start.
                 let mut w = Self::next(v, t);
                 self.elem(&mut w, s);
-                let mut start = w.clone();
+                let can_start = if c == b'!' {
+                    self.src.get(e) == Some(&b'[')
+                } else {
+                    self.src.get(e).is_some_and(|&b| b == b'/' || word_char(b))
+                };
+                if can_start {
+                    let mut start = w.clone();
+                    self.open(&mut start, s);
+                    self.leaf(&mut start, punct(c), s, e);
+                    start.f.push(if c == b'!' { F::Bang } else { F::Tag { st: Tg::Open0, hidden: false } });
+                    out.push(start);
+                }
                 self.leaf(&mut w, punct(c), s, e);
                 w.last = x::LTP;
                 out.push(w);
-                self.open(&mut start, s);
-                self.leaf(&mut start, punct(c), s, e);
-                start.f.push(if c == b'!' { F::Bang } else { F::Tag { st: Tg::Open0, hidden: false } });
-                out.push(start);
             }
             T::P(c) => {
                 let mut w = Self::next(v, t);

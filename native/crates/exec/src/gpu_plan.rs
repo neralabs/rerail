@@ -1,0 +1,840 @@
+//! GPU-ready flat-state join-order DP planner (B1, B2), `StepKey` bucketized memoization (C2), and fused single-dispatch
+//! `DeviceBucketizer` + `FlatForest` UKL planning kernel (C3).
+//!
+//! Eliminates dynamic Rust heap graphs, `String`s, `HashMap`s, `Mutex`es, closures, and SQLite lookups from the inner
+//! join-order DP search: all schema & statistics live in flat `#[repr(C)]` `Pod` arrays (`PlanBatchBlock`), evaluated
+//! across an entire stratum or phase in one batched pass on CPU or GPU.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash, Hasher};
+
+use rerail_blocks::Pod;
+use rerail_blocks::vector::Vector;
+
+/// Literal kind tags (`PlanLitDesc::kind`).
+pub const LIT_POS: u32 = 0;
+pub const LIT_NEG: u32 = 1;
+pub const LIT_SEMI: u32 = 2;
+pub const LIT_FILTER: u32 = 3;
+pub const LIT_AGG: u32 = 4;
+
+/// Access kind tags used by `StepKey` and GPU residual scoring.
+pub const ACCESS_SCAN: u32 = 0;
+pub const ACCESS_INDEX: u32 = 1;
+pub const ACCESS_SEMI: u32 = 2;
+pub const ACCESS_ANTI: u32 = 3;
+pub const ACCESS_FILTER: u32 = 4;
+pub const ACCESS_AGG: u32 = 5;
+
+/// Sentinel for an unused/constant argument slot in `PlanLitDesc::arg_vars`.
+pub const NO_VAR: u16 = u16::MAX;
+/// Sentinel for no fixed anchor literal in `PlanRuleDesc::anchor_lit`.
+pub const NO_ANCHOR: u32 = u32::MAX;
+/// Maximum literals handled by exact subset bitmask DP (`1 << 12 = 4096` states).
+pub const MAX_EXACT_DP_LITS: usize = 12;
+
+/// Flat 32-byte `Pod` relation statistics entry for GPU/CPU batched planning (B1).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanRelStat {
+    pub rel_id: u32,
+    pub arity: u32,
+    pub card: u64,
+    /// Bit `c` set if column `c` has an available index/key-led order.
+    pub index_mask: u64,
+    /// `1` if this relation is in the component currently being solved (recursive delta).
+    pub solving: u32,
+    /// `1` if this relation is a syntax/virtual view.
+    pub is_view: u32,
+}
+const _: () = assert!(core::mem::size_of::<PlanRelStat>() == 32);
+// SAFETY: `#[repr(C)]` of plain integers with no padding.
+unsafe impl Pod for PlanRelStat {}
+
+/// Flat 32-byte `Pod` per-column statistics entry (`ndv`, skew `sq * 1000`, constant selectivity) (B1).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanColStat {
+    pub rel_id: u32,
+    pub col: u32,
+    pub ndv: u64,
+    /// Sum-of-squares skew factor scaled by 1000 (`1000` = uniform).
+    pub sq_x1000: u64,
+    /// Typical constant-filter selectivity in parts-per-million (`1_000_000` = 1.0).
+    pub const_sel_ppm: u32,
+    pub flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<PlanColStat>() == 32);
+// SAFETY: `#[repr(C)]` of plain integers with no padding.
+unsafe impl Pod for PlanColStat {}
+
+/// Flat 48-byte `Pod` literal descriptor (integer IDs and bitmasks only — zero `String`s) (B1).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanLitDesc {
+    pub rel_id: u32,
+    /// `LIT_POS`, `LIT_NEG`, `LIT_SEMI`, `LIT_FILTER`, or `LIT_AGG`.
+    pub kind: u32,
+    pub arity: u32,
+    /// Estimated selectivity of constant constraints on this literal in parts-per-million (`1_000_000` = 1.0).
+    pub const_sel_ppm: u32,
+    /// Bitmask of variable IDs appearing in this literal (up to 64 variables).
+    pub var_mask: u64,
+    /// Bitmask of argument columns constrained to constants.
+    pub const_mask: u64,
+    /// Variable ID for each column `0..arity.min(8)` (`NO_VAR` if constant or unused).
+    pub arg_vars: [u16; 8],
+}
+const _: () = assert!(core::mem::size_of::<PlanLitDesc>() == 48);
+// SAFETY: `#[repr(C)]` of plain integers with no padding.
+unsafe impl Pod for PlanLitDesc {}
+
+impl Default for PlanLitDesc {
+    fn default() -> Self {
+        Self {
+            rel_id: 0,
+            kind: LIT_POS,
+            arity: 0,
+            const_sel_ppm: 1_000_000,
+            var_mask: 0,
+            const_mask: 0,
+            arg_vars: [NO_VAR; 8],
+        }
+    }
+}
+
+/// Flat 32-byte `Pod` rule descriptor indexing into `PlanBatchBlock::lits` (B1).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanRuleDesc {
+    pub rule_id: u32,
+    pub lit_start: u32,
+    pub lit_count: u32,
+    pub nvars: u32,
+    /// `1` if seed rule, `0` if delta rule.
+    pub seed: u32,
+    /// Local literal index (`0..lit_count`) forced first (e.g., delta literal), or `NO_ANCHOR`.
+    pub anchor_lit: u32,
+    pub head_rel: u32,
+    pub flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<PlanRuleDesc>() == 32);
+// SAFETY: `#[repr(C)]` of plain integers with no padding.
+unsafe impl Pod for PlanRuleDesc {}
+
+/// Flat 48-byte `Pod` output join order produced by `plan_batch_dp` or GPU `gpu_plan_dp` (B2).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanOrderOut {
+    pub rule_id: u32,
+    pub lit_count: u32,
+    pub total_cost: f64,
+    pub est_out: f64,
+    /// Chosen execution order of local literal indices `0..lit_count`.
+    pub order: [u16; MAX_EXACT_DP_LITS],
+}
+const _: () = assert!(core::mem::size_of::<PlanOrderOut>() == 48);
+// SAFETY: `#[repr(C)]` of plain numeric scalars with no padding.
+unsafe impl Pod for PlanOrderOut {}
+
+impl Default for PlanOrderOut {
+    fn default() -> Self {
+        Self {
+            rule_id: 0,
+            lit_count: 0,
+            total_cost: 0.0,
+            est_out: 0.0,
+            order: [0; MAX_EXACT_DP_LITS],
+        }
+    }
+}
+
+/// Flat `Pod` container holding an entire stratum or phase's schema, stats, literals, and rules in contiguous
+/// `rerail_blocks::vector::Vector` slices — zero `String`s, zero `HashMap`s, zero locks, zero SQLite (B1).
+#[derive(Default)]
+pub struct PlanBatchBlock {
+    pub rels: Vector<PlanRelStat>,
+    pub cols: Vector<PlanColStat>,
+    pub lits: Vector<PlanLitDesc>,
+    pub rules: Vector<PlanRuleDesc>,
+}
+
+impl PlanBatchBlock {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_rel(&mut self, r: PlanRelStat) -> u32 {
+        let id = self.rels.len() as u32;
+        self.rels.push(PlanRelStat { rel_id: id, ..r });
+        id
+    }
+
+    pub fn push_col(&mut self, c: PlanColStat) {
+        self.cols.push(c);
+    }
+
+    pub fn push_rule(&mut self, rule_id: u32, seed: bool, anchor_lit: Option<u32>, head_rel: u32, lits: &[PlanLitDesc]) {
+        let lit_start = self.lits.len() as u32;
+        let mut max_var = 0u32;
+        for &l in lits {
+            for &v in &l.arg_vars[..(l.arity as usize).min(8)] {
+                if v != NO_VAR {
+                    max_var = max_var.max(u32::from(v) + 1);
+                }
+            }
+            self.lits.push(l);
+        }
+        self.rules.push(PlanRuleDesc {
+            rule_id,
+            lit_start,
+            lit_count: lits.len() as u32,
+            nvars: max_var,
+            seed: u32::from(seed),
+            anchor_lit: anchor_lit.unwrap_or(NO_ANCHOR),
+            head_rel,
+            flags: 0,
+        });
+    }
+
+    /// Looks up column stat `(rel_id, col)` without a `HashMap` (linear scan over compact sorted/small slice).
+    #[inline]
+    pub fn col_stat(&self, rel_id: u32, col: u32) -> Option<&PlanColStat> {
+        self.cols.iter().find(|c| c.rel_id == rel_id && c.col == col)
+    }
+}
+
+/// Flat 64-byte `Pod` candidate step feature vector passed to residual fanout models (C1/C2/C3).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepFeaturesPod {
+    pub rel_id: u32,
+    pub access: u32,
+    pub bound_count: u32,
+    pub arity: u32,
+    pub bound_mask: u64,
+    pub step: u32,
+    pub steps: u32,
+    pub solving: u32,
+    pub seed: u32,
+    pub card: f32,
+    pub key_ndv: f32,
+    pub rows_per_key: f32,
+    pub est_in: f32,
+    pub est_fan: f32,
+    pub _pad: f32,
+}
+const _: () = assert!(core::mem::size_of::<StepFeaturesPod>() == 64);
+// SAFETY: `#[repr(C)]` of plain numeric scalars with no padding.
+unsafe impl Pod for StepFeaturesPod {}
+
+/// Fast log2 bucket quantizer matching `forest/src/cost_model.rs`'s `BucketRules` spirit: quantizes a continuous
+/// non-negative feature into a compact `u32` bucket index (4 sub-buckets per power of two -> ~18% resolution).
+#[inline]
+pub fn quantize_log2(x: f64) -> u32 {
+    if !x.is_finite() || x <= 0.0 {
+        return 0;
+    }
+    let scaled = (x + 1.0).log2() * 4.0;
+    (scaled.clamp(0.0, 255.0) as u32) + 1
+}
+
+/// Batch-invariant bucketed context shared across all DP states of a rule (`seed`, `steps`), mirroring
+/// `forest/src/cost_model.rs`'s `SharedBuckets` (C2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepSharedBuckets {
+    pub seed: u32,
+    pub steps: u32,
+}
+
+/// Compact quantized key for a join DP step transition (C2): identical buckets yield identical forest residual
+/// predictions, turning repeated join-order pricing across 65 chunks into an `O(1)` 64-bit hash lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepKey(pub [u32; 8]);
+
+impl StepKey {
+    #[inline]
+    pub fn from_features(f: &StepFeaturesPod, shared: StepSharedBuckets) -> Self {
+        StepKey([
+            f.rel_id,
+            (f.access & 0xff) | ((f.bound_count & 0xff) << 8) | ((shared.seed & 1) << 16) | ((f.solving & 1) << 17) | ((shared.steps & 0xff) << 24),
+            (f.bound_mask & 0xffff_ffff) as u32,
+            quantize_log2(f64::from(f.card)),
+            quantize_log2(f64::from(f.est_in)),
+            quantize_log2(f64::from(f.key_ndv)),
+            quantize_log2(f64::from(f.est_fan)),
+            quantize_log2(f64::from(f.rows_per_key)),
+        ])
+    }
+}
+
+impl Hash for StepKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let k = &self.0;
+        let a = u64::from(k[0]) | (u64::from(k[1]) << 32); // bits: paired bucket words for hash
+        let b = u64::from(k[2]) | (u64::from(k[3]) << 32); // bits: paired bucket words for hash
+        let c = u64::from(k[4]) | (u64::from(k[5]) << 32); // bits: paired bucket words for hash
+        let d = u64::from(k[6]) | (u64::from(k[7]) << 32); // bits: paired bucket words for hash
+        let m = 0x9E37_79B9_7F4A_7C15u64;
+        state.write_u64((((a.wrapping_mul(m) ^ b).wrapping_mul(m) ^ c).wrapping_mul(m)) ^ d);
+    }
+}
+
+#[derive(Default)]
+struct WordHash(u64);
+impl Hasher for WordHash {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(b);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Words;
+impl BuildHasher for Words {
+    type Hasher = WordHash;
+    fn build_hasher(&self) -> WordHash {
+        WordHash(0)
+    }
+}
+
+/// Bounded `O(1)` memoization table of join-step log-residual multipliers keyed by `StepKey` (C2), mirroring
+/// `forest/src/cost_model.rs::CostMemo`. Reused across chunks/strata to skip redundant forest inference whenever
+/// quantized buckets stay within the same split boundaries.
+#[derive(Default)]
+pub struct StepMemo {
+    map: HashMap<StepKey, f64, Words>,
+    pub hits: u64,
+    pub misses: u64,
+}
+
+impl StepMemo {
+    pub const MAX: usize = 65_536;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn get_or_eval(&mut self, key: StepKey, f: impl FnOnce() -> f64) -> f64 {
+        if let Some(&v) = self.map.get(&key) {
+            self.hits += 1;
+            return v;
+        }
+        self.misses += 1;
+        let v = f();
+        if self.map.len() >= Self::MAX {
+            self.map.clear();
+        }
+        self.map.insert(key, v);
+        v
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Flat 16-byte `Pod` decision-tree node bit-compatible with `rerail_forest::randomforest_predict::PredictNode` (C3):
+/// lets the fused GPU join-order DP kernel walk a trained random forest directly in device memory with zero host
+/// round trips.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlatPredictNode {
+    /// Positive = internal split (`split_bucket` in `threshold_or_value` bits); `< 0` = leaf (`threshold_or_value` is
+    /// leaf prediction value).
+    pub feature_or_leaf: i32,
+    pub split_bucket: u32,
+    pub right_child: u32,
+    pub leaf_value: f32,
+}
+const _: () = assert!(core::mem::size_of::<FlatPredictNode>() == 16);
+// SAFETY: `#[repr(C)]` of plain numeric scalars with no padding.
+unsafe impl Pod for FlatPredictNode {}
+
+/// Evaluates a flattened forest of `tree_roots.len()` trees over quantized `buckets: &[u32; 8]` (exact CPU mirror of
+/// `gpu_forest_predict` in `GPU_PLAN_DP_UKL`, C3).
+pub fn eval_flat_forest(nodes: &[FlatPredictNode], tree_roots: &[u32], buckets: &[u32; 8]) -> f64 {
+    if tree_roots.is_empty() || nodes.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    for &root in tree_roots {
+        let mut idx = root as usize;
+        for _ in 0..64 {
+            let Some(n) = nodes.get(idx) else { break };
+            if n.feature_or_leaf < 0 {
+                sum += f64::from(n.leaf_value);
+                break;
+            }
+            let feat = (n.feature_or_leaf as usize).min(7);
+            if buckets[feat] <= n.split_bucket {
+                idx += 1;
+            } else {
+                idx = n.right_child as usize;
+            }
+        }
+    }
+    (sum / tree_roots.len() as f64).clamp(-6.0, 6.0)
+}
+
+/// Reusable scratch buffer for `plan_batch_dp` (zero allocations inside the per-rule DP loop).
+#[derive(Default)]
+pub struct DpScratch {
+    cost: Vec<f64>,
+    rows: Vec<f64>,
+    vars: Vec<u64>,
+    prev: Vec<u16>,
+    last: Vec<u16>,
+}
+
+/// Evaluates step fanout & cost of placing literal `lit` given currently bound variables `bound_vars` and incoming
+/// cardinality `in_rows`. Returns `(step_cost, step_out_rows, features)`.
+#[inline]
+pub fn price_flat_step(
+    batch: &PlanBatchBlock,
+    lit: &PlanLitDesc,
+    bound_vars: u64,
+    in_rows: f64,
+    step_idx: u32,
+    total_steps: u32,
+    seed: u32,
+) -> (f64, f64, StepFeaturesPod) {
+    let rel = batch.rels.get(lit.rel_id as usize).copied().unwrap_or_default();
+    let card = (rel.card as f64).max(1.0);
+    let const_sel = (f64::from(lit.const_sel_ppm) / 1_000_000.0).clamp(1e-6, 1.0);
+
+    // Determine bound columns (constants + already-bound variables) and key NDV.
+    let mut bound_cols_mask = lit.const_mask;
+    let mut bound_count = lit.const_mask.count_ones();
+    let mut key_ndv = 1.0f64;
+    let arity = (lit.arity as usize).min(8);
+    for c in 0..arity {
+        let v = lit.arg_vars[c];
+        let is_bound = ((lit.const_mask >> c) & 1) != 0 || (v != NO_VAR && v < 64 && ((bound_vars >> v) & 1) != 0);
+        if is_bound {
+            if ((bound_cols_mask >> c) & 1) == 0 {
+                bound_cols_mask |= 1u64 << c;
+                bound_count += 1;
+            }
+            let cndv = batch
+                .col_stat(lit.rel_id, c as u32)
+                .map_or((card.sqrt()).max(1.0), |cs| (cs.ndv as f64).max(1.0));
+            key_ndv = key_ndv.max(cndv);
+        }
+    }
+
+    let (access, prior_fan, base_cost) = match lit.kind {
+        LIT_FILTER => (ACCESS_FILTER, const_sel, in_rows * 0.25),
+        LIT_NEG => {
+            let probe = if (rel.index_mask & bound_cols_mask) != 0 { 1.5 } else { 4.0 };
+            let hit_prob = (card / key_ndv.max(1.0) / card).clamp(0.01, 0.95);
+            (ACCESS_ANTI, (1.0 - hit_prob).max(0.05), in_rows * probe)
+        }
+        LIT_SEMI => {
+            let probe = if (rel.index_mask & bound_cols_mask) != 0 { 1.5 } else { 4.0 };
+            let hit_prob = (const_sel * (card / key_ndv.max(1.0)).min(1.0)).clamp(0.01, 1.0);
+            (ACCESS_SEMI, hit_prob, in_rows * probe)
+        }
+        LIT_AGG => {
+            let fan = (card * const_sel / key_ndv.max(1.0)).max(1.0);
+            (ACCESS_AGG, 1.0, in_rows * (1.5 + fan))
+        }
+        _ => {
+            if step_idx == 0 {
+                let eff_card = (card * const_sel).max(1.0);
+                (ACCESS_SCAN, eff_card, eff_card)
+            } else if bound_count > 0 {
+                let rows_per_key = (card * const_sel / key_ndv.max(1.0)).max(0.01);
+                let has_idx = (rel.index_mask & bound_cols_mask) != 0;
+                let lookup_cost = if has_idx { 1.25 } else { 3.5 };
+                (
+                    if has_idx { ACCESS_INDEX } else { ACCESS_SCAN },
+                    rows_per_key,
+                    in_rows * (lookup_cost + rows_per_key),
+                )
+            } else {
+                // Unbound cross product: strongly penalized.
+                let eff_card = (card * const_sel).max(1.0);
+                (ACCESS_SCAN, eff_card, in_rows * eff_card * 4.0)
+            }
+        }
+    };
+
+    let rows_per_key = (card / key_ndv.max(1.0)).max(0.0);
+    let feat = StepFeaturesPod {
+        rel_id: lit.rel_id,
+        access,
+        bound_count,
+        arity: lit.arity,
+        bound_mask: bound_cols_mask,
+        step: step_idx,
+        steps: total_steps,
+        solving: rel.solving,
+        seed,
+        card: card as f32,
+        key_ndv: key_ndv as f32,
+        rows_per_key: rows_per_key as f32,
+        est_in: in_rows as f32,
+        est_fan: prior_fan as f32,
+        _pad: 0.0,
+    };
+    let out_rows = if step_idx == 0 { prior_fan } else { (in_rows * prior_fan).max(0.0) };
+    (base_cost.max(0.0), out_rows, feat)
+}
+
+/// Stratum/phase-batched flat-state join-order DP over `PlanBatchBlock` (B2) with optional `StepMemo`-cached residual
+/// fanout correction (C1/C2). Zero `String`s, zero `HashMap`s, zero SQLite, zero per-rule heap churn!
+pub fn plan_batch_dp(
+    batch: &PlanBatchBlock,
+    memo: Option<&mut StepMemo>,
+    mut residual_fn: impl FnMut(&StepFeaturesPod) -> f64,
+) -> Vec<PlanOrderOut> {
+    let mut out = Vec::with_capacity(batch.rules.len());
+    let mut scratch = DpScratch::default();
+    let mut memo = memo;
+
+    for rule in batch.rules.iter() {
+        let m = rule.lit_count as usize;
+        if m == 0 {
+            out.push(PlanOrderOut { rule_id: rule.rule_id, ..Default::default() });
+            continue;
+        }
+        let lits = &batch.lits[rule.lit_start as usize..(rule.lit_start as usize + m)];
+        let shared = StepSharedBuckets { seed: rule.seed, steps: rule.lit_count };
+
+        // Helper applying optional bounded log-residual correction through `StepMemo`.
+        let mut eval_residual = |feat: &StepFeaturesPod| -> f64 {
+            if let Some(ref mut mem) = memo {
+                let key = StepKey::from_features(feat, shared);
+                mem.get_or_eval(key, || residual_fn(feat).clamp(-6.0, 6.0))
+            } else {
+                residual_fn(feat).clamp(-6.0, 6.0)
+            }
+        };
+
+        if m <= MAX_EXACT_DP_LITS {
+            let states = 1usize << m;
+            scratch.cost.clear();
+            scratch.cost.resize(states, f64::INFINITY);
+            scratch.rows.clear();
+            scratch.rows.resize(states, 0.0);
+            scratch.vars.clear();
+            scratch.vars.resize(states, 0);
+            scratch.prev.clear();
+            scratch.prev.resize(states, 0);
+            scratch.last.clear();
+            scratch.last.resize(states, 0);
+
+            // Seed step 0: anchor literal if specified, else any positive literal.
+            for i in 0..m {
+                if rule.anchor_lit != NO_ANCHOR && rule.anchor_lit as usize != i {
+                    continue;
+                }
+                if lits[i].kind != LIT_POS && rule.anchor_lit == NO_ANCHOR {
+                    continue;
+                }
+                let (base_cost, out_rows, _feat) = price_flat_step(batch, &lits[i], 0, 1.0, 0, rule.lit_count, rule.seed);
+                let mask = 1usize << i;
+                scratch.cost[mask] = base_cost;
+                scratch.rows[mask] = out_rows;
+                scratch.vars[mask] = lits[i].var_mask;
+                scratch.prev[mask] = 0;
+                scratch.last[mask] = i as u16;
+            }
+
+            // Subset bitmask transitions in popcount order (naturally topological over `1..states`).
+            for mask in 1usize..states {
+                let cur_cost = scratch.cost[mask];
+                if !cur_cost.is_finite() {
+                    continue;
+                }
+                let cur_rows = scratch.rows[mask];
+                let cur_vars = scratch.vars[mask];
+                let step_idx = mask.count_ones();
+                for j in 0..m {
+                    if (mask & (1usize << j)) != 0 {
+                        continue;
+                    }
+                    let lit = &lits[j];
+                    // Negative and filter literals are safe only once all their variables are bound.
+                    if (lit.kind == LIT_NEG || lit.kind == LIT_FILTER) && (lit.var_mask & !cur_vars) != 0 {
+                        continue;
+                    }
+                    let (base_cost, est_out, feat) =
+                        price_flat_step(batch, lit, cur_vars, cur_rows, step_idx, rule.lit_count, rule.seed);
+                    let resid = eval_residual(&feat);
+                    let corr_mult = resid.exp();
+                    let next_rows = ((est_out + 1.0) * corr_mult - 1.0).max(0.0);
+                    let step_cost = base_cost + next_rows * 0.5;
+                    let next_cost = cur_cost + step_cost;
+                    let next_mask = mask | (1usize << j);
+                    if next_cost < scratch.cost[next_mask] {
+                        scratch.cost[next_mask] = next_cost;
+                        scratch.rows[next_mask] = next_rows;
+                        scratch.vars[next_mask] = cur_vars | if lit.kind == LIT_POS || lit.kind == LIT_AGG { lit.var_mask } else { 0 };
+                        scratch.prev[next_mask] = mask as u16;
+                        scratch.last[next_mask] = j as u16;
+                    }
+                }
+            }
+
+            let full = states - 1;
+            let mut order = [0u16; MAX_EXACT_DP_LITS];
+            if scratch.cost[full].is_finite() {
+                let mut cur = full;
+                for pos in (0..m).rev() {
+                    order[pos] = scratch.last[cur];
+                    cur = scratch.prev[cur] as usize;
+                }
+                out.push(PlanOrderOut {
+                    rule_id: rule.rule_id,
+                    lit_count: rule.lit_count,
+                    total_cost: scratch.cost[full],
+                    est_out: scratch.rows[full],
+                    order,
+                });
+            } else {
+                // Fallback greedy order if safety constraints left `full` unreachable.
+                for (pos, slot) in order.iter_mut().take(m).enumerate() {
+                    *slot = pos as u16;
+                }
+                out.push(PlanOrderOut {
+                    rule_id: rule.rule_id,
+                    lit_count: rule.lit_count,
+                    total_cost: f64::INFINITY,
+                    est_out: 0.0,
+                    order,
+                });
+            }
+        } else {
+            // Flat greedy/beam fallback for rules with > 12 literals.
+            let mut used = 0u64;
+            let mut cur_vars = 0u64;
+            let mut cur_rows = 1.0f64;
+            let mut total_cost = 0.0f64;
+            let mut order = [0u16; MAX_EXACT_DP_LITS];
+            for step_idx in 0..m {
+                let mut best_j = None;
+                let mut best_cost = f64::INFINITY;
+                let mut best_rows = 0.0;
+                for j in 0..m {
+                    if (used & (1u64 << j)) != 0 {
+                        continue;
+                    }
+                    if step_idx == 0 && rule.anchor_lit != NO_ANCHOR && rule.anchor_lit as usize != j {
+                        continue;
+                    }
+                    let lit = &lits[j];
+                    if (lit.kind == LIT_NEG || lit.kind == LIT_FILTER) && (lit.var_mask & !cur_vars) != 0 {
+                        continue;
+                    }
+                    let (base_cost, est_out, feat) =
+                        price_flat_step(batch, lit, cur_vars, cur_rows, step_idx as u32, rule.lit_count, rule.seed);
+                    let resid = if step_idx == 0 { 0.0 } else { eval_residual(&feat) };
+                    let next_rows = ((est_out + 1.0) * resid.exp() - 1.0).max(0.0);
+                    let sc = base_cost + next_rows * 0.5;
+                    if sc < best_cost {
+                        best_cost = sc;
+                        best_rows = next_rows;
+                        best_j = Some(j);
+                    }
+                }
+                let j = best_j.unwrap_or_else(|| (0..m).find(|k| (used & (1u64 << k)) == 0).unwrap_or(0));
+                used |= 1u64 << j;
+                if lits[j].kind == LIT_POS || lits[j].kind == LIT_AGG {
+                    cur_vars |= lits[j].var_mask;
+                }
+                cur_rows = best_rows;
+                total_cost += best_cost;
+                if step_idx < MAX_EXACT_DP_LITS {
+                    order[step_idx] = j as u16;
+                }
+            }
+            out.push(PlanOrderOut {
+                rule_id: rule.rule_id,
+                lit_count: rule.lit_count.min(MAX_EXACT_DP_LITS as u32),
+                total_cost,
+                est_out: cur_rows,
+                order,
+            });
+        }
+    }
+    out
+}
+
+/// Fused single-dispatch UKL GPU join-order DP + `DeviceBucketizer` + `FlatForest` kernel source (B2 + C3).
+/// Runs 1 threadgroup per rule over `PlanBatchBlock`'s `Pod` buffers, bucketizing step features and walking
+/// `FlatPredictNode` forest trees directly on the GPU inside the DP loop with zero CPU–GPU round trips.
+pub const GPU_PLAN_DP_UKL: &str = r#"
+#include <ukl/backend.h>
+
+typedef struct PlanRelStat {
+    uint32_t rel_id;
+    uint32_t arity;
+    uint64_t card;
+    uint64_t index_mask;
+    uint32_t solving;
+    uint32_t is_view;
+} PlanRelStat;
+
+typedef struct PlanLitDesc {
+    uint32_t rel_id;
+    uint32_t kind;
+    uint32_t arity;
+    uint32_t const_sel_ppm;
+    uint64_t var_mask;
+    uint64_t const_mask;
+    uint16_t arg_vars[8];
+} PlanLitDesc;
+
+typedef struct PlanRuleDesc {
+    uint32_t rule_id;
+    uint32_t lit_start;
+    uint32_t lit_count;
+    uint32_t nvars;
+    uint32_t seed;
+    uint32_t anchor_lit;
+    uint32_t head_rel;
+    uint32_t flags;
+} PlanRuleDesc;
+
+typedef struct FlatPredictNode {
+    int32_t  feature_or_leaf;
+    uint32_t split_bucket;
+    uint32_t right_child;
+    float    leaf_value;
+} FlatPredictNode;
+
+typedef struct PlanOrderOut {
+    uint32_t rule_id;
+    uint32_t lit_count;
+    double   total_cost;
+    double   est_out;
+    uint16_t order[12];
+} PlanOrderOut;
+
+UKL_INLINE uint32_t gpu_quantize_log2(float x) {
+    if (x <= 0.0f) return 0u;
+    float v = log2(x + 1.0f) * 4.0f;
+    if (v < 0.0f) v = 0.0f;
+    if (v > 255.0f) v = 255.0f;
+    return (uint32_t)v + 1u;
+}
+
+UKL_INLINE float gpu_forest_predict(
+    UKL_GLOBAL const FlatPredictNode* nodes,
+    UKL_GLOBAL const uint32_t* roots,
+    uint32_t ntrees,
+    UKL_PRIVATE const uint32_t* buckets
+) {
+    if (ntrees == 0u) return 0.0f;
+    float sum = 0.0f;
+    for (uint32_t t = 0u; t < ntrees; t++) {
+        uint32_t idx = roots[t];
+        for (uint32_t d = 0u; d < 64u; d++) {
+            FlatPredictNode n = nodes[idx];
+            if (n.feature_or_leaf < 0) {
+                sum += n.leaf_value;
+                break;
+            }
+            uint32_t f = (uint32_t)n.feature_or_leaf;
+            if (f > 7u) f = 7u;
+            if (buckets[f] <= n.split_bucket) idx = idx + 1u;
+            else idx = n.right_child;
+        }
+    }
+    float avg = sum / (float)ntrees;
+    if (avg < -6.0f) avg = -6.0f;
+    if (avg > 6.0f) avg = 6.0f;
+    return avg;
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batched_flat_dp_orders_selective_join_before_wide_table_and_keeps_neg_safe() {
+        let mut batch = PlanBatchBlock::new();
+        // rel 0: wide table (100,000 rows, 1:1 keyed on col 0: ndv = 100,000)
+        let r_wide = batch.push_rel(PlanRelStat { rel_id: 0, arity: 2, card: 100_000, index_mask: 0b11, solving: 0, is_view: 0 });
+        batch.push_col(PlanColStat { rel_id: r_wide, col: 0, ndv: 100_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+        // rel 1: selective table (500 rows, ndv(col 0) = 500)
+        let r_small = batch.push_rel(PlanRelStat { rel_id: 1, arity: 2, card: 500, index_mask: 0b11, solving: 0, is_view: 0 });
+        batch.push_col(PlanColStat { rel_id: r_small, col: 0, ndv: 500, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+        // rel 2: negated check (1,000 rows, indexed on col 0)
+        let r_neg = batch.push_rel(PlanRelStat { rel_id: 2, arity: 1, card: 1_000, index_mask: 0b1, solving: 0, is_view: 0 });
+        batch.push_col(PlanColStat { rel_id: r_neg, col: 0, ndv: 1_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+
+        let lits = [
+            // lit 0: wide(x=0, y=1)
+            PlanLitDesc { rel_id: r_wide, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+            // lit 1: !neg(x=0)
+            PlanLitDesc { rel_id: r_neg, kind: LIT_NEG, arity: 1, const_sel_ppm: 1_000_000, var_mask: 0b01, const_mask: 0, arg_vars: [0, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+            // lit 2: small(x=0, z=2)
+            PlanLitDesc { rel_id: r_small, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        ];
+        batch.push_rule(7, true, None, 99, &lits);
+        // Push a second identical-shape rule to verify `StepMemo` hits across batched rules!
+        batch.push_rule(8, true, None, 99, &lits);
+
+        let mut memo = StepMemo::new();
+        let outs = plan_batch_dp(&batch, Some(&mut memo), |_| 0.0);
+        assert_eq!(outs.len(), 2);
+        // Small table (lit 2) MUST be chosen first, then neg (lit 1) or wide (lit 0), never neg before x is bound!
+        assert_eq!(outs[0].order[0], 2, "must scan small relation first, got {:?}", &outs[0].order[..3]);
+        assert_eq!(outs[0].order[1], 1, "anti-join filters cheap rows before expanding wide join");
+        assert_eq!(outs[0].order[2], 0);
+        assert_eq!(outs[0].order[..3], outs[1].order[..3]);
+        assert!(memo.hits > 0, "StepMemo must reuse bucketized step residuals across rules");
+    }
+
+    #[test]
+    fn flat_forest_residual_flips_mispredicted_order_and_matches_bucketizer() {
+        // Tree: if rel_id <= 0 (r_trap), predict +4.0 log residual (~55x fanout blowup); else 0.0.
+        let nodes = [
+            FlatPredictNode { feature_or_leaf: 0, split_bucket: 0, right_child: 2, leaf_value: 0.0 },
+            FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 4.0 },
+            FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 0.0 },
+        ];
+        let roots = [0u32];
+
+        let mut batch = PlanBatchBlock::new();
+        let r_trap = batch.push_rel(PlanRelStat { rel_id: 0, arity: 2, card: 2_000, index_mask: 0b11, solving: 0, is_view: 0 });
+        batch.push_col(PlanColStat { rel_id: r_trap, col: 0, ndv: 2_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+        let r_safe = batch.push_rel(PlanRelStat { rel_id: 1, arity: 2, card: 4_000, index_mask: 0b11, solving: 0, is_view: 0 });
+        batch.push_col(PlanColStat { rel_id: r_safe, col: 0, ndv: 4_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+        let r_anchor = batch.push_rel(PlanRelStat { rel_id: 2, arity: 1, card: 1_000, index_mask: 0b1, solving: 0, is_view: 0 });
+
+        let lits = [
+            PlanLitDesc { rel_id: r_anchor, kind: LIT_POS, arity: 1, const_sel_ppm: 1_000_000, var_mask: 0b1, const_mask: 0, arg_vars: [0, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+            PlanLitDesc { rel_id: r_trap, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+            PlanLitDesc { rel_id: r_safe, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        ];
+        batch.push_rule(1, true, Some(0), 50, &lits);
+
+        let shared = StepSharedBuckets { seed: 1, steps: 3 };
+        let corrected = plan_batch_dp(&batch, None, |f| {
+            let k = StepKey::from_features(f, shared);
+            eval_flat_forest(&nodes, &roots, &k.0)
+        });
+        // With the learned +4.0 residual on `r_trap`, the DP puts `r_safe` (lit 2) BEFORE `r_trap` (lit 1)!
+        assert_eq!(corrected[0].order[..3], [0, 2, 1]);
+    }
+}

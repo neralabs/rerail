@@ -726,7 +726,7 @@ fn domains(p: &Program, seeds: HashMap<(String, usize), Dom>) -> HashMap<(String
 }
 
 /// Each variable of `rule`'s domain, by the columns it stands in and the equalities between variables.
-fn rule_doms(rule: &Rule, doms: &HashMap<(String, usize), Dom>) -> HashMap<String, Dom> {
+pub(crate) fn rule_doms(rule: &Rule, doms: &HashMap<(String, usize), Dom>) -> HashMap<String, Dom> {
     let mut vars: HashMap<String, Dom> = HashMap::new();
     let at = |rel: &str, args: &[Term], vars: &mut HashMap<String, Dom>| {
         for (c, t) in args.iter().enumerate() {
@@ -1194,7 +1194,48 @@ impl Gen<'_> {
             }
             ("sql_instr", 2) => (if pg { format!("strpos({}, {})", tx(0)?, tx(1)?) } else { format!("instr({}, {})", tx(0)?, tx(1)?) }, false),
             ("sql_trim", 1) => (if pg { format!("btrim({}, ' ')", tx(0)?) } else { format!("trim({}, ' ')", tx(0)?) }, true),
-            ("ascii_lower", 1) => (format!("lower({})", tx(0)?), true),
+            ("ascii_lower" | "lower", 1) => (format!("lower({})", tx(0)?), true),
+            ("ascii_upper" | "upper", 1) => (format!("upper({})", tx(0)?), true),
+            ("doc", 1) => (format!("(({}) >> 32)", nu(0)?), false),
+            ("div", 2) => (format!("({} / {})", nu(0)?, nu(1)?), false),
+            ("mod", 2) => (format!("({} % {})", nu(0)?, nu(1)?), false),
+            ("slice", 3) => {
+                let (s, a, b) = (tx(0)?, nu(1)?, nu(2)?);
+                if pg {
+                    (format!("substr({s}, CAST(({a}) + 1 AS INT), CAST(greatest(({b}) - ({a}), 0) AS INT))"), true)
+                } else {
+                    (format!("substr({s}, ({a}) + 1, max(({b}) - ({a}), 0))"), true)
+                }
+            }
+            ("icontains", 2) => (bit(if pg { format!("strpos(lower({}), lower({})) > 0", tx(0)?, tx(1)?) } else { format!("instr(lower({}), lower({})) > 0", tx(0)?, tx(1)?) }), false),
+            ("iprefix" | "isuffix", 2) if let Term::Call(set, items) = &args[1]
+                && set == "set" =>
+            {
+                let a = format!("lower({})", tx(0)?);
+                let mut any = Vec::new();
+                for t in items {
+                    let b = format!("lower({})", self.text(t, bound, vars)?);
+                    any.push(match (f, pg) {
+                        ("iprefix", true) => format!("left({a}, char_length({b})) = {b}"),
+                        ("iprefix", false) => format!("substr({a}, 1, length({b})) = {b}"),
+                        (_, true) => format!("right({a}, char_length({b})) = {b}"),
+                        (_, false) => format!("(substr({a}, -length({b})) = {b} AND length({a}) >= length({b}))"),
+                    });
+                }
+                (bit(format!("({})", any.join(" OR "))), false)
+            }
+            ("isuffix", 2) => {
+                let (a, b) = (format!("lower({})", tx(0)?), format!("lower({})", tx(1)?));
+                (bit(if pg { format!("right({a}, char_length({b})) = {b}") } else { format!("substr({a}, -length({b})) = {b} AND length({a}) >= length({b})") }), false)
+            }
+            ("iprefix", 2) => {
+                let (a, b) = (format!("lower({})", tx(0)?), format!("lower({})", tx(1)?));
+                (bit(if pg { format!("left({a}, char_length({b})) = {b}") } else { format!("substr({a}, 1, length({b})) = {b}") }), false)
+            }
+            ("count_matches", 2) => {
+                let (a, p) = (tx(0)?, rx(1)?);
+                (if pg { format!("regexp_count({a}, {p})") } else { format!("rx_count({a}, {p})") }, false)
+            }
             ("head", 1) => {
                 let a = tx(0)?;
                 (if pg { format!("split_part({a}, '.', 1)") } else { format!("(CASE WHEN instr({a}, '.') > 0 THEN substr({a}, 1, instr({a}, '.') - 1) ELSE {a} END)") }, true)
@@ -1248,9 +1289,9 @@ impl Gen<'_> {
             // On Postgres, the glob's regex as globset makes it (`glob_regexes`), Postgres's regexes reading it alike.
             ("glob", 2) => (bit(format!("{} ~ (SELECT s.text FROM glob_rx AS r, sym AS s WHERE r.c0 = {} AND s.id = r.c1)", tx(0)?, nu(1)?)), false),
             // A node read: the run's reads of it (`fn.NAME`, `cone_capture::read`), a text's as its symbol.
-            ("text_len" | "indent" | "line_text_len" | "line_indent" | "node_path" | "tree_digest_hex" | "rr_node_str" | "rr_node_value" | "rr_node_text_any" | "rr_node_text", 1) => {
+            ("text_len" | "indent" | "line_text_len" | "line_indent" | "node_path" | "path_node" | "path_unit" | "path_spelling" | "path_file" | "tree_digest_hex" | "rr_node_str" | "rr_node_value" | "rr_node_text_any" | "rr_node_text", 1) => {
                 let v = format!("(SELECT c1 FROM b_fn_{f} WHERE c0 = {})", nu(0)?);
-                if matches!(f, "tree_digest_hex" | "rr_node_str" | "rr_node_value" | "rr_node_text_any" | "rr_node_text") {
+                if matches!(f, "path_spelling" | "path_file" | "tree_digest_hex" | "rr_node_str" | "rr_node_value" | "rr_node_text_any" | "rr_node_text") {
                     (format!("(SELECT text FROM sym WHERE id = {v})"), true)
                 } else {
                     (v, false)
@@ -1774,7 +1815,7 @@ pub struct Ran {
     pub counts: Vec<(String, i64)>,
 }
 
-fn compare(got: &BTreeSet<Vec<Option<i64>>>, want: &Want) -> Option<String> {
+pub(crate) fn compare(got: &BTreeSet<Vec<Option<i64>>>, want: &Want) -> Option<String> {
     let checked: BTreeSet<Vec<Option<i64>>>;
     let got = if want.unchecked_x.is_empty() {
         got
@@ -1799,10 +1840,14 @@ fn regexes(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     let cache: Arc<Mutex<HashMap<String, Option<regex::Regex>>>> = Arc::default();
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     let re = move |p: &str| -> Option<regex::Regex> { cache.lock().unwrap().entry(p.to_owned()).or_insert_with(|| regex::Regex::new(p).ok()).clone() };
-    let (r1, r2, r3, r4) = (re.clone(), re.clone(), re.clone(), re);
+    let (r1, r2, r3, r4, r5) = (re.clone(), re.clone(), re.clone(), re.clone(), re);
     db.create_scalar_function(c"rx_find", 2, flags, move |ctx| {
         let (Some(s), Some(p)) = (ctx.get::<Option<String>>(0)?, ctx.get::<Option<String>>(1)?) else { return Ok(None) };
         Ok(r1(&p).map(|r| i64::from(r.is_match(&s))))
+    })?;
+    db.create_scalar_function(c"rx_count", 2, flags, move |ctx| {
+        let (Some(s), Some(p)) = (ctx.get::<Option<String>>(0)?, ctx.get::<Option<String>>(1)?) else { return Ok(None) };
+        Ok(r5(&p).map(|r| r.find_iter(&s).count() as i64))
     })?;
     db.create_scalar_function(c"rx_replace", 3, flags, move |ctx| {
         let (Some(s), Some(p), Some(w)) = (ctx.get::<Option<String>>(0)?, ctx.get::<Option<String>>(1)?, ctx.get::<Option<String>>(2)?) else { return Ok(None) };
@@ -1835,7 +1880,7 @@ fn regexes(db: &rusqlite::Connection) -> rusqlite::Result<()> {
 }
 
 /// A Rust regex as Postgres reads it: its groups' names dropped.
-fn pg_rx(pattern: &str) -> String {
+pub(crate) fn pg_rx(pattern: &str) -> String {
     pg_group(pattern, "\u{0}").map_or_else(|| pg_group_text(pattern), |(p, _)| p)
 }
 
@@ -1855,7 +1900,7 @@ fn pg_group_text(pattern: &str) -> String {
 
 /// A Rust regex's group `name` as Postgres reads it: the pattern with its groups' names dropped, and the group's
 /// number (capturing groups counted by their open parentheses, as both number them).
-fn pg_group(pattern: &str, name: &str) -> Option<(String, usize)> {
+pub(crate) fn pg_group(pattern: &str, name: &str) -> Option<(String, usize)> {
     let b = pattern.as_bytes();
     let (mut out, mut i, mut n, mut class, mut found) = (String::new(), 0, 0, false, None);
     while i < b.len() {
@@ -2099,7 +2144,7 @@ impl Pg {
     pub fn load(&self, bases: &Bases, syms: &BTreeMap<i64, String>) -> Res<()> {
         std::fs::create_dir_all(&self.work).map_err(|e| e.to_string())?;
         let mut s = String::from("DROP SCHEMA IF EXISTS lab CASCADE; CREATE SCHEMA lab; SET search_path = lab;\n");
-        let esc = |t: &str| t.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r");
+        let esc = |t: &str| t.replace('\0', "").replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r");
         let symf = self.work.join("sym.tsv");
         std::fs::write(&symf, syms.iter().map(|(i, t)| format!("{i}\t{}\n", esc(t))).collect::<String>()).map_err(|e| e.to_string())?;
         let _ = writeln!(s, "CREATE TABLE sym (id BIGINT PRIMARY KEY, text TEXT);\n\\copy sym FROM '{}'\nCREATE INDEX sym_text ON sym USING hash (text);", symf.display());
@@ -2167,7 +2212,7 @@ impl Pg {
     pub fn run(&self, engine: &str, settings: &str, sql: &Sql, want: &Want, repeat: usize) -> Res<Ran> {
         let out = self.work.join("out.tsv");
         // A statement past 300 s is cancelled: the cone reads as failed, "statement timeout", not as a time.
-        let head = format!("SET search_path = lab; {settings}\nSET client_min_messages = log; SET statement_timeout = '300s';\n");
+        let head = format!("SET search_path = lab; SET client_min_messages = log; SET statement_timeout = '300s';\n{settings}\n");
         let body = self.steps(sql, None);
         let timed = |k: usize| {
             format!(

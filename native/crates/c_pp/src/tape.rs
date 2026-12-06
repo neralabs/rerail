@@ -225,15 +225,18 @@ fn nodes(src: &[u8], opts: Options) -> Vec<Node> {
     // Directives, and which tokens are theirs.
     let mut in_directive = vec![false; toks.len()];
     let mut dir_tokens = Vec::with_capacity(d.all.len());
+    let mut dir_ends = Vec::with_capacity(d.all.len());
     for x in &d.all {
         let (s, e) = file(x.span);
         let r = g.range((s, e));
+        let e = if r.0 < r.1 { e.max(toks[r.1 - 1].end) } else { e };
         in_directive[r.0..r.1].iter_mut().for_each(|b| *b = true);
         dir_tokens.push(r);
+        dir_ends.push(e);
         g.nodes.push(Node { start: s, end: e, rank: 1, key: key(kind_id(x.kind), 0, 0) });
     }
     // Groups: each `#if…`'s chain to its `#endif`, or to the file's end.
-    let file_end = toks.last().map_or(0, |t| t.end);
+    let file_end = toks.last().map_or(0, |t| t.end).max(dir_ends.iter().copied().max().unwrap_or(0));
     let mut next = vec![None; d.all.len()];
     for c in &d.conds {
         next[c.i as usize] = c.next;
@@ -244,7 +247,7 @@ fn nodes(src: &[u8], opts: Options) -> Vec<Node> {
             while let Some(n) = next[j] {
                 j = n as usize;
             }
-            let end = if d.all[j].kind == Kind::Endif { file(d.all[j].span).1 } else { file_end };
+            let end = if d.all[j].kind == Kind::Endif { dir_ends[j] } else { file_end };
             g.nodes.push(Node { start: file(d.all[c.i as usize].span).0, end, rank: 0, key: key(GROUP, 0, 0) });
         }
     }

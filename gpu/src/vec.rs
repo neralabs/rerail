@@ -1,9 +1,10 @@
-//! The CPU device's kernels run on the vector path (decision 0567): with `RERAIL_CPU_EXEC=vec` by its interpreter
-//! (step 2), with `RERAIL_CPU_EXEC=jit` compiled by Cranelift (step 3). The source is preprocessed as OpenCL C
-//! (`rerail_ukl_vec`), lowered to its kernel tape, each kernel vectorized on its first launch (refused there if it
-//! breaks the barrier rule) and each launch run at 32 lanes,
-//! where the CPU backend otherwise compiles the source with the host's compiler. Its kernels' arguments are their
-//! rows, as a compiled library's are (`rerail_device::rows`), read from the kernel tape's constants and types.
+//! The CPU device's kernels run on the vector path (decision 0567), always: its SSA compiled by Cranelift (the JIT
+//! decision 0753 measured, the default), with `RERAIL_CPU_EXEC=vec` by its interpreter (step 2), with
+//! `RERAIL_CPU_EXEC=jit` its code tape compiled (step 3). The source is preprocessed as OpenCL C (`rerail_ukl_vec`),
+//! lowered to its kernel tape, each kernel vectorized on its first launch (refused there if it breaks the barrier
+//! rule) and each launch run at 32 lanes. A run never compiles C++: the host's compiler builds the kernels ahead of
+//! time only (the AOT Rust, `rerail_ukl_rust`, runs in place of a kernel that has it). Its kernels' arguments are
+//! their rows, as a compiled library's are (`rerail_device::rows`), read from the kernel tape's constants and types.
 
 use crate::compute_kernel_cpu::{CpuComputeFunctionLibrary, CpuInterpreter};
 use crate::device::{ComputeFunctionLibrary, Device};
@@ -14,18 +15,19 @@ use rerail_ukl_vec::vector::Kernel;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Whether `device`'s kernels run on the vector path: the CPU's, with `RERAIL_CPU_EXEC=vec`, `jit` or `ssa` (its SSA compiled).
+/// Whether `device`'s kernels run on the vector path: every CPU device's. A run starts no compiler: a spawn of one
+/// that searched the path held the store's atoms lock past its release (decision 0765).
 pub fn on(device: &Device) -> bool {
-    matches!(device, Device::Cpu(_)) && exec().is_some()
+    matches!(device, Device::Cpu(_))
 }
 
-/// How the vector path runs a kernel's code tape, by `RERAIL_CPU_EXEC`.
-fn exec() -> Option<rerail_ukl_vec::run::Exec> {
-    match std::env::var("RERAIL_CPU_EXEC").ok()?.as_str() {
-        "vec" => Some(rerail_ukl_vec::run::Exec::Interpret),
-        "jit" => Some(rerail_ukl_vec::run::Exec::Jit),
-        "ssa" => Some(rerail_ukl_vec::run::Exec::Ssa),
-        _ => None,
+/// How the vector path runs a kernel's code tape: `RERAIL_CPU_EXEC` (`vec`, `jit` or `ssa`), else its SSA compiled.
+fn exec() -> rerail_ukl_vec::run::Exec {
+    match std::env::var("RERAIL_CPU_EXEC").as_deref() {
+        Ok("vec") => rerail_ukl_vec::run::Exec::Interpret,
+        Ok("jit") => rerail_ukl_vec::run::Exec::Jit,
+        Ok("ssa") | Err(_) => rerail_ukl_vec::run::Exec::Ssa,
+        Ok(other) => panic!("RERAIL_CPU_EXEC={other}: vec, jit or ssa"),
     }
 }
 
@@ -139,19 +141,24 @@ impl CpuInterpreter for Interpreted {
         let vk = self.kernels.lock().map_err(|_| "a kernel's vectorizing panicked".to_string())?.entry(kernel.to_string()).or_insert_with(|| self.vectorized(kernel, k)).clone()?;
         // The groups that run together: the coroutines' count (`compute_kernel_cpu::resident_groups`).
         let resident = crate::compute_kernel_cpu::resident_groups(block.iter().map(|&b| b as usize).product());
-        let exec = exec().unwrap_or(rerail_ukl_vec::run::Exec::Interpret);
+        let exec = exec();
         if exec == rerail_ukl_vec::run::Exec::Jit {
             // Its compiled code: the store's (the bytes are the code, `jit::load`), else compiled and kept there.
             let key = rerail_device::store::key(&[self.key.as_bytes(), kernel.as_bytes(), b"jit", rerail_ukl_vec::jit::host().as_bytes()]);
             rerail_ukl_vec::run::compiled_kept(&vk, || rerail_device::store::load("vec", &key, "jit"), |b| rerail_device::store::save("vec", &key, "jit", b)).map_err(|e| e.0)?;
         }
         if exec == rerail_ukl_vec::run::Exec::Ssa {
-            // Its SSA's compiled code: the store's (`cl::load` links it), else compiled and kept there.
-            // The key is made only for a kernel not compiled yet in this process (`compiled_kept` calls neither
+            // Its SSA's compiled code: keyed by the kernel's own vectorized tape and referenced globals (not the
+            // whole program's text), so a kernel unchanged by another specialization's defines hits the in-process
+            // or disk store (`cl::load` links it).
+            // The key is made only for a kernel not compiled yet on this `Kernel` (`compiled_kept` calls neither
             // closure once it is).
+            static MEM_SSA: std::sync::OnceLock<Mutex<HashMap<String, Vec<u8>>>> = std::sync::OnceLock::new();
             let key = || {
+                let digest = rerail_ukl_vec::exec::kernel_digest(&self.program, &vk);
                 let width = rerail_ukl_vec::exec::kept_width().to_string();
-                rerail_device::store::key(&[self.key.as_bytes(), kernel.as_bytes(), b"ssa", width.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
+                let budget = rerail_ukl_vec::exec::kept_inline().to_string();
+                rerail_device::store::key(&[b"ssa", digest.as_bytes(), width.as_bytes(), budget.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
             };
             let saved = std::cell::RefCell::new(None);
             rerail_ukl_vec::exec::compiled_kept(
@@ -159,14 +166,28 @@ impl CpuInterpreter for Interpreted {
                 &vk,
                 || {
                     let k = key();
-                    let b = rerail_device::store::load("vec", &k, "ssa");
+                    let mem = MEM_SSA.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&k).cloned());
+                    let b = mem.or_else(|| rerail_device::store::load("vec", &k, "ssa"));
                     *saved.borrow_mut() = Some(k);
                     b
                 },
-                |b| rerail_device::store::save("vec", saved.borrow().as_ref().expect("the key, made by the load"), "ssa", b),
+                |b| {
+                    let k = saved.borrow().as_ref().expect("the key, made by the load").clone();
+                    if let Ok(mut m) = MEM_SSA.get_or_init(Default::default).lock() {
+                        m.insert(k.clone(), b.to_vec());
+                    }
+                    rerail_device::store::save("vec", &k, "ssa", b);
+                },
             )
             .map_err(|e| e.0)?;
         }
-        rerail_ukl_vec::run::run(&self.program, &vk, &args, rerail_ukl_vec::run::Launch { grid, block, local: shared, resident, exec }).map_err(|e| e.0)
+        rerail_ukl_vec::run::run_with_pool(
+            &self.program,
+            &vk,
+            &args,
+            rerail_ukl_vec::run::Launch { grid, block, local: shared, resident, exec },
+            Some(&rerail_device::compute_kernel_cpu::cores_map),
+        )
+        .map_err(|e| e.0)
     }
 }

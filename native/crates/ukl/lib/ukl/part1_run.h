@@ -324,13 +324,11 @@ UKL_INLINE void ukl_p1_levels(UKL_PRIVATE const UklB* b, uint32_t j, uint32_t sg
                 n++;
             }
     }
-    // The rest, open at the group's start: from the highest any lane wants down to the lowest.
+    // The rest, open at the group's start: from the highest any lane wants down to the lowest, the SIMD group's (its
+    // reductions, in the signed order: the sign bit flipped, as unsigned).
     int32_t hi = n < nl ? start - (int32_t)n : -1, lo = n < nl ? start - (int32_t)nl + 1 : 0x7fffffff;
-    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1) {
-        int32_t h2 = (int32_t)ukl_sg_shuffle_xor((uint32_t)hi, d __UKL_ARGS), l2 = (int32_t)ukl_sg_shuffle_xor((uint32_t)lo, d __UKL_ARGS);
-        hi = h2 > hi ? h2 : hi;
-        lo = l2 < lo ? l2 : lo;
-    }
+    hi = (int32_t)(ukl_sg_max((uint32_t)hi ^ 0x80000000u __UKL_ARGS) ^ 0x80000000u);
+    lo = (int32_t)(ukl_sg_min((uint32_t)lo ^ 0x80000000u __UKL_ARGS) ^ 0x80000000u);
     if (hi < 1 || UKL_P1_PROBE == 9)
         return;
     // A level a turn, the group's lanes searching it together (`ukl_b_find_group`).

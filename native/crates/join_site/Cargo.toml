@@ -15,3 +15,6 @@ rerail-join-chunk = { path = "../join_chunk" }
 rerail-jp-chain = { path = "../jp_chain" }
 rerail-jp-rowprog = { path = "../jp_rowprog" }
 rerail-ukl-rust = { path = "../ukl_rust" }
+
+[dev-dependencies]
+rerail-join-site = { path = ".", features = ["test-hooks"] }

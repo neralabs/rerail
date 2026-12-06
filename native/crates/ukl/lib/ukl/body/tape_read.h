@@ -19,7 +19,7 @@
     if (clif_view(v, CLIF_T_FORMAT) == CLIF_T_F17_FORMAT) return clif_f17_##name args;
 
 // `clif_tape_<name>(t, v, zc, ...)`: 16z's read where the view is 16z's, 17's where it is 17's, else format 16's, with
-// `link`: `UKL_INLINE`, or
+// `link`: `UKL_INLINE` (`UKL_HOT` on the label passes' hot path), or
 // `UKL_COLD` for a large read (decision 0548: both formats' bodies and 16z's check are called, not copied into each
 // caller).
 #define CLIF_TAPE_READ(link, type, name, params, args)                   \
@@ -46,7 +46,7 @@ CLIF_TAPE_READ(UKL_INLINE, uint32_t, length, (CLIF_T_ARGS, uint32_t i), (t, v, z
 CLIF_TAPE_READ(UKL_COLD, uint32_t, start_next, (CLIF_T_ARGS, uint32_t i, uint32_t prev), (t, v, zc, i, prev))
 // The tree: the node's parent (NONE at the root), one past its subtree, the node after its subtree before `end`, its
 // next sibling, its first child, its children's count and its `k`-th child (NONE for none).
-CLIF_TAPE_READ(UKL_INLINE, uint32_t, parent, (CLIF_T_ARGS, uint32_t i), (t, v, zc, i))
+CLIF_TAPE_READ(UKL_HOT, uint32_t, parent, (CLIF_T_ARGS, uint32_t i), (t, v, zc, i))
 CLIF_TAPE_READ(UKL_INLINE, uint32_t, end_of, (CLIF_T_ARGS, uint32_t i), (t, v, zc, i))
 CLIF_TAPE_READ(UKL_INLINE, uint32_t, next_in, (CLIF_T_ARGS, uint32_t i, uint32_t end), (t, v, zc, i, end))
 CLIF_TAPE_READ(UKL_INLINE, uint32_t, next, (CLIF_T_ARGS, uint32_t i), (t, v, zc, i))
@@ -59,7 +59,7 @@ CLIF_TAPE_READ(UKL_COLD, uint32_t, line_start, (CLIF_T_ARGS, uint32_t k), (t, v,
 
 // Format 16's slot of the node (16z's too; format 17 has none, its reader reads its parent): an inner node's subtree size, shifted up by one; a leaf's step back to its
 // previous sibling or (bit 1) its parent, shifted up by two, with bit 0 set.
-UKL_INLINE uint64_t clif_tape_slot(CLIF_T_ARGS, uint32_t i)
+UKL_HOT uint64_t clif_tape_slot(CLIF_T_ARGS, uint32_t i)
 {
     CLIF_TAPE_Z(uint64_t, slot, (t, v, zc, i))
     return clif_f16_slot(t, v, zc, i);

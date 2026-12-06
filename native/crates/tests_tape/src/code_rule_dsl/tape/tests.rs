@@ -339,10 +339,10 @@ fn persisted_image_round_trips_without_parsing() {
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
     // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
     // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
-    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
+    // of format 17's (AD-004 to AD-008, TS-001/TS-002 E and granule lists), the run's default (17p, AD-010).
     assert_eq!(
         digest,
-        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
+        "9d3125e369fa26ffc09e9b84c31492154cea2144dbdb8aab62c9b8a7df28c4a2"
     );
 }
 
@@ -1712,7 +1712,7 @@ fn bitlex_bytes(source: &str) -> Option<Vec<u8>> {
 }
 
 /// A JSON file's image from the Bitlex parser, or `None` where it refuses the file.
-fn bitlex_image(source: &str) -> Option<TapeImage> {
+pub(super) fn bitlex_image(source: &str) -> Option<TapeImage> {
     let written = crate::code_rule_dsl::transducer::packed::json_parser::image(source, None)?;
     TapeImage::written_16(written, GrammarDialect::Json, source, None, &|| false).ok()
 }
@@ -1766,7 +1766,7 @@ fn rr_files() -> Vec<(String, String)> {
 
 /// A `.rerail` file's tape as it was made before the parsers wrote rows: the statement parser's tree, walked in
 /// preorder through the engine's tree ops (`TapeImage::walked`, as tree-sitter's cursor walk writes).
-fn packed_rr_tape(grammar: &Grammar, source: &str) -> Vec<u8> {
+pub(super) fn packed_rr_tape(grammar: &Grammar, source: &str) -> Vec<u8> {
     let nodes = rerail_rr_syntax::engine_tape(source);
     TapeImage::walked(grammar, source, nodes.len(), &|| false, |out| {
         let mut open: Vec<u32> = Vec::new();
@@ -1958,7 +1958,7 @@ fn simdjson_tapes(source: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
 fn keyless(image: &TapeImage) -> Vec<u8> {
     let mut b = image.to_bytes().unwrap();
     if let Some(aux) = image.aux_bytes() {
-        let at = b.len() - aux.len();
+        let at = rerail_tape_format::f16::g17::home_end(&b) - aux.len();
         b[at + 24..at + 32].fill(0);
     }
     b

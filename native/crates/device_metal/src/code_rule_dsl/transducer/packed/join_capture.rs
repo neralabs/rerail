@@ -460,6 +460,9 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // outputs only).
     let device = rerail_accel_gpu::gpu::join::device().map_or("cpu", |d| if d.is_cpu() { "cpu" } else { "metal" });
     writeln!(w, "device {device}")?;
+    // Whether its groups shared plain data within a dispatch (`UKL_SHARE`): where they did not, a phase's finisher
+    // ran in a dispatch of its own (`UKL_CHAIN_LATER`), so its chain took more dispatches than a sharing engine's.
+    writeln!(w, "shares {}", u8::from(rerail_accel::gpu::shared::join_shares_within_dispatch()))?;
     writeln!(w, "args {}", reach.args.map(|a| a.to_string()).join(" "))?;
     writeln!(w, "offsets {}", reach.offsets.iter().map(u64::to_string).collect::<Vec<_>>().join(" "))?;
     writeln!(w, "binds {}", reach.binds.map(|(r, _, _)| r).join(" "))?;

@@ -1,4 +1,4 @@
-//! K-form: a program as rows of eight relations (decision 0736; Bootstrap from one tape, §3). Each row's first column
+//! K-form: a program as rows of nine relations (decision 0736; Bootstrap from one tape, §3). Each row's first column
 //! is its module, the document its rules were read from: the partition column. Rule and term ids are that document's
 //! node ids, local to it (L9): they renumber on any edit, and the module is the grain.
 //!
@@ -8,13 +8,18 @@
 //!   after atom `p` puts it at `(p, f)`, with no arithmetic (the rebuild plan, O2);
 //! - `k_arg(m, rule, k, j, i, term)`: the step's `i`-th argument; `(-1, -1)` is the head;
 //! - `k_var(m, term, name)`, `k_str(m, term, s)`, `k_num(m, term, n)`, `k_wild(m, term)`: what a term is;
-//! - `k_order(m, k)`: module `m`'s stratum, its file's place in the bootstrap (`boot(path, k)`): strata are files.
+//! - `k_order(m, k)`: module `m`'s stratum, its file's place in the bootstrap (`boot(path, k)`): strata are files;
+//! - `k_shape(m, head, lit, wait, name, s)`: a join shape hint (decision 0137), `.shape lit after name` or `.shape lit
+//!   bound name, …` (`wait` the symbol `after` or `bound`), a row a name, written after a rule of relation `head`: in
+//!   that head's rules of module `m`, an atom of `lit` is joined only once a literal of `name` is, or variable `name`
+//!   bound. `s` is the setting's node. A hint narrows the planner's search; it never fixes an order (*Priced Chain
+//!   Orders*, P8).
 //!
 //! What a program means is fixed by §3's five sentences, and nothing else is: the executor never reorders, rewrites
 //! or stratifies a rule.
 
 /// The K-form relations, by name, with their arities.
-pub const RELATIONS: [(&str, usize); 8] = [
+pub const RELATIONS: [(&str, usize); 9] = [
     ("k_rule", 3),
     ("k_step", 6),
     ("k_arg", 6),
@@ -23,6 +28,7 @@ pub const RELATIONS: [(&str, usize); 8] = [
     ("k_num", 3),
     ("k_wild", 2),
     ("k_order", 2),
+    ("k_shape", 6),
 ];
 
 /// The K-form relation at `RELATIONS[i]`'s trace shape: partitioned by module, sorted in column order, every
@@ -52,7 +58,7 @@ impl std::fmt::Display for Refused {
 
 /// Each relation's columns that hold a rule's or a term's id: a node id of the module's tape, local to it (L9); its
 /// shape's local columns (`Shape::local`).
-pub const ID_COLS: [&[usize]; 8] = [&[1], &[1], &[1, 5], &[1], &[1], &[1], &[1], &[]];
+pub const ID_COLS: [&[usize]; 9] = [&[1], &[1], &[1, 5], &[1], &[1], &[1], &[1], &[], &[5]];
 
 /// K-form rows (by relation, in `RELATIONS`' order) read by value: each module's ids, which are its own and renumber
 /// on any edit (L9, 0736's O3), read as their place among the ids its rows hold, in order. Two programs with the same

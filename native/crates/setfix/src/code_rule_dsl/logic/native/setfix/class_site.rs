@@ -289,9 +289,11 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     // cells' (`Cells::document`), as the walk's: each row program and map is given them (`docs_of`,
     // `rowprog::doc_of`), so such a rule has its class (`parsed_strings_are_reached_through_parsed`).
     let steps = &j.steps;
+    let log_unfit_forms = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_LOG_UNFIT_FORMS").is_some());
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-        let built = rerail_join_classes::class::built_kinds(&names);
+        let built = rerail_join_classes::class::built_kinds(&names)
+            || (log_unfit_forms && names.iter().all(|n| rerail_join_classes::class::PART_NAMES.contains(n)));
         // Each chain the site looks up and finds no class of, as the site names it: what `join-lab gen-classes
         // --unfit` builds (`class::UNFIT`, `class::UNBUILT`), the cut's, the whole's, and each from a level's pairs.
         if !built && crate::code_rule_dsl::prof::on() {
@@ -756,8 +758,11 @@ fn rel_rows<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> std::result:
         }
         Src::In(r, _) => {
             let rel = j.bound(r);
-            if rel.view.is_some() {
-                return Err("a view's rows: no form reads a view yet");
+            if let Some(view) = &rel.view {
+                if let Some(rows) = view.block_rows(rel.k) {
+                    return Ok((segs(rows), 0, rel.len() as u32, SiteDead::bits(&rel.dead[..]), None, None));
+                }
+                return Err("a view's rows: no form reads a non-block view yet");
             }
             (segs(&rel.rows), 0, rel.len() as u32, SiteDead::bits(&rel.dead[..]), None, None)
         }
@@ -884,6 +889,139 @@ struct SigArgs<'a> {
     limit: Option<&'a Limit>,
     screen: Option<&'a super::join_filter::JoinFilter>,
     paired: bool,
+    atoms: &'a crate::content_store::atoms::Atoms,
+}
+
+/// Resolves a CPU `Kind::NodeText` step's `ViewInPlace` (for `rr_node_text_any` or `rr_node_text`), or why not.
+fn cpu_node_text_view(j: &JoinRule, step: &Step, read: &'static str) -> std::result::Result<(crate::code_rule_dsl::facts::vtab::ViewInPlace, bool), &'static str> {
+    let lines = match read {
+        "rr_node_text_any" => true,
+        "rr_node_text" => false,
+        _ => return Err("a node's text read the CPU class has no form of"),
+    };
+    let Step::Func { texts, .. } = step else { return Err("a node's text of no function") };
+    let h = texts.as_ref().ok_or("a node's text of no long-text nodes bound")?;
+    let src = match &**j.bound(h) {
+        NodeTexts::Held(n) => Some(std::sync::Arc::clone(n)),
+        NodeTexts::At(at) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
+    };
+    let view = src.and_then(|s| s.node_texts_in_place()).ok_or("a node's text with no node view in place")?;
+    if view.dir_ref().is_none() {
+        return Err("a node view's directory in no block");
+    }
+    Ok((view, lines))
+}
+
+/// Builds a CPU `Kind::Func` operation (`FuncOp`) plus any automata bytes kept alive across the run.
+fn cpu_func_op(
+    j: &JoinRule,
+    step: &Step,
+    tp: TextPart,
+    val: &dyn Fn(Key) -> Val,
+    atoms: &crate::content_store::atoms::Atoms,
+    autos: &mut Vec<crate::code_rule_dsl::text::automata::Bytes>,
+) -> std::result::Result<rerail_join_classes::text::FuncOp, &'static str> {
+    use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
+    use rerail_join_classes::text::{FuncOp, NumOp, Opnd, TextFnOp};
+    match tp {
+        TextPart::Test { made } => {
+            let Step::Test { s: subj, matcher, want, .. } = step else { return Err("a test's part of no test") };
+            let m = matcher.as_ref().map(|h| j.bound(h)).ok_or("a text test of a pattern no constant")?;
+            let table = crate::code_rule_dsl::text::table::table(m.plans()).map_err(|_| "a text test of no table (a backtracking pattern)")?;
+            let x = match (*subj, made & 1 != 0) {
+                (Key::Slot(x), true) => Opnd::Made(Val::Slot(x)),
+                (k, _) => Opnd::Sym(val(k)),
+            };
+            let bytes = table.automaton.bytes();
+            let ptr = bytes.as_ptr();
+            autos.push(bytes);
+            Ok(FuncOp::Test { x, tab: ptr, parts: table.parts, want: *want })
+        }
+        TextPart::Func { to, found, test, made } => {
+            let Step::Func { name, args, texts, .. } = step else { return Err("a function's part of no function") };
+            if texts.is_some() {
+                return Err("a node's read (the CPU class reads no node source here)");
+            }
+            let text = |k: usize| -> std::result::Result<Opnd, &'static str> {
+                let a = *args.get(k).ok_or("a function of fewer arguments than its form")?;
+                Ok(match a {
+                    Key::Slot(x) if made >> k & 1 != 0 => Opnd::Made(Val::Slot(x)),
+                    a => Opnd::Sym(val(a)),
+                })
+            };
+            let num = |k: usize| args.get(k).map(|&a| val(a)).ok_or("a function of fewer arguments than its form");
+            let test_val = test.then(|| val(Key::Slot(to)));
+            match caps::device_fn(name.as_str()).ok_or("a function the class has no form of")? {
+                DeviceFn::Names { f, texts } => {
+                    let op = match f {
+                        Names::Cmp => NumOp::Cmp,
+                        Names::Len => NumOp::Len,
+                        Names::Instr => NumOp::Instr,
+                    };
+                    Ok(FuncOp::Num { f: op, x: text(0)?, y: if texts > 1 { Some(text(1)?) } else { None }, to, test_val })
+                }
+                dfn @ (DeviceFn::Text { .. } | DeviceFn::RegexReplace) => {
+                    let name_of = |k: usize| -> std::result::Result<String, &'static str> {
+                        let Some(Val::Const(v)) = args.get(k).map(|&a| val(a)) else { return Err("a regex's function of a regex or argument not a constant") };
+                        let a = crate::content_store::atoms::Sym::try_from(v).map_err(|_| "a regex's function of a regex or argument no symbol")?;
+                        let mut b = String::new();
+                        if atoms.with_str(a, |t| b.push_str(t)).is_none() {
+                            b.push_str(&atoms.value(a).ok().flatten().ok_or("a regex's function of a regex or argument no atom")?);
+                        }
+                        Ok(b)
+                    };
+                    let (op, y, n0, n1) = match dfn {
+                        DeviceFn::RegexReplace => {
+                            let (pattern, with) = (name_of(1)?, name_of(2)?);
+                            if with.contains('$') {
+                                return Err("a regex's replacement naming a group ($)");
+                            }
+                            let r = crate::code_rule_dsl::text::table::replacer(&pattern).map_err(|_| "a regex the class's replacement has no automata of")?;
+                            let bytes = r.automaton.bytes();
+                            let ptr = bytes.as_ptr();
+                            autos.push(bytes);
+                            (TextFnOp::RxReplace { tab: ptr }, Some(text(2)?), None, None)
+                        }
+                        DeviceFn::Text { f: F::RxGroup | F::RxExtract, .. } => {
+                            use crate::code_rule_dsl::text::table::{Group, group_program};
+                            let group = if name.as_str() == "rx_extract" {
+                                let Some(Val::Const(i)) = args.get(2).map(|&a| val(a)) else { return Err("rx_extract of a group not a constant") };
+                                Group::Index(usize::try_from(i).map_err(|_| "rx_extract of a negative group")?)
+                            } else {
+                                Group::Name(name_of(2)?)
+                            };
+                            let g = group_program(&name_of(1)?, &group).map_err(|_| "a capture group the class has no program of")?;
+                            let bytes = g.automaton.bytes();
+                            let ptr = bytes.as_ptr();
+                            autos.push(bytes);
+                            (TextFnOp::RxGroup { prog: ptr }, None, None, None)
+                        }
+                        DeviceFn::Text { f, .. } => match f {
+                            F::Lower => (TextFnOp::Lower, None, None, None),
+                            F::Head => (TextFnOp::Head, None, None, None),
+                            F::Dir => (TextFnOp::Dir, None, None, None),
+                            F::Substr => (TextFnOp::Substr, None, Some(num(1)?), Some(num(2)?)),
+                            F::Slice => (TextFnOp::Slice, None, Some(num(1)?), Some(num(2)?)),
+                            F::SqlSubstr => (TextFnOp::SqlSubstr, None, Some(num(1)?), Some(num(2)?)),
+                            F::AsciiLower => (TextFnOp::AsciiLower, None, None, None),
+                            F::AsciiUpper => (TextFnOp::AsciiUpper, None, None, None),
+                            F::PkgUp => (TextFnOp::PkgUp, None, Some(num(1)?), None),
+                            F::Trim => (TextFnOp::Trim, None, None, None),
+                            F::LTrim => (TextFnOp::LTrim, None, None, None),
+                            F::TrimSet => (TextFnOp::TrimSet, Some(text(1)?), None, None),
+                            F::LTrimSet => (TextFnOp::LTrimSet, Some(text(1)?), None, None),
+                            F::RTrimSet => (TextFnOp::RTrimSet, Some(text(1)?), None, None),
+                            _ => return Err("a text function the CPU class has no form of"),
+                        },
+                        _ => return Err("a function the CPU class has no form of"),
+                    };
+                    Ok(FuncOp::Text { f: op, x: text(0)?, y, n0, n1, to, found, test_val })
+                }
+                _ => Err("a function the CPU class has no form of"),
+            }
+        }
+        _ => Err("a function form the CPU class has no form of"),
+    }
 }
 
 /// A first scan's layout for a later comparison's range of its column (`Ranged`), as the walk reads it under the range
@@ -1039,6 +1177,21 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
                 Vec::new()
             }
             Kind::Pass | Kind::MadeText | Kind::TextIs | Kind::TextOp => Vec::new(),
+            Kind::NodeText => {
+                let Some(TextPart::Node { read, .. }) = plan.texts[q] else { return no(i, "NodeText", "a node text of no text part") };
+                if let Err(why) = cpu_node_text_view(j, step, read) {
+                    return no(i, "NodeText", why);
+                }
+                Vec::new()
+            }
+            Kind::Func => {
+                let Some(tp) = plan.texts[q] else { return no(i, "Func", "a function of no text part") };
+                let mut tmp = Vec::new();
+                if let Err(why) = cpu_func_op(j, step, tp, &val, a.atoms, &mut tmp) {
+                    return no(i, "Func", why);
+                }
+                Vec::new()
+            }
             Kind::Agg => {
                 let &Step::Scalar { ref src, ref keys, col, kind: fold, bound, .. } = step else { unreachable!("an aggregate's part") };
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
@@ -1124,8 +1277,9 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
     }
     let written = !a.collects && store.rels.get(head).is_some();
     let order = head_order(j, store, head, written, first_form, scan.filter(|_| !bindings_first), ss[0].0, false);
-    // A head of made texts (interned at the head, `Out::Made`) collects its rows: `Emit<Collect>`.
-    let emit = emit_of(order.as_ref(), a.collects || !plan.made_head.is_empty(), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    // A head of made texts (interned at the head, `Out::Made`) or a `NodeText` (whose unheld node must roll back cleanly
+    // before emitting rows) collects its rows: `Emit<Collect>`.
+    let emit = emit_of(order.as_ref(), a.collects || !plan.made_head.is_empty() || ks.contains(&Kind::NodeText), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
     Ok(Sig { sig: ClassSig { parts, emit }, kinds: ks, spans: ss, bindings_first })
 }
 
@@ -1244,7 +1398,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     };
     let batched = matches!(drive, Drive::Batch(..));
     // Its signature: each part's form, from its plan and the layouts it reads; none, the walk's (`unfit`).
-    let sargs = SigArgs { once: matches!(drive, Drive::Once), ys, preset, collecting, collects: collect.is_some() || aside || matches!(drive, Drive::Batch(..) | Drive::Each(..)), limit, screen, paired: paired.is_some() };
+    let sargs = SigArgs { once: matches!(drive, Drive::Once), ys, preset, collecting, collects: collect.is_some() || aside || matches!(drive, Drive::Batch(..) | Drive::Each(..)), limit, screen, paired: paired.is_some(), atoms: &syms.atoms };
     let Sig { sig, kinds: sig_kinds, spans: sig_spans, bindings_first } = match signature(plan, j, store, head, &sargs) {
         Ok(s) => s,
         Err(u) => return unfit(j, store, &u.to_string()),
@@ -1281,6 +1435,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }).collect();
     let bind_slots: Vec<usize> = ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(kinds.len() + 1);
+    let mut kept_views: Vec<crate::code_rule_dsl::facts::vtab::ViewInPlace> = Vec::new();
+    let mut kept_autos: Vec<crate::code_rule_dsl::text::automata::Bytes> = Vec::new();
     // Each part's form, the signature's (its parts in the order they are made).
     let form = |p: usize| sig.parts[p].forms.first().copied();
     // The first scan's rows (`lo..hi`), and its source.
@@ -1388,6 +1544,36 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
                     TextPart::Node { .. } | TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => unreachable!("a node text's or a function's part is its own kind"),
                 });
+                continue;
+            }
+            Kind::NodeText => {
+                let Some(TextPart::Node { from, to, found, none, read }) = plan.texts[q] else { unreachable!("a node text's part") };
+                let book = book.clone().expect("a node text's book");
+                let (view, lines) = cpu_node_text_view(j, step, read).expect("a node text's view its signature's");
+                let dir_ref = view.dir_ref().expect("a node view's directory in a block");
+                kept_views.push(view);
+                // SAFETY: `kept_views` keeps the view's blocks mapped for the entire class run.
+                let setup = unsafe {
+                    rerail_join_classes::view::NodeTextSetup::from_dir_ref(
+                        rerail_blocks::descriptor::host_table(),
+                        dir_ref,
+                        atoms,
+                        book,
+                        from,
+                        to,
+                        lines,
+                        found,
+                        none,
+                    )
+                };
+                parts.push(Part::NodeText(setup));
+                continue;
+            }
+            Kind::Func => {
+                let tp = plan.texts[q].expect("a function's text part");
+                let book = book.clone().expect("a function's book");
+                let op = cpu_func_op(j, step, tp, &val, &syms.borrow().atoms, &mut kept_autos).expect("a function's form its signature's");
+                parts.push(Part::Func(rerail_join_classes::text::FuncSetup::new(atoms, book, op)));
                 continue;
             }
             Kind::Agg => {
@@ -1642,7 +1828,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         o
     });
-    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside || !plan.made_head.is_empty() || batched || matches!(drive, Drive::Each(..)), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    let has_node_text = kinds.contains(&Kind::NodeText);
+    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside || !plan.made_head.is_empty() || has_node_text || batched || matches!(drive, Drive::Each(..)), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
     debug_assert_eq!(emit_form, sig.emit, "the run's head write its signature's: {sig}");
     // The head written by the class (`Emit<InOrder>`: `Planned`, `Led<M>`, `WriterSorted`): its rows into its writer's
     // lot a chunk at a time (`HeadOut`), each run recorded where it starts there. A head of made texts (interned at
@@ -1804,8 +1991,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         if !emit.run(&parts, &counts, &ticks) {
             unreachable!("a built class runs");
         }
-        st.take(&out.rows.borrow(), w);
-        out.rows.borrow_mut().clear();
+        if !has_node_text || one_each {
+            st.take(&out.rows.borrow(), w);
+            out.rows.borrow_mut().clear();
+        }
         if one_each {
             ends.push(st.aside_len());
         }
@@ -1818,6 +2007,20 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             break;
         }
     }
+    if has_node_text {
+        let unheld = parts.iter().any(|p| matches!(p, Part::NodeText(nt) if nt.unheld.get() > 0));
+        if unheld {
+            drop(parts);
+            drop(kept_views);
+            drop(kept_autos);
+            return unfit(j, store, "a node text's unheld node: fell back to walk");
+        }
+        if !one_each {
+            st.take(&out.rows.borrow(), w);
+            out.rows.borrow_mut().clear();
+        }
+    }
+    let _ = (&kept_views, &kept_autos);
     ticks.stop();
     if let Some(c) = step_clock.as_mut() {
         let places: Vec<usize> = spans.iter().map(|&(i, _)| i).chain([steps]).collect();

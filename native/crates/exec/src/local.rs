@@ -412,7 +412,7 @@ impl LocalOrder {
                     }
                     self.ids.push(id);
                 }
-                if p == 1 {
+                if p > 0 {
                     for &(v0, _) in &pairs {
                         self.prints.push(rerail_blocks::order::print_vals(core::iter::once(v0)));
                     }

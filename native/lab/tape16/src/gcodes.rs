@@ -256,9 +256,11 @@ pub fn allowed(grammar: &Value, types: &Value) -> Allowed {
             add(&mut tuples, k.clone(), "", flags, p, 5);
         }
     }
-    // Missing: a leaf wherever a leaf of its kind can be.
-    let leafy: Vec<Tuple> = tuples.keys().filter(|t| t.flags == 0 && leaves.contains(&t.kind)).cloned().collect();
-    for t in leafy {
+    // Missing: any node kind that can appear with flags == 0 can be marked missing by
+    // tree-sitter error recovery (not only leaves — e.g. Python `block`, CSS `class_name`).
+    let _ = &leaves;
+    let present: Vec<Tuple> = tuples.keys().filter(|t| t.flags == 0).cloned().collect();
+    for t in present {
         add(&mut tuples, t.kind, &t.field, MISSING, t.supers, 6);
     }
     Allowed { tuples, kinds: kinds.len(), fields: fields.len(), supertypes: subtypes.len() }

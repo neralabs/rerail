@@ -23,7 +23,7 @@
 
 #pragma once
 #include <ukl/writer_mid.h>
-// The fence between groups (`ukl_share_fence`): `<ukl/msg.h>`'s alone.
+// Its trees' nodes are messages (`<ukl/msg.h>`).
 #include <ukl/msg.h>
 #include <ukl/z16_pieces.h>
 #define UKL_PH_GROUP
@@ -110,13 +110,11 @@ UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_PRIVATE uint32_t* out) {}
 // The first failure kept.
 UKL_INLINE void ukl_fin_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_ph_fail(r, code); }
 
-// A counter's arrival: whether it brought it to `target`.
+// A counter's arrival: whether it brought it to `target`. Nothing in the launch reads what the arrivals wrote before
+// it: the last sets `UKL_FIN_DONE`, which a later phase reads (`ukl_finz_items`), a launch after: no fence.
 UKL_INLINE bool ukl_fin_arrive(UKL_PRIVATE UklPh* r, uint32_t at, uint32_t target)
 {
-    ukl_share_fence();
-    bool last = ukl_atomic_add(&r->m[at], 1u) + 1u == target;
-    ukl_share_fence();
-    return last;
+    return ukl_atomic_add(&r->m[at], 1u) + 1u == target;
 }
 
 UKL_INLINE uint32_t ukl_fin_nodes_blocks(uint32_t n)

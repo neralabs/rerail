@@ -101,30 +101,61 @@ impl Use {
     }
 }
 
-/// What a run's membership steps did, by the index they would read (decision 0706 §7): summed over its chunks, read
-/// by each level's build ahead. The run's own (decision 0442). Here, not in an executor: a view's walk is the run's,
-/// whoever reads the view first (its binding's rows, `plan_at::held`, or an executor's step).
+/// Phase identifier bound around each phase/program run (`profile::bind`) so `Observed` index demand from one phase
+/// (e.g. Phase 1 walking `field` by column 1) does not trigger wasted index builds ahead (`FieldRows::new`) in other
+/// phases that never query that index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ObservedPhase(pub u64);
+
+#[inline]
+pub fn current_phase() -> u64 {
+    rerail_prof::code_rule_dsl::logic::profile::bound::<ObservedPhase>().0
+}
+
+/// What a run's membership steps did, by phase and the index they would read (decision 0706 §7): summed over each
+/// phase's chunks, read by each level's build ahead. The run's own (decision 0442). Here, not in an executor: a
+/// view's walk is the run's, whoever reads the view first (its binding's rows, `plan_at::held`, or an executor's step).
 #[derive(Default)]
-pub struct Observed(pub std::sync::Mutex<BTreeMap<Access, Use>>);
+pub struct Observed(pub std::sync::Mutex<BTreeMap<u64, BTreeMap<Access, Use>>>);
 
 impl Observed {
-    /// What the run's readers of `a` have done so far.
+    /// Adds `u` to the current phase's observed use of `a`.
+    pub fn record(&self, a: Access, u: Use) {
+        let phase = current_phase();
+        self.0.lock().unwrap().entry(phase).or_default().entry(a).or_default().add(u);
+    }
+
+    /// What the current phase's readers of `a` have done so far.
     pub fn use_of(&self, a: &Access) -> Option<Use> {
-        self.0.lock().unwrap().get(a).copied()
+        let phase = current_phase();
+        self.0.lock().unwrap().get(&phase)?.get(a).copied()
+    }
+
+    /// Snapshot of all observed uses summed across all phases (for profile reporting / tests).
+    pub fn merged(&self) -> BTreeMap<Access, Use> {
+        let guard = self.0.lock().unwrap();
+        let mut out: BTreeMap<Access, Use> = BTreeMap::new();
+        for map in guard.values() {
+            for (a, &u) in map {
+                out.entry(a.clone()).or_default().add(u);
+            }
+        }
+        out
     }
 }
 
-/// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).
+/// The sources whose walks each phase has counted, by `(phase, index, src_ptr)`: a chunk's view is counted once (`Use::found`).
 #[derive(Default)]
-struct Walked(std::sync::Mutex<std::collections::HashSet<(Access, usize)>>);
+struct Walked(std::sync::Mutex<std::collections::HashSet<(u64, Access, usize)>>);
 
 /// Decision 0706 E4: a scan of view `of` walked its source's column `col` (no index of it): a walk, and a chunk the
-/// first time this source is walked.
+/// first time this source is walked in this phase.
 pub fn observe_walk(of: &str, col: usize, src: &std::sync::Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) {
+    let phase = current_phase();
     let a = Access { rel: of.to_owned(), kind: Kind::Value(col as u16) };
-    let new = rerail_prof::code_rule_dsl::logic::profile::local::<Walked>().0.lock().unwrap().insert((a.clone(), std::sync::Arc::as_ptr(src) as *const u8 as usize));
+    let new = rerail_prof::code_rule_dsl::logic::profile::local::<Walked>().0.lock().unwrap().insert((phase, a.clone(), std::sync::Arc::as_ptr(src) as *const u8 as usize));
     let o = rerail_prof::code_rule_dsl::logic::profile::local::<Observed>();
-    o.0.lock().unwrap().entry(a).or_default().add(Use { tests: 1, found: u64::from(new) });
+    o.0.lock().unwrap().entry(phase).or_default().entry(a).or_default().add(Use { tests: 1, found: u64::from(new) });
 }
 
 /// An exact membership probe of a computed relation, in ns (t57's `probe2-exists` on `all`, 100 to 230 a test).

@@ -21,16 +21,24 @@ fn switch_on(name: &str) -> bool {
     )
 }
 
+#[inline]
+fn switch_default_on(name: &str) -> bool {
+    !matches!(
+        rerail_prof::code_rule_dsl::logic::profile::var(name).as_deref(),
+        Ok("off" | "0" | "false")
+    )
+}
+
 pub(super) fn class_exec_on() -> bool {
     switch_on("RERAIL_CLASS_EXEC")
 }
 
 pub(super) fn cone_exec_on() -> bool {
-    switch_on("RERAIL_CONE_EXEC")
+    switch_default_on("RERAIL_CONE_EXEC")
 }
 
 pub(super) fn class_jit_on() -> bool {
-    switch_on("RERAIL_CLASS_JIT")
+    switch_default_on("RERAIL_CLASS_JIT")
 }
 
 pub(super) fn jit_registry() -> Arc<dyn JitRegistry> {

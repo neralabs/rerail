@@ -357,10 +357,6 @@ pub unsafe fn ix_on(k: R<1>, a: R<1>) -> R<1> {
 }
 #[inline]
 pub unsafe fn ld_u8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u8).read_unaligned() as u32); 1]);
-	}
 	let a = words1(ix);
 	let mut g = [0u32; 4];
 	for j in 0..4 {
@@ -371,10 +367,6 @@ pub unsafe fn ld_u8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 }
 #[inline]
 pub unsafe fn ld_i8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const i8).read_unaligned() as i32 as u32); 1]);
-	}
 	let a = words1(ix);
 	let mut g = [0u32; 4];
 	for j in 0..4 {
@@ -385,10 +377,6 @@ pub unsafe fn ld_i8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 }
 #[inline]
 pub unsafe fn ld_u16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u16).read_unaligned() as u32); 1]);
-	}
 	let a = words1(ix);
 	let mut g = [0u32; 4];
 	for j in 0..4 {
@@ -399,10 +387,6 @@ pub unsafe fn ld_u16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 }
 #[inline]
 pub unsafe fn ld_i16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const i16).read_unaligned() as i32 as u32); 1]);
-	}
 	let a = words1(ix);
 	let mut g = [0u32; 4];
 	for j in 0..4 {
@@ -413,10 +397,6 @@ pub unsafe fn ld_i16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 }
 #[inline]
 pub unsafe fn ld_u32(b: *const u8, ix: R<1>, s: usize) -> R<1> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u32).read_unaligned() as u32); 1]);
-	}
 	let a = words1(ix);
 	let mut g = [0u32; 4];
 	for j in 0..4 {
@@ -427,11 +407,6 @@ pub unsafe fn ld_u32(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 }
 #[inline]
 pub unsafe fn ld_u64(b: *const u8, ix: R<1>, s: usize) -> R<2> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		let v = (b.add(u as usize * s) as *const u64).read_unaligned();
-		return R(core::array::from_fn(|r| vdupq_n_u32(if r < 1 { v as u32 } else { (v >> 32) as u32 })));
-	}
 	let a = words1(ix);
 	let mut g = [0u32; 8];
 	for j in 0..4 {

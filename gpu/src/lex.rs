@@ -1012,7 +1012,7 @@ impl Lex {
         self.rchunks * sw
     }
     pub fn b_span(&self, s: usize) -> [u32; B_SW] {
-        let at = self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.rchunks as u64 + 64) + (B_SW * s) as u64;
+        let at = self.pool_words(32)[26] as u64 + msg(B_W * (2 * self.rchunks + 64)) as u64 + (B_SW * s) as u64;
         Lex::part(&self.pool, self.at[1] + 4 * at, B_SW).try_into().unwrap()
     }
 
@@ -1020,7 +1020,7 @@ impl Lex {
     /// anti-opens' kinds, then its opens'.
     pub fn b_kinds(&self, sw: usize, records: usize) -> Vec<u8> {
         let spans = self.b_spans(sw) as u64;
-        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.rchunks as u64 + 64) + B_SW as u64 * spans);
+        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + msg(B_W * (2 * self.rchunks + 64)) as u64 + B_SW as u64 * spans);
         assert!(records <= self.records && at as usize + records <= self.pool.length() as usize);
         // SAFETY: the buffer holds `records` bytes from `at`; no launch runs while the host reads them.
         unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), records).to_vec() }
@@ -1177,10 +1177,10 @@ fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
     32 + msg(tn) + (k + 2) * sw * chunks + msg(k * tn) + 64
 }
 
-/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node), each span's `B_SW` words, the kinds
-/// pushed (a byte a record); its chunks tier 2's (`r_chunks`).
+/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (a node a message of `B_W` values), each span's `B_SW`
+/// words, the kinds pushed (a byte a record); its chunks tier 2's (`r_chunks`).
 fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
-    B_W * (2 * chunks + 64) + B_SW * chunks * sw + records.div_ceil(4)
+    msg(B_W * (2 * chunks + 64)) + B_SW * chunks * sw + records.div_ceil(4)
 }
 
 /// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node), each chunk's sum (a
@@ -1217,7 +1217,8 @@ fn r_chunks(records: usize, run: usize, sw: usize) -> usize {
     records.div_ceil(run).div_ceil(sw).max(1)
 }
 
-/// A node's words and a span's in B's area (`<ukl/brackets.h>`'s `UKL_B_W`, `UKL_B_SW`).
+/// A node's values (a message's: `msg` words) and a span's words in B's area (`<ukl/brackets.h>`'s `UKL_B_W`,
+/// `UKL_B_SW`).
 const B_W: usize = 2;
 const B_SW: usize = 6;
 

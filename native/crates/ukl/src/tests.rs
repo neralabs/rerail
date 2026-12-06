@@ -1,80 +1,22 @@
+use super::check::{forest, opencl_c_1_2, same_as_clang, tokens, BACKENDS};
 use super::*;
-use rerail_c_lean::pp::{P, PpLexer};
-use std::process::Command;
 
-/// `forest/src`, where MLDB's tree is.
-fn forest() -> String {
-    format!("{}/../../../forest/src", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-}
-
-/// The tokens of preprocessed text, its `#` lines (line markers, pragmas) left out.
-fn tokens(text: &str) -> Vec<String> {
-    let b = text.as_bytes();
-    let mut lx = PpLexer::new(b, Options::cpp(20, true));
-    let mut v = Vec::new();
-    loop {
-        let t = lx.next_token();
-        if t.kind == P::Eof {
-            break;
-        }
-        if t.kind == P::Hash && t.flags & rerail_c_lean::pp::BOL != 0 {
-            lx.skip_line();
-            continue;
-        }
-        v.push(String::from_utf8_lossy(&b[t.start as usize..t.end as usize]).into_owned());
-    }
-    v
-}
-
-/// clang's `-E` of `main` under the same backend: no predefines but the language's (`-undef`), no system
-/// headers, the same search order (the forest, then this crate's carried headers' directories on disk).
-fn clang(backend: Backend, main: &str) -> Option<String> {
-    let f = forest();
-    let mut c = Command::new("clang");
-    if backend.is_c() {
-        c.args(["-x", "c", "-std=gnu99", "-undef", "-nostdinc", "-E", "-P", "-w"]);
-    } else {
-        c.args(["-x", "c++", "-std=gnu++20", "-undef", "-nostdinc", "-E", "-P", "-w"]);
-    }
-    // The carried headers' directories on disk: this crate's (`carried.rs`).
-    let here = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    c.arg(format!("-I{f}")).arg(format!("-I{here}/mldb/builtin/{}/ukl", backend.dir())).arg(format!("-I{here}/mldb/block/ukl"));
-    c.arg(format!("-I{here}/lib")).arg(format!("-I{here}"));
-    for (n, v) in backend.predefines() {
-        c.arg(format!("-D{n}={}", v.unwrap_or_default()));
-    }
-    let o = c.arg(main).output().ok()?;
-    assert!(o.status.success(), "clang -E failed: {}", String::from_utf8_lossy(&o.stderr));
-    Some(String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
-/// Ours and clang's tokens are the same; on a difference, the first one with its context.
-fn same_as_clang(backend: Backend, main: &str, min_tokens: usize) {
-    let ours = Preprocess::new(backend).dir(forest()).run(main).unwrap_or_else(|e| panic!("{e}"));
-    let Some(theirs) = clang(backend, main) else {
-        eprintln!("no clang++ here: ours preprocessed {main} without error, unchecked against clang");
-        return;
-    };
-    let (a, b) = (tokens(&ours), tokens(&theirs));
-    if a != b {
-        let k = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-        let show = |v: &[String]| v[k.saturating_sub(8)..(k + 8).min(v.len())].join(" ");
-        panic!("token {k} differs (ours {}, clang {}):\n  ours:  {}\n  clang: {}", a.len(), b.len(), show(&a), show(&b));
-    }
-    assert!(a.len() >= min_tokens, "too few tokens ({}) for {main}", a.len());
+/// The library's headers that stand alone: all but a body (included by its header, with its parameters), the
+/// delta operations' (`ukl/delta/`), which a delta program includes after its descriptor reads and kernel arguments
+/// (`rerail_delta_exec::ukl::program_text`), and which `rerail-delta-device`'s tests check in that context, and a
+/// grammar's tier 2 templates (`TIER2_TEMPLATES`).
+fn standing_alone() -> impl Iterator<Item = &'static str> {
+    LIBRARY.iter().map(|(n, _)| *n).filter(|n| !n.starts_with("ukl/body/") && !n.starts_with("ukl/delta/") && !TIER2_TEMPLATES.contains(n))
 }
 
 /// Each library header alone, for each backend: it takes what it needs by `#include`, and preprocesses as clang does.
 #[test]
 fn every_library_header_stands_alone_on_every_backend() {
     let dir = format!("{}/lib", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let backends = [Backend::Metal { version: 310 }, Backend::Cuda { sm: 121 }, Backend::Cuda { sm: 70 }, Backend::Hip { wave: 32 }, Backend::Hip { wave: 64 }, Backend::Cpu, Backend::OpenCl, Backend::Vec];
-    for backend in backends {
-        // A body is included by its header, with its parameters, and refuses to stand alone.
-        for (name, text) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !TIER2_TEMPLATES.contains(n)) {
-            // The shim's tokens, at least, and the header's own; a header that includes nothing (a generated one of
-            // constants, `ukl/delta/layout.h`) has its own alone.
-            same_as_clang(backend, &format!("{dir}/{name}"), if text.contains("#include") { 300 } else { 0 });
+    for backend in BACKENDS {
+        for name in standing_alone() {
+            // The shim's tokens, at least, and the header's own.
+            same_as_clang(backend, &format!("{dir}/{name}"), 300);
         }
     }
 }
@@ -143,32 +85,27 @@ UKL_INLINE void gate_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b
     ),
 ];
 
-/// The headers whose includer is a crate above this one, which holds their gate: a delta operation's (`ukl/delta/`),
-/// after the descriptor table's reads and the phase arguments (`rerail-delta-device`'s
-/// `the_delta_headers_are_opencl_c_1_2`).
-const ELSEWHERE: &str = "ukl/delta/";
-
 /// The headers a grammar's printed tier 2 includes after its tables and parameters (JSON's, `rerail-json-aot`'s
 /// `tier2.uglykl`: its step table, its walk's functions, its writer's widths), each refusing to be included without
 /// them. Their gate is the tier's, in `rerail-gpu`: `json_tier2_is_opencl_c_1_2`, and each device's compile of the tier.
-const TIER2_TEMPLATES: &[&str] = &["ukl/part1.h", "ukl/part1_run.h", "ukl/part2.h", "ukl/part2_run.h", "ukl/part2_walk.h", "ukl/finish_run.h", "ukl/writer_mid.h"];
+const TIER2_TEMPLATES: &[&str] = &["ukl/part1.h", "ukl/part1_run.h", "ukl/part2.h", "ukl/part2_run.h", "ukl/part2_walk.h", "ukl/part2_struct.h", "ukl/part2_chunk.h", "ukl/finish_run.h", "ukl/writer_mid.h"];
 
-/// The OpenCL gate (decision 0440 §3.5): each library header, preprocessed for OpenCL, is OpenCL C 1.2 that clang's
-/// front end accepts: with the SIMD group emulated (width 32), and at width 1.
+/// The OpenCL gate (decision 0440 §3.5): each library header that stands alone, preprocessed for OpenCL, is OpenCL C
+/// 1.2 that clang's front end accepts: with the SIMD group emulated (width 32), and at widths 8 and 1.
 #[test]
 fn every_library_header_is_opencl_c_1_2() {
     let dir = format!("{}/lib", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     for width in ["32u", "8u", "1u"] {
-        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !n.starts_with(ELSEWHERE) && !TIER2_TEMPLATES.contains(n)) {
+        for name in standing_alone() {
             let main = format!("{dir}/{name}");
             // A header with a grammar's parameters (the printer defines them before it is included) takes a grammar's.
             let mut p = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width));
             for &(header, n, v) in PARAMETERS {
-                if header == *name {
+                if header == name {
                     p = p.define(n, Some(v));
                 }
             }
-            let src = match INCLUDERS.iter().find(|(header, _)| header == name) {
+            let src = match INCLUDERS.iter().find(|(header, _)| *header == name) {
                 Some((_, includer)) => p.file("/mem/includer.cl", *includer).run("/mem/includer.cl"),
                 None => p.run(&main),
             }

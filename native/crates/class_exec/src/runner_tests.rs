@@ -627,8 +627,12 @@ fn s8_request_suspends_with_asking_and_resumes() {
 
 /// AOT BUILT fast-path: verifies monomorphic `rerail_join_classes::class::run_site` fires for BUILT shapes
 /// (`Scan<OneRun>,Probe<Search<KeyLed>>,Anti<Search<KeyLed>>` and streamed cone producer) and produces exact rows.
+static AOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn aot_built_fast_path_dispatches_join_anti_and_streamed_cone() {
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::aot::set_enabled(true);
     let mut run = TestRun::new();
     let mut a_rows = Vec::new();
     let mut b_rows = Vec::new();
@@ -939,6 +943,7 @@ fn aot_to_head_agg_and_map_parity() {
     let planned = plan_component(&enc, &mut run_aot, CLASS_LIMITS).expect("plan");
     let exec = ClassExecutor::executing(Arc::new(NoJit));
 
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::aot::set_enabled(true);
     crate::aot::reset_aot_hits();
     exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_aot).unwrap();
@@ -2482,6 +2487,257 @@ fn gpu_ukl_and_simultaneous_hybrid_cpu_gpu_parity() {
         assert_eq!(rep_agg_hyb.gpu_rows, 2_000);
         assert_eq!(rep_agg_hyb.cpu_rows, 2_000);
     }
+}
+
+/// Constant-filtered `HeldView` (`!view.eqs.is_empty()`): probing must use indexed source lookups
+/// on the most selective column (never materializing `view.ids()` by scanning/looking up the
+/// unselective constant filter column).
+#[test]
+fn s7_held_view_constant_eqs_uses_selective_indexed_lookup() {
+    struct IndexedSource {
+        rows: Vec<[i64; 3]>,
+        kind_lookups: Arc<AtomicUsize>,
+        node_lookups: Arc<AtomicUsize>,
+    }
+    impl vtab::Source for IndexedSource {
+        fn columns(&self) -> Vec<String> { vec!["kind".into(), "node".into(), "parent".into()] }
+        fn len(&self) -> usize { self.rows.len() }
+        fn value(&self, row: usize, column: usize) -> i64 { self.rows[row][column] }
+        fn indexed(&self, column: usize) -> bool { column == 0 || column == 1 }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if column == 0 {
+                self.kind_lookups.fetch_add(1, Ordering::Relaxed);
+            } else if column == 1 {
+                self.node_lookups.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut out = Vector::new();
+            for (r, row) in self.rows.iter().enumerate() {
+                if values.contains(&row[column]) {
+                    out.push(r);
+                }
+            }
+            Some(out)
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            match column {
+                0 => 1000, // unselective kind column
+                1 => 1,    // unique node column
+                _ => self.rows.len(),
+            }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::no_rows() }
+    }
+
+    let kind_lookups = Arc::new(AtomicUsize::new(0));
+    let node_lookups = Arc::new(AtomicUsize::new(0));
+    let src: Arc<dyn vtab::Source> = Arc::new(IndexedSource {
+        rows: vec![
+            [7, 10, 100], // matches eqs (kind == 7)
+            [8, 20, 200], // wrong kind
+            [7, 30, 300], // matches eqs (kind == 7)
+            [7, 40, 400], // matches eqs, not queried
+        ],
+        kind_lookups: Arc::clone(&kind_lookups),
+        node_lookups: Arc::clone(&node_lookups),
+    });
+    // View exposes (node, parent) filtered to kind == 7.
+    let view = Arc::new(HeldView::new(
+        src,
+        rerail_blocks::vector![1, 2],
+        None,
+        vec![(0, 7)],
+        Some(Arc::from("filtered_nodes")),
+    ));
+    let mut run = TestRun::new();
+    run.rels.insert(
+        "filtered_nodes".into(),
+        Arc::new(HeldRel {
+            name: Some("filtered_nodes".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+    run.add_rel("probe_ids", 1, &[&[10], &[20], &[30]], vec![(0, 3, vec![0])], true);
+
+    // out(n, p) :- probe_ids(n), filtered_nodes(n, p).
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("probe_ids".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: false, src: Source::Native("filtered_nodes".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s7_eqs_view".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![3.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    let ran = prep.run(&mut run).expect("run");
+    assert!(matches!(ran, Ran::Done));
+
+    let got = run.exit_rows("out");
+    let want: BTreeSet<Vec<i64>> = [vec![10, 100], vec![30, 300]].into_iter().collect();
+    assert_eq!(got, want);
+    assert!(node_lookups.load(Ordering::Relaxed) >= 3, "expected indexed lookups on selective node col");
+    assert_eq!(kind_lookups.load(Ordering::Relaxed), 0, "must not materialize view via unselective eqs col");
+}
+
+/// Unindexed `HeldView` probing must build a lazy `ViewKeyMap` in a single pass rather than
+/// linearly scanning the entire view on every probe, and indexed `scan_held_view` constants
+/// must probe the index instead of scanning every source row.
+#[test]
+fn s7_held_view_unindexed_probe_uses_lazy_map_and_const_scan_uses_index() {
+    struct CountingSource {
+        rows: Vec<[i64; 2]>,
+        value_reads: Arc<AtomicUsize>,
+        indexed_col: Option<usize>,
+        lookups: Arc<AtomicUsize>,
+    }
+    impl vtab::Source for CountingSource {
+        fn columns(&self) -> Vec<String> { vec!["k".into(), "v".into()] }
+        fn len(&self) -> usize { self.rows.len() }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            self.value_reads.fetch_add(1, Ordering::Relaxed);
+            self.rows[row][column]
+        }
+        fn indexed(&self, column: usize) -> bool { self.indexed_col == Some(column) }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if self.indexed_col != Some(column) {
+                return None;
+            }
+            self.lookups.fetch_add(1, Ordering::Relaxed);
+            let mut out = Vector::new();
+            for (r, row) in self.rows.iter().enumerate() {
+                if values.contains(&row[column]) {
+                    out.push(r);
+                }
+            }
+            Some(out)
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            if self.indexed_col == Some(column) { 1 } else { self.rows.len() }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::no_rows() }
+    }
+
+    // Part 1: 100-row unindexed view probed 50 times must read each key once (~100 reads + matches), not 50*100 = 5000.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let src: Arc<dyn vtab::Source> = Arc::new(CountingSource {
+        rows: (0..100i64).map(|i| [i, i * 10]).collect(),
+        value_reads: Arc::clone(&reads),
+        indexed_col: None,
+        lookups: Arc::new(AtomicUsize::new(0)),
+    });
+    let view = Arc::new(HeldView::new(src, rerail_blocks::vector![0, 1], None, Vec::new(), Some(Arc::from("unidx"))));
+    let mut run = TestRun::new();
+    run.rels.insert(
+        "unidx".into(),
+        Arc::new(HeldRel {
+            name: Some("unidx".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+    let probes: Vec<Vec<i64>> = (0..50i64).map(|i| vec![i * 2]).collect();
+    let probe_refs: Vec<&[i64]> = probes.iter().map(Vec::as_slice).collect();
+    run.add_rel("keys", 1, &probe_refs, vec![(0, 50, vec![0])], true);
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("keys".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: false, src: Source::Native("unidx".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s7_unidx_view".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![50.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+    let got = run.exit_rows("out");
+    assert_eq!(got.len(), 50);
+    assert!(got.contains(&vec![20, 200]));
+    // 100 reads to build ViewKeyMap + 50 matched value reads = 150 (vs 5000+ without ViewKeyMap).
+    assert!(reads.load(Ordering::Relaxed) <= 300, "expected single-pass ViewKeyMap, got {} reads", reads.load(Ordering::Relaxed));
+
+    // Part 2: scan_held_view with a constant on an indexed column uses `lookup`, not a 200-row scan.
+    let scan_reads = Arc::new(AtomicUsize::new(0));
+    let scan_lookups = Arc::new(AtomicUsize::new(0));
+    let src2: Arc<dyn vtab::Source> = Arc::new(CountingSource {
+        rows: (0..200i64).map(|i| [i, i + 1000]).collect(),
+        value_reads: Arc::clone(&scan_reads),
+        indexed_col: Some(0),
+        lookups: Arc::clone(&scan_lookups),
+    });
+    let view2 = Arc::new(HeldView::new(src2, rerail_blocks::vector![0, 1], None, Vec::new(), Some(Arc::from("idxscan"))));
+    let mut run2 = TestRun::new();
+    run2.rels.insert(
+        "idxscan".into(),
+        Arc::new(HeldRel {
+            name: Some("idxscan".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view2),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+    let join2 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("idxscan".into()), args: vec![Arg::Tok(Tok::Int(42)), Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+    ]);
+    let cs2 = ComponentSpec {
+        name: "s7_idx_scan".into(),
+        lines: vec![
+            SLine::Rel { name: "out2".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join2.encode(), est: Est(rerail_blocks::vector![1.0]) },
+        ],
+    };
+    let planned2 = plan_component(&cs2.encode(), &mut run2, CLASS_LIMITS).expect("plan2");
+    let mut prep2 = exec.prepare(&planned2.as_comp_plan()).expect("prepare2");
+    assert!(matches!(prep2.run(&mut run2).expect("run2"), Ran::Done));
+    assert_eq!(run2.exit_rows("out2"), [vec![1042]].into_iter().collect());
+    assert!(scan_lookups.load(Ordering::Relaxed) >= 1, "expected indexed lookup in scan_held_view");
+    assert!(scan_reads.load(Ordering::Relaxed) <= 10, "expected O(1) reads via index, got {}", scan_reads.load(Ordering::Relaxed));
 }
 
 #[test]
