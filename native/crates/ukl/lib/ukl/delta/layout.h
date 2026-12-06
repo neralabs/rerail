@@ -340,6 +340,9 @@
 #define CH_OP_JOIN 2u
 #define CH_WH_GROUP_SHIFT 17u
 #define CH_WH_GROUP_MASK 33423360u
+#define CH_WH_RANGE_SHIFT 25u
+#define CH_WH_RANGE_MASK 234881024u
+#define CH_WH_OWN 268435456u
 #define CH_OP_SEMI 3u
 #define CH_OP_ANTI 4u
 #define CH_OP_FILTER 5u
@@ -440,6 +443,7 @@
 #define PO_DUE_GREEDY 1u
 #define PO_DUE_SEARCH 2u
 #define PO_NO_OBS 4294967295u
+#define PO_OBS_RANGED 2147483648u
 #define PO_SEARCH_WORK 250u
 #define PO_MISPRICED 8u
 #define PO_DP_JOINS 12u

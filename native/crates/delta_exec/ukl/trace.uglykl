@@ -75,12 +75,29 @@ UKL_INLINE uint32_t tr_pop(uint32_t m) {
     return n;
 }
 
+// Pattern `mr`'s key's `t`th column (`mr`: its bound columns a byte up, its range's column plus one below them, R14):
+// its bound columns in column order, then its range's column, then a recursive relation's level column (`levels`), of
+// a relation of `a` columns. Read off the word: no array (0540).
+UKL_INLINE uint32_t tr_key_col(uint32_t mr, uint32_t t, uint32_t levels, uint32_t a) {
+    uint32_t left = t;
+    for (uint32_t c = 0u; c + levels < a; c++) {
+        if ((mr >> (8u + c) & 1u) == 0u) continue;
+        if (left == 0u) return c;
+        left--;
+    }
+    if ((mr & 0xFFu) != 0u) {
+        if (left == 0u) return (mr & 0xFFu) - 1u;
+        left--;
+    }
+    return a - 1u;
+}
+
 // The new layer's shape (the twin's `trace::spec`, the *Priced Chain Orders* page §5), written at `dst` (its header's):
 // the source's `src`, its sorted orders those the patterns' table of the chain block `ch` lists for relation `sym`
-// (0: the source's own). A pattern's key is its bound columns in column order (a recursive relation's level column
-// last), the longest first, each in increasing order of its columns; a key an order already leads (the canonical one,
-// or one taken before) is not taken again. Its other indexes kept, in their order. Whether they fit (`MAX_IX`,
-// `MAX_KEY`).
+// (0: the source's own). A pattern's key is its bound columns in column order, then a range probe's column (R14), then
+// a recursive relation's level column; the longest first, each length in increasing order of its columns then its
+// range's; a key an order already leads (the canonical one, or one taken before) is not taken again. Its other indexes
+// kept, in their order. Whether they fit (`MAX_IX`, `MAX_KEY`).
 UKL_INLINE bool tr_spec(CBlk src, CBlk ch, uint32_t sym, Blk dst) {
     for (uint32_t q = 0u; q < SHAPE_BYTES; q += 4u) U32(dst, q) = U32(src, q);
     if (sym == 0u) return true;
@@ -96,35 +113,26 @@ UKL_INLINE bool tr_spec(CBlk src, CBlk ch, uint32_t sym, Blk dst) {
     for (uint32_t pop = MAX_COLS; pop >= 1u; pop--) {
         uint32_t last = 0u, any = 0u;
         for (;;) {
+            // A pattern's bound columns a byte up, its range's column plus one below them (`mr`): one word, which
+            // orders a length's keys (the twin's).
             uint32_t next = NONE;
             for (uint32_t e = 0u; e < pcap; e++) {
                 if (U32(ch, ptable + 8u * e) != sym) continue;
-                uint32_t m = U32(ch, ptable + 8u * e + 4u) >> 16u;
-                if (tr_pop(m) == pop && (any == 0u || m > last) && (next == NONE || m < next)) next = m;
+                uint32_t m = U32(ch, ptable + 8u * e + 4u) >> 8u;
+                if (tr_pop(m >> 8u) + ((m & 0xFFu) != 0u ? 1u : 0u) == pop && (any == 0u || m > last) && (next == NONE || m < next)) next = m;
             }
             if (next == NONE) break;
             any = 1u;
             last = next;
-            // Its key: its columns, then the level column. Its length first.
-            uint32_t k = levels;
-            for (uint32_t c = 0u; c + levels < a; c++) k += next >> c & 1u;
-            // The key's `t`th column, read off the mask (no array: 0540).
+            // Its key: its columns, then its range's, then the level column. Its length first.
+            uint32_t k = levels + ((next & 0xFFu) != 0u ? 1u : 0u);
+            for (uint32_t c = 0u; c + levels < a; c++) k += next >> (8u + c) & 1u;
             bool led = k <= a;
-            for (uint32_t t = 0u, c = 0u; c + levels < a && led; c++) {
-                if ((next >> c & 1u) == 0u) continue;
-                led = dst[SHAPE_ORDER_AT + t] == c;
-                t++;
-            }
-            if (led && levels != 0u) led = dst[SHAPE_ORDER_AT + k - 1u] == a - 1u;
+            for (uint32_t t = 0u; t < k && led; t++) led = dst[SHAPE_ORDER_AT + t] == tr_key_col(next, t, levels, a);
             for (uint32_t y = 0u; y < n && !led; y++) {
                 uint32_t at = SHAPE_INDEXES_AT + y * SHAPE_INDEX_BYTES;
                 bool same = (U32(dst, at) & IX_ORDER) != 0u && U32(dst, at + 4u) >= k;
-                for (uint32_t t = 0u, c = 0u; c + levels < a && same; c++) {
-                    if ((next >> c & 1u) == 0u) continue;
-                    same = dst[at + 8u + t] == c;
-                    t++;
-                }
-                if (same && levels != 0u) same = dst[at + 8u + k - 1u] == a - 1u;
+                for (uint32_t t = 0u; t < k && same; t++) same = dst[at + 8u + t] == tr_key_col(next, t, levels, a);
                 led = same;
             }
             if (led) continue;
@@ -134,12 +142,7 @@ UKL_INLINE bool tr_spec(CBlk src, CBlk ch, uint32_t sym, Blk dst) {
             U32(dst, at + 4u) = k;
             U32(dst, at + 8u) = 0u;
             U32(dst, at + 12u) = 0u;
-            for (uint32_t t = 0u, c = 0u; c + levels < a; c++) {
-                if ((next >> c & 1u) == 0u) continue;
-                dst[at + 8u + t] = (uint8_t)c;
-                t++;
-            }
-            if (levels != 0u) dst[at + 8u + k - 1u] = (uint8_t)(a - 1u);
+            for (uint32_t t = 0u; t < k; t++) dst[at + 8u + t] = (uint8_t)tr_key_col(next, t, levels, a);
             n++;
         }
     }

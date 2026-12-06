@@ -1146,6 +1146,121 @@ fn pattern_insert(ch: &mut [u8], ptable: usize, pcap: usize, rel: u32, am: u32) 
 pub const WH_GROUP_SHIFT: u32 = 17;
 pub const WH_GROUP_MASK: u32 = 0xFF << WH_GROUP_SHIFT;
 
+/// A trace step's range probe (R14; the *Incremental Primitives* page, §11): bits 25 to 27 of its `wh`, the distance (1
+/// to 7) to the filter after it whose comparison narrows its probe to a range of a column it binds (`range_of`); 0,
+/// none. Its pattern is its key's columns then that column (`insert_patterns`), so a fold builds the order a seek reads:
+/// O(log + the rows in range) a layer, where the comparison would read every row of the key.
+pub const WH_RANGE_SHIFT: u32 = 25;
+pub const WH_RANGE_MASK: u32 = 0x7 << WH_RANGE_SHIFT;
+/// A trace step that reads its rule's own recursive part, marked where a comparison after it reads a column it binds
+/// (`mark_ranges`): never ranged, as its probe in a removal round is capped by level (0364), and one probe narrows by one
+/// range. The planner reads the mark (`Line::own`), since `reaches` is a one-item phase's.
+pub const WH_OWN: u32 = 1 << 28;
+
+/// Whether a comparison's code is one a range reads: `<`, `<=`, `>`, `>=` (`wave::compare`'s 2 to 5).
+pub const fn ranges(code: u32) -> bool {
+    matches!(code, 2..=5)
+}
+
+/// Filter step `q`'s comparison as trace step `s`'s range: the entry (0 or 1) that reads a column `s` binds (its frame
+/// column `adds`, a column bound there and not one its probe is keyed by), and that column; the other entry a constant or
+/// a frame column bound before `s` (the steps between them are filters, which add none). `None`: not a range of `s`.
+fn range_read(ch: &[u8], s: usize, q: usize) -> Option<(u32, u32)> {
+    let f = word::<u32>(ch, s + 24);
+    if f == NONE32 || word::<u32>(ch, q) != OP_FILTER || !ranges(word::<u32>(ch, q + 12) & 0xFF) {
+        return None;
+    }
+    let entry = |at: usize, j: usize| (word::<u32>(ch, at + 4 * (STEP_WORDS + COL_WORDS * j)), word::<u32>(ch, at + 4 * (STEP_WORDS + COL_WORDS * j) + 4));
+    let reads = |j: usize| matches!(entry(q, j), (TAG_READ, l) if loc_fcol(l) == f);
+    let j = match (reads(0), reads(1)) {
+        (true, false) => 0,
+        (false, true) => 1,
+        _ => return None,
+    };
+    let before = match entry(q, 1 - j) {
+        (TAG_SYM | TAG_NUM, _) => true,
+        (TAG_READ, l) => loc_fcol(l) != f,
+        _ => false,
+    };
+    let c = loc_col(entry(q, j).1);
+    (before && c < word::<u32>(ch, s + 8) && entry(s, c as usize).0 == TAG_BIND && word::<u32>(ch, s + 28) >> c & 1 == 0).then_some((j as u32, c))
+}
+
+/// Whether trace step `s` could be a range probe: a join or a source of a trace, not of a change and not negated, keyed
+/// by at most two columns (the probe's key, `wave::xkey`). Its range is then the first filter right after it that reads a
+/// column it binds (`range_candidate`).
+fn rangeable(ch: &[u8], s: usize) -> bool {
+    let (op, _, wh, _) = step_words(ch, s);
+    matches!(op, OP_JOIN | OP_SOURCE) && wh & 0xFF == WHERE_TRACE && wh >> 8 & 0xFF != SIDE_CHANGE && wh >> 16 & 1 == 0 && word::<u32>(ch, s + 28).count_ones() <= 2
+}
+
+/// Trace step `s`'s range, of the filters right after it (`left` steps follow it in its chain): the first whose
+/// comparison reads a column it binds (`range_read`), its distance and that column.
+fn range_candidate(ch: &[u8], s: usize, left: usize) -> Option<(u32, u32)> {
+    if !rangeable(ch, s) {
+        return None;
+    }
+    let mut q = step_words(ch, s).3;
+    for d in 1..=left.min(7) {
+        if word::<u32>(ch, q) != OP_FILTER {
+            return None;
+        }
+        if let Some((_, c)) = range_read(ch, s, q) {
+            return Some((d as u32, c));
+        }
+        q = step_words(ch, q).3;
+    }
+    None
+}
+
+/// Trace step `s`'s range probe (`WH_RANGE_*`): its filter's place, the entry of the filter that reads the step's column
+/// (0 or 1), and that column. `None`: not ranged.
+pub fn range_of(ch: &[u8], s: usize) -> Option<(usize, u32, u32)> {
+    let d = (word::<u32>(ch, s + 12) & WH_RANGE_MASK) >> WH_RANGE_SHIFT;
+    if d == 0 {
+        return None;
+    }
+    let mut q = s;
+    for _ in 0..d {
+        q = step_words(ch, q).3;
+    }
+    let (j, c) = range_read(ch, s, q).expect("a range's filter, as marked");
+    Some((q, j, c))
+}
+
+/// Chain `o`'s range probes (R14), its rule's head `h`: each trace step a comparison after it reads a column of
+/// (`rangeable`, and an inequality filter anywhere after it reading its frame column) marked `WH_OWN` when it reads the
+/// rule's own recursive part (`reaches`, once a step: the program's size), else ranged by its first such filter right
+/// after it (`range_candidate`). A step no comparison reads is left alone: no `reaches`.
+fn mark_ranges(ch: &mut [u8], rules: usize, dir: usize, h: u32, o: usize) {
+    let steps = word::<u32>(ch, o + 24) as usize;
+    let mut s = o + 4 * CHAIN_WORDS;
+    for i in 0..steps {
+        let (_, _, wh, next) = step_words(ch, s);
+        let mut w = wh & !(WH_RANGE_MASK | WH_OWN);
+        let f = word::<u32>(ch, s + 24);
+        let read = rangeable(ch, s) && f != NONE32 && {
+            let mut q = next;
+            let mut any = false;
+            for _ in i + 1..steps {
+                any |= word::<u32>(ch, q) == OP_FILTER && ranges(word::<u32>(ch, q + 12) & 0xFF) && reads_from(ch, q, f) != 0;
+                q = step_words(ch, q).3;
+            }
+            any
+        };
+        if read {
+            let rel = word::<u32>(ch, s + 4);
+            if rel == h || reaches(ch, rules, dir, rel, h) {
+                w |= WH_OWN;
+            } else if let Some((d, _)) = range_candidate(ch, s, steps - 1 - i) {
+                w |= d << WH_RANGE_SHIFT;
+            }
+        }
+        set_word::<u32>(ch, s + 12, w);
+        s = next;
+    }
+}
+
 /// A step's operator, arity and `wh` at `s`, and where the next step begins.
 fn step_words(ch: &[u8], s: usize) -> (u32, u32, u32, usize) {
     let arity = word::<u32>(ch, s + 8);
@@ -1206,8 +1321,9 @@ fn mark_groups(ch: &mut [u8], o: usize) {
 
 /// Each rule not refused (of the first `rules`): its chains' joins' groups marked (`mark_groups`), and its chains' trace
 /// steps' patterns into the patterns' table (those that bind a column: one that binds none reads the whole side, by no
-/// index; a negation's key, the flip its change probes by; and a group's member's pattern before the group, which it
-/// proposes by), each once; a counted rule's recheck chains (never run) skipped. The patterns inserted (`finish`'s, and
+/// index, unless a range narrows it; a range probe's, its key's columns then its range's column, `mark_ranges`; a
+/// negation's key, the flip its change probes by; and a group's member's pattern before the group, which it proposes
+/// by), each once; a counted rule's recheck chains (never run) skipped. The patterns inserted (`finish`'s, and
 /// `plan_order`'s `patterns` over the chains as planned).
 fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
     let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
@@ -1219,11 +1335,13 @@ fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
             continue;
         }
         let counted = counted(ch, rules, dir, i);
+        let h = item_head(ch, dir, i);
         for x in 0..n as usize {
             let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
             if counted && list_of(ch, o) == 3 {
                 continue;
             }
+            mark_ranges(ch, rules, dir, h, o);
             mark_groups(ch, o);
             let steps = word::<u32>(ch, o + 24) as usize;
             let mut s = o + 4 * CHAIN_WORDS;
@@ -1241,13 +1359,16 @@ fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
                                 patterns += 1;
                             }
                         }
-                        if wh >> (WH_GROUP_SHIFT + d + 1) == 0 {
+                        if (wh & WH_GROUP_MASK) >> (WH_GROUP_SHIFT + d + 1) == 0 {
                             break;
                         }
                         q = qnext;
                     }
                 }
-                if op != OP_FILTER && op != OP_GIVEN && op != OP_MAP && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
+                // A ranged step's pattern: its key's columns, then its range's column (plus one, a byte up: R14).
+                let range = range_of(ch, s).map_or(0, |(_, _, c)| c + 1);
+                let mask = word::<u32>(ch, s + 28);
+                if op != OP_FILTER && op != OP_GIVEN && op != OP_MAP && wh & 0xFF == WHERE_TRACE && (mask != 0 || range != 0) && pattern_insert(ch, ptable, pcap, rel, arity | range << 8 | mask << 16) {
                     patterns += 1;
                 }
                 let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
@@ -1598,12 +1719,12 @@ pub fn answer(ch: &[u8]) -> Answer {
     }
 }
 
-/// Each pattern of a chain block: its relation, arity and bound columns.
-pub fn patterns(ch: &[u8]) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
+/// Each pattern of a chain block: its relation, arity and bound columns, and its range's column plus one (R14; 0: none).
+pub fn patterns(ch: &[u8]) -> impl Iterator<Item = (u32, u32, u32, u32)> + '_ {
     let (ptable, pcap) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize);
     (0..pcap).filter_map(move |e| {
         let (r, am) = (word::<u32>(ch, ptable + 8 * e), word::<u32>(ch, ptable + 8 * e + 4));
-        (r != 0).then_some((r, am & 0xFFFF, am >> 16))
+        (r != 0).then_some((r, am & 0xFF, am >> 16, am >> 8 & 0xFF))
     })
 }
 
@@ -1716,7 +1837,8 @@ pub const ME_ROWS: usize = ME_BASIS + MAX_STEPS;
 /// the rows its probe walked); whether it is due (`DUE_*`) and its first step's rows when it last ran; each run step's
 /// bindings (its head's past the last) and rows walked since `plan_lines` last read them (u32s, added by the frame
 /// operators' `scan`); each key place's observed fan-out (u64, the fixed point: the next step's bindings over its
-/// own) and the pattern it was observed under (`NO_OBS`: none).
+/// own) and the pattern it was observed under (`NO_OBS`: none; `OBS_RANGED` added where its probe was a range's, R14,
+/// whose fan-out is its rows in the range).
 pub const ME_RAN: usize = ME_ROWS + 4 * MAX_STEPS;
 pub const ME_DUE: usize = ME_RAN + 8;
 pub const ME_FIRST: usize = ME_DUE + 4;
@@ -1751,6 +1873,9 @@ pub const DUE_GREEDY: u32 = 1;
 pub const DUE_SEARCH: u32 = 2;
 /// No fan-out observed at a key place.
 pub const NO_OBS: u32 = u32::MAX;
+/// An observed fan-out's pattern's mark that its step was a range probe (`WH_RANGE_*`): a range's fan-out is its rows in
+/// the range, so it prices only a range's probe.
+pub const OBS_RANGED: u32 = 1 << 31;
 /// What a search costs, in rows of work (0122 §1's `SEARCH_WORK`): a kept order stands while its work, grown, is
 /// under it; an order priced under it is taken greedily (0123 §7).
 pub const SEARCH_WORK: u64 = 250;
@@ -1836,6 +1961,8 @@ struct Line<'k, 't> {
     recheck: bool,
     keys: [RowId; MAX_STEPS],
     n: usize,
+    /// The chain's place in the chain block, as lowered (its steps' marks: `own`).
+    o: usize,
 }
 
 /// A step's price at a place: its probe and its fan-out (both in the fixed point), its basis and its trace's rows.
@@ -1944,6 +2071,40 @@ impl Line<'_, '_> {
         }
         (mask, all)
     }
+    /// Whether step `x` reads its rule's own recursive part, as the lowering marked it (`WH_OWN`, `mark_ranges`): its step
+    /// in the chain as lowered, found by its key (the chain's steps, at most `MAX_STEPS`).
+    fn own(&self, x: usize) -> bool {
+        let (sk, sj) = self.k.key(self.keys[x]);
+        let mut s = self.o + 4 * CHAIN_WORDS;
+        for _ in 0..word::<u32>(self.ch, self.o + 24) {
+            let (_, _, wh, next) = step_words(self.ch, s);
+            if word::<u32>(self.ch, s + 16) == sk as u32 && word::<u32>(self.ch, s + 20) == sj as u32 {
+                return wh & WH_OWN != 0;
+            }
+            s = next;
+        }
+        false
+    }
+    /// The comparison that narrows join `x`'s probe to a range once the steps `placed` ran, and the column of `x` it
+    /// ranges (R14; the lowering's `range_candidate` as the planner sees it): a comparison not placed, `<`, `<=`, `>` or
+    /// `>=`, of a variable `x` binds against a constant or a variable bound already; `x` a trace atom keyed by at most two
+    /// columns, not its rule's own recursive part (`own`). The first in key order, as the lowering places tests.
+    fn range(&self, x: usize, placed: u64) -> Option<(usize, usize)> {
+        if !self.joins(x) || self.cols(x, placed).0.count_ones() > 2 || !matches!(self.head(x), Some((Some(_), _))) || self.own(x) {
+            return None;
+        }
+        let new = |v: i64| (!self.bound(v, placed)).then(|| (0..self.arity(x)).find(|&i| self.term(x, i) == (TAG_BIND, v))).flatten();
+        let before = |t: (u32, i64)| matches!(t.0, TAG_SYM | TAG_NUM) || (t.0 == TAG_BIND && self.bound(t.1, placed));
+        (0..self.n).find_map(|y| {
+            let cmp = placed >> y & 1 == 0 && self.kind(y) == self.names[N_CMP] && self.arity(y) == 2 && (2..6).any(|q| self.names[7 + q] != 0 && self.names[7 + q] == self.rel(y));
+            if !cmp {
+                return None;
+            }
+            let (a, b) = (self.term(y, 0), self.term(y, 1));
+            let at = |t: (u32, i64), o: (u32, i64)| if t.0 == TAG_BIND && before(o) { new(t.1) } else { None };
+            at(a, b).or_else(|| at(b, a)).map(|c| (y, c))
+        })
+    }
     /// Step `x`'s relation's entry among the relations bound: its before and after heads and its arity (`None`: no
     /// entry, or a view).
     fn entry(&self, x: usize) -> Option<(u32, u32, usize)> {
@@ -2021,6 +2182,11 @@ impl Line<'_, '_> {
         let (h, arity) = self.head(x)?;
         let st = rerail_blocks::layer::State::chain(self.table, h, arity).expect("a bound relation's state, its layers reached by reference");
         let (mask, test) = self.cols(x, placed);
+        // A range probe (R14): its index the order on its key then its range's column; the rows in the range walked
+        // alone, its comparison's pass rate where observed (as the comparison is priced), all of them otherwise; its own
+        // fan-out observed as a range's (`OBS_RANGED`).
+        let range = self.range(x, placed);
+        let om = mask | if range.is_some() { OBS_RANGED } else { 0 };
         let mut cols = [0u16; MAX_ARITY];
         let mut nc = 0;
         for i in 0..arity.min(MAX_ARITY) {
@@ -2030,16 +2196,20 @@ impl Line<'_, '_> {
             }
         }
         let rows = st.probe_price(&[]);
+        let mut keyed = cols;
+        if let Some((_, c)) = range {
+            keyed[nc] = c as u16;
+        }
         // Its probe as its index answers it once built, and the build (§5: an index a chosen order needs is built
         // before the order runs).
-        let (probe, build) = st.probe_built(&cols[..nc]);
+        let (probe, build) = st.probe_built(&keyed[..nc + usize::from(range.is_some())]);
         if !self.joins(x) {
             // A negation probes; it binds nothing: fan-out one, or what it passed.
             let (fan, basis) = self.observed(x, mask).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
             return Some(Priced { probe, fan, walk: fan, basis: basis | BASIS_TEST, rows, build });
         }
         let (mut fan, mut basis) = (rows.saturating_mul(Q), BASIS_CROSS);
-        if let Some(f) = self.observed(x, mask).filter(|_| seen) {
+        if let Some(f) = self.observed(x, om).filter(|_| seen) {
             (fan, basis) = (f, BASIS_OBSERVED);
         } else if mask != 0 {
             // The most selective bound column's estimate, then each other's distinct values dividing it.
@@ -2071,7 +2241,8 @@ impl Line<'_, '_> {
             fan = fan.min(Q);
             basis |= BASIS_TEST;
         }
-        Some(Priced { probe, fan, walk: fan, basis, rows, build })
+        let rate = range.filter(|_| seen).and_then(|(y, _)| self.observed(y, self.cols(y, placed | 1 << x).0)).map_or(Q, |f| f.min(Q));
+        Some(Priced { probe, fan, walk: qmul(fan, rate), basis, rows, build })
     }
 }
 
@@ -2298,7 +2469,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
             let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
-        let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
+        let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n, o };
             let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
             if p.seed != 0 {
                 (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
@@ -2380,11 +2551,15 @@ fn plan_patterns(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             continue;
         }
         let st = rerail_blocks::layer::State::chain(table, Some(h), r(crate::wave::RL_ARITY) as usize).expect("a bound relation's state, its layers reached by reference");
-        let unserved = patterns(ch).any(|(rel, _, mask)| {
-            let mut cols = [0u16; MAX_ARITY];
+        let unserved = patterns(ch).any(|(rel, _, mask, range)| {
+            let mut cols = [0u16; MAX_ARITY + 1];
             let mut nc = 0;
             for i in (0..MAX_ARITY).filter(|&i| mask >> i & 1 != 0) {
                 cols[nc] = i as u16;
+                nc += 1;
+            }
+            if range != 0 {
+                cols[nc] = (range - 1) as u16;
                 nc += 1;
             }
             rel == sym && !st.serves(&cols[..nc])
@@ -2455,7 +2630,8 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             let (sn, fd) = (seen(memo, q), u64::from(word::<u32>(memo, e + ME_FOUND + 4 * q)));
             if sn > 0 {
                 ran = ran.saturating_add(sn + fd);
-                let (sk, sj, pattern) = (word::<u32>(ch, s + 16), word::<u32>(ch, s + 20), word::<u32>(ch, s + 28));
+                let ranged = if word::<u32>(ch, s + 12) & WH_RANGE_MASK != 0 { OBS_RANGED } else { 0 };
+                let (sk, sj, pattern) = (word::<u32>(ch, s + 16), word::<u32>(ch, s + 20), word::<u32>(ch, s + 28) | ranged);
                 if let Some(kp) = (0..n).find(|&y| k.key(keys[y]) == (i64::from(sk as i32), i64::from(sj as i32))) {
                     set_word::<u64>(memo, e + ME_OBS + 8 * kp, seen(memo, q + 1).saturating_mul(Q) / sn);
                     set_word::<u32>(memo, e + ME_OBS_MASK + 4 * kp, pattern);
@@ -2472,7 +2648,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             set_word::<u64>(memo, e + ME_RAN, ran);
         }
         let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
-        let line = Line { k: &k, names: &names, ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
+        let line = Line { k: &k, names: &names, ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n, o };
         let state = word::<u32>(memo, e + ME_STATE);
         let due = if state == PLANNED_NONE {
             // Planned once its change has rows, or a relation it joins has: a plan runs at a step's end, for the next,

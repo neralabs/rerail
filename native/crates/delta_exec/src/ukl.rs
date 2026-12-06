@@ -83,16 +83,16 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_agg_case, k0_refused_case, k0_agg_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
-    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_range_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case, merge_range_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case, lines_range_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck], shape: None },
@@ -975,6 +975,20 @@ fn chains_real_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[("data-layer-classvar-check.rerail", &a), ("data-layer-forwardref.rerail", &b)])
 }
 
+/// Range probes (R14), for `chains`' marks: a join a comparison right after it ranges; one whose comparison is the second
+/// filter after it (its key `x`, its range its first column); a source of no key a comparison ranges; and a read of a
+/// rule's own recursive part a comparison reads, marked own and not ranged.
+const RANGES: &str = "q(x, y, z) :- g(x, y), e(x, z), z < y.\n\
+r(x, y, z) :- g(x, y), f(z, x, w), w != 3, y >= z.\n\
+s(x) :- e(x, y), y > 4.\n\
+t(x, y) :- e(x, y).\n\
+t(x, z) :- e(x, y), t(y, z), z > x.\n";
+
+/// `chains` over `RANGES`.
+fn chains_range_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[("range.rerail", RANGES)])
+}
+
 /// Three rules over the views beside l0's, for the operators l0's rules leave idle: a filter, a negation, two semis.
 const PROBE: &str = "k_var(d, n, t) :- kind(d, n, \"variable\"), text(d, n, t), t != 0.\n\
 k_wild(d, n) :- kind(d, n, \"wildcard\"), !kind(d, n, \"string\").\n\
@@ -1097,6 +1111,13 @@ fn lines_ran_case(dir: &mut Directory) -> Case {
     lines_launch_over(dir, &x, rels, false)
 }
 
+/// The range rule's lines after a wave: the ranged join's fan-out observed as a range's (`OBS_RANGED`).
+fn lines_range_case(dir: &mut Directory) -> Case {
+    let x = range_rules(dir);
+    let rels = waved(dir, &x);
+    lines_launch_over(dir, &x, rels, false)
+}
+
 /// A closure's lines after a wave over its rounds, planned in key order first: each judged by its work and growth.
 fn lines_closure_case(dir: &mut Directory) -> Case {
     let x = removal_on(dir, &[[0, 1], [1, 2], [2, 3], [4, 3]], &[[0, 2, 2], [1, 3, 2], [0, 3, 3]], 0, 0, 0);
@@ -1192,6 +1213,12 @@ fn plan_cmp_case(dir: &mut Directory) -> Case {
     let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
     let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..5).map(move |y| vec![x, y])).collect();
     let x = rule_over(dir, "p(x, y) :- a(x), b(x, y), y > 3.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![4, 4], 1)])], 2);
+    plan_launch(dir, x, 0)
+}
+
+/// A range probe priced (R14): `g`'s term probes `e` by `x`, its comparison `z < y` the range of `z` it seeks.
+fn plan_range_case(dir: &mut Directory) -> Case {
+    let x = range_rules(dir);
     plan_launch(dir, x, 0)
 }
 
@@ -1293,6 +1320,40 @@ fn fanned_rules(dir: &mut Directory) -> Cross {
         crate::wave::Bind { sym: sym(dir, "p"), arity: 4, before: None, after: None, out: Some(0), docs: None, counts: None },
     ];
     let shapes = [cols_shape(4)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
+/// A range probe (R14): `q(x, y, z) :- g(x, y), e(x, z), z < y.` over `e(1, _)` a hundred rows, an edit adding
+/// `g(1, 5)`: its term probes `e` by `x` and seeks `z` below 5 in `e`'s canonical order, five rows of the hundred.
+fn range_rules(dir: &mut Directory) -> Cross {
+    ranged_over(dir, "q(x, y, z) :- g(x, y), e(x, z), z < y.\n", |x, z| vec![x, z])
+}
+
+/// The comparison turned and the range's column before the key's: `q(x, y, z) :- g(x, y), e(z, x), y >= z.` `e` is probed
+/// by its second column (its hashed index, no order of it leading with that column then the first), each row then tested
+/// against the range.
+fn range_turned_rules(dir: &mut Directory) -> Cross {
+    ranged_over(dir, "q(x, y, z) :- g(x, y), e(z, x), y >= z.\n", |x, z| vec![z, x])
+}
+
+/// Rule `src` of `g` and `e` (two columns each), its output `q` of three: `e` a hundred rows of `x` 1 (`row(x, z)`, `z`
+/// from 0) and one of 2, `g` one row, an edit adding `g(1, 5)`.
+fn ranged_over(dir: &mut Directory, src: &str, row: impl Fn(i64, i64) -> Vec<i64>) -> Cross {
+    let p = kform_of(dir, &[("range.rerail", src)]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let e: Vec<Vec<i64>> = (0..100).map(|z| row(1, z)).chain([row(2, 3)]).collect();
+    let eg = two_states(dir, &pair_shape(), &[vec![2, 9]], &[(vec![1, 5], 1)]);
+    let ee = two_states(dir, &pair_shape(), &e, &[(row(9, 9), 1)]);
+    let input = |sym: u32, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym, arity: 2, before, after, out: None, docs: None, counts: None };
+    let binds = vec![
+        input(sym(dir, "g"), eg),
+        input(sym(dir, "e"), ee),
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 3, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes = [cols_shape(3)];
     let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
@@ -1914,6 +1975,8 @@ cross_cases! {
     wave_join_order, order_rules, crate::wave::JOIN;
     wave_join_heavy, heavy_rules, crate::wave::JOIN;
     wave_join_cross, cross_rules, crate::wave::JOIN;
+    wave_join_range, range_rules, crate::wave::JOIN;
+    wave_join_range_turned, range_turned_rules, crate::wave::JOIN;
     wave_semi_two, two_rules, crate::wave::SEMI;
     wave_filter_two, two_rules, crate::wave::FILTER;
     wave_filter_order, order_rules, crate::wave::FILTER;
@@ -1995,6 +2058,13 @@ fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)])
 /// reads), its entries relation `sym`'s bound columns `masks` of arity 3, and relation `sym + 1`'s second column (a
 /// pattern no fold of `sym` reads), past an empty entry.
 fn patterns_block(dir: &mut Directory, sym: u32, masks: &[u32]) -> crate::dir::BlockId {
+    let words: Vec<u32> = masks.iter().map(|&m| 3 | m << 16).collect();
+    patterns_block_of(dir, sym, &words)
+}
+
+/// `patterns_block` of whole pattern words (an arity, a range's column plus one a byte up, the bound columns two bytes
+/// up: `chains::patterns`).
+fn patterns_block_of(dir: &mut Directory, sym: u32, words: &[u32]) -> crate::dir::BlockId {
     use rerail_delta_twins::chains::{CH_PCAP_AT, CH_PTABLE_AT};
     let (pcap, ptable) = (8usize, BODY_AT + 256);
     let id = dir.make(kind::CONTROL, ptable + 8 * pcap - BODY_AT);
@@ -2004,7 +2074,7 @@ fn patterns_block(dir: &mut Directory, sym: u32, masks: &[u32]) -> crate::dir::B
     set_word::<u32>(bytes, CH_PCAP_AT, pcap as u32);
     set_word::<u32>(bytes, CH_PTABLE_AT, ptable as u32);
     let mut entries: Vec<(u32, u32)> = vec![(0, 0), (sym + 1, 3 | 2 << 16)];
-    entries.extend(masks.iter().map(|&m| (sym, 3 | m << 16)));
+    entries.extend(words.iter().map(|&w| (sym, w)));
     entries.resize(pcap, (0, 0));
     for (e, (r, am)) in entries.into_iter().enumerate() {
         set_word::<u32>(bytes, ptable + 8 * e, r);
@@ -2024,6 +2094,18 @@ fn consolidate_patterns_case(dir: &mut Directory) -> Case {
     let t = trace_of(dir, orders_shape(), &order_layers());
     let pairs: Vec<(Vec<i64>, i32)> = (0..30).map(|i| (order_row(i * 7 + 3), -1)).chain((500..700).map(|i| (order_row(i), 1))).collect();
     let pat = patterns_block(dir, ORDERS_SYM, &ORDERS_MASKS);
+    consolidate_launch_with(dir, &t, &pairs, (pat, ORDERS_SYM))
+}
+
+/// `orders_shape`'s relation's range probes in a patterns' table (R14), each key its bound columns then its range's:
+/// [2, 1], [1, 2], [2] and [0, 1] (led by the canonical order: none).
+const RANGE_PATTERNS: [u32; 4] = [3 | 2 << 8 | 0b100 << 16, 3 | 3 << 8 | 0b010 << 16, 3 | 3 << 8, 3 | 2 << 8 | 0b001 << 16];
+
+/// A layer of `orders_shape` over two, its sorted orders a table's range probes'.
+fn consolidate_range_patterns_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, orders_shape(), &order_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (0..30).map(|i| (order_row(i * 7 + 3), -1)).chain((500..700).map(|i| (order_row(i), 1))).collect();
+    let pat = patterns_block_of(dir, ORDERS_SYM, &RANGE_PATTERNS);
     consolidate_launch_with(dir, &t, &pairs, (pat, ORDERS_SYM))
 }
 
@@ -2312,6 +2394,14 @@ fn merge_patterns_case(dir: &mut Directory) -> Case {
     let [first, second] = order_layers();
     let third: Vec<(Vec<i64>, i32)> = (400..430).map(|i| (order_row(i), -1)).chain((600..650).map(|i| (order_row(i), 1))).collect();
     let pat = patterns_block(dir, ORDERS_SYM, &ORDERS_MASKS);
+    merge_launch_with(dir, orders_shape(), &[first, second, third], 0, (pat, ORDERS_SYM))
+}
+
+/// Three layers of `orders_shape` merged, their sorted orders a table's range probes'.
+fn merge_range_patterns_case(dir: &mut Directory) -> Case {
+    let [first, second] = order_layers();
+    let third: Vec<(Vec<i64>, i32)> = (400..430).map(|i| (order_row(i), -1)).chain((600..650).map(|i| (order_row(i), 1))).collect();
+    let pat = patterns_block_of(dir, ORDERS_SYM, &RANGE_PATTERNS);
     merge_launch_with(dir, orders_shape(), &[first, second, third], 0, (pat, ORDERS_SYM))
 }
 
@@ -2826,6 +2916,9 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_OP_JOIN", ch_twin::OP_JOIN as usize),
         ("CH_WH_GROUP_SHIFT", ch_twin::WH_GROUP_SHIFT as usize),
         ("CH_WH_GROUP_MASK", ch_twin::WH_GROUP_MASK as usize),
+        ("CH_WH_RANGE_SHIFT", ch_twin::WH_RANGE_SHIFT as usize),
+        ("CH_WH_RANGE_MASK", ch_twin::WH_RANGE_MASK as usize),
+        ("CH_WH_OWN", ch_twin::WH_OWN as usize),
         ("CH_OP_SEMI", ch_twin::OP_SEMI as usize),
         ("CH_OP_ANTI", ch_twin::OP_ANTI as usize),
         ("CH_OP_FILTER", ch_twin::OP_FILTER as usize),
@@ -2927,6 +3020,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PO_DUE_GREEDY", ch_twin::DUE_GREEDY as usize),
         ("PO_DUE_SEARCH", ch_twin::DUE_SEARCH as usize),
         ("PO_NO_OBS", ch_twin::NO_OBS as usize),
+        ("PO_OBS_RANGED", ch_twin::OBS_RANGED as usize),
         ("PO_SEARCH_WORK", ch_twin::SEARCH_WORK as usize),
         ("PO_MISPRICED", ch_twin::MISPRICED as usize),
         ("PO_DP_JOINS", ch_twin::DP_JOINS),

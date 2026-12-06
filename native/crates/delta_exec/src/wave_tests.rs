@@ -491,3 +491,28 @@ fn a_waves_scratch_blocks_are_kept_between_runs() {
         kept = Some((ids, caps));
     }
 }
+
+/// R14 S2: a range probe's bounds (`range_bounds`) hold exactly where its comparison does, its operand either side, at
+/// the ends of the signed order (an empty range where none does).
+#[test]
+fn range_bounds_hold_where_the_comparison_does() {
+    use rerail_delta_twins::wave::range_bounds;
+    let vals = [i64::MIN, i64::MIN + 1, -7, -1, 0, 1, 5, i64::MAX - 1, i64::MAX];
+    for code in 2..=5u32 {
+        for first in [true, false] {
+            for &v in &vals {
+                let (lo, hi) = range_bounds(code, first, v);
+                for &x in &vals {
+                    let (a, b) = if first { (x, v) } else { (v, x) };
+                    let holds = match code {
+                        2 => a < b,
+                        3 => a <= b,
+                        4 => a > b,
+                        _ => a >= b,
+                    };
+                    assert_eq!((lo..=hi).contains(&x), holds, "x {x}, code {code}, v {v}, first {first}");
+                }
+            }
+        }
+    }
+}

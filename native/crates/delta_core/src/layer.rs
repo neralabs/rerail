@@ -364,25 +364,27 @@ impl<'a> Layer<'a> {
         Some(s + lo as u32..s + hi as u32)
     }
 
-    /// The own rows among `within` whose `cols` equal `key` and whose column `lc` is below `cap`, where the canonical
-    /// order begins with `cols` then `lc` (a recursive relation's level, last in it: 0364): the key's range
-    /// (`prefix_range_counted`), cut where `lc` reaches `cap` by a bisection (the joins design pass's §4.8: a comparison
-    /// on an indexed column narrows the run). `None` when the order does not begin so.
-    pub fn below_prefix_range(&self, cols: &[u16], key: &[i64], lc: u16, cap: i64, within: core::ops::Range<u32>, read: &dyn Fn()) -> Option<core::ops::Range<u32>> {
+    /// The own rows among `within` whose `cols` equal `key` and whose column `lc` lies in `lo..=hi`, where the canonical
+    /// order begins with `cols` then `lc` (a recursive relation's level, last in it: 0364; a range probe's column, R14):
+    /// the key's range (`prefix_range_counted`), cut where `lc` reaches `lo` and where it passes `hi`, by two
+    /// bisections (the joins design pass's §4.8: a comparison on an indexed column narrows the run). `None` when the
+    /// order does not begin so.
+    pub fn range_prefix_range(&self, cols: &[u16], key: &[i64], lc: u16, (lo, hi): (i64, i64), within: core::ops::Range<u32>, read: &dyn Fn()) -> Option<core::ops::Range<u32>> {
         let order = self.head.shape.order();
         let n = cols.len();
         if n >= order.len() || order[..n].iter().zip(cols).any(|(&o, &c)| u16::from(o) != c) || u16::from(order[n]) != lc {
             return None;
         }
         let r = if n == 0 { within } else { self.prefix_range_counted(cols, key, within, read)? };
-        let cut = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) < cap);
-        Some(r.start..r.start + cut as u32)
+        let first = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) < lo);
+        let end = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) <= hi);
+        Some(r.start + first as u32..r.start + end.max(first) as u32)
     }
 
-    /// The own rows whose `cols` equal `key` and whose column `lc` is below `cap`, by the first sorted order whose key
-    /// starts with `cols` then `lc`: the key's run (`order::find`; all of it, of no key), cut where `lc` reaches `cap` by
-    /// a bisection (as `below_prefix_range`). `None` without such an order.
-    pub fn below_order_range(&self, cols: &[u16], key: &[i64], lc: u16, cap: i64) -> Option<&'a [u32]> {
+    /// The own rows whose `cols` equal `key` and whose column `lc` lies in `lo..=hi`, by the first sorted order whose key
+    /// starts with `cols` then `lc`: the key's run (`order::find`; all of it, of no key), cut at both ends by bisections
+    /// (as `range_prefix_range`). `None` without such an order.
+    pub fn range_order_range(&self, cols: &[u16], key: &[i64], lc: u16, (lo, hi): (i64, i64)) -> Option<&'a [u32]> {
         let rows = self.rows;
         let n = cols.len();
         let x = rows.orders().find(|&x| {
@@ -399,7 +401,9 @@ impl<'a> Layer<'a> {
             let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice(), ix.prints.as_slice(), ix.ncols as usize, key, cmp);
             &ids[lo..hi]
         };
-        Some(&run[..partition_point(run.len(), |i| self.get(run[i], lc as usize) < cap)])
+        let first = partition_point(run.len(), |i| self.get(run[i], lc as usize) < lo);
+        let end = partition_point(run.len(), |i| self.get(run[i], lc as usize) <= hi);
+        Some(&run[first..end.max(first)])
     }
 
     /// Whether an index of its own rows answers a key on `cols` (`State::probe_price`; `ukl/delta/trace.h`'s

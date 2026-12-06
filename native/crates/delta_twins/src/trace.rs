@@ -233,9 +233,9 @@ impl Op for Merge {
 
 /// The new layer's shape (the *Priced Chain Orders* page, §5): the source's `src`, its sorted orders those the
 /// patterns' table of the chain block `ch` lists for relation `sym` (0: the source's own, as the host wrote them). A
-/// pattern's key is its bound columns in column order (a recursive relation's level column last); the longest first,
-/// each in increasing order of its columns, and a key an order already leads (the canonical one, or one taken before)
-/// is not taken again. Its other indexes (hashed, filters, permutations) kept, in their order. Whether they fit:
+/// pattern's key is its bound columns in column order, then a range probe's column (R14), then a recursive relation's
+/// level column; the longest first, each length in increasing order of its bound columns then its range's, and a key an
+/// order already leads (the canonical one, or one taken before) is not taken again. Its other indexes (hashed, filters, permutations) kept, in their order. Whether they fit:
 /// `MAX_IX` indexes, `MAX_KEY` columns a key (a fold that cannot build them refuses: `REFUSED_INDEXES`).
 pub fn spec(src: &ShapeW, ch: &[u8], sym: u32) -> (ShapeW, bool) {
     if sym == 0 {
@@ -249,19 +249,27 @@ pub fn spec(src: &ShapeW, ch: &[u8], sym: u32) -> (ShapeW, bool) {
         n += 1;
     }
     let (ptable, pcap) = (word::<u32>(ch, crate::chains::CH_PTABLE_AT) as usize, word::<u32>(ch, crate::chains::CH_PCAP_AT) as usize);
-    let mask_at = |e: usize| (word::<u32>(ch, ptable + 8 * e) == sym).then(|| word::<u32>(ch, ptable + 8 * e + 4) >> 16);
+    // A pattern's bound columns two bytes up, its range's column plus one a byte down (`chains::patterns`): as one word,
+    // the mask's bits then the range's, which orders a length's keys.
+    let mr_at = |e: usize| (word::<u32>(ch, ptable + 8 * e) == sym).then(|| word::<u32>(ch, ptable + 8 * e + 4) >> 8);
+    let len = |mr: u32| (mr >> 8).count_ones() + u32::from(mr & 0xFF != 0);
     let (levels, a) = (s.levels != 0, s.arity());
     let mut fits = true;
     for pop in (1..=MAX_COLS as u32).rev() {
         let mut last: Option<u32> = None;
         loop {
-            let next = (0..pcap).filter_map(mask_at).filter(|&m| m.count_ones() == pop && last.is_none_or(|l| m > l)).min();
-            let Some(mask) = next else { break };
-            last = Some(mask);
-            let mut key = [0u8; MAX_COLS + 1];
+            let next = (0..pcap).filter_map(mr_at).filter(|&m| len(m) == pop && last.is_none_or(|l| m > l)).min();
+            let Some(mr) = next else { break };
+            last = Some(mr);
+            let (mask, range) = (mr >> 8, mr & 0xFF);
+            let mut key = [0u8; MAX_COLS + 2];
             let mut k = 0usize;
             for c in (0..a - usize::from(levels)).filter(|&c| mask >> c & 1 != 0) {
                 key[k] = c as u8;
+                k += 1;
+            }
+            if range != 0 {
+                key[k] = (range - 1) as u8;
                 k += 1;
             }
             if levels {

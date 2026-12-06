@@ -110,7 +110,7 @@ fn rendered(fx: &Fx, ch: BlockId) -> Vec<String> {
     all
 }
 
-/// l0's twenty-one rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
+/// l0's thirty-nine rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
 /// `boot`, a trace) a cold chain and a term each for `boot` and `doc`. Written by hand from the rules.
 #[test]
 fn l0s_chains_are_the_hand_written_ones() {
@@ -121,6 +121,10 @@ fn l0s_chains_are_the_hand_written_ones() {
     let body = r#"join field(d, c, "body", b@1.3) +1; join child(d, b, l@2.2, k@2.3) +2"#;
     let not_call = r#"anti kind(d, r, "functor_call"); anti kind(d, r, "binary_expression")"#;
     let eq = r#"semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; semi text(d, o, "="); join field(d, l, "right", r@4.3) +4"#;
+    // An aggregate compared (R14): the comparison's child an aggregate; its body's literal `m`, the `j`-th.
+    let agg = format!(r#"{clause}; {body}; semi kind(d, l, "comparison"); join child(d, l, ag@3.2, _) +3; semi kind(d, ag, "aggregate")"#);
+    let inner = format!(r#"{agg}; join field(d, ag, "body", ab@4.3) +4; join child(d, ab, m@5.2, j@5.3) +5"#);
+    let eq_m = r#"semi kind(d, m, "comparison"); join field(d, m, "operator", o@6.3) +6; semi text(d, o, "="); join field(d, m, "right", r@7.3) +7"#;
     let mut want: Vec<String> = [
         format!(r#"k_rule single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "relation", n@2.3) +2; join text(d, n, h@2.2) -> k_rule(d, c, h)"#),
         format!(r#"k_arg single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "arguments", l@2.3) +2; join child(d, l, a@3.2, i@3.3) +3 -> k_arg(d, c, -1, -1, i, a)"#),
@@ -129,9 +133,10 @@ fn l0s_chains_are_the_hand_written_ones() {
         format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "relation", n@4.3) +4; join text(d, n, r@4.2) -> k_step(d, c, k, -1, "not", r)"#),
         format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "arguments", al@4.3) +4; join child(d, al, a@5.2, i@5.3) +5 -> k_arg(d, c, k, -1, i, a)"#),
         // A comparison, but one whose right side is a call: two negated views, after the node they test.
-        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2); join field(d, l, "right", r@4.3) +4; {not_call} -> k_step(d, c, k, -1, "cmp", op)"#),
-        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3; join field(d, l, "right", r@4.3) +4; {not_call} -> k_arg(d, c, k, -1, 0, a)"#),
-        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression") -> k_arg(d, c, k, -1, 1, a)"#),
+        // ... and no aggregate on either side (R14): each anti placed once its node is bound.
+        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2); join field(d, l, "right", r@4.3) +4; {not_call}; anti kind(d, r, "aggregate"); join field(d, l, "left", lf@5.3) +5; anti kind(d, lf, "aggregate") -> k_step(d, c, k, -1, "cmp", op)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3; anti kind(d, a, "aggregate"); join field(d, l, "right", r@4.3) +4; {not_call}; anti kind(d, r, "aggregate") -> k_arg(d, c, k, -1, 0, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression"); anti kind(d, a, "aggregate"); join field(d, l, "left", lf@4.3) +4; anti kind(d, lf, "aggregate") -> k_arg(d, c, k, -1, 1, a)"#),
         // A function's call (`v = @f(a, …)`): its step named by the function, its arguments, its result argument −1.
         format!(r#"k_step single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, r, "function", n@5.3) +5; join text(d, n, f@5.2) -> k_step(d, c, k, -1, "fn", f)"#),
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, r, "arguments", al@5.3) +5; join child(d, al, a@6.2, i@6.3) +6 -> k_arg(d, c, k, -1, i, a)"#),
@@ -141,6 +146,27 @@ fn l0s_chains_are_the_hand_written_ones() {
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "left", a@5.3) +5 -> k_arg(d, c, k, -1, 0, a)"#),
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "right", a@5.3) +5 -> k_arg(d, c, k, -1, 1, a)"#),
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, l, "left", v@5.3) +5 -> k_arg(d, c, k, -1, -1, v)"#),
+        // An aggregate (R14): its step named by its operator (`count` where none is written), its value argument 0, the
+        // comparison's other side argument −1.
+        format!(r#"k_step single: {agg}; join field(d, ag, "operator", o@4.3) +4; join text(d, o, op@4.2) -> k_step(d, c, k, -1, "agg", op)"#),
+        format!(r#"k_step single: {agg}; anti field(d, ag, "operator", _) -> k_step(d, c, k, -1, "agg", "count")"#),
+        format!(r#"k_arg single: {agg}; join field(d, ag, "value", x@4.3) +4 -> k_arg(d, c, k, -1, 0, x)"#),
+        format!(r#"k_arg single: {agg}; join child(d, l, v@4.2, _) +4; anti kind(d, v, "aggregate"); anti field(d, l, "operator", v) -> k_arg(d, c, k, -1, -1, v)"#),
+        // Its body's literals, read as a clause's are, keyed (k, j).
+        format!(r#"k_step single: {inner}; semi kind(d, m, "atom"); join field(d, m, "relation", n@6.3) +6; join text(d, n, r@6.2) -> k_step(d, c, k, j, "atom", r)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "atom"); join field(d, m, "arguments", al@6.3) +6; join child(d, al, a@7.2, i@7.3) +7 -> k_arg(d, c, k, j, i, a)"#),
+        format!(r#"k_step single: {inner}; semi kind(d, m, "negation"); join field(d, m, "operand", o@6.3) +6; join field(d, o, "relation", n@7.3) +7; join text(d, n, r@7.2) -> k_step(d, c, k, j, "not", r)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "negation"); join field(d, m, "operand", o@6.3) +6; join field(d, o, "arguments", al@7.3) +7; join child(d, al, a@8.2, i@8.3) +8 -> k_arg(d, c, k, j, i, a)"#),
+        format!(r#"k_step single: {inner}; semi kind(d, m, "comparison"); join field(d, m, "operator", o@6.3) +6; join text(d, o, op@6.2); join field(d, m, "right", r@7.3) +7; {not_call} -> k_step(d, c, k, j, "cmp", op)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "comparison"); join field(d, m, "left", a@6.3) +6; join field(d, m, "right", r@7.3) +7; {not_call} -> k_arg(d, c, k, j, 0, a)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "comparison"); join field(d, m, "right", a@6.3) +6; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression") -> k_arg(d, c, k, j, 1, a)"#),
+        format!(r#"k_step single: {inner}; {eq_m}; semi kind(d, r, "functor_call"); join field(d, r, "function", n@8.3) +8; join text(d, n, f@8.2) -> k_step(d, c, k, j, "fn", f)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "functor_call"); join field(d, r, "arguments", al@8.3) +8; join child(d, al, a@9.2, i@9.3) +9 -> k_arg(d, c, k, j, i, a)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "functor_call"); join field(d, m, "left", v@8.3) +8 -> k_arg(d, c, k, j, -1, v)"#),
+        format!(r#"k_step single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, r, "operator", bo@8.3) +8; join text(d, bo, op@8.2) -> k_step(d, c, k, j, "fn", op)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, r, "left", a@8.3) +8 -> k_arg(d, c, k, j, 0, a)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, r, "right", a@8.3) +8 -> k_arg(d, c, k, j, 1, a)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, m, "left", v@8.3) +8 -> k_arg(d, c, k, j, -1, v)"#),
         r#"k_var single: source kind(d@doc, t@0.1, "variable") +0; join text(d, t, v@0.2) -> k_var(d, t, v)"#.into(),
         r#"k_str single: source kind(d@doc, t@0.1, "string") +0; join value(d, t, s@0.2) -> k_str(d, t, s)"#.into(),
         r#"k_num single: source kind(d@doc, t@0.1, "number") +0; join value(d, t, n@0.2) -> k_num(d, t, n)"#.into(),
@@ -158,13 +184,13 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 24, longest: 10, patterns: 1, refused: 0, first: None, single: 20, unported: 0, maps: 0 });
+    assert_eq!(answer(b), Answer { chains: 42, longest: 15, patterns: 1, refused: 0, first: None, single: 38, unported: 0, maps: 0 });
     let boot = fx.s("boot") as u32;
     let mut ps: Vec<_> = patterns(b).collect();
     ps.sort();
-    assert_eq!(ps, vec![(boot, 2, 0b01)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
+    assert_eq!(ps, vec![(boot, 2, 0b01, 0)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
     let lists = |at: usize| rerail_delta_twins::chains::list(b, at).count();
-    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [20, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
+    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [38, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
 }
 
 /// Each refusal named on its rule, the rules beside them lowered; the first by module and rule is the answer's.

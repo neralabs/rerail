@@ -671,11 +671,45 @@ impl<'c> Fix<'c> {
     }
 }
 
-/// A probe's narrowing of the component's relation `e` (its rounds' output `own`) in a removal round's check: its level
-/// column (its last) at most the level decided (`State::matching_below`, below the next; the device's `probe_below`).
-/// None elsewhere.
-fn below(env: &Env<'_>, e: usize, own: Option<u32>) -> Option<(ColumnIndex, i64)> {
-    own.filter(|_| env.fix.capped()).map(|_| (ColumnIndex::new(rel(env.rels, e, RL_ARITY) as u16 - 1), i64::from(env.fix.level) + 1))
+/// Step `st`'s probe's narrowing for tuple `t` (`State::matching_within`, an inclusive range of a column; the device's
+/// `wv_within`): in a removal round's check, the component's relation `e` (its rounds' output `own`) to its level column
+/// (its last) at most the level decided; else a range probe's (R14, `chains::range_of`), the range its filter's
+/// comparison leaves the column it binds, the filter's other term read for `t`. None elsewhere. (The planner ranges no
+/// read of a rule's own recursive part, so the two never meet: the cap would win.)
+fn within(env: &Env<'_>, t: &[u32], st: &Step, e: usize, own: Option<u32>) -> Option<(ColumnIndex, i64, i64)> {
+    if own.is_some() && env.fix.capped() {
+        return Some((ColumnIndex::new(rel(env.rels, e, RL_ARITY) as u16 - 1), i64::MIN, i64::from(env.fix.level)));
+    }
+    let (q, j, c) = ch::range_of(env.chb, st.s)?;
+    let tc = env.probe_col(e, c as usize)?;
+    let f = Step::at(env.chb, q);
+    let v = xknown(env, t, &f, 1 - j as usize).expect("a range's bound term");
+    let (lo, hi) = range_bounds(f.wh & 0xFF, j == 0, v);
+    Some((ColumnIndex::new(tc as u16), lo, hi))
+}
+
+/// The inclusive range of the values `x` for which comparison `code` (`<`, `<=`, `>`, `>=`: `compare`'s 2 to 5) holds,
+/// `x code v` when `first`, else `v code x`; empty (`lo > hi`) when none does. `compare` is the meaning: a signed order.
+pub const fn range_bounds(code: u32, first: bool, v: i64) -> (i64, i64) {
+    // `v < x` is `x > v`: the converse.
+    let code = if first {
+        code
+    } else {
+        match code {
+            2 => 4,
+            3 => 5,
+            4 => 2,
+            _ => 3,
+        }
+    };
+    match code {
+        2 if v == i64::MIN => (i64::MAX, i64::MIN),
+        2 => (i64::MIN, v - 1),
+        3 => (i64::MIN, v),
+        4 if v == i64::MAX => (i64::MAX, i64::MIN),
+        4 => (v + 1, i64::MAX),
+        _ => (v, i64::MAX),
+    }
 }
 
 impl<'c> Env<'c> {
@@ -1023,7 +1057,7 @@ fn each_xmatch_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i6
             Some(None) => false,
             Some(Some(b)) => id < Read::end(b) && Read::live(b, id),
         };
-        for id in s.state().matching_below(&pc[..n], &pv[..n], below(env, e, own)) {
+        for id in s.state().matching_within(&pc[..n], &pv[..n], within(env, t, st, e, own)) {
             if kept(id) && fits(&s, id) && own.is_none_or(|k| env.present(e, k, &s, id, gone)) && !f(id.get(), 1) {
                 return;
             }
@@ -1201,7 +1235,7 @@ fn xmatch_bound_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i
         if side == ch::SIDE_KEPT && env.state(e, rel(env.rels, e, RL_BEFORE)).is_none() {
             return 0;
         }
-        return s.state().matching_bound_below(&pc[..n], &pv[..n], below(env, e, own)) + run(own);
+        return s.state().matching_bound_within(&pc[..n], &pv[..n], within(env, t, st, e, own)) + run(own);
     }
     let (bh, ah) = (rel(env.rels, e, RL_BEFORE), rel(env.rels, e, RL_AFTER));
     let (before, after) = (env.state(e, bh), env.state(e, ah));

@@ -68,7 +68,7 @@ pub fn chains_facts(_: &Table<'_>, _: usize, ch: &[u8], _: Option<usize>) -> Vec
         twin::singles(ch).map(i64::from).collect::<Vec<_>>(),
     ];
     rows.extend([twin::CH_COLD_AT, twin::CH_TERMS_AT, twin::CH_RECHECKS_AT].map(|at| twin::list(ch, at).map(i64::from).collect::<Vec<_>>()));
-    rows.extend(twin::patterns(ch).map(|(r, a, m)| vec![-1, i64::from(r), i64::from(a), i64::from(m)]));
+    rows.extend(twin::patterns(ch).map(|(r, a, m, g)| vec![-1, i64::from(r), i64::from(a), i64::from(m), i64::from(g)]));
     for i in 0..word::<u32>(ch, twin::CH_RULES_AT) as usize {
         let (first, n, why) = twin::item(ch, i);
         rows.push(vec![-2, i as i64, i64::from(first), i64::from(n), i64::from(why)]);
