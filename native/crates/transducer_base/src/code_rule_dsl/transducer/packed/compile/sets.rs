@@ -679,6 +679,8 @@ pub struct Index {
     kinds: OnceLock<Postings>,
     fields: OnceLock<Postings>,
     flags: OnceLock<Vec<u8>>,
+    /// Cached parent node id per node (`u32::MAX` for root), built once on first demand.
+    parents: OnceLock<Vec<u32>>,
     /// Grammar supertypes asked for, by class.
     classes: Mutex<HashMap<u16, Arc<Vector<u64>>>>,
     /// A kind's or field's nodes as a row, made the first time a formula reads it (`Reader::posted`): made at each
@@ -760,6 +762,19 @@ impl Reader<'_> {
         self.index.flags.get_or_init(|| (0..self.tape.transducer_len() as u32).map(|node| self.tape.transducer_flags(node)).collect())
     }
 
+    fn parents(&self) -> &[u32] {
+        self.index.parents.get_or_init(|| {
+            let len = self.tape.transducer_len();
+            let mut parents = vec![u32::MAX; len];
+            self.tape.transducer_each_parent(|n, p| {
+                if let Some(p) = p {
+                    parents[n as usize] = p;
+                }
+            });
+            parents
+        })
+    }
+
     /// The members of `set`, a row of the tape's words.
     pub fn eval(&self, set: &Set) -> Vector<u64> {
         let mut bits = self.row(set).into_vec();
@@ -805,30 +820,40 @@ impl Reader<'_> {
         }
     }
 
-    /// A conjunction's members: its tests first, then its other parts, each step tested only at the members so far
-    /// (`within`, as the device's `within`), until none is left.
+    /// A conjunction's members: selective tests first (`Kind`/`Field`/`Class`/`Text` before `Flags`), skipping
+    /// `Set::All` and short-circuiting immediately on empty sets; then steps tested only at surviving members.
     fn and(&self, parts: &[Set]) -> Vector<u64> {
         let rank = |part: &Set| match part {
-            Set::All | Set::Kind(_) | Set::Field(_) | Set::Flags { .. } | Set::Class(_) | Set::Text(_) => 0,
-            Set::Or(_) | Set::And(_) => 1,
-            step if step.over_all() || matches!(step, Set::Parent(of) if **of == Set::All) => 1,
-            _ => 2,
+            Set::Text(_) | Set::Kind(_) | Set::Field(_) | Set::Class(_) => 0,
+            Set::Flags { .. } => 1,
+            Set::Or(_) | Set::And(_) => 2,
+            step if step.over_all() || matches!(step, Set::Parent(of) if **of == Set::All) => 2,
+            _ => 3,
         };
-        let mut order = parts.iter().collect::<Vec<_>>();
+        let mut order: Vec<&Set> = parts.iter().filter(|p| !matches!(p, Set::All)).collect();
+        if order.is_empty() {
+            return self.eval(&Set::All);
+        }
         order.sort_by_key(|part| rank(part));
-        let Some((first, rest)) = order.split_first() else { return self.eval(&Set::All) };
+        let (first, rest) = order.split_first().expect("non-empty");
         let mut bits = self.eval(first);
         for part in rest {
-            if bits.iter().all(|&word| word == 0) {
+            if is_empty(&bits) {
                 break;
             }
             if self.within(part, &mut bits) {
                 continue;
             }
             let other = self.row(part);
-            for (at, word) in bits.iter_mut().enumerate() {
-                *word &= other.get(at).copied().unwrap_or(0);
+            if is_empty(&other) {
+                bits.fill(0);
+                break;
             }
+            let n = bits.len().min(other.len());
+            for (word, &o) in bits[..n].iter_mut().zip(&other[..n]) {
+                *word &= o;
+            }
+            bits[n..].fill(0);
         }
         bits
     }
@@ -840,20 +865,34 @@ impl Reader<'_> {
             Set::Child { named, of } | Set::Descendant { named, of } | Set::Following { named, of } if **of != Set::All => (*named, self.row(of)),
             _ => return false,
         };
+        if is_empty(&of) {
+            bits.fill(0);
+            return true;
+        }
         let held = |node: u32| has(&of, node) && self.named_ok(node, named);
-        let members = ones(bits).collect::<Vec<_>>();
-        for node in members {
-            let keep = match step {
-                Set::Child { .. } => self.tape.transducer_children(node).any(held),
-                Set::Descendant { .. } => {
-                    let range = self.tape.transducer_descendants(node);
-                    if named { members_in(&of, range.start, range.end).any(|below| self.named_ok(below, true)) } else { any_in(&of, range.start, range.end) }
-                }
-                _ => self.tape.transducer_parent(node).is_some_and(|parent| self.tape.transducer_children(parent).skip_while(|&child| child != node).skip(1).any(held)),
-            };
-            if !keep {
-                bits[node as usize / 64] &= !(1 << (node % 64));
+        for word_idx in 0..bits.len() {
+            let mut word = bits[word_idx];
+            if word == 0 {
+                continue;
             }
+            let mut keep_word = word;
+            while word != 0 {
+                let bit = word.trailing_zeros();
+                word &= word - 1;
+                let node = word_idx as u32 * 64 + bit;
+                let keep = match step {
+                    Set::Child { .. } => self.tape.transducer_children(node).any(held),
+                    Set::Descendant { .. } => {
+                        let range = self.tape.transducer_descendants(node);
+                        if named { members_in(&of, range.start, range.end).any(|below| self.named_ok(below, true)) } else { any_in(&of, range.start, range.end) }
+                    }
+                    _ => self.tape.transducer_parent(node).is_some_and(|parent| self.tape.transducer_children(parent).skip_while(|&child| child != node).skip(1).any(held)),
+                };
+                if !keep {
+                    keep_word &= !(1u64 << bit);
+                }
+            }
+            bits[word_idx] = keep_word;
         }
         true
     }
@@ -939,42 +978,68 @@ impl Reader<'_> {
             Set::Child { named, of } => {
                 let of = self.row(of);
                 let mut bits = rerail_blocks::vector![0_u64; words];
-                // One pass in preorder, each node's parent the subtree open around it: no parent is searched for.
-                let flags = self.flags();
-                self.tape.transducer_each_parent(|node, parent| {
-                    let Some(parent) = parent else { return };
-                    if !has(&of, node) || (*named && flags[node as usize] & NAMED == 0) {
-                        return;
+                let pop = popcount(&of);
+                if pop == 0 {
+                    return bits;
+                }
+                let parents = self.parents();
+                if *named {
+                    let flags = self.flags();
+                    for node in ones(&of) {
+                        if flags[node as usize] & NAMED != 0 {
+                            let p = parents[node as usize];
+                            if p != u32::MAX {
+                                put(&mut bits, p);
+                            }
+                        }
                     }
-                    put(&mut bits, parent);
-                });
+                } else {
+                    for node in ones(&of) {
+                        let p = parents[node as usize];
+                        if p != u32::MAX {
+                            put(&mut bits, p);
+                        }
+                    }
+                }
                 bits
             }
             Set::Descendant { named, of } => {
                 let of = self.row(of);
                 let mut bits = rerail_blocks::vector![0_u64; words];
-                // One pass in preorder: a member marks the subtrees open around it (its ancestors), up to the first
-                // already marked, whose own ancestors are.
-                let mut open: Vec<(u32, u32)> = Vec::new();
-                for node in 0..self.tape.transducer_len() as u32 {
-                    while open.last().is_some_and(|&(_, end)| end <= node) {
-                        open.pop();
-                    }
-                    if has(&of, node) && !(*named && self.flags()[node as usize] & NAMED == 0) {
-                        for &(ancestor, _) in open.iter().rev() {
-                            if get(&bits, ancestor) {
-                                break;
-                            }
-                            put(&mut bits, ancestor);
+                let pop = popcount(&of);
+                if pop == 0 {
+                    return bits;
+                }
+                let parents = self.parents();
+                if *named {
+                    let flags = self.flags();
+                    for node in ones(&of) {
+                        if flags[node as usize] & NAMED == 0 {
+                            continue;
+                        }
+                        let mut p = parents[node as usize];
+                        while p != u32::MAX && !get(&bits, p) {
+                            put(&mut bits, p);
+                            p = parents[p as usize];
                         }
                     }
-                    open.push((node, self.tape.transducer_descendants(node).end));
+                } else {
+                    for node in ones(&of) {
+                        let mut p = parents[node as usize];
+                        while p != u32::MAX && !get(&bits, p) {
+                            put(&mut bits, p);
+                            p = parents[p as usize];
+                        }
+                    }
                 }
                 bits
             }
             Set::Parent(of) => {
                 let of = self.row(of);
                 let mut bits = rerail_blocks::vector![0_u64; words];
+                if is_empty(&of) {
+                    return bits;
+                }
                 for node in ones(&of) {
                     for child in self.tape.transducer_children(node) {
                         bits[child as usize / 64] |= 1 << (child % 64);
@@ -986,11 +1051,15 @@ impl Reader<'_> {
                 // Each member's parent's children, last first: a child is in once a later one is.
                 let of = self.row(of);
                 let mut bits = rerail_blocks::vector![0_u64; words];
+                if is_empty(&of) {
+                    return bits;
+                }
+                let parents_arr = self.parents();
                 let mut parents = vec![0_u64; words];
                 let mut children = Vec::new();
                 for node in ones(&of) {
-                    let Some(parent) = self.tape.transducer_parent(node) else { continue };
-                    if get(&parents, parent) {
+                    let parent = parents_arr[node as usize];
+                    if parent == u32::MAX || get(&parents, parent) {
                         continue;
                     }
                     put(&mut parents, parent);
@@ -1008,18 +1077,20 @@ impl Reader<'_> {
             }
             Set::Chain { named, through, to } => {
                 // In reverse preorder a node's children come before it: `has` is complete when the
-                // node is reached. The parents from one preorder pass, not a search back each.
+                // node is reached. Uses cached `parents()` (no per-call Vec alloc or tree walk!).
                 let (through, to) = (self.row(through), self.row(to));
-                let mut parents: Vec<Option<u32>> = vec![None; len];
-                self.tape.transducer_each_parent(|n, p| parents[n as usize] = p);
                 let mut reached = rerail_blocks::vector![0_u64; words];
+                if is_empty(&to) {
+                    return reached;
+                }
+                let parents = self.parents();
                 for node in (0..len as u32).rev() {
                     let ends = has(&to, node) || (has(&through, node) && get(&reached, node));
-                    if ends
-                        && self.named_ok(node, *named)
-                        && let Some(parent) = parents[node as usize]
-                    {
-                        put(&mut reached, parent);
+                    if ends && self.named_ok(node, *named) {
+                        let parent = parents[node as usize];
+                        if parent != u32::MAX {
+                            put(&mut reached, parent);
+                        }
                     }
                 }
                 reached
@@ -1027,6 +1098,9 @@ impl Reader<'_> {
             Set::Reached { step, named, from } => {
                 let from = self.row(from);
                 let mut bits = rerail_blocks::vector![0_u64; words];
+                if is_empty(&from) {
+                    return bits;
+                }
                 match step {
                     Step::Child => {
                         for node in ones(&from) {
@@ -1038,30 +1112,38 @@ impl Reader<'_> {
                         }
                     }
                     Step::Descendant => {
-                        // A member inside one already spread adds nothing.
+                        // A member inside one already spread adds nothing; fill whole 64-bit words at once!
                         let mut covered = 0;
                         for node in ones(&from) {
                             let range = self.tape.transducer_descendants(node);
-                            for below in range.start.max(covered)..range.end {
-                                if self.named_ok(below, *named) {
-                                    put(&mut bits, below);
-                                }
+                            let lo = range.start.max(covered);
+                            if lo < range.end {
+                                set_range(&mut bits, lo, range.end);
+                                covered = range.end;
                             }
-                            covered = covered.max(range.end);
+                        }
+                        if *named {
+                            let named_bits = self.flagged(NAMED, 0);
+                            for (w, &m) in bits.iter_mut().zip(named_bits.iter()) {
+                                *w &= m;
+                            }
                         }
                     }
                     Step::Parent => {
+                        let parents = self.parents();
                         for node in ones(&from) {
-                            if let Some(parent) = self.tape.transducer_parent(node) {
-                                put(&mut bits, parent);
+                            let p = parents[node as usize];
+                            if p != u32::MAX {
+                                put(&mut bits, p);
                             }
                         }
                     }
                     Step::Following => {
+                        let parents_arr = self.parents();
                         let mut parents = vec![0_u64; words];
                         for node in ones(&from) {
-                            let Some(parent) = self.tape.transducer_parent(node) else { continue };
-                            if get(&parents, parent) {
+                            let parent = parents_arr[node as usize];
+                            if parent == u32::MAX || get(&parents, parent) {
                                 continue;
                             }
                             put(&mut parents, parent);
@@ -1075,14 +1157,18 @@ impl Reader<'_> {
                         }
                     }
                     Step::Chain(through) => {
-                        // In preorder a node's parent comes before it, and the parents are the pass's own.
+                        // In preorder a node's parent comes before it, using cached `parents()`.
                         let through = self.row(through);
-                        self.tape.transducer_each_parent(|node, parent| {
-                            let Some(parent) = parent else { return };
-                            if self.named_ok(node, *named) && (has(&from, parent) || (get(&bits, parent) && has(&through, parent))) {
+                        let parents = self.parents();
+                        for node in 0..len as u32 {
+                            let parent = parents[node as usize];
+                            if parent != u32::MAX
+                                && self.named_ok(node, *named)
+                                && (has(&from, parent) || (get(&bits, parent) && has(&through, parent)))
+                            {
                                 put(&mut bits, node);
                             }
-                        });
+                        }
                     }
                 }
                 bits
@@ -1166,6 +1252,35 @@ impl Row<'_> {
 
 fn put(bits: &mut [u64], node: u32) {
     bits[node as usize / 64] |= 1 << (node % 64);
+}
+
+#[inline]
+fn is_empty(bits: &[u64]) -> bool {
+    bits.iter().all(|&w| w == 0)
+}
+
+#[inline]
+fn popcount(bits: &[u64]) -> usize {
+    bits.iter().map(|w| w.count_ones() as usize).sum()
+}
+
+/// Sets every bit in `from..to` a 64-bit word at a time.
+#[inline]
+fn set_range(bits: &mut [u64], from: u32, to: u32) {
+    if from >= to {
+        return;
+    }
+    let (from, to) = (from as usize, to as usize);
+    let (first, last) = (from / 64, (to - 1) / 64);
+    let low = !0_u64 << (from % 64);
+    let high = if to % 64 == 0 { !0_u64 } else { (1_u64 << (to % 64)) - 1 };
+    if first == last {
+        bits[first] |= low & high;
+    } else {
+        bits[first] |= low;
+        bits[first + 1..last].fill(!0_u64);
+        bits[last] |= high;
+    }
 }
 
 fn ones(words: &[u64]) -> impl Iterator<Item = u32> + '_ {

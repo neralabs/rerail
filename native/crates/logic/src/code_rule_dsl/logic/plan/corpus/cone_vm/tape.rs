@@ -209,6 +209,8 @@ pub struct DocTape<'a> {
     pub near_child_ks: &'a [Vec<u32>],
     /// Per-node kind-set bitmask (for `ks < 64`) enabling O(1) `in_ks(l, ks)`.
     pub ks_masks: &'a [u64],
+    /// Union of `ks_masks` over all nodes in this document (bit `ks` == 0 means no node in this doc is in kind set `ks`).
+    pub ks_present_mask: u64,
     /// Per-node extra kind-set membership for `ks >= 64` (empty when `nks <= 64`).
     pub extra_ks_per_node: &'a [Vec<u64>],
 }
@@ -250,6 +252,7 @@ impl<'a> DocTape<'a> {
 
         // Stack of open projected ancestors: `(local_id, tape_subtree_end, sibling_place_counter)`.
         buf.open.clear();
+        let mut any_ks_mask = 0u64;
         let mut proj = p.nodes().peekable();
         f.preorder_kept_visit(|t_id, code, tend, tstart, tstop| {
             let Some(&(_, px)) = proj.peek() else { return };
@@ -295,6 +298,7 @@ impl<'a> DocTape<'a> {
                 buf.field_name.push(ci.field_name);
             }
             if nks > 0 {
+                any_ks_mask |= ci.ks_mask;
                 buf.ks_masks.push(ci.ks_mask);
             }
             if nks > 64 {
@@ -359,11 +363,15 @@ impl<'a> DocTape<'a> {
             let need_c = schema.kind_sets[ksi].1;
             let near = &mut buf.near_ks[ksi];
             near.clear();
-            near.resize(n, NONE);
+            if ksi < 64 && (any_ks_mask & (1u64 << ksi)) == 0 {
+                buf.near_child_ks[ksi].clear();
+                continue;
+            }
+            near.reserve(n);
             if need_c {
                 let nc = &mut buf.near_child_ks[ksi];
                 nc.clear();
-                nc.resize(n, NONE);
+                nc.reserve(n);
             } else {
                 buf.near_child_ks[ksi].clear();
             }
@@ -372,10 +380,13 @@ impl<'a> DocTape<'a> {
                 if !need_c {
                     for l in 0..n {
                         let p_id = buf.par[l];
-                        if p_id != NONE {
+                        let val = if p_id != NONE {
                             let pi = p_id as usize;
-                            near[l] = if (buf.ks_masks[pi] & bit) != 0 { p_id } else { near[pi] };
-                        }
+                            if (buf.ks_masks[pi] & bit) != 0 { p_id } else { near[pi] }
+                        } else {
+                            NONE
+                        };
+                        near.push(val);
                     }
                 } else {
                     let nchild = &mut buf.near_child_ks[ksi];
@@ -384,12 +395,15 @@ impl<'a> DocTape<'a> {
                         if p_id != NONE {
                             let pi = p_id as usize;
                             if (buf.ks_masks[pi] & bit) != 0 {
-                                near[l] = p_id;
-                                nchild[l] = l as u32;
+                                near.push(p_id);
+                                nchild.push(l as u32);
                             } else {
-                                near[l] = near[pi];
-                                nchild[l] = nchild[pi];
+                                near.push(near[pi]);
+                                nchild.push(nchild[pi]);
                             }
+                        } else {
+                            near.push(NONE);
+                            nchild.push(NONE);
                         }
                     }
                 }
@@ -402,15 +416,20 @@ impl<'a> DocTape<'a> {
                     if p_id != NONE {
                         let pi = p_id as usize;
                         if (extra_ks[buf.node_codes[pi] as usize][w] & bit) != 0 {
-                            near[l] = p_id;
+                            near.push(p_id);
                             if need_c {
-                                nchild[l] = l as u32;
+                                nchild.push(l as u32);
                             }
                         } else {
-                            near[l] = near[pi];
+                            near.push(near[pi]);
                             if need_c {
-                                nchild[l] = nchild[pi];
+                                nchild.push(nchild[pi]);
                             }
+                        }
+                    } else {
+                        near.push(NONE);
+                        if need_c {
+                            nchild.push(NONE);
                         }
                     }
                 }
@@ -452,7 +471,31 @@ impl<'a> DocTape<'a> {
             near_ks: &buf.near_ks[..nks],
             near_child_ks: &buf.near_child_ks[..nks],
             ks_masks: &buf.ks_masks,
+            ks_present_mask: any_ks_mask,
             extra_ks_per_node: &buf.extra_ks_per_node,
+        }
+    }
+
+    #[inline]
+    pub fn ks_is_absent(&self, ks: usize) -> bool {
+        ks < 64 && (self.ks_present_mask & (1u64 << ks)) == 0
+    }
+
+    #[inline]
+    pub fn near_of(&self, ks: usize, l: usize) -> u32 {
+        if self.ks_is_absent(ks) || l >= self.n {
+            NONE
+        } else {
+            self.near_ks[ks][l]
+        }
+    }
+
+    #[inline]
+    pub fn near_child_of(&self, ks: usize, l: usize) -> u32 {
+        if self.ks_is_absent(ks) || l >= self.n {
+            NONE
+        } else {
+            self.near_child_ks[ks][l]
         }
     }
 

@@ -5650,7 +5650,7 @@ impl<'a> Run<'a, '_> {
         // Members that start with rows (a maintained stratum's survivors, rows SQL wrote): the whole plans run in the
         // first wave, before the first chunk's live counts replan them, so they are planned again here from the
         // members' rows as the component opened (`Stats::sized`). `RERAIL_SIZED_AT_OPEN=off` plans them as before.
-        if !(placed.gpu && not_taken.is_none()) && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SIZED_AT_OPEN").map_or(true, |v| v != "off")) {
+        if !probes.is_empty() && !(placed.gpu && not_taken.is_none()) && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SIZED_AT_OPEN").map_or(true, |v| v != "off")) {
             let text_symbols = |i: usize, c: usize| self.model.inputs.atoms.is_none() && f.types(rels[i]).get(c) == Some(&"sym");
             let live = self.fx().stats(&name, &text_symbols)?;
             let started: Vec<(String, LiveRel)> = rels.iter().zip(live).filter(|(_, l)| l.n > 0).map(|(r, l)| ((*r).to_owned(), l)).collect();
@@ -5825,7 +5825,14 @@ impl<'a> Run<'a, '_> {
         // Each relation's rows, delta start and end as its statistics were last read (`stats_changed`).
         let mut live_seen: Vector<[usize; 3]> = rerail_blocks::vector::Vector::new();
         // `RERAIL_JOIN_CUT_ONLY=<text>` (a measurement aid): only components whose name holds it are cut.
-        let cut_only = std::env::var("RERAIL_JOIN_CUT_ONLY").ok();
+        let cut_only = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_JOIN_CUT_ONLY").ok());
+        let mut had_budgets = false;
+        let has_keys = rels.iter().any(|r| {
+            scc.contains(r.as_str())
+                && self.model.stats.shapes.facts(r).is_some_and(|fs| {
+                    fs.iter().any(|f| matches!(f, crate::code_rule_dsl::logic::front::ArchivedLayoutFact::Key(_)))
+                })
+        });
         loop {
             // Decision 0206: each join's budget (a seed's or a probe's), the work left before its line is next checked
             // against its price (`joins::next_due`), or before a replacement's own limit. A join that spends it is cut
@@ -5849,7 +5856,11 @@ impl<'a> Run<'a, '_> {
                     };
                     (line, due.map(|d| (d - work).max(1.0) as u64))
                 }).collect();
-                super::native::component::set_budgets(self.db, &name, &budgets)?;
+                let any_due = budgets.iter().any(|(_, b)| b.is_some());
+                if any_due || had_budgets {
+                    super::native::component::set_budgets(self.db, &name, &budgets)?;
+                    had_budgets = any_due;
+                }
             }
             let f: String = {
                 let _wave = super::lanes::wave::suspendable();
@@ -5939,18 +5950,20 @@ impl<'a> Run<'a, '_> {
             // A declared key a second row broke where the rows were written (decision 0361 step 6): the run's, as a
             // probe's counts break a fact (`Model::layout_broken`), planned from statistics from then on.
             let mut key_broke = false;
-            for (i, cols) in self.fx().key_breaks(&name)? {
-                let Some(rel) = rels.get(i).map(|r| r.to_string()) else { continue };
-                let shapes = &self.model.stats.shapes;
-                let fact = crate::code_rule_dsl::logic::front::LayoutFact::Key(cols).show(&|c| shapes.column(rel.as_str(), c).map_or_else(|| format!("${c}"), str::to_owned));
-                if shapes::note_broken(&rel, fact.clone()) {
-                    let text = format!("{rel}: {fact} broken: a second row of a key, where its rows were written; planned from statistics for the rest of the run");
-                    if super::profile::strict() {
-                        eprintln!("rerail: a layout fact broken (decision 0361 step 6): {text}");
+            if has_keys {
+                for (i, cols) in self.fx().key_breaks(&name)? {
+                    let Some(rel) = rels.get(i).map(|r| r.to_string()) else { continue };
+                    let shapes = &self.model.stats.shapes;
+                    let fact = crate::code_rule_dsl::logic::front::LayoutFact::Key(cols).show(&|c| shapes.column(rel.as_str(), c).map_or_else(|| format!("${c}"), str::to_owned));
+                    if shapes::note_broken(&rel, fact.clone()) {
+                        let text = format!("{rel}: {fact} broken: a second row of a key, where its rows were written; planned from statistics for the rest of the run");
+                        if super::profile::strict() {
+                            eprintln!("rerail: a layout fact broken (decision 0361 step 6): {text}");
+                        }
+                        super::profile::decision("broken layout facts (decision 0361 step 6)", || text);
                     }
-                    super::profile::decision("broken layout facts (decision 0361 step 6)", || text);
+                    key_broke = true;
                 }
-                key_broke = true;
             }
             if key_broke {
                 self.model.stats.shapes = shapes::Shapes::for_run(std::sync::Arc::clone(&self.model.stats.shapes));

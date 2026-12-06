@@ -889,7 +889,11 @@ def top():
     for &(n, types) in exits {
         let vars: Vec<String> = (0..types.len()).map(|i| format!("v{i}")).collect();
         let cols: Vec<String> = types.iter().enumerate().map(|(i, t)| format!("v{i}: {t}")).collect();
-        let qual = if matches!(n, "rf_alias_target" | "rf_aliased" | "rf_binder" | "rf_module_alias") { " cross_file" } else { "" };
+        let qual = if matches!(n, "rf_alias_target" | "rf_aliased" | "rf_binder" | "rf_module_alias" | "reference_edge" | "reference_open") {
+            " cross_file"
+        } else {
+            ""
+        };
         program.push_str(&format!(".decl o_{n}({}){qual}\no_{n}({}) :- {n}({}).\n.output o_{n}\n", cols.join(", "), vars.join(", "), vars.join(", ")));
     }
     let run = |out: &std::path::Path| -> BTreeMap<&str, BTreeSet<Vec<String>>> {

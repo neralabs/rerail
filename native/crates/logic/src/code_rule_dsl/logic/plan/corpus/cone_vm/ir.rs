@@ -62,8 +62,11 @@ pub struct ExternalRead {
     pub rel_id: usize,
     pub name: String,
     pub cols: Vec<ColType>,
-    /// Document column index if this input can be partitioned per-document (`doc`, `pkg`, `unpackaged`, `tape_error`, `guest_of`).
+    /// Document column index if this input can be partitioned per-document by `file_key`.
     pub doc_col: Option<usize>,
+    /// First `ColType::Node` column index (if any) so node-keyed external inputs (e.g. `proven_type`, `str`)
+    /// can be partitioned in O(rows) via `Batch::cell_at` into `ByDocIdx`!
+    pub node_col: Option<usize>,
 }
 
 /// Operand referencing either a register slot or a compile-time constant (`Int` or pre-interned `Sym` ID).
@@ -155,6 +158,10 @@ pub enum Op {
     NearestFromAnc { anc_reg: u8, ks: usize, node_reg: u8 },
     /// Scan all nodes `0..tape.n` with `near_ks[ks][l] != NONE`, binding `node_reg` and `anc_bind`.
     ScanNearest { ks: usize, node_reg: u8, anc_bind: ColBind },
+    /// Scan all nodes `0..tape.n` with `rr_inside_ks(n, a)` when neither `n` nor `a` is bound.
+    ScanInsideKs { ks: usize, node_reg: u8, anc_bind: ColBind },
+    /// Scan all nodes `0..tape.n` in `ks` for `rr_has_ks(n, a)` when neither `n` nor `a` is bound.
+    ScanHasKs { ks: usize, node_bind: ColBind, anc_bind: ColBind },
     /// Scan subtree of bound ancestor `anc_reg` for `rr_near_child_ks(n, a, c, f)`.
     NearChildFromAnc { anc_reg: u8, ks: usize, node_reg: u8, child_bind: ColBind, field_id: Option<u16>, field_bind: ColBind },
     /// Scan subtree of bound ancestor `anc_reg` for `rr_inside_ks(n, a)` (requires `in_ks(anc_reg, ks)`).
@@ -181,6 +188,10 @@ pub enum Op {
     },
     /// `node_order(node_reg, ord_bind)` -> O(1) `(doc_key << 32) | order(node_reg)`.
     NodeOrder { node_reg: u8, ord_bind: ColBind },
+    /// Virtual inlined `start(n, s)` / `rf_start(n, s)` when `n` is bound (O(1) load `tape.start[n]`).
+    NodeStart { node_reg: u8, start_bind: ColBind },
+    /// Virtual inlined `start(n, s)` when `n` is unbound (scans `0..tape.n`).
+    ScanNodeStart { node_bind: ColBind, start_bind: ColBind },
     /// `docof(node_reg, doc_bind)` -> O(1) bind/check `tape.file_key`.
     DocOfNode { doc_bind: ColBind },
     /// `!guest_of(n, _)` -> O(1) check `!tape.is_guest` (no external `guest_of` read needed!).
@@ -346,4 +357,15 @@ pub struct CompiledCone {
     pub reads_static: &'static [&'static str],
     /// Topological strata executed per document.
     pub strata: Vec<StratumPlan>,
+    /// Per-stratum consumer-kind guard: if non-empty, stratum `si` can only contribute to an exit when at least one
+    /// `kind_id` in `stratum_req_kinds[si]` is present in the document (e.g., `tp_decl` requires `"type_parameter"`).
+    pub stratum_req_kinds: Vec<Vec<u16>>,
+    /// Per-stratum upstream-relation guard: if non-empty, stratum `si` can only contribute to an exit when at least
+    /// one earlier-computed relation in `stratum_req_rels[si]` is non-empty (e.g., `tp_decl` / `tp_decl_id` require
+    /// `tp_owner`, which is empty on 99.9% of Python files!).
+    pub stratum_req_rels: Vec<Vec<usize>>,
+    /// Cross-batch cache of compiled dynamic `StrTest` matchers (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`)
+    /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
+    /// instead of once per rayon shard × 65 chunks!
+    pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<Arc<Matcher>>>>,
 }

@@ -164,9 +164,11 @@ impl ProgramPass for Forms {
         let rels: HashSet<&str> = declared.iter().map(|d| d.rel.as_str()).collect();
         b.retain(|r| !rels.contains(v.rel_name(r.head().rel())));
         let p = about_p(b);
+        let doc_cols = ProgramFields::docs(v);
+        let doms = crate::code_rule_dsl::logic::plan::lower::domains_of(v).ok();
         let (mut forms_rows, mut reads_rows, mut args_rows, mut within_rows) = (Rows::new(), Rows::new(), Rows::new(), Rows::new());
         for d in &declared {
-            ordering_rule(v, b, &d.rel, &d.reads, d.within.as_deref())?;
+            ordering_rule(v, b, &d.rel, &d.reads, d.within.as_deref(), &doc_cols, doms.as_ref())?;
             let rel = Cell::Str(b.atom(&d.rel));
             forms_rows.push([p, rel, Cell::Str(b.atom(&d.form))]);
             for (i, r) in d.reads.iter().enumerate() {
@@ -192,26 +194,62 @@ impl ProgramPass for Forms {
 /// `rel`'s rule that only orders it after what it reads: its first node column over `node` (over `within`, the nodes
 /// its rows lie within, where it has one) and any other equal to it, each other column a constant, each relation in
 /// `reads` read negated on its first node column (the form's first node).
-fn ordering_rule(v: &Version, b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, rel: &str, reads: &[String], within: Option<&str>) -> Result<()> {
+fn ordering_rule(
+    v: &Version,
+    b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>,
+    rel: &str,
+    reads: &[String],
+    within: Option<&str>,
+    doc_cols: &BTreeMap<String, BTreeSet<usize>>,
+    doms: Option<&crate::code_rule_dsl::logic::plan::lower::Domains>,
+) -> Result<()> {
     let types: Vec<String> = v.decl_of(rel).ok_or_else(|| format!("{rel} is not declared"))?.cols().map(|(_, t)| v.text(t).to_owned()).collect();
     let vars: Vec<String> = (0..types.len()).map(|i| format!("rr_f{i}")).collect();
+    let rel_docs = doc_cols.get(rel);
+    let has_doc_rel = v.decl_of("doc").is_some();
+    let rel_doms = doms.and_then(|m| m.get(rel));
     let mut o = b.open_rule();
     b.put_head(&mut o, rel, &vars.iter().map(|x| T::Var(x)).collect::<Vec<_>>());
-    // The first node column over `node`, any other equal to it: no product of nodes.
+    // The first node column over `node` (and any `doc` column over `doc`), any other equal to it: no product of nodes.
     let mut first: Option<&str> = None;
-    for (x, t) in vars.iter().zip(&types) {
+    let mut first_doc: Option<&str> = None;
+    for (i, (x, t)) in vars.iter().zip(&types).enumerate() {
+        if has_doc_rel && rel_docs.is_some_and(|ds| ds.contains(&i)) {
+            match first_doc {
+                Some(fd) => b.put_cmp(&mut o, T::Var(x), CmpOp::Eq, T::Var(fd)),
+                None => {
+                    b.put_atom(&mut o, "doc", &[T::Var(x), T::Wild, T::Wild], false, false);
+                    first_doc = Some(x);
+                }
+            }
+            continue;
+        }
         match t.as_str() {
             "node" => match first {
                 Some(f) => b.put_cmp(&mut o, T::Var(x), CmpOp::Eq, T::Var(f)),
                 None => {
                     match within {
                         Some(w) => b.put_atom(&mut o, w, &[T::Var(x)], false, false),
-                        None => b.put_atom(&mut o, "node", &[T::Wild, T::Var(x), T::Wild, T::Wild, T::Wild], false, false),
+                        None => {
+                            let d_arg = first_doc.map_or(T::Wild, T::Var);
+                            b.put_atom(&mut o, "node", &[d_arg, T::Var(x), T::Wild, T::Wild, T::Wild], false, false);
+                        }
                     }
                     first = Some(x);
                 }
             },
-            "sym" => b.put_cmp(&mut o, T::Var(x), CmpOp::Eq, T::Str("")),
+            "sym"
+                if !matches!(
+                    rel_doms.and_then(|ds| ds.get(i)),
+                    Some(
+                        crate::code_rule_dsl::logic::plan::lower::Domain::Int
+                            | crate::code_rule_dsl::logic::plan::lower::Domain::Node
+                            | crate::code_rule_dsl::logic::plan::lower::Domain::Path
+                    )
+                ) =>
+            {
+                b.put_cmp(&mut o, T::Var(x), CmpOp::Eq, T::Str(""))
+            }
             _ => b.put_cmp(&mut o, T::Var(x), CmpOp::Eq, T::Int(0)),
         }
     }
@@ -219,6 +257,9 @@ fn ordering_rule(v: &Version, b: &mut crate::code_rule_dsl::logic::program_image
     // Read negated: it orders the form after the relation as a positive read does, and an empty one (no guest's
     // nodes) leaves the rule its rows, so preparation never takes the form for empty.
     for r in reads {
+        if first_doc.is_some() && r == "doc" {
+            continue;
+        }
         let cols: Vec<String> = v.decl_of(r).ok_or_else(|| format!("{rel} reads {r}, which is not declared"))?.cols().map(|(_, t)| v.text(t).to_owned()).collect();
         let at = first.and(cols.iter().position(|t| t == "node"));
         let args: Vec<T<'_>> = (0..cols.len()).map(|i| if Some(i) == at { T::Var(first.expect("a node column")) } else { T::Wild }).collect();
@@ -337,10 +378,12 @@ impl ProgramPass for FormDemand {
         }
         let b = w.on()?;
         if !guarded_whole.is_empty() {
+            let doc_cols = ProgramFields::docs(v);
+            let doms = crate::code_rule_dsl::logic::plan::lower::domains_of(v).ok();
             b.retain(|r| !guarded_whole.contains(v.rel_name(r.head().rel())));
             for rel in &guarded_whole {
                 let (reads, within) = &reads_of[*rel];
-                ordering_rule(v, b, rel, reads, within.as_deref())?;
+                ordering_rule(v, b, rel, reads, within.as_deref(), &doc_cols, doms.as_ref())?;
             }
             self.unguarded = true;
         }
