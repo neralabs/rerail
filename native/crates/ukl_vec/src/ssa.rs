@@ -458,7 +458,7 @@ fn in_frame(f: &Func, y: V) -> bool {
 
 /// Each block of `f` whether it is in a loop: in a cycle of the control flow (a strongly connected component of more
 /// than one block, or one that jumps to itself).
-fn loop_blocks(f: &Func) -> Vec<bool> {
+pub(crate) fn loop_blocks(f: &Func) -> Vec<bool> {
     let n = f.blocks.len();
     let succ: Vec<Vec<u32>> = (0..n).map(|b| if f.blocks[b].insts.is_empty() { Vec::new() } else { f.succs(b) }).collect();
     // Tarjan's, without recursion.
