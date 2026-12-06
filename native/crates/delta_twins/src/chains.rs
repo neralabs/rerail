@@ -623,7 +623,7 @@ fn set_keys(memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
 }
 
 /// A line's steps' arguments into its memo entry `e` (`ME_AR`..`ME_VAL`): `Line::term`'s tag and value of each, in key
-/// order then argument order, a step past `ARG_CELLS` cells marked `ARGS_NONE`.
+/// order then argument order (`ARG_NONE`: no argument), a step past `ARG_CELLS` cells marked `ARGS_NONE`.
 #[allow(clippy::too_many_arguments)]
 fn set_args(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
     let mut at = 0;
@@ -637,8 +637,8 @@ fn set_args(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, memo: &mut [u8]
         memo[e + ME_AR + y] = ar as u8;
         memo[e + ME_AT + y] = at as u8;
         for i in 0..ar {
-            let (tag, v) = k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
-            memo[e + ME_TAG + at] = tag as u8;
+            let (tag, v) = k.step_arg(names, m, rule, id, i).map_or((ARG_NONE, 0), |t| { let (g, v) = k.term(m, t); (g as u8, v) });
+            memo[e + ME_TAG + at] = tag;
             set_word::<i64>(memo, e + ME_VAL + 8 * at, v);
             at += 1;
         }
@@ -1757,13 +1757,21 @@ pub const ME_KEYS: usize = ME_OBS_MASK + 4 * MAX_STEPS;
 /// Then the line's steps' arguments (`set_args`), read by a kernel's lane, not probed for each read: each key step's
 /// arity (a byte; `ARGS_NONE`: not held, past `ARG_CELLS` cells) and first cell, then each cell's term's tag (a byte)
 /// and value.
+/// Laid out as `chains_place` keeps a rule's steps (the UKL's `ch_keep`, from the keys' word): `KEPT_*`.
 pub const ARG_CELLS: usize = 128;
 pub const ARGS_NONE: u8 = 0xFF;
-pub const ME_AR: usize = ME_KEYS + 4 * MAX_STEPS;
-pub const ME_AT: usize = ME_AR + MAX_STEPS;
-pub const ME_TAG: usize = ME_AT + MAX_STEPS;
-pub const ME_VAL: usize = ME_TAG + ARG_CELLS;
-pub const MEMO_ENTRY: usize = ME_VAL + 8 * ARG_CELLS;
+/// A cell's tag where the step has no argument there.
+pub const ARG_NONE: u8 = 0xFE;
+pub const KEPT_AR: usize = 4 * MAX_STEPS;
+pub const KEPT_AT: usize = KEPT_AR + MAX_STEPS;
+pub const KEPT_TAG: usize = KEPT_AT + MAX_STEPS;
+pub const KEPT_VAL: usize = KEPT_TAG + ARG_CELLS;
+pub const KEPT_BYTES: usize = KEPT_VAL + 8 * ARG_CELLS;
+pub const ME_AR: usize = ME_KEYS + KEPT_AR;
+pub const ME_AT: usize = ME_KEYS + KEPT_AT;
+pub const ME_TAG: usize = ME_KEYS + KEPT_TAG;
+pub const ME_VAL: usize = ME_KEYS + KEPT_VAL;
+pub const MEMO_ENTRY: usize = ME_KEYS + KEPT_BYTES;
 const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
 /// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
 /// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a

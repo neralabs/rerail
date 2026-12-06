@@ -447,6 +447,12 @@
 #define PO_ME_AT 2024u
 #define PO_ME_TAG 2088u
 #define PO_ME_VAL 2216u
+#define CH_ARG_NONE 254u
+#define CH_KEPT_AR 256u
+#define CH_KEPT_AT 320u
+#define CH_KEPT_TAG 384u
+#define CH_KEPT_VAL 512u
+#define CH_KEPT_BYTES 1536u
 #define PO_MH_DUE_AT 320u
 #define PO_MH_FOLDS_AT 324u
 #define PO_MH_CHAINS_AT 328u
