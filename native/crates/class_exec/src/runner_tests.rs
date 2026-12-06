@@ -35,6 +35,10 @@ struct TestRun {
     atoms: Vec<String>,
     counts: Arc<Counts>,
     observed: Vec<(String, u64, u64)>,
+    width_cap: usize,
+    width_cut: bool,
+    cuts: Vec<String>,
+    tapes: Vec<rerail_exec::pipeline::TapeHandle>,
 }
 
 impl TestRun {
@@ -45,6 +49,10 @@ impl TestRun {
             atoms: Vec::new(),
             counts: Arc::new(Counts::default()),
             observed: Vec::new(),
+            width_cap: usize::MAX,
+            width_cut: false,
+            cuts: Vec::new(),
+            tapes: Vec::new(),
         }
     }
 
@@ -160,6 +168,20 @@ impl RunAt for TestRun {
         let name = rel.name.clone().expect("named exit");
         self.exits.insert(name, rel);
         Ok(())
+    }
+    fn tape_handle(&self, tape_id: usize) -> Option<rerail_exec::pipeline::TapeHandle> {
+        self.tapes.get(tape_id).copied()
+    }
+    fn width_limits(&self) -> (usize, bool) {
+        (self.width_cap, self.width_cut)
+    }
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        if cut {
+            self.cuts.push(table.to_owned());
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("`{table}` reached {cap} rows"))
+        }
     }
     fn observe(&mut self, read: ReadSeen) {
         self.observed.push((read.rel.to_owned(), read.probes, read.found));
@@ -605,8 +627,12 @@ fn s8_request_suspends_with_asking_and_resumes() {
 
 /// AOT BUILT fast-path: verifies monomorphic `rerail_join_classes::class::run_site` fires for BUILT shapes
 /// (`Scan<OneRun>,Probe<Search<KeyLed>>,Anti<Search<KeyLed>>` and streamed cone producer) and produces exact rows.
+static AOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn aot_built_fast_path_dispatches_join_anti_and_streamed_cone() {
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::aot::set_enabled(true);
     let mut run = TestRun::new();
     let mut a_rows = Vec::new();
     let mut b_rows = Vec::new();
@@ -876,6 +902,120 @@ fn fused_multi_stratum_cones_discover_stream_recurse_and_match_per_stratum() {
     assert_eq!(run2.exit_rows("big"), want2);
 }
 
+#[test]
+fn aot_to_head_agg_and_map_parity() {
+    use rerail_exec::spec::Extreme;
+
+    // 1) Multi-rule head: rule 0 writes via direct `Emit<ToHead>` (`HeadOut` + lazy `dedup_stale`),
+    //    rule 1 writes overlapping rows via `Emit<ToOut>` + `push_dense_unique` (must trigger lazy dedup resync!).
+    let mut run_aot = TestRun::new();
+    let mut run_gen = TestRun::new();
+    let p_rows: Vec<&[i64]> = vec![&[1, 10], &[2, 20], &[3, 30]];
+    let q_rows: Vec<&[i64]> = vec![&[2, 20], &[3, 30], &[4, 40]];
+    run_aot.add_rel("p", 2, &p_rows, vec![(0, 3, vec![0, 1])], true);
+    run_aot.add_rel("q", 2, &q_rows, vec![(0, 3, vec![0, 1])], true);
+    run_gen.add_rel("p", 2, &p_rows, vec![(0, 3, vec![0, 1])], true);
+    run_gen.add_rel("q", 2, &q_rows, vec![(0, 3, vec![0, 1])], true);
+
+    let spec = ComponentSpec {
+        name: "multi_head".into(),
+        lines: vec![
+            SLine::Rel { name: "u".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+        ],
+    };
+    let enc = spec.encode();
+    let planned = plan_component(&enc, &mut run_aot, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::aot::set_enabled(true);
+    crate::aot::reset_aot_hits();
+    exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_aot).unwrap();
+    assert!(crate::aot::aot_hits() >= 2, "both rules should hit AOT BUILT");
+
+    crate::aot::set_enabled(false);
+    exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_gen).unwrap();
+    crate::aot::set_enabled(true);
+
+    let want: BTreeSet<Vec<i64>> = [vec![1, 10], vec![2, 20], vec![3, 30], vec![4, 40]].into_iter().collect();
+    assert_eq!(run_aot.exit_rows("u"), want);
+    assert_eq!(run_gen.exit_rows("u"), want);
+    assert_eq!(run_aot.exits["u"].n, 4, "no duplicate rows after lazy dedup resync");
+
+    // 2) `Agg<Search<KeyLed>>` (Max) and `Map` (`DocOf`) through AOT `BUILT` vs generic runner.
+    let mut r_aot = TestRun::new();
+    let mut r_gen = TestRun::new();
+    let keys_rows: Vec<&[i64]> = vec![&[1], &[2], &[3]];
+    let vals_rows: Vec<&[i64]> = vec![&[1, 10], &[1, 25], &[2, 7], &[2, 42], &[2, 13]];
+    r_aot.add_rel("k", 1, &keys_rows, vec![(0, 3, vec![0])], true);
+    r_aot.add_rel("v", 2, &vals_rows, vec![(0, 5, vec![0, 1])], true);
+    r_gen.add_rel("k", 1, &keys_rows, vec![(0, 3, vec![0])], true);
+    r_gen.add_rel("v", 2, &vals_rows, vec![(0, 5, vec![0, 1])], true);
+
+    let agg_spec = ComponentSpec {
+        name: "aot_agg_map".into(),
+        lines: vec![
+            SLine::Rel { name: "max_v".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "copied".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Extreme {
+                        op: Extreme::Max,
+                        src: Source::Native("v".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Local("v".into())],
+                        col: 1,
+                        out: Tok::Slot(1),
+                        bound: None,
+                    },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::DocOf { out: Tok::Slot(1), n: Tok::Slot(0) },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![3.0]),
+            },
+        ],
+    };
+    let enc2 = agg_spec.encode();
+    let planned2 = plan_component(&enc2, &mut r_aot, CLASS_LIMITS).expect("plan2");
+    crate::aot::set_enabled(true);
+    crate::aot::reset_aot_hits();
+    exec.prepare(&planned2.as_comp_plan()).unwrap().run(&mut r_aot).unwrap();
+    assert!(crate::aot::aot_hits() >= 2, "Agg<Search<KeyLed>> and Map should both hit AOT BUILT");
+
+    crate::aot::set_enabled(false);
+    exec.prepare(&planned2.as_comp_plan()).unwrap().run(&mut r_gen).unwrap();
+    crate::aot::set_enabled(true);
+
+    assert_eq!(r_aot.exit_rows("max_v"), r_gen.exit_rows("max_v"));
+    assert_eq!(r_aot.exit_rows("max_v"), [vec![1, 25], vec![2, 42]].into_iter().collect());
+    assert_eq!(r_aot.exit_rows("copied"), r_gen.exit_rows("copied"));
+}
+
 /// Release-mode benchmark comparing:
 /// 1. Generic chunk runner vs AOT `BUILT` fast-path on a 25k-row 3-way join + anti-join.
 /// 2. Per-stratum execution vs Fused multi-stratum cones (`ConeGraph::discover` + `fuse_specs` + `Streamed`/`Local`
@@ -1108,13 +1248,33 @@ fn bench_aot_vs_generic_and_fused_cones() {
             t_fused.push(ms);
         }
     }
+    // Also measure W2 with Cranelift Tier 2 Cone JIT (inlined Probes + Anti + 3 Streamed edges!).
+    let w2_jit = Arc::new(crate::jit::CraneliftJit::new().expect("w2 jit"));
+    let exec_w2_jit = ClassExecutor::executing(Arc::clone(&w2_jit) as Arc<dyn JitRegistry>);
+    let mut t_fused_jit = Vec::new();
+    let mut fused_jit_rows = BTreeSet::new();
+    for iter in 0..6 {
+        let mut rj = make_run2();
+        let t0 = Instant::now();
+        let pf = plan_component_with_roles(&enc_fused, &mut rj, CLASS_LIMITS, Some(&fused.roles)).expect("plan fj");
+        let mut prep = exec_w2_jit.prepare(&pf.as_comp_plan()).expect("prep fj");
+        assert!(matches!(prep.run(&mut rj).expect("run fj"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            fused_jit_rows = rj.exit_rows("out");
+        } else {
+            t_fused_jit.push(ms);
+        }
+    }
     assert_eq!(per_rows, fused_rows, "W2 parity mismatch");
+    assert_eq!(per_rows, fused_jit_rows, "W2 Cranelift JIT parity mismatch");
     let m_per = median_ms(t_per);
     let m_fused = median_ms(t_fused);
+    let m_fused_jit = median_ms(t_fused_jit);
     println!(
-        "[W2 30k 4-stratum chain (3 Streamed, generic fused)] rows={} | per_stratum={m_per:.2} ms | fused_cone={m_fused:.2} ms | speedup={:.2}x",
+        "[W2 30k 4-stratum chain (3 Streamed)] rows={} | per_stratum={m_per:.2} ms | fused_cone={m_fused:.2} ms | fused_cone_JIT={m_fused_jit:.2} ms | speedup={:.2}x",
         per_rows.len(),
-        m_per / m_fused
+        m_per / m_fused_jit
     );
 
     // --- Workload 3: 3-stratum cone collapsing into ONE monomorphic AOT BUILT class ---
@@ -1217,6 +1377,1116 @@ fn bench_aot_vs_generic_and_fused_cones() {
         w3_per_rows.len(),
         m3_per / m3_fused
     );
+
+    // --- Workload 4: 100,000-row Filter + Checked Arithmetic pipeline (Generic vs Cranelift Tier 2 Cone JIT) ---
+    let n4 = 100_000i64;
+    let mut w4_rows: Vec<Vec<i64>> = Vec::with_capacity(n4 as usize);
+    for i in 0..n4 {
+        w4_rows.push(vec![i, (i * 7) % 97 + 1]);
+    }
+    let w4_refs: Vec<&[i64]> = w4_rows.iter().map(Vec::as_slice).collect();
+    let w4_spec = ComponentSpec {
+        name: "w4_arith_filter".into(),
+        lines: vec![
+            SLine::Rel { name: "res".into(), types: "iii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom {
+                        neg: false,
+                        src: Source::Native("src".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))],
+                    },
+                    JoinItem::Lt { a: Tok::Int(10), b: Tok::Slot(1), or_eq: true },
+                    JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(2), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(3), args: vec![Tok::Slot(2), Tok::Int(3)] },
+                    JoinItem::Func { name: "mod".into(), out: Tok::Slot(4), args: vec![Tok::Slot(3), Tok::Int(11)] },
+                    JoinItem::In { a: Tok::Slot(4), want: true, set: vec![Tok::Int(0), Tok::Int(3), Tok::Int(7)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3)), HeadTok::Tok(Tok::Slot(4))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n4 as f64]),
+            },
+        ],
+    };
+    let enc_w4 = w4_spec.encode();
+    let mut r4_plan = TestRun::new();
+    r4_plan.add_rel("src", 2, &w4_refs, vec![(0, n4 as u32, vec![0, 1])], true);
+    let planned_w4 = plan_component(&enc_w4, &mut r4_plan, CLASS_LIMITS).expect("plan w4");
+
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+    let exec_gen = ClassExecutor::executing(Arc::new(NoJit));
+    let exec_jit = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
+
+    let mut t4_gen = Vec::new();
+    let mut t4_jit = Vec::new();
+    let mut w4_gen_rows = BTreeSet::new();
+    let mut w4_jit_rows = BTreeSet::new();
+    for iter in 0..6 {
+        let mut rg = TestRun::new();
+        rg.rels.insert("src".into(), Arc::clone(&r4_plan.rels["src"]));
+        let t0 = Instant::now();
+        let mut pg = exec_gen.prepare(&planned_w4.as_comp_plan()).expect("prep w4 gen");
+        assert!(matches!(pg.run(&mut rg).expect("run w4 gen"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            w4_gen_rows = rg.exit_rows("res");
+        } else {
+            t4_gen.push(ms);
+        }
+
+        let mut rj = TestRun::new();
+        rj.rels.insert("src".into(), Arc::clone(&r4_plan.rels["src"]));
+        let t0 = Instant::now();
+        let mut pj = exec_jit.prepare(&planned_w4.as_comp_plan()).expect("prep w4 jit");
+        assert!(matches!(pj.run(&mut rj).expect("run w4 jit"), Ran::Done));
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if iter == 0 {
+            w4_jit_rows = rj.exit_rows("res");
+        } else {
+            t4_jit.push(ms);
+        }
+    }
+    assert_eq!(w4_gen_rows, w4_jit_rows, "W4 Cranelift JIT parity mismatch");
+    assert!(jit.compiled_cones() >= 1 && jit.cone_cache_hits() >= 5, "W4 must compile once and hit cache");
+    let m4_gen = median_ms(t4_gen);
+    let m4_jit = median_ms(t4_jit);
+    println!(
+        "[W4 100k filter+arith+inset] rows={} | generic={m4_gen:.2} ms | cranelift_cone_JIT={m4_jit:.2} ms | speedup={:.2}x",
+        w4_gen_rows.len(),
+        m4_gen / m4_jit
+    );
+
+    // --- Workload 5: 40,000-node format-16 AST Tape linear `AstMatch` (Generic Rust vs Inlined CLIF Cranelift JIT) ---
+    {
+        use rerail_exec::HeadInfo;
+        use rerail_exec::pipeline::{AstInst, ConeStage, KeyPlan, OpPlan, PipelinePlan, ScanSrc, SinkPlan, TapeCode, TapeHandle, TermPlan};
+        use rerail_join_forms::{Emit, Form};
+        use rerail_tape_format::f16;
+        use rerail_tape_format::newlines::Terminators;
+        use rerail_tape_format::tape::{CodeTable, Entry};
+
+        const N_CALLS: usize = 10_000; // 1 root + 10_000 * 4 = 40_001 nodes
+        let codes = vec![
+            TapeCode { kind: 1, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 10, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 20, field: 1, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 30, field: 2, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 40, field: 0, flags: 1, _pad: [0; 3] },
+        ];
+        let entries: Vec<Entry> = codes
+            .iter()
+            .map(|c| Entry { kind: c.kind, field: c.field, flags: c.flags, alias: None, classes: Vec::new() })
+            .collect();
+        let lang = f16::Lang::new(CodeTable::new(entries), [4, 2, 2], 1).expect("lang");
+        let total_nodes = 1 + N_CALLS * 4;
+        let src_bytes = vec![b'a'; total_nodes * 2];
+        let mut nodes_spec = Vec::with_capacity(total_nodes);
+        nodes_spec.push(f16::Node { number: 0, start: 0, end: (total_nodes * 2) as u64, subtree_end: total_nodes });
+        for i in 0..N_CALLS {
+            let base = 1 + i * 4;
+            let p = (base * 2) as u64;
+            nodes_spec.push(f16::Node { number: 1, start: p, end: p + 8, subtree_end: base + 4 });
+            nodes_spec.push(f16::Node { number: 2, start: p, end: p + 2, subtree_end: base + 2 });
+            nodes_spec.push(f16::Node { number: 3, start: p + 2, end: p + 8, subtree_end: base + 4 });
+            nodes_spec.push(f16::Node { number: 4, start: p + 4, end: p + 6, subtree_end: base + 4 });
+        }
+        let written = f16::write(&lang, nodes_spec.len(), &src_bytes, Terminators::Lf, 0, false, |i| nodes_spec[i])
+            .expect("write");
+        let f16::Written::F16(tape16) = written else { panic!("f16") };
+        let tape_bytes = tape16.as_bytes();
+        let view = f16::view_in_place(tape_bytes, &lang).expect("view");
+        let handle = TapeHandle {
+            bytes_ptr: tape_bytes.as_ptr(),
+            bytes_len: tape_bytes.len(),
+            view: &view as *const _,
+            cache: std::ptr::null(),
+            codes_ptr: codes.as_ptr(),
+            codes_len: codes.len() as u32,
+            node_base: 0,
+            doc_id: 1,
+        };
+        let all_nodes: Vec<[i64; 1]> = (0..total_nodes as i64).map(|i| [i]).collect();
+        let all_refs: Vec<&[i64]> = all_nodes.iter().map(|r| r.as_slice()).collect();
+        let mut r_tpl = TestRun::new();
+        r_tpl.add_rel("nodes", 1, &all_refs, vec![(0, total_nodes as u32, vec![0])], true);
+        let nodes_held = Arc::clone(&r_tpl.rels["nodes"]);
+
+        let prog = vec![
+            AstInst::Kind(10),
+            AstInst::SaveCursor(0),
+            AstInst::FirstChild { named: false },
+            AstInst::Kind(20),
+            AstInst::Field(1),
+            AstInst::Capture(0),
+            AstInst::NextSibling { named: false },
+            AstInst::Kind(30),
+            AstInst::Field(2),
+            AstInst::FirstChild { named: false },
+            AstInst::Kind(40),
+            AstInst::Capture(1),
+            AstInst::RestoreCursor(0),
+            AstInst::Capture(2),
+            AstInst::Emit,
+        ];
+        let p5 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 4,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::AstMatch {
+                    tape: 0,
+                    root: KeyPlan::Slot(0),
+                    program: prog,
+                    captures: vec![(2, 1), (0, 2), (1, 3)],
+                    max_matches: 0,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(1), TermPlan::Slot(2), TermPlan::Slot(3)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone5 = ConePlan {
+            name: "w5_ast_match".into(),
+            inputs: vec![Source::Native("nodes".into())],
+            heads: vec![HeadInfo {
+                name: "calls".into(),
+                k: 3,
+                types: vec![b'i'; 3],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1, 2]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p5],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0x0505_5555,
+        };
+        let mut t5_gen = Vec::new();
+        let mut t5_jit = Vec::new();
+        let mut w5_rows = 0usize;
+        for iter in 0..6 {
+            let mut rg = TestRun::new();
+            rg.tapes.push(handle);
+            rg.rels.insert("nodes".into(), Arc::clone(&nodes_held));
+            let t0 = Instant::now();
+            runner::run_cone(&cone5, &mut rg, &NoJit).expect("w5 gen");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 { w5_rows = rg.exits["calls"].n; } else { t5_gen.push(ms); }
+
+            let mut rj = TestRun::new();
+            rj.tapes.push(handle);
+            rj.rels.insert("nodes".into(), Arc::clone(&nodes_held));
+            let t0 = Instant::now();
+            runner::run_cone(&cone5, &mut rj, &*jit).expect("w5 jit");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(rg.exit_rows("calls"), rj.exit_rows("calls"), "W5 parity");
+            } else {
+                t5_jit.push(ms);
+            }
+        }
+        let m5_gen = median_ms(t5_gen);
+        let m5_jit = median_ms(t5_jit);
+        println!(
+            "[W5 40k-node AST tape linear AstMatch] matches={w5_rows} | generic_rust={m5_gen:.2} ms | clif_inlined_JIT={m5_jit:.2} ms | speedup={:.2}x",
+            m5_gen / m5_jit
+        );
+    }
+
+    // --- Workload 6: 100,000-row 3-way join + anti-join (CPU Generic vs CPU AOT vs 100% GPU UKL vs Simultaneous Hybrid CPU+GPU) ---
+    {
+        let n6 = 100_000i64;
+        let a_data: Vec<[i64; 2]> = (0..n6).map(|i| [i, i * 2]).collect();
+        let b_data: Vec<[i64; 2]> = (0..n6).map(|i| [i * 2, i * 3 + 1]).collect();
+        let c_data: Vec<[i64; 2]> = (0..n6).filter(|i| i % 2 == 0).map(|i| [i * 3 + 1, i + 42]).collect();
+        let ban_data: Vec<[i64; 1]> = (0..n6).filter(|i| i % 5 == 0).map(|i| [i]).collect();
+        let a_refs: Vec<&[i64]> = a_data.iter().map(|r| r.as_slice()).collect();
+        let b_refs: Vec<&[i64]> = b_data.iter().map(|r| r.as_slice()).collect();
+        let c_refs: Vec<&[i64]> = c_data.iter().map(|r| r.as_slice()).collect();
+        let ban_refs: Vec<&[i64]> = ban_data.iter().map(|r| r.as_slice()).collect();
+
+        let mut r6_tpl = TestRun::new();
+        let ah = r6_tpl.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        let bh = r6_tpl.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+        let ch = r6_tpl.add_rel("c", 2, &c_refs, vec![(0, c_refs.len() as u32, vec![0, 1])], true);
+        let banh = r6_tpl.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        // Pre-build shared block hash indexes once (realistic steady-state).
+        let _ = bh.rows.in_one_block_unlinked().unwrap().own_index(&[0]);
+        let _ = ch.rows.in_one_block_unlinked().unwrap().own_index(&[0]);
+        let _ = banh.rows.in_one_block_unlinked().unwrap().own_index(&[0]);
+
+        let w6_spec = ComponentSpec {
+            name: "w6_gpu_hybrid".into(),
+            lines: vec![
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(2)), Arg::Tok(Tok::Slot(3))] },
+                        JoinItem::Atom { neg: true, src: Source::Native("ban".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3))]),
+                    ]).encode(),
+                    est: Est(rerail_blocks::vector![n6 as f64]),
+                },
+            ],
+        };
+        let planned6 = plan_component(&w6_spec.encode(), &mut r6_tpl, CLASS_LIMITS).expect("plan w6");
+        let cone6 = ConePlan::from_comp_plan("w6_gpu_hybrid", &planned6.as_comp_plan()).expect("cone w6");
+        let clone_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("a".into(), Arc::clone(&ah));
+            r.rels.insert("b".into(), Arc::clone(&bh));
+            r.rels.insert("c".into(), Arc::clone(&ch));
+            r.rels.insert("ban".into(), Arc::clone(&banh));
+            r
+        };
+
+        let mut t6_aot = Vec::new();
+        let mut t6_gpu = Vec::new();
+        let mut t6_hyb = Vec::new();
+        let mut w6_rows = 0usize;
+        for iter in 0..6 {
+            let mut ra = clone_run();
+            let t0 = Instant::now();
+            runner::run_cone(&cone6, &mut ra, &NoJit).expect("w6 aot");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 { w6_rows = ra.exits["out"].n; } else { t6_aot.push(ms); }
+
+            let mut rg = clone_run();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_gpu(&cone6, &mut rg, &*jit).expect("w6 gpu");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(ra.exit_rows("out"), rg.exit_rows("out"), "W6 GPU parity");
+            } else { t6_gpu.push(ms); }
+
+            let mut rh = clone_run();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_hybrid(&cone6, &mut rh, &*jit, 0.5).expect("w6 hyb");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(ra.exit_rows("out"), rh.exit_rows("out"), "W6 Hybrid parity");
+            } else { t6_hyb.push(ms); }
+        }
+        let m6_aot = median_ms(t6_aot);
+        let m6_gpu = median_ms(t6_gpu);
+        let m6_hyb = median_ms(t6_hyb);
+        println!(
+            "[W6 100k 3-way+anti GPU/Hybrid] rows={w6_rows} | cpu_AOT={m6_aot:.2} ms | gpu_UKL={m6_gpu:.2} ms ({:.2}x) | hybrid_CPU+GPU={m6_hyb:.2} ms ({:.2}x)",
+            m6_aot / m6_gpu,
+            m6_aot / m6_hyb
+        );
+    }
+}
+
+#[test]
+fn cranelift_jit_tier1_step_and_tier2_cone_parity() {
+    // Tests both Tier 1 (fused StepJitFn after a Probe) and Tier 2 (whole-cone ConeJitFn over Scan + filters/arith/
+    // Doc/DocOf/InSet + overflow & div-by-zero edge cases) against the generic chunk runner.
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+    let exec_gen = ClassExecutor::executing(Arc::new(NoJit));
+    let exec_jit = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
+
+    // --- Part A: Tier 2 whole-cone JIT including overflow, div-by-zero, i64::MIN / -1, Doc, DocOf, InSet ---
+    // Include >= 32 rows so word 0 exercises the dense `I64X2` SIMD path (`popcnt >= 16`) alongside edge cases!
+    let mut rows_a: Vec<Vec<i64>> = vec![
+        vec![10, 3],
+        vec![10, 0],            // div/mod by 0 -> dropped
+        vec![i64::MAX, 1],      // add overflow -> dropped
+        vec![i64::MIN, -1],     // div/mod overflow -> dropped
+        vec![(2i64 << 32) | 5, 4],
+        vec![(2i64 << 32) | 9, 4],
+        vec![-15, 4],
+        vec![7, 2],
+    ];
+    for i in 0..32i64 {
+        rows_a.push(vec![i * 11 - 50, (i % 5) + 1]);
+    }
+    rows_a.push(vec![i64::MIN, 1]); // sub/add safe, div safe
+    rows_a.push(vec![i64::MAX - 2, 4]); // add overflow -> dropped in dense SIMD path!
+    let refs_a: Vec<&[i64]> = rows_a.iter().map(Vec::as_slice).collect();
+    let spec_a = ComponentSpec {
+        name: "jit_tier2_edge".into(),
+        lines: vec![
+            SLine::Rel { name: "out_a".into(), types: "iiii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom {
+                        neg: false,
+                        src: Source::Native("nums".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))],
+                    },
+                    JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(2), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "rr_div".into(), out: Tok::Slot(3), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "mod".into(), out: Tok::Slot(4), args: vec![Tok::Slot(0), Tok::Slot(1)] },
+                    JoinItem::Func { name: "min".into(), out: Tok::Slot(5), args: vec![Tok::Slot(3), Tok::Slot(4)] },
+                    JoinItem::DocOf { out: Tok::Slot(6), n: Tok::Slot(0) },
+                    JoinItem::In { a: Tok::Slot(1), want: true, set: vec![Tok::Int(2), Tok::Int(3), Tok::Int(4)] },
+                    JoinItem::Head(vec![
+                        HeadTok::Tok(Tok::Slot(2)),
+                        HeadTok::Tok(Tok::Slot(5)),
+                        HeadTok::Tok(Tok::Slot(6)),
+                        HeadTok::Tok(Tok::Slot(1)),
+                    ]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![8.0]),
+            },
+        ],
+    };
+    let enc_a = spec_a.encode();
+    let mut ra_gen = TestRun::new();
+    let mut ra_jit = TestRun::new();
+    ra_gen.add_rel("nums", 2, &refs_a, vec![], true);
+    ra_jit.add_rel("nums", 2, &refs_a, vec![], true);
+    let pa = plan_component(&enc_a, &mut ra_gen, CLASS_LIMITS).expect("plan a");
+    exec_gen.prepare(&pa.as_comp_plan()).unwrap().run(&mut ra_gen).unwrap();
+    exec_jit.prepare(&pa.as_comp_plan()).unwrap().run(&mut ra_jit).unwrap();
+    assert_eq!(ra_gen.exit_rows("out_a"), ra_jit.exit_rows("out_a"), "Tier 2 cone JIT parity");
+    assert_eq!(jit.compiled_cones(), 1, "Tier 2 must compile the cone");
+
+    // Second run must hit the cone cache!
+    let mut ra_jit2 = TestRun::new();
+    ra_jit2.add_rel("nums", 2, &refs_a, vec![], true);
+    exec_jit.prepare(&pa.as_comp_plan()).unwrap().run(&mut ra_jit2).unwrap();
+    assert_eq!(ra_gen.exit_rows("out_a"), ra_jit2.exit_rows("out_a"));
+    assert_eq!(jit.cone_cache_hits(), 1, "second prepare must hit cone cache");
+
+    // --- Part B: Tier 2 whole-cone JIT over expanding Probe + Anti + checked Arith + multi-stratum Streamed remap ---
+    // Tests both `jit_probe_expand`, `jit_semi_anti`, and zero-alias SIMD `emit_stream_remap` (slot swap 0 <-> 1)!
+    let mut rb_gen = TestRun::new();
+    let mut rb_jit = TestRun::new();
+    let p_rows: Vec<&[i64]> = vec![&[1, 10], &[2, 20], &[3, 30], &[4, 40]];
+    let q_rows: Vec<&[i64]> = vec![&[1, 5], &[2, 0], &[3, 7], &[4, 8]];
+    let ban_rows: Vec<&[i64]> = vec![&[3]];
+    rb_gen.add_rel("p", 2, &p_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_gen.add_rel("q", 2, &q_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_gen.add_rel("ban", 1, &ban_rows, vec![(0, 1, vec![0])], true);
+    rb_jit.add_rel("p", 2, &p_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_jit.add_rel("q", 2, &q_rows, vec![(0, 4, vec![0, 1])], true);
+    rb_jit.add_rel("ban", 1, &ban_rows, vec![(0, 1, vec![0])], true);
+
+    let s_prod = ComponentSpec {
+        name: "jit_stream_prod".into(),
+        lines: vec![
+            SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Atom { neg: true, src: Source::Native("ban".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Func { name: "rr_sub".into(), out: Tok::Slot(3), args: vec![Tok::Slot(1), Tok::Slot(2)] },
+                    // Emit (slot 3, slot 0) so consumer reads swapped order (slot 0 = diff, slot 1 = key)!
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(3)), HeadTok::Tok(Tok::Slot(0))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+    let s_cons = ComponentSpec {
+        name: "jit_stream_cons".into(),
+        lines: vec![
+            SLine::Rel { name: "out_b".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("mid".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(2), args: vec![Tok::Slot(0), Tok::Int(2)] },
+                    JoinItem::Lt { a: Tok::Int(15), b: Tok::Slot(2), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+    let exits_b: BTreeSet<String> = ["out_b".to_owned()].into_iter().collect();
+    let fused_b = rerail_exec::cones::fuse_specs("jit_probe_stream", &[&s_prod, &s_cons], &exits_b).expect("fuse b");
+    let enc_b = fused_b.spec.encode();
+    let pb = plan_component_with_roles(&enc_b, &mut rb_gen, CLASS_LIMITS, Some(&fused_b.roles)).expect("plan b");
+    exec_gen.prepare(&pb.as_comp_plan()).unwrap().run(&mut rb_gen).unwrap();
+    let cones_before = jit.compiled_cones();
+    exec_jit.prepare(&pb.as_comp_plan()).unwrap().run(&mut rb_jit).unwrap();
+    assert_eq!(rb_gen.exit_rows("out_b"), rb_jit.exit_rows("out_b"), "Tier 2 probe+anti+stream cone JIT parity");
+    assert!(jit.compiled_cones() > cones_before, "Tier 2 must compile probe+anti+streamed cone");
+    let want_b: BTreeSet<Vec<i64>> = [vec![2, 40], vec![4, 64]].into_iter().collect();
+    assert_eq!(rb_jit.exit_rows("out_b"), want_b);
+}
+
+/// Phase 3 verification:
+/// 1. `LocalOrder` allocates `ids`/`fences`/`prints` in shared `Facts` blocks (`LocalOrderView` pointers match).
+/// 2. `run_cone_morsels` partitions root scans across disjoint `ScanWindow`s under both generic/AOT and Tier 2
+///    Cranelift JIT with 100% parity against single-window `run_cone`.
+/// 3. Width cap (`width_limits` / `on_width_cap`) stops on `!cut` and cleanly truncates + records cuts on `cut`.
+#[test]
+fn shared_block_order_morsels_and_width_cap() {
+    // 1) Shared-block `LocalOrder` + `LocalOrderView` pointer integrity.
+    let head_info = rerail_exec::HeadInfo {
+        name: "ord_test".into(),
+        k: 2,
+        types: vec![b'i', b'i'],
+        role: HeadRole::Exit,
+        ordered: false,
+        kept: false,
+        lattice: None,
+    };
+    let mut loc = rerail_exec::local::LocalRel::new(&head_info, &[0, 1], &[]);
+    for i in (0..200i64).rev() {
+        loc.push_unique(&[i, i * 10]);
+    }
+    let oi = loc.ensure_order(&[0], false);
+    let ord = &loc.orders[oi];
+    let view = ord.view();
+    assert_eq!(view.len, 200);
+    assert_eq!(view.ids_ptr, ord.ids.as_ptr());
+    assert_eq!(view.fences_ptr, ord.fences.as_ptr());
+    assert_eq!(view.prints_ptr, ord.prints.as_ptr());
+    assert_eq!(view.fences_len as usize, 200usize.div_ceil(rerail_blocks::order::FENCE));
+    // Sorted order must begin with row holding value 0 (pushed last = id 199).
+    assert_eq!(loc.get(ord.ids[0], 0), 0);
+    assert_eq!(loc.get(ord.ids[199], 0), 199);
+
+    // 2) `run_cone_morsels` over 4 disjoint `ScanWindow`s (2,000 rows -> 4 × 500) on a 2-stratum streamed cone:
+    //    single-window vs 4-morsel generic vs 4-morsel Cranelift Tier 2 JIT!
+    let n = 2_000i64;
+    let p_data: Vec<[i64; 2]> = (0..n).map(|i| [i, i * 3 + 1]).collect();
+    let p_refs: Vec<&[i64]> = p_data.iter().map(|r| r.as_slice()).collect();
+    let q_data: Vec<[i64; 2]> = (0..n).filter(|i| i % 2 == 0).map(|i| [i, i + 7]).collect();
+    let q_refs: Vec<&[i64]> = q_data.iter().map(|r| r.as_slice()).collect();
+
+    let s1 = ComponentSpec {
+        name: "m_prod".into(),
+        lines: vec![
+            SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("p".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("q".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(3), args: vec![Tok::Slot(1), Tok::Slot(2)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n as f64]),
+            },
+        ],
+    };
+    let s2 = ComponentSpec {
+        name: "m_cons".into(),
+        lines: vec![
+            SLine::Rel { name: "out_m".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("mid".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Func { name: "rr_mul".into(), out: Tok::Slot(2), args: vec![Tok::Slot(1), Tok::Int(2)] },
+                    JoinItem::Lt { a: Tok::Int(200), b: Tok::Slot(2), or_eq: false },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n as f64]),
+            },
+        ],
+    };
+    let exits: BTreeSet<String> = ["out_m".to_owned()].into_iter().collect();
+    let fused = rerail_exec::cones::fuse_specs("morsel_cone", &[&s1, &s2], &exits).expect("fuse");
+    let enc = fused.spec.encode();
+
+    let mut r_single = TestRun::new();
+    let mut r_morsel = TestRun::new();
+    let mut r_morsel_jit = TestRun::new();
+    for r in [&mut r_single, &mut r_morsel, &mut r_morsel_jit] {
+        r.add_rel("p", 2, &p_refs, vec![(0, p_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("q", 2, &q_refs, vec![(0, q_refs.len() as u32, vec![0, 1])], true);
+    }
+    let planned = plan_component_with_roles(&enc, &mut r_single, CLASS_LIMITS, Some(&fused.roles)).expect("plan");
+    let cone_plan = ConePlan::from_comp_plan("morsel_cone", &planned.as_comp_plan()).expect("cone_plan");
+    assert_eq!(cone_plan.stages.len(), 1, "streamed cone must be 1 stage so morsels partition it");
+    let jit = crate::jit::CraneliftJit::new().expect("jit");
+
+    runner::run_cone(&cone_plan, &mut r_single, &NoJit).expect("single");
+    runner::run_cone_morsels(&cone_plan, &mut r_morsel, &NoJit, 4).expect("morsels generic");
+    runner::run_cone_morsels(&cone_plan, &mut r_morsel_jit, &jit, 4).expect("morsels jit");
+    assert_eq!(r_single.exit_rows("out_m"), r_morsel.exit_rows("out_m"), "4-morsel generic parity");
+    assert_eq!(r_single.exit_rows("out_m"), r_morsel_jit.exit_rows("out_m"), "4-morsel Tier 2 JIT parity");
+    assert!(r_single.exits["out_m"].n > 900);
+
+    // 3) Width cap: `!cut` stops with error, `cut` truncates to `<= cap` and records cut!
+    let mut r_stop = TestRun::new();
+    r_stop.width_cap = 100;
+    r_stop.width_cut = false;
+    r_stop.add_rel("p", 2, &p_refs, vec![(0, p_refs.len() as u32, vec![0, 1])], true);
+    r_stop.add_rel("q", 2, &q_refs, vec![(0, q_refs.len() as u32, vec![0, 1])], true);
+    let err = runner::run_cone(&cone_plan, &mut r_stop, &NoJit).expect_err("must stop at width cap");
+    assert!(err.to_string().contains("`out_m` reached 100 rows"), "unexpected err: {err}");
+
+    let mut r_cut = TestRun::new();
+    r_cut.width_cap = 100;
+    r_cut.width_cut = true;
+    r_cut.add_rel("p", 2, &p_refs, vec![(0, p_refs.len() as u32, vec![0, 1])], true);
+    r_cut.add_rel("q", 2, &q_refs, vec![(0, q_refs.len() as u32, vec![0, 1])], true);
+    runner::run_cone(&cone_plan, &mut r_cut, &NoJit).expect("cut must continue");
+    assert_eq!(r_cut.exits["out_m"].n, 100);
+    assert_eq!(r_cut.cuts, vec!["out_m".to_owned()]);
+}
+
+/// Phase 4 verification: first-class `OpPlan::TapeAxis` (scalar inlined CLIF + expanding continuations) and
+/// `OpPlan::AstMatch` (linear inlined CLIF + branching packed-word VM) over a real format-16 `TapeView` block,
+/// fused directly with Datalog `Probe` joins — 100% parity between generic Rust runner and Tier 2 Cranelift JIT!
+#[test]
+fn tape_axis_and_ast_match_jit_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        AstInst, ConeStage, KeyPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TapeAxisKind, TapeCode,
+        TapeHandle, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+    use rerail_tape_format::f16;
+    use rerail_tape_format::newlines::Terminators;
+    use rerail_tape_format::tape::{CodeTable, Entry};
+
+    // Kind/field constants for a synthetic Python-like module AST:
+    //   0: MODULE (0..10)
+    //     1: CALL (0..10) [kind=10]
+    //       2: IDENT "foo" (0..3) [kind=20, field=1, named]
+    //       3: ARGS "(1,2)" (3..10) [kind=30, field=2, named]
+    //         4: INT "1" (4..5) [kind=40, named]
+    //         5: PUNCT "," (5..6) [kind=50, unnamed]
+    //         6: INT "2" (6..7) [kind=40, named]
+    //     7: CALL (10..20) [kind=10]
+    //       8: IDENT "bar" (10..13) [kind=20, field=1, named]
+    //       9: ARGS "(3)" (13..20) [kind=30, field=2, named]
+    //         10: INT "3" (14..15) [kind=40, named]
+    const K_MOD: u16 = 1;
+    const K_CALL: u16 = 10;
+    const K_IDENT: u16 = 20;
+    const K_ARGS: u16 = 30;
+    const K_INT: u16 = 40;
+    const K_PUNCT: u16 = 50;
+    const F_FUNC: u16 = 1;
+    const F_ARGS: u16 = 2;
+
+    let codes = vec![
+        TapeCode { kind: K_MOD, field: 0, flags: 1, _pad: [0; 3] },   // code 0
+        TapeCode { kind: K_CALL, field: 0, flags: 1, _pad: [0; 3] },  // code 1
+        TapeCode { kind: K_IDENT, field: F_FUNC, flags: 1, _pad: [0; 3] }, // code 2
+        TapeCode { kind: K_ARGS, field: F_ARGS, flags: 1, _pad: [0; 3] },  // code 3
+        TapeCode { kind: K_INT, field: 0, flags: 1, _pad: [0; 3] },   // code 4
+        TapeCode { kind: K_PUNCT, field: 0, flags: 0, _pad: [0; 3] }, // code 5 (unnamed!)
+    ];
+    let entries: Vec<Entry> = codes
+        .iter()
+        .map(|c| Entry { kind: c.kind, field: c.field, flags: c.flags, alias: None, classes: Vec::new() })
+        .collect();
+    let lang = f16::Lang::new(CodeTable::new(entries), [2, 2, 2], 1).expect("lang");
+    let source = b"foo(1,2)  bar(3)    ";
+    let nodes_spec: Vec<f16::Node> = vec![
+        f16::Node { number: 0, start: 0, end: 20, subtree_end: 11 }, // 0: MODULE
+        f16::Node { number: 1, start: 0, end: 8, subtree_end: 7 },   // 1: CALL #1
+        f16::Node { number: 2, start: 0, end: 3, subtree_end: 3 },   // 2: IDENT "foo"
+        f16::Node { number: 3, start: 3, end: 8, subtree_end: 7 },   // 3: ARGS "(1,2)"
+        f16::Node { number: 4, start: 4, end: 5, subtree_end: 5 },   // 4: INT "1"
+        f16::Node { number: 5, start: 5, end: 6, subtree_end: 6 },   // 5: PUNCT ","
+        f16::Node { number: 4, start: 6, end: 7, subtree_end: 7 },   // 6: INT "2"
+        f16::Node { number: 1, start: 10, end: 16, subtree_end: 11 }, // 7: CALL #2
+        f16::Node { number: 2, start: 10, end: 13, subtree_end: 9 },  // 8: IDENT "bar"
+        f16::Node { number: 3, start: 13, end: 16, subtree_end: 11 }, // 9: ARGS "(3)"
+        f16::Node { number: 4, start: 14, end: 15, subtree_end: 11 }, // 10: INT "3"
+    ];
+    let written = f16::write(&lang, nodes_spec.len(), source, Terminators::Lf, 0, false, |i| nodes_spec[i])
+        .expect("f16::write");
+    let f16::Written::F16(tape16) = written else { panic!("expected F16") };
+    let tape_bytes = tape16.as_bytes();
+    let view = f16::view_in_place(tape_bytes, &lang).expect("view_in_place");
+
+    let node_base = 100u32;
+    let handle = TapeHandle {
+        bytes_ptr: tape_bytes.as_ptr(),
+        bytes_len: tape_bytes.len(),
+        view: &view as *const _,
+        cache: std::ptr::null(),
+        codes_ptr: codes.as_ptr(),
+        codes_len: codes.len() as u32,
+        node_base,
+        doc_id: 1,
+    };
+
+    // Input candidate nodes (100..111) and an interesting-callees relation {102 ("foo") -> 999, 108 ("bar") -> 777}.
+    let all_nodes: Vec<[i64; 1]> = (0..11i64).map(|i| [i64::from(node_base) + i]).collect();
+    let all_refs: Vec<&[i64]> = all_nodes.iter().map(|r| r.as_slice()).collect();
+    let callee_tag: Vec<&[i64]> = vec![&[102, 999], &[108, 777]];
+
+    let make_run = || {
+        let mut r = TestRun::new();
+        r.tapes.push(handle);
+        r.add_rel("nodes", 1, &all_refs, vec![(0, all_refs.len() as u32, vec![0])], true);
+        r.add_rel("callee_tag", 2, &callee_tag, vec![(0, 2, vec![0, 1])], true);
+        r
+    };
+
+    let jit = crate::jit::CraneliftJit::new().expect("jit");
+
+    // --- Test 1: Scalar `TapeAxis` (FirstChild + NextSibling + Size + Start + Parent) inlined via `rerail_clif::reads` ---
+    // For every node $n: if $n has Kind==K_CALL, bind $fn = FirstChild($n), $args = NextSibling($fn),
+    // $first_arg = FirstChild($args, named_only=true), $second_arg = NextSibling($first_arg, named_only=true),
+    // $st = Start($second_arg) -> emit ($n, $fn, $second_arg, $st).
+    // Only CALL #1 (101) has a second named arg (106, skipping unnamed PUNCT 105!), with Start = 6!
+    let p_scalar = PipelinePlan {
+        id: 0,
+        head: 0,
+        delta: None,
+        rule: 0,
+        nslots: 6,
+        ops: vec![
+            OpPlan::Scan {
+                src: ScanSrc::Input(0),
+                form: Form::OneRun,
+                binds: vec![(0, 0)],
+                consts: vec![],
+                tests: vec![],
+                range: None,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::FirstChild,
+                node: KeyPlan::Slot(0),
+                out: 1,
+                bind: true,
+                kind_filter: Some(K_IDENT),
+                field_filter: Some(F_FUNC),
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::NextSibling,
+                node: KeyPlan::Slot(1),
+                out: 2,
+                bind: true,
+                kind_filter: Some(K_ARGS),
+                field_filter: Some(F_ARGS),
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::FirstChild,
+                node: KeyPlan::Slot(2),
+                out: 3,
+                bind: true,
+                kind_filter: Some(K_INT),
+                field_filter: None,
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::NextSibling,
+                node: KeyPlan::Slot(3),
+                out: 4,
+                bind: true,
+                kind_filter: Some(K_INT),
+                field_filter: None,
+                named_only: true,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::Start,
+                node: KeyPlan::Slot(4),
+                out: 5,
+                bind: true,
+                kind_filter: None,
+                field_filter: None,
+                named_only: false,
+            },
+        ],
+        step_digests: vec![],
+        sink: SinkPlan::Head {
+            head: 0,
+            out: vec![TermPlan::Slot(0), TermPlan::Slot(1), TermPlan::Slot(4), TermPlan::Slot(5)],
+            emit: Emit::Planned,
+        },
+        digest: 0,
+    }
+    .finalize();
+    let cone_scalar = ConePlan {
+        name: "tape_scalar".into(),
+        inputs: vec![Source::Native("nodes".into())],
+        heads: vec![HeadInfo {
+            name: "out_scalar".into(),
+            k: 4,
+            types: vec![b'i'; 4],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1, 2, 3]],
+        producer_writes: vec![],
+        gates: vec![],
+        requests: vec![],
+        pipelines: vec![p_scalar],
+        stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+        digest: 0x51a1_0001,
+    };
+    let mut r1_gen = make_run();
+    let mut r1_jit = make_run();
+    runner::run_cone(&cone_scalar, &mut r1_gen, &NoJit).expect("scalar gen");
+    runner::run_cone(&cone_scalar, &mut r1_jit, &jit).expect("scalar jit");
+    let want_scalar: BTreeSet<Vec<i64>> = [vec![101, 102, 106, 6]].into_iter().collect();
+    assert_eq!(r1_gen.exit_rows("out_scalar"), want_scalar);
+    assert_eq!(r1_jit.exit_rows("out_scalar"), want_scalar, "inlined CLIF TapeAxis parity");
+    assert_eq!(jit.compiled_cones(), 1, "scalar TapeAxis cone must compile to Tier 2 JIT");
+
+    // --- Test 2: Linear `AstMatch` (inlined CLIF!) fused directly with Datalog `Probe` on `callee_tag` ---
+    let linear_prog = vec![
+        AstInst::Kind(K_CALL),
+        AstInst::MinSize(3),
+        AstInst::SaveCursor(0),
+        AstInst::FirstChild { named: false },
+        AstInst::Kind(K_IDENT),
+        AstInst::Field(F_FUNC),
+        AstInst::Capture(0), // $callee
+        AstInst::NextSibling { named: false },
+        AstInst::Kind(K_ARGS),
+        AstInst::Field(F_ARGS),
+        AstInst::Capture(1), // $args
+        AstInst::RestoreCursor(0),
+        AstInst::Capture(2), // $call
+        AstInst::Emit,
+    ];
+    assert!(AstInst::is_linear_program(&linear_prog));
+    let p_linear = PipelinePlan {
+        id: 0,
+        head: 0,
+        delta: None,
+        rule: 0,
+        nslots: 5,
+        ops: vec![
+            OpPlan::Scan {
+                src: ScanSrc::Input(0),
+                form: Form::OneRun,
+                binds: vec![(0, 0)],
+                consts: vec![],
+                tests: vec![],
+                range: None,
+            },
+            OpPlan::AstMatch {
+                tape: 0,
+                root: KeyPlan::Slot(0),
+                program: linear_prog,
+                captures: vec![(0, 1), (1, 2), (2, 3)],
+                max_matches: 0,
+            },
+            OpPlan::Probe {
+                src: ProbeSrc::Input(1),
+                form: Form::SearchKeyLed,
+                keys: vec![(0, KeyPlan::Slot(1))],
+                binds: vec![(1, 4)],
+                tests: vec![],
+                range: None,
+                neg: false,
+                semi: false,
+            },
+        ],
+        step_digests: vec![],
+        sink: SinkPlan::Head {
+            head: 0,
+            out: vec![TermPlan::Slot(3), TermPlan::Slot(1), TermPlan::Slot(2), TermPlan::Slot(4)],
+            emit: Emit::Planned,
+        },
+        digest: 0,
+    }
+    .finalize();
+    let cone_linear = ConePlan {
+        name: "ast_linear_join".into(),
+        inputs: vec![Source::Native("nodes".into()), Source::Native("callee_tag".into())],
+        heads: vec![HeadInfo {
+            name: "out_linear".into(),
+            k: 4,
+            types: vec![b'i'; 4],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1, 2, 3]],
+        producer_writes: vec![],
+        gates: vec![],
+        requests: vec![],
+        pipelines: vec![p_linear],
+        stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+        digest: 0x51a1_0002,
+    };
+    let mut r2_gen = make_run();
+    let mut r2_jit = make_run();
+    runner::run_cone(&cone_linear, &mut r2_gen, &NoJit).expect("linear ast gen");
+    runner::run_cone(&cone_linear, &mut r2_jit, &jit).expect("linear ast jit");
+    let want_linear: BTreeSet<Vec<i64>> = [vec![101, 102, 103, 999], vec![107, 108, 109, 777]].into_iter().collect();
+    assert_eq!(r2_gen.exit_rows("out_linear"), want_linear);
+    assert_eq!(r2_jit.exit_rows("out_linear"), want_linear, "inlined CLIF linear AstMatch + Probe parity");
+    assert_eq!(jit.compiled_cones(), 2, "linear AstMatch + Probe cone must compile to Tier 2 JIT");
+
+    // --- Test 3: Expanding `TapeAxis::Descendants` + Branching `AstMatch` decoded from packed `u32` transducer words ---
+    // Packed words (matching `rerail_compiler::program::word`):
+    //   0: KIND(K_CALL)           = 0x01 | (0 << 8) | (10 << 16)
+    //   1: SAVE_CURSOR(0)         = 0x15 | (0 << 8) | (0 << 16)
+    //   2: EACH_CHILD(named=1)    = 0x10 | (1 << 8) | (0 << 16)
+    //   3: KIND(K_ARGS)           = 0x01 | (0 << 8) | (30 << 16)
+    //   4: DESCEND(named=1)       = 0x13 | (1 << 8) | (0 << 16)
+    //   5: KIND(K_INT)            = 0x01 | (0 << 8) | (40 << 16)
+    //   6: CAPTURE(0)             = 0x20 | (0 << 8) | (0 << 16)
+    //   7: RESTORE_CURSOR(0)      = 0x16 | (0 << 8) | (0 << 16)
+    //   8: CAPTURE(1)             = 0x20 | (0 << 8) | (1 << 16)
+    //   9: EMIT                   = 0x40
+    let w = |op: u8, mode: u8, arg: u16| u32::from(op) | (u32::from(mode) << 8) | (u32::from(arg) << 16);
+    let packed_words = vec![
+        w(0x01, 0, K_CALL),
+        w(0x15, 0, 0),
+        w(0x10, 1, 0),
+        w(0x01, 0, K_ARGS),
+        w(0x13, 1, 0),
+        w(0x01, 0, K_INT),
+        w(0x20, 0, 0),
+        w(0x16, 0, 0),
+        w(0x20, 0, 1),
+        w(0x40, 0, 0),
+    ];
+    let branch_prog = AstInst::from_packed_words(&packed_words).expect("decode packed words");
+    assert!(!AstInst::is_linear_program(&branch_prog));
+
+    let p_branch = PipelinePlan {
+        id: 0,
+        head: 0,
+        delta: None,
+        rule: 0,
+        nslots: 4,
+        ops: vec![
+            OpPlan::Scan {
+                src: ScanSrc::Input(0),
+                form: Form::OneRun,
+                binds: vec![(0, 0)],
+                consts: vec![(0, i64::from(node_base))], // start from root MODULE (100) only!
+                tests: vec![],
+                range: None,
+            },
+            OpPlan::TapeAxis {
+                tape: 0,
+                axis: TapeAxisKind::Descendants,
+                node: KeyPlan::Slot(0),
+                out: 1,
+                bind: true,
+                kind_filter: Some(K_CALL),
+                field_filter: None,
+                named_only: true,
+            },
+            OpPlan::AstMatch {
+                tape: 0,
+                root: KeyPlan::Slot(1),
+                program: branch_prog,
+                captures: vec![(1, 2), (0, 3)],
+                max_matches: 0,
+            },
+        ],
+        step_digests: vec![],
+        sink: SinkPlan::Head {
+            head: 0,
+            out: vec![TermPlan::Slot(2), TermPlan::Slot(3)],
+            emit: Emit::Planned,
+        },
+        digest: 0,
+    }
+    .finalize();
+    let cone_branch = ConePlan {
+        name: "ast_branch_packed".into(),
+        inputs: vec![Source::Native("nodes".into())],
+        heads: vec![HeadInfo {
+            name: "out_branch".into(),
+            k: 2,
+            types: vec![b'i'; 2],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1]],
+        producer_writes: vec![],
+        gates: vec![],
+        requests: vec![],
+        pipelines: vec![p_branch],
+        stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+        digest: 0x51a1_0003,
+    };
+    let mut r3_gen = make_run();
+    let mut r3_jit = make_run();
+    runner::run_cone(&cone_branch, &mut r3_gen, &NoJit).expect("branch ast gen");
+    runner::run_cone(&cone_branch, &mut r3_jit, &jit).expect("branch ast jit");
+    // CALL #1 (101) has INT args 104 and 106; CALL #2 (107) has INT arg 110!
+    let want_branch: BTreeSet<Vec<i64>> = [vec![101, 104], vec![101, 106], vec![107, 110]].into_iter().collect();
+    assert_eq!(r3_gen.exit_rows("out_branch"), want_branch);
+    assert_eq!(r3_jit.exit_rows("out_branch"), want_branch, "expanding TapeAxis + packed-word AstMatch JIT parity");
+    assert_eq!(jit.compiled_cones(), 3, "branching AstMatch cone must compile to Tier 2 JIT");
+}
+
+/// Phase 5 & 6 verification:
+/// 1. GPU-capable flat C-ABI planning descriptors (`ConePlan::plan_descriptors` + `choose_placement`).
+/// 2. 100% GPU UKL cone execution (`gpu::run_cone_gpu`) over shared `rerail_blocks` `Facts` blocks on real GPU hardware.
+/// 3. Simultaneous Hybrid CPU+GPU execution (`gpu::run_cone_hybrid`) splitting `[0..split)` onto GPU UKL and
+///    `[split..N)` onto CPU SIMD Cranelift JIT / AOT concurrently over the exact same frozen `Facts` blocks, with
+///    zero-copy `FactsPart` adoption + 100% bit-exact parity across 3-way join+anti-join AND `Agg(Max)`!
+#[test]
+fn gpu_ukl_and_simultaneous_hybrid_cpu_gpu_parity() {
+    use rerail_exec::pipeline::{PLACEMENT_CPU, PLACEMENT_GPU, PLACEMENT_HYBRID, choose_placement};
+
+    let n = 10_000i64;
+    let a_data: Vec<[i64; 2]> = (0..n).map(|i| [i, i * 2]).collect();
+    let b_data: Vec<[i64; 2]> = (0..n).map(|i| [i * 2, i * 3 + 1]).collect();
+    let c_data: Vec<[i64; 2]> = (0..n).filter(|i| i % 2 == 0).map(|i| [i * 3 + 1, i + 42]).collect();
+    let ban_data: Vec<[i64; 1]> = (0..n).filter(|i| i % 5 == 0).map(|i| [i]).collect();
+
+    let a_refs: Vec<&[i64]> = a_data.iter().map(|r| r.as_slice()).collect();
+    let b_refs: Vec<&[i64]> = b_data.iter().map(|r| r.as_slice()).collect();
+    let c_refs: Vec<&[i64]> = c_data.iter().map(|r| r.as_slice()).collect();
+    let ban_refs: Vec<&[i64]> = ban_data.iter().map(|r| r.as_slice()).collect();
+
+    // out(x, w) :- a(x, y), b(y, z), c(z, w), !ban(x).
+    let join_spec = ComponentSpec {
+        name: "gpu_3way_anti".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("c".into()), args: vec![Arg::Tok(Tok::Slot(2)), Arg::Tok(Tok::Slot(3))] },
+                    JoinItem::Atom { neg: true, src: Source::Native("ban".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(3))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![n as f64]),
+            },
+        ],
+    };
+
+    let make_run = || {
+        let mut r = TestRun::new();
+        r.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("c", 2, &c_refs, vec![(0, c_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        r
+    };
+
+    let mut r_cpu = make_run();
+    let enc = join_spec.encode();
+    let planned = plan_component(&enc, &mut r_cpu, CLASS_LIMITS).expect("plan");
+    let cone_plan = ConePlan::from_comp_plan("gpu_3way_anti", &planned.as_comp_plan()).expect("cone_plan");
+    assert!(crate::gpu::is_gpu_pipeline_eligible(&cone_plan, 0), "3-way join + anti must have GPU UKL kernel");
+
+    // 1) Verify flat C-ABI GPU-capable placement descriptors (`PlanOpDesc` + `choose_placement`).
+    let descs = cone_plan.plan_descriptors(0, &[n as u32, n as u32, (n / 2) as u32, (n / 5) as u32]);
+    assert_eq!(descs.len(), 4);
+    assert!(descs.iter().all(|d| d.gpu_capable == 1));
+    assert_eq!(choose_placement(&descs, n as u32, false, 0.5).target, PLACEMENT_CPU);
+    assert_eq!(choose_placement(&descs, n as u32, true, 1.0).target, PLACEMENT_GPU);
+    let hyb_dec = choose_placement(&descs, n as u32, true, 0.5);
+    assert_eq!(hyb_dec.target, PLACEMENT_HYBRID);
+    assert_eq!(hyb_dec.split, (n / 2) as u32);
+
+    // 2) Run CPU AOT/generic vs CPU SIMD Cranelift JIT vs 100% GPU UKL vs Simultaneous Hybrid CPU+GPU!
+    let jit = crate::jit::CraneliftJit::new().expect("jit");
+    let mut r_jit = make_run();
+    let mut r_gpu = make_run();
+    let mut r_hyb = make_run();
+
+    runner::run_cone(&cone_plan, &mut r_cpu, &NoJit).expect("cpu run");
+    runner::run_cone(&cone_plan, &mut r_jit, &jit).expect("jit run");
+    let rep_gpu = crate::gpu::run_cone_gpu(&cone_plan, &mut r_gpu, &jit).expect("gpu run");
+    let rep_hyb = crate::gpu::run_cone_hybrid(&cone_plan, &mut r_hyb, &jit, 0.5).expect("hybrid run");
+
+    let want = r_cpu.exit_rows("out");
+    assert_eq!(want.len(), 4_000, "even indices not divisible by 5 => 4,000 rows");
+    assert_eq!(r_jit.exit_rows("out"), want, "CPU JIT parity");
+    assert_eq!(r_gpu.exit_rows("out"), want, "100% GPU UKL parity");
+    assert_eq!(r_hyb.exit_rows("out"), want, "Simultaneous Hybrid CPU+GPU parity");
+
+    if crate::gpu::gpu_available() {
+        assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU);
+        assert_eq!(rep_gpu.gpu_rows, 4_000, "GPU must produce all 4,000 rows directly into FactsPart");
+        assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID);
+        assert_eq!(rep_hyb.gpu_rows, 2_000, "Hybrid GPU half [0..5000) produces 2,000 rows");
+        assert_eq!(rep_hyb.cpu_rows, 2_000, "Hybrid CPU half [5000..10000) produces 2,000 rows");
+        assert_eq!(rep_hyb.merged_rows, 4_000, "Merged zero-copy output holds all 4,000 rows");
+    }
+
+    // 3) Also verify `Scan` + `Agg(Max)` on GPU UKL and Simultaneous Hybrid CPU+GPU!
+    let keys_data: Vec<[i64; 1]> = (0..4_000i64).map(|i| [i]).collect();
+    let vals_data: Vec<[i64; 2]> = (0..4_000i64)
+        .flat_map(|i| [[i, i * 2], [i, i * 5 + 3], [i, i + 1]])
+        .collect();
+    let k_refs: Vec<&[i64]> = keys_data.iter().map(|r| r.as_slice()).collect();
+    let v_refs: Vec<&[i64]> = vals_data.iter().map(|r| r.as_slice()).collect();
+
+    let agg_spec = ComponentSpec {
+        name: "gpu_agg_max".into(),
+        lines: vec![
+            SLine::Rel { name: "max_v".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("k".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Extreme {
+                        op: Extreme::Max,
+                        src: Source::Native("v".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Local("v".into())],
+                        col: 1,
+                        out: Tok::Slot(1),
+                        bound: None,
+                    },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ]).encode(),
+                est: Est(rerail_blocks::vector![4_000.0]),
+            },
+        ],
+    };
+    let make_agg_run = || {
+        let mut r = TestRun::new();
+        r.add_rel("k", 1, &k_refs, vec![(0, k_refs.len() as u32, vec![0])], true);
+        r.add_rel("v", 2, &v_refs, vec![(0, v_refs.len() as u32, vec![0, 1])], true);
+        r
+    };
+    let mut ra_cpu = make_agg_run();
+    let mut ra_gpu = make_agg_run();
+    let mut ra_hyb = make_agg_run();
+    let planned_agg = plan_component(&agg_spec.encode(), &mut ra_cpu, CLASS_LIMITS).expect("plan agg");
+    let cone_agg = ConePlan::from_comp_plan("gpu_agg_max", &planned_agg.as_comp_plan()).expect("cone agg");
+    assert!(crate::gpu::is_gpu_pipeline_eligible(&cone_agg, 0), "Scan+Agg must have GPU UKL kernel");
+
+    runner::run_cone(&cone_agg, &mut ra_cpu, &NoJit).expect("agg cpu");
+    let _ = crate::gpu::run_cone_gpu(&cone_agg, &mut ra_gpu, &jit).expect("agg gpu");
+    let rep_agg_hyb = crate::gpu::run_cone_hybrid(&cone_agg, &mut ra_hyb, &jit, 0.5).expect("agg hybrid");
+    assert_eq!(ra_gpu.exit_rows("max_v"), ra_cpu.exit_rows("max_v"), "GPU Agg(Max) parity");
+    assert_eq!(ra_hyb.exit_rows("max_v"), ra_cpu.exit_rows("max_v"), "Hybrid CPU+GPU Agg(Max) parity");
+    if crate::gpu::gpu_available() {
+        assert_eq!(rep_agg_hyb.gpu_rows, 2_000);
+        assert_eq!(rep_agg_hyb.cpu_rows, 2_000);
+    }
 }
 
 /// Constant-filtered `HeldView` (`!view.eqs.is_empty()`): probing must use indexed source lookups
@@ -1468,4 +2738,49 @@ fn s7_held_view_unindexed_probe_uses_lazy_map_and_const_scan_uses_index() {
     assert_eq!(run2.exit_rows("out2"), [vec![1042]].into_iter().collect());
     assert!(scan_lookups.load(Ordering::Relaxed) >= 1, "expected indexed lookup in scan_held_view");
     assert!(scan_reads.load(Ordering::Relaxed) <= 10, "expected O(1) reads via index, got {}", scan_reads.load(Ordering::Relaxed));
+}
+
+#[test]
+fn bounded_min_max_strict_and_non_strict() {
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    // Group 1 has values {10, 20, 30}. Bound is 20.
+    // mingt(20) [strict=true]  => 30; minge(20) [strict=false] => 20
+    // maxlt(20) [strict=true]  => 10; maxle(20) [strict=false] => 20
+    let run_case = |op: Extreme, strict: bool| -> BTreeSet<Vec<i64>> {
+        let mut r = TestRun::new();
+        r.add_rel("keys", 2, &[&[1, 20]], vec![(0, 1, vec![0, 1])], false);
+        r.add_rel("vals", 2, &[&[1, 10], &[1, 20], &[1, 30]], vec![(0, 3, vec![0, 1])], false);
+        let spec = ComponentSpec {
+            name: "bounded_agg".into(),
+            lines: vec![
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("keys".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Extreme {
+                            op,
+                            src: Source::Native("vals".into()),
+                            args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)],
+                            col: 1,
+                            out: Tok::Slot(2),
+                            bound: Some((Tok::Slot(1), strict)),
+                        },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                    ])
+                    .encode(),
+                    est: Est(rerail_blocks::vector![1.0]),
+                },
+            ],
+        };
+        let enc = spec.encode();
+        let p = plan_component(&enc, &mut r, CLASS_LIMITS).expect("plan bounded_agg");
+        let mut prep = exec.prepare(&p.as_comp_plan()).expect("prep bounded_agg");
+        assert!(matches!(prep.run(&mut r).expect("run bounded_agg"), Ran::Done));
+        r.exit_rows("out")
+    };
+    assert_eq!(run_case(Extreme::Min, true), BTreeSet::from([vec![1, 30]]), "mingt(20) must be 30");
+    assert_eq!(run_case(Extreme::Min, false), BTreeSet::from([vec![1, 20]]), "minge(20) must be 20");
+    assert_eq!(run_case(Extreme::Max, true), BTreeSet::from([vec![1, 10]]), "maxlt(20) must be 10");
+    assert_eq!(run_case(Extreme::Max, false), BTreeSet::from([vec![1, 20]]), "maxle(20) must be 20");
 }

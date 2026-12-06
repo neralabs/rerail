@@ -4,30 +4,46 @@
 use super::*;
 
 impl<'a> P<'a> {
-    /// A top-level item: a package clause, an import, a function or method, or a declaration.
-    pub(super) fn toplevel(&mut self) -> R<()> {
+    /// What kind of top-level item was parsed, controlling how it may end at EOF:
+    /// - `Decl` (`package`, `import`, `func`): `_top_level_declaration`, may end at EOF directly.
+    /// - `DeclStmt` (`const`, `var`, `type`): `_statement` that tree-sitter terminates with `\0` at EOF.
+    /// - `Stmt` (any other `_statement`): requires `;` or `\n` at top level.
+    pub(super) fn toplevel(&mut self) -> R<Top> {
         let t = self.tok();
-        if t.kind != T::Name {
-            return self.refuse();
-        }
-        match t.word {
-            w::PACKAGE => {
-                let n = self.open(K::PackageClause, f::NONE, C_NONE);
-                self.tk(K::PackageClause, K::TPackage)?;
-                if !self.is_ident() {
-                    return self.refuse();
+        if t.kind == T::Name {
+            match t.word {
+                w::PACKAGE => {
+                    let n = self.open(K::PackageClause, f::NONE, C_NONE);
+                    self.tk(K::PackageClause, K::TPackage)?;
+                    if !self.is_ident() {
+                        return self.refuse();
+                    }
+                    self.leaf(K::PackageIdentifier, f::NONE, C_NONE)?;
+                    self.close(n);
+                    return Ok(Top::Decl);
                 }
-                self.leaf(K::PackageIdentifier, f::NONE, C_NONE)?;
-                self.close(n);
+                w::IMPORT => {
+                    self.import_declaration()?;
+                    return Ok(Top::Decl);
+                }
+                w::FUNC => {
+                    self.function()?;
+                    return Ok(Top::Decl);
+                }
+                w::CONST | w::VAR => {
+                    let paren = self.kind_at(1) == T::LParen;
+                    let had_eq = self.declaration_had_eq(STMT)?;
+                    return Ok(if !paren && had_eq { Top::DeclStmt } else { Top::Stmt });
+                }
+                w::TYPE => {
+                    self.declaration(STMT)?;
+                    return Ok(Top::Stmt);
+                }
+                _ => {}
             }
-            w::IMPORT => self.import_declaration()?,
-            w::FUNC => self.function()?,
-            w::CONST | w::VAR | w::TYPE => {
-                self.declaration(STMT)?;
-            }
-            _ => return self.refuse(),
         }
-        Ok(())
+        self.statement(STMT)?;
+        Ok(Top::Stmt)
     }
 
     /// `import` and a spec, or `(` specs `)`.
@@ -113,31 +129,43 @@ impl<'a> P<'a> {
 
     /// A `const`, `var` or `type` declaration in slot `s`.
     pub(super) fn declaration(&mut self, s: Slot) -> R<N> {
+        self.declaration_inner(s).map(|(n, _)| n)
+    }
+
+    /// Like [`declaration`], returning whether a single non-parenthesized `const`/`var` spec ended
+    /// in an `= expression_list` (which leaves tree-sitter-go in expression lex mode `1`, matching
+    /// `\0` at EOF).
+    fn declaration_had_eq(&mut self, s: Slot) -> R<bool> {
+        self.declaration_inner(s).map(|(_, had_eq)| had_eq)
+    }
+
+    fn declaration_inner(&mut self, s: Slot) -> R<(N, bool)> {
         let t = self.tok();
+        let mut had_eq = false;
         match t.word {
             w::CONST => {
                 let n = self.open_in(K::ConstDeclaration, s);
                 self.tk(K::ConstDeclaration, K::TConst)?;
                 if self.peek() == T::LParen {
-                    self.spec_list(K::ConstDeclaration, |p| p.const_spec())?;
+                    self.spec_list(K::ConstDeclaration, |p| p.const_spec().map(|_| ()))?;
                 } else {
-                    self.const_spec()?;
+                    had_eq = self.const_spec()?;
                 }
                 self.close(n);
-                Ok(n)
+                Ok((n, had_eq))
             }
             w::VAR => {
                 let n = self.open_in(K::VarDeclaration, s);
                 self.tk(K::VarDeclaration, K::TVar)?;
                 if self.peek() == T::LParen {
                     let l = self.open(K::VarSpecList, f::NONE, C_NONE);
-                    self.spec_list(K::VarSpecList, |p| p.var_spec())?;
+                    self.spec_list(K::VarSpecList, |p| p.var_spec().map(|_| ()))?;
                     self.close(l);
                 } else {
-                    self.var_spec()?;
+                    had_eq = self.var_spec()?;
                 }
                 self.close(n);
-                Ok(n)
+                Ok((n, had_eq))
             }
             w::TYPE => {
                 let n = self.open_in(K::TypeDeclaration, s);
@@ -148,7 +176,7 @@ impl<'a> P<'a> {
                     self.type_spec()?;
                 }
                 self.close(n);
-                Ok(n)
+                Ok((n, false))
             }
             _ => self.refuse(),
         }
@@ -170,36 +198,41 @@ impl<'a> P<'a> {
     }
 
     /// `const_spec`: names, then a type and `=` values, or `=` values, or nothing.
-    fn const_spec(&mut self) -> R<()> {
+    fn const_spec(&mut self) -> R<bool> {
         let n = self.open(K::ConstSpec, f::NONE, C_NONE);
         self.names(K::ConstSpec, f::NAME)?;
+        let mut had_eq = false;
         if !self.at_nl() && !matches!(self.peek(), T::Semi | T::RParen | T::Eof) {
             if self.peek() != T::Eq {
                 self.ty(slot(f::TYPE, Ctx::Type))?;
             }
             self.punct_tk(K::ConstSpec, T::Eq, false)?;
             self.expression_list(slot(f::VALUE, Ctx::Bare))?;
+            had_eq = true;
         }
         self.close(n);
-        Ok(())
+        Ok(had_eq)
     }
 
     /// `var_spec`: names, then a type (and `=` values) or `=` values.
-    fn var_spec(&mut self) -> R<()> {
+    fn var_spec(&mut self) -> R<bool> {
         let n = self.open(K::VarSpec, f::NONE, C_NONE);
         self.names(K::VarSpec, f::NAME)?;
+        let mut had_eq = false;
         if self.peek() != T::Eq {
             self.ty(slot(f::TYPE, Ctx::Type))?;
             if self.peek() == T::Eq && !self.at_nl() {
                 self.tk(K::VarSpec, K::TEq)?;
                 self.expression_list(slot(f::VALUE, Ctx::Bare))?;
+                had_eq = true;
             }
         } else {
             self.tk(K::VarSpec, K::TEq)?;
             self.expression_list(slot(f::VALUE, Ctx::Bare))?;
+            had_eq = true;
         }
         self.close(n);
-        Ok(())
+        Ok(had_eq)
     }
 
     /// `type_spec` or `type_alias`: a name, type parameters, (`=`) and a type.
@@ -258,7 +291,7 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(j + 1);
                     }

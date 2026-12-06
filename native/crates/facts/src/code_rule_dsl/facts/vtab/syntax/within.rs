@@ -1186,9 +1186,23 @@ impl Source for Within {
         use rerail_blocks::order::{Laid, Order};
         let mut laid = Laid::no_rows();
         if self.solvable() {
-            let (start, nodes) = (self.starts(), self.batch.nodes());
-            for i in 0..self.batch.docs.len() {
-                laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+            if self.solved.get().is_some() {
+                let (start, nodes) = (self.starts(), self.batch.nodes());
+                for i in 0..self.batch.docs.len() {
+                    laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+                }
+                return laid;
+            }
+            // Count each document's pairs from its tree without materializing `self.solved()` (as `len()` avoids
+            // solving for a count alone; forcing `solved` also switches `by_outer` on later lookups by `a`).
+            for doc in 0..self.batch.docs.len() {
+                let n = match self.mode {
+                    Mode::Tree => self.batch.docs[doc].places().map(|(_, _, depth)| u32::from(depth)).sum::<u32>(),
+                    Mode::Axis(Axis::Nearest) => self.axis_counts(doc).covered as u32,
+                    Mode::Axis(Axis::Inside) => self.axis_counts(doc).below as u32,
+                    _ => unreachable!(),
+                };
+                laid.push(n, Order::on(0, &[]));
             }
             return laid;
         }

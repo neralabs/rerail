@@ -23,6 +23,8 @@ pub struct Func {
     /// Declared `noinline` (`UKL_CALLED`, `UKL_COLD`): a function of its own in compiled code. Every other function's
     /// calls are its body's instructions at each call.
     pub called: bool,
+    /// Declared `always_inline` (`UKL_HOT`): on a kernel's hot path, inlined at every call in the Rust (`lib_rs`).
+    pub hot: bool,
     /// Declared `cold` (`UKL_COLD`, `UKL_RARE` on the vector path): a rare case, whose call in vector code is each
     /// lane's call of its instance of one value in turn (`rs`'s `one_calls`).
     pub cold: bool,
@@ -614,7 +616,7 @@ impl L<'_> {
             f.names = params.into_iter().map(|p| p.0).collect();
             return id;
         }
-        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect(), ro: Vec::new(), file: String::new() });
+        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, hot: false, cold: false, names: params.into_iter().map(|p| p.0).collect(), ro: Vec::new(), file: String::new() });
         let id = (self.funcs.len() - 1) as u32;
         self.fnames.entry(name.to_string()).or_default().push(id);
         id
@@ -628,6 +630,7 @@ impl L<'_> {
                 let params = self.params(f)?;
                 let id = self.declare(&name, ret, params, false);
                 self.funcs[id as usize].called |= self.has_attr(d, "noinline");
+        self.funcs[id as usize].hot |= self.has_attr(d, "always_inline");
         self.funcs[id as usize].cold |= self.has_attr(d, "cold");
                 continue;
             }
@@ -891,6 +894,7 @@ impl L<'_> {
         let id = self.declare(&name, ret.clone(), params.clone(), kernel);
         self.funcs[id as usize].ro = self.params_ro(f);
         self.funcs[id as usize].called |= self.has_attr(d, "noinline");
+        self.funcs[id as usize].hot |= self.has_attr(d, "always_inline");
         self.funcs[id as usize].cold |= self.has_attr(d, "cold");
         let place = self.src.place(self.c.start(d) as u32);
         self.funcs[id as usize].file = place.split(':').next().unwrap_or("").to_string();
@@ -1383,6 +1387,7 @@ impl L<'_> {
                 (t.clone(), vec![arg(0), t])
             }
             Builtin::Popcount | Builtin::Clz | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
+            Builtin::ClockNs => (U64, vec![]),
             Builtin::MulHi | Builtin::Min | Builtin::Max => {
                 let t = Ty::common(&arg(0), &arg(1));
                 (t.clone(), vec![t.clone(), t])

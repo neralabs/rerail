@@ -852,7 +852,7 @@ impl Entry {
         let frames = if self.rd_on { self.rd_depth + 1 } else { 0 };
         let mut i = d.saturating_sub(usize::from(self.rd_total));
         for f in 0..frames {
-            let (q, fl, lv) = if f < self.rd_depth { self.rd_around[f] } else { (self.rd_q, self.rd_fl, self.rd_level) };
+            let (q, fl, lv) = if f < self.rd_depth && f < self.rd_around.len() { self.rd_around[f] } else { (self.rd_q, self.rd_fl, self.rd_level) };
             if i < MAXD {
                 nest[i] = usize::from(rd_kind(q, fl));
             }
@@ -891,6 +891,10 @@ impl Entry {
             self.rd_around[f] = fr[f];
         }
         self.rd_total = total;
+    }
+
+    fn over_nest(&self) -> bool {
+        self.rd_on && self.rd_depth > self.rd_around.len()
     }
 
     /// The values a lane keeps of its entry (`Lane::keep`), `from`'s: the interpolation's `{` (1), where its code began
@@ -1510,6 +1514,9 @@ pub fn apply(s: &Summary, e: &Entry, recs: usize) -> Option<(Entry, usize, bool)
         }
     }
     x.set_levels(&nest, &held, opened, rest + usize::from(l.pn));
+    if x.over_nest() {
+        return Some((Entry::START, recs + l.recs, true));
+    }
     // What the lane keeps of its entry (`keep`): the entry's.
     x.carry(e, l.keep);
     Some((x, recs + l.recs, l.refused))
@@ -1612,6 +1619,10 @@ impl Entry {
         self.opened = opened;
         self.depth = depth;
         self.template = if depth == 0 { usize::MAX } else { nest[depth - 1] };
+    }
+
+    fn over_nest(&self) -> bool {
+        false
     }
 
     /// The values a lane keeps of its entry (`Lane::keep`), `from`'s: the loop keeps none apart from its nest.
@@ -2227,6 +2238,11 @@ impl Entry {{
 
     #[inline]
     fn set_levels(&mut self, _nest: &[usize; MAXD], _held: &[usize; MAXD], _opened: usize, _depth: usize) {{}}
+
+    #[inline]
+    fn over_nest(&self) -> bool {{
+        false
+    }}
 
     #[inline]
     fn carry(&mut self, _from: &Entry, _keep: u8) {{}}

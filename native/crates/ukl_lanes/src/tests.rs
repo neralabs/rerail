@@ -298,32 +298,24 @@ fn a_row_every_running_lane_shares_is_read_once() {
 /// and of 8 and 16, signed and not, at values of every sign, shifts past the element's bits, and wrapping products and sums.
 #[test]
 fn vector_forms_are_the_scalar_ones() {
-    type Ops<T> = [(Op2, fn(T, T) -> T); 10];
-    type Cmps<T> = [(Cmp, fn(&T, &T) -> bool); 6];
     fn check<T: El + core::fmt::Debug>(vals: [T; 8], ws: [T; 8]) {
-        let ops: Ops<T> = [
-            (Op2::Add, T::add),
-            (Op2::Sub, T::sub),
-            (Op2::Mul, T::mul),
-            (Op2::And, T::and),
-            (Op2::Or, T::or),
-            (Op2::Xor, T::xor),
-            (Op2::Shl, T::shl),
-            (Op2::Shr, T::shr),
-            (Op2::Min, T::lmin),
-            (Op2::Max, T::lmax),
-        ];
-        for (op, f) in ops {
-            let want: [T; 8] = core::array::from_fn(|i| f(vals[i], ws[i]));
-            if let Some(got) = vector::bin(op, vals, ws) {
-                assert_eq!(got, want, "{op:?} of {}", core::any::type_name::<T>());
-            }
+        // Each operation a const (`op`): one call each.
+        macro_rules! bins {
+            ($($op:ident $f:ident;)*) => {$(
+                let want: [T; 8] = core::array::from_fn(|i| T::$f(vals[i], ws[i]));
+                if let Some(got) = vector::bin::<{ op::$op }, T, 8>(vals, ws) {
+                    assert_eq!(got, want, "{} of {}", stringify!($op), core::any::type_name::<T>());
+                }
+            )*};
         }
-        let cmps: Cmps<T> = [(Cmp::Eq, T::eq), (Cmp::Ne, T::ne), (Cmp::Lt, T::lt), (Cmp::Le, T::le), (Cmp::Gt, T::gt), (Cmp::Ge, T::ge)];
-        for (op, f) in cmps {
-            let want: [u32; 8] = core::array::from_fn(|i| (f(&vals[i], &ws[i]) as u32).wrapping_neg());
-            assert_eq!(vector::cmp(op, vals, ws).unwrap_or(want), want, "{op:?} of {}", core::any::type_name::<T>());
+        bins! { ADD add; SUB sub; MUL mul; AND and; OR or; XOR xor; SHL shl; SHR shr; MIN lmin; MAX lmax; }
+        macro_rules! cmps {
+            ($($op:ident $f:ident;)*) => {$(
+                let want: [u32; 8] = core::array::from_fn(|i| (T::$f(&vals[i], &ws[i]) as u32).wrapping_neg());
+                assert_eq!(vector::cmp::<{ cmp_op::$op }, T, 8>(vals, ws).unwrap_or(want), want, "{} of {}", stringify!($op), core::any::type_name::<T>());
+            )*};
         }
+        cmps! { EQ eq; NE ne; LT lt; LE le; GT gt; GE ge; }
         let m: [u32; 8] = core::array::from_fn(|i| if i % 3 == 0 { u32::MAX } else { 0 });
         let want: [T; 8] = core::array::from_fn(|i| if m[i] != 0 { vals[i] } else { ws[i] });
         assert_eq!(vector::sel(m, vals, ws).unwrap_or(want), want, "select of {}", core::any::type_name::<T>());

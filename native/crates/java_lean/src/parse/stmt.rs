@@ -159,6 +159,9 @@ impl<'a> P<'a> {
                     let n = self.open_in(K::LabeledStatement, s);
                     self.leaf(K::Identifier, f::NONE, C_NONE)?;
                     self.tk(K::LabeledStatement, K::TColon)?;
+                    if self.declaration_ahead(0).is_some() {
+                        return self.refuse();
+                    }
                     self.statement_in(K::LabeledStatement, STMT)?;
                     self.close(n);
                     n

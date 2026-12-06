@@ -440,7 +440,9 @@ pub fn order_plan<P: PlanAt + ?Sized>(at: &P, heads: &[HeadAt], writers: &[Write
                     reads.push(read);
                 }
             }
-            if matches!(read, Read::Atom { listing: Listing::Rows | Listing::Led { .. }, .. }) && !laid.iter().any(|(x, _)| *x == name)
+            if matches!(read, Read::Atom { listing: Listing::Rows | Listing::Led { .. }, .. })
+                && !laid.iter().any(|(x, _)| *x == name)
+                && !(!cols.is_empty() && at.view(src).is_some_and(|v| v.ids || v.src.made_on_lookup()))
                 && let Some(l) = at.lying(src).as_ref().and_then(laid_of)
             {
                 laid.push((name, l));

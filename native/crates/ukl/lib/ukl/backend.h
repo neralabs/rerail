@@ -468,6 +468,12 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // one intrinsic its compiler knows by name, `__ukl_*`. A pointer has no address space; the SIMD group is the
 // vectorizer's, `UKL_SIMD_WIDTH` lanes; memory is the host's, coherent, so an atomic load is a load.
 #define UKL_INLINE static inline
+// A function on a kernel's hot path (`UKL_HOT`): inlined at every call, as CUDA's `__forceinline__`, and in the Rust
+// what it calls too, but a rare case (`UKL_COLD`; rerail-ukl-vec's lib_rs.rs). Every other
+// `UKL_INLINE` function is the Rust compiler's to inline or call, by the code it simplifies to: forced everywhere, a
+// kernel of 32 lanes was millions of lines of IR (past 25 minutes to build); forced nowhere, the label passes' reads
+// of a node's parent, each a loop of early exits long in code and short in a run, stayed calls (50% more instructions).
+#define UKL_HOT static inline __attribute__((always_inline))
 #define UKL_FUNC static
 // A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
 // its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`; decision 0739), not the lanes' instance.
@@ -481,6 +487,9 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // favoured side without masks where a chunk's lanes all agree on it (rs.rs), and otherwise both sides, masked.
 #define UKL_LIKELY(c) __ukl_likely(c)
 #define UKL_UNLIKELY(c) __ukl_unlikely(c)
+// The device's clock for a trace (`ukl_clock_ns`): the host's, in nanoseconds, read once by the SIMD group
+// (rerail-ukl-vec's `ClockNs`).
+#define ukl_clock_ns() __ukl_clock_ns()
 // A shared read and a large body are calls (the vectorizer's calls keep the caller's registers): inlined at each
 // of many sites, a kernel's code would be the bodies' many times over.
 #define UKL_SHARED static __attribute__((noinline))
@@ -745,10 +754,10 @@ UKL_INLINE void ukl_sg_barrier() { mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_ME
 // its atomics: a plain load, `volatile` or not, may be answered by a cache another threadgroup's write has not
 // reached (Apple's). So an atomic load is an atomic read-modify-write that changes nothing, an atomic store an
 // exchange, and a coherent load (`ukl_ldc_*`, ukl/memory.h) reads its words' halves so.
-UKL_INLINE uint32_t ukl_atomic_load(UKL_GLOBAL uint32_t* p) { return atomic_or((volatile __global uint32_t*)p, 0u); }
+UKL_INLINE uint32_t ukl_atomic_load(UKL_COHERENT uint32_t* p) { return atomic_or(p, 0u); }
 // A poll of a word another group writes (Metal's comment): every atomic load here is already one.
-UKL_INLINE uint32_t ukl_atomic_poll(UKL_GLOBAL uint32_t* p) { return ukl_atomic_load(p); }
-UKL_INLINE void ukl_atomic_store(UKL_GLOBAL uint32_t* p, uint32_t v) { (void)atomic_xchg((volatile __global uint32_t*)p, v); }
+UKL_INLINE uint32_t ukl_atomic_poll(UKL_COHERENT uint32_t* p) { return ukl_atomic_load(p); }
+UKL_INLINE void ukl_atomic_store(UKL_COHERENT uint32_t* p, uint32_t v) { (void)atomic_xchg(p, v); }
 UKL_INLINE uint64_t __ukl_cl_coherent_load64(volatile __global const uint64_t* p)
 {
     volatile __global uint32_t* w = (volatile __global uint32_t*)p;
@@ -771,14 +780,14 @@ UKL_INLINE void __ukl_cl_coherent_store_bits64(volatile __global uint64_t* p, ui
     }
 }
 #define UKL_COHERENT_STORE_BITS64(p, m, x) __ukl_cl_coherent_store_bits64(p, m, x)
-UKL_INLINE uint32_t ukl_atomic_add(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_add((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_sub(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_sub((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_or(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_or((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_and(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_and((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_xchg((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_min((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_max((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg((volatile __global uint32_t*)p, e, n); }
+UKL_INLINE uint32_t ukl_atomic_add(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_add(p, v); }
+UKL_INLINE uint32_t ukl_atomic_sub(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_sub(p, v); }
+UKL_INLINE uint32_t ukl_atomic_or(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_or(p, v); }
+UKL_INLINE uint32_t ukl_atomic_and(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_and(p, v); }
+UKL_INLINE uint32_t ukl_atomic_exchange(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_xchg(p, v); }
+UKL_INLINE uint32_t ukl_atomic_min(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_min(p, v); }
+UKL_INLINE uint32_t ukl_atomic_max(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_max(p, v); }
+UKL_INLINE uint32_t ukl_atomic_cas(UKL_COHERENT uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg(p, e, n); }
 // A fence between this thread's device accesses as other threads see them: OpenCL C 3.0's (the device's sub-groups,
 // `UKL_OPENCL_SUBGROUPS`; 2.0's too: AMD's waves). OpenCL 1.2's `mem_fence` orders a work-item's own accesses alone
 // (on an Arc 140V a pool's taker read a pushed block's link from before its push, and a block was handed out twice;
@@ -1048,4 +1057,10 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 // nvcc's take the pragma; a compiler that does not know it ignores it (C99 6.10.6), the loop as written.
 #ifndef UKL_UNROLL
 #define UKL_UNROLL _Pragma("unroll")
+#endif
+
+// A function on a kernel's hot path, inlined at every call: the vector path's own (above), else `UKL_INLINE` (CUDA's
+// `__forceinline__`; another backend's compiler's choice).
+#ifndef UKL_HOT
+#define UKL_HOT UKL_INLINE
 #endif

@@ -708,15 +708,9 @@ fn run_in(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, seen: &
                     refuse!('step, pc - 1, "a token past the stream's end");
                 }
                 need = false;
-                // An extra a mark lost at the token taken (`SETTLE m=2`): after its leaf, of
-                // no width at its start.
-                if let Some(kind) = lost.take() {
-                    if pending == 0 {
-                        keep = end;
-                    }
-                    pending += 1;
-                    nodes.push(Node { kind, field: 0, supers: vec![], start, end: start, size: 1 });
-                }
+                // An extra a mark lost at the token taken (`SETTLE m=2`) was edited in place to
+                // zero width at the token's start: clear the once-per-token guard now.
+                lost = None;
                 loop {
                     last_end = end;
                     // The record pass checked the records (the totals' flag, `EMPTY`): as many
@@ -924,16 +918,15 @@ fn run_in(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, seen: &
             }
             SETTLE if mode >= 2 => {
                 // `loses`: where the mask holds at the token, the extra pending last is lost (the
-                // lean lexer's `asi`): of no width, after the token.
-                // Taken out, its kind kept: the `TOKEN` that takes this token makes it again after
-                // the token's leaf. One a token: a second test at it finds it taken out.
+                // lean lexer's `asi`): of no width, at the token's start, before the token.
+                // Edited in place so it stays ordered before any node opened at `start`. One a
+                // token: a second test at it finds `lost` set.
                 let at_level = mode == 2 || flags >> (mode - 3) & 1 == 1;
                 if at_level && pending > 0 && lost.is_none() && gap(operand, next, at_end) {
-                    lost = nodes.pop().map(|x| x.kind);
-                    pending -= 1;
-                    // None left pending: the nodes closed next end at the token before.
-                    if pending == 0 {
-                        last_end = keep;
+                    if let Some(last) = nodes.last_mut() {
+                        last.start = start;
+                        last.end = start;
+                        lost = Some(last.kind);
                     }
                 }
             }
@@ -950,11 +943,11 @@ fn run_in(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, seen: &
                 }
             }
             SETTLE => {
-                // The pending extras are the records before the token's (the one lost last
-                // left out): settled up to the first whose own gap has the mark.
+                // The pending extras are the records before the token's: settled up to the first
+                // whose own gap has the mark.
                 let first = nodes.len() - pending;
                 let token = if at_end { next } else { next - 1 };
-                let from = token - pending - usize::from(lost.is_some());
+                let from = token - pending;
                 let settled = (0..pending).take_while(|&i| tier1.codes[from + i] >> (crate::records::MARK_SHIFT + u32::from(operand)) & 1 == 0).count();
                 // An extra a `loses since` moved (of no width: no other pending is) and the one
                 // after it go with those before: the lean lexer's semicolon is past that one.

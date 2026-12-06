@@ -223,12 +223,15 @@ impl<'a> P<'a> {
                 _ => {}
             }
         }
-        if matches!(t.kind, T::LParen | T::Lt) {
+        if matches!(t.kind, T::LParen | T::Lt) && !self.no_fn_type.contains(&t.start) {
             let m = self.mark();
             match self.function_type(s) {
                 Ok(n) => return Ok(n),
                 Err(_) if t.kind == T::Lt => return self.refuse(),
-                Err(_) => self.restore(m),
+                Err(_) => {
+                    self.no_fn_type.insert(t.start);
+                    self.restore(m);
+                }
             }
         }
         let start = self.here();

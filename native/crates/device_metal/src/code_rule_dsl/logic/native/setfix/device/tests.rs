@@ -2472,7 +2472,7 @@ head v0 v2");
                         }
                     }
                     if super::ran_apart() == apart {
-                        assert_eq!(waiting.len(), strata.len(), "each stratum waits for its wave: {waiting:?}");
+                        assert_eq!(waiting.len(), strata.len(), "each stratum waits for its wave: {waiting:?}; {}", wave_room());
                         break w0;
                     }
                     tries += 1;
@@ -2545,7 +2545,7 @@ head v0 v2");
             let _w = wave::suspendable();
             for (name, _, _) in &strata {
                 let status = super::super::run(&db, name, 0).unwrap();
-                assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
+                assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}; {}", wave_room());
                 assert_eq!(rerail_accel::exec::uncommitted_here(), 0, "{name}'s joins are committed: the wave holds no open command buffer");
             }
         }
@@ -2584,10 +2584,10 @@ head v0 v2");
         open_stratum(&db, "inner", "h1", &inner);
         let _w = wave::suspendable();
         let status = super::super::run(&db, "outer", 0).unwrap();
-        assert!(status.ends_with(" 3"), "the outer stratum waits for its wave: {status}");
+        assert!(status.ends_with(" 3"), "the outer stratum waits for its wave: {status}; {}", wave_room());
         // A job on this thread, the outer wave open: it waits for a wave and ends without flushing it.
         let status = rerail_accel::exec::as_job("a test's job", || super::super::run(&db, "inner", 0).unwrap());
-        assert!(status.ends_with(" 3"), "the job's stratum waited for its wave: {status}");
+        assert!(status.ends_with(" 3"), "the job's stratum waited for its wave: {status}; {}", wave_room());
         assert_eq!(rerail_accel::exec::uncommitted_here(), 0);
         // Its wave was finished as the job ended: it resumes now, nothing flushed.
         let status = super::super::run(&db, "inner", 0).unwrap();
@@ -2603,6 +2603,19 @@ head v0 v2");
     }
 
     /// A store with `temp.n` of `rows` rows (`s<k % 37>`, k), the native module registered: the wave tests' input.
+    /// The device's budget a wave has left against the headroom it needs to take a stratum (`submit`): with less, a
+    /// stratum runs apart and does not wait for its wave.
+    fn wave_room() -> String {
+        let (live, idle) = rerail_accel::gpu::shared::held_bytes();
+        format!(
+            "{} MB left of the budget, {} MB of headroom needed ({} MB leased, {} MB idle in the pool)",
+            crate::code_rule_dsl::transducer::packed::metal_join::device_bytes_left() >> 20,
+            super::headroom() >> 20,
+            live >> 20,
+            idle >> 20
+        )
+    }
+
     fn wave_db(rows: i64) -> Connection {
         let store = crate::code_rule_dsl::fixtures::temp();
         drop(crate::content_store::ContentStore::open(&store).unwrap());
@@ -2680,7 +2693,7 @@ head v0 v2");
         {
             let _w = wave::suspendable();
             let status = super::super::run(&db, "in_wave", 0).unwrap();
-            assert!(status.ends_with(" 3"), "it waits for its wave: {status}");
+            assert!(status.ends_with(" 3"), "it waits for its wave: {status}; {}", wave_room());
         }
         // Its driver cannot wait: it runs in a batch of its own, the wave still open.
         let status = super::super::run(&db, "beside", 0).unwrap();
@@ -5002,6 +5015,10 @@ head v0 v2");
             let mut m: [Vec<f64>; 4] = Default::default();
             let mut counts = (0, 0, 0);
             let mut rounds = (0, 0, 0);
+            let mut taken = 0;
+            let mut chained = (0, 0, 0);
+            // Every run's rows: one count, or the device's answer differs run to run.
+            let mut each = std::collections::BTreeSet::new();
             for run in 0..runs + 2 {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name dev_measure".to_owned(), "device".to_owned(), "rel h0 ii empty".to_owned()];
@@ -5019,13 +5036,24 @@ head v0 v2");
                         v.push(1e3 * x);
                     }
                     let rows: i64 = db.query_row("SELECT count(*) FROM temp.h0", [], |r| r.get(0)).unwrap();
+                    each.insert(rows);
+                    // `RERAIL_MEASURE_DUMP=FILE`: its rows, sorted, one a line (a diagnosis: two devices' diffed).
+                    if let Ok(path) = std::env::var("RERAIL_MEASURE_DUMP") {
+                        let mut q = db.prepare("SELECT c0, c1 FROM temp.h0 ORDER BY c0, c1").unwrap();
+                        let all: Vec<String> = q.query_map([], |r| Ok(format!("{} {}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap().map(Result::unwrap).collect();
+                        std::fs::write(path, all.join("\n")).unwrap();
+                    }
                     counts = (r.dispatches, r.submissions, rows);
                     rounds = (r.rounds, r.relaunches, r.remaps);
+                    taken = r.taken;
+                    chained = (r.chained, r.chained_groups, r.chained_one);
                 }
             }
             let [wall, gpu, encode, wait] = m.map(median);
             eprintln!("MEASURE {name:<20} wall {wall:8.2} ms  gpu {gpu:8.2} ms  encode {encode:7.2} ms  wait {wait:8.2} ms  launches {:4}  submissions {:3}  rows {}", counts.0, counts.1, counts.2);
-            eprintln!("MEASURE {name:<20} rounds {}, relaunches {}, remaps {}", rounds.0, rounds.1, rounds.2);
+            eprintln!("MEASURE {name:<20} rounds {}, relaunches {}, remaps {}, dispatches {taken}", rounds.0, rounds.1, rounds.2);
+            eprintln!("MEASURE {name:<20} chained {} dispatches, {} groups, {} of one group", chained.0, chained.1, chained.2);
+            assert_eq!(each.len(), 1, "{name}: the runs' rows differ: {each:?}");
         }
     }
 

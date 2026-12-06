@@ -2410,6 +2410,10 @@ impl Rel {
     }
     /// Rows `indexed..n` counted in the sketches; `pending` emptied (they are in the orders now).
     fn indexed_to_n(&mut self) {
+        if self.indexed == self.n {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let _reads_for = rerail_blocks::col::reads::tag(2);
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
         // Its live rows only: one killed before it is counted is never counted (`uncount_row`); every value is its
@@ -2451,6 +2455,12 @@ impl Rel {
     /// if its probes paid for it (`Index::settle`).
     fn set_delta(&mut self, lo: usize, hi: usize) {
         let w = self.wave + 1;
+        if self.n == 0 {
+            self.lo = lo;
+            self.hi = hi;
+            self.wave = w;
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
         // A delta of rows already in runs (a closure gone semi-naive from its seeds, `set_delta(0, n)` after the
@@ -2500,6 +2510,10 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
+        if self.n == 0 {
+            self.pending = keys::RowSet::default();
+            return;
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         let profiled = crate::code_rule_dsl::logic::profile::on();
         for (i, ix) in self.idx.iter_mut().enumerate() {
@@ -8958,7 +8972,7 @@ pub fn output_rows_parts(
     let mut other_ids: foldhash::HashMap<String, i64> = foldhash::HashMap::new();
     let mut count = 0usize;
     let at = format!("{table}: ");
-    let mut intern_other = |s: String, texts: &mut Vec<String>, other_ids: &mut foldhash::HashMap<String, i64>| -> i64 {
+    let intern_other = |s: String, texts: &mut Vec<String>, other_ids: &mut foldhash::HashMap<String, i64>| -> i64 {
         if let Some(&id) = other_ids.get(&s) {
             return id;
         }
@@ -9078,6 +9092,7 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     let on = on(conn);
+    cone_capture::rel(table, &rel);
     on.derived.write().insert(table.to_owned(), rel);
     on.adopted.lock().insert(table.to_owned());
 }
@@ -9165,6 +9180,7 @@ pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     let conn = conn.db();
     forgotten_on_close();
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9196,6 +9212,7 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
     let dead = if old.ndead == 0 { Vector::new() } else { let mut d: Vector<u64> = old.dead.iter().copied().collect(); d.resize(n.div_ceil(64), 0); d };
     let mut rel = InRel::held(data, n, types, dead);
     Arc::get_mut(&mut rel).unwrap().stored = 0;
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(db).derived.write().insert(table.to_owned(), rel);
@@ -9255,6 +9272,8 @@ fn holds_sorted(conn: impl Scoped, table: &str, mut rel: Arc<InRel>) {
         r.sorted.note(&r.rows, r.k, &cols, 0, n as u32);
     }
     let _ = rel.name.set(table.to_owned());
+    // A form's rows (`plan`'s Rust forms, its passes'): held here, not filed by a stratum's close.
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(conn.db()).derived.write().insert(table.to_owned(), rel);
@@ -9333,6 +9352,7 @@ pub fn retain_distinct(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<
     }
     let rows: Vector<i64> = flat.iter().copied().collect();
     let rel = InRel::from_flat(rows, flat.len() / k, types);
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(conn).derived.write().insert(table.to_owned(), rel);
@@ -9402,6 +9422,7 @@ pub fn hold_source(conn: impl Scoped, table: &str, src: Arc<dyn crate::code_rule
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9418,7 +9439,10 @@ pub fn hold_empty(conn: impl Scoped, table: &str, types: Vec<u8>) {
     let conn = conn.db();
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || 0);
-    on(conn).derived.write().insert(table.to_owned(), InRel::flat(&[], types));
+    let rel = InRel::flat(&[], types);
+    // Held empty (a stratum whose every rule joins an empty relation): the cone lab checks it as such.
+    cone_capture::rel(table, &rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// Holds `table` in `conn`'s run as a relation of `rows` (flat, `types.len()` values each): the program's stated facts
@@ -9431,6 +9455,7 @@ pub fn hold_rows(conn: &Connection, table: &str, types: Vec<u8>, rows: Vector<i6
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9440,6 +9465,7 @@ pub fn hold_bound(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     // Not observed (`author_joins::observe`): an earlier run's set, which this run's maintenance changes, not its own.
+    cone_capture::rel(table, &rel);
     on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
@@ -9574,6 +9600,12 @@ impl InRel {
     }
     pub fn types(&self) -> &[u8] {
         &self.types
+    }
+    /// If this relation is an unfiltered zero-copy view of a source (no dead rows, no equality filters, no row-id
+    /// subset), returns its underlying source and projected column indexes.
+    pub fn plain_view(&self) -> Option<(&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, &[usize])> {
+        let v = self.view.as_ref()?;
+        (self.ndead == 0 && v.eqs.is_empty() && v.ids.is_none()).then_some((&v.src, v.cols.as_slice()))
     }
     /// A relation of `rows` (each of `types.len()` values), for one a run left in a table rather than in the engine.
     pub fn flat(rows: &[Vector<i64>], types: Vec<u8>) -> Arc<InRel> {
@@ -10667,6 +10699,19 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
+        if rel.n == 0 && rel.from.is_none() {
+            return InRel {
+                vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: 0,
+                rows: Rows::new(rel.k), view: None, base: false, types: rel.types, syms: rel.syms,
+                stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(),
+                sorted: runs::Sorted::no_rows(), sketches: rel.sketches, serves: rel.serves,
+                dead: rel.dead, ndead: 0, summaries: rel.summaries, measured: Default::default(),
+                ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(),
+                tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(),
+                name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(),
+                level: rel.level, stats: rel.stats, record: None,
+            };
+        }
         {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its rows' orders finished (index_rest)".into());
             rel.index_rest();
@@ -11917,6 +11962,21 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
     sorted_into_block(runs::Sorted::of_laid(&laid), rows, n)
 }
 
+/// `sorted`, the record of rows `0..n` of `rows`, written in their block (decision 0478 step 5c) where they are one
+/// part, every row of its relation: read there from now on, as a moved relation's is, so a reader of the block (the
+/// planner's `plan_at::lies_on`, `lying_of`) finds how its rows lie (the Class Executor plan S4d5a). Rows in several
+/// parts keep it here.
+fn sorted_into_block(mut sorted: runs::Sorted, rows: &Rows, n: usize) -> runs::Sorted {
+    let mut parts = rows.parts();
+    if let (Some(p), None) = (parts.next(), parts.next())
+        && p.skip() == 0
+        && p.len() as usize == n
+        && p.rel().rows.len() as usize == n
+    {
+        run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
+    }
+    sorted
+}
 /// The cone baseline lab's capture of the rows a run reads and makes (`RERAIL_CONE_CAPTURE=DIR`; the page "Where order
 /// pays", its lab): each relation once a process, the first time it is read or made, into `DIR/rows/NAME.tsv`: a line
 /// of its columns, then its live rows, a line each, its values as the run holds them (a symbol by its id). A view is
@@ -11927,7 +11987,8 @@ pub mod cone_capture {
     use std::io::Write as _;
     use std::sync::Mutex;
 
-    static DONE: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+    /// Each relation written, by run folder and name: the live rows written of it.
+    static DONE: Mutex<Option<std::collections::HashMap<(String, String), usize>>> = Mutex::new(None);
     /// The run's atoms, to name the symbols a capture holds; and the symbols named already, by folder.
     /// Each run's atoms, by its folder: a run's store has its own, and a run inside it (a phase's) reads its own.
     static ATOMS: Mutex<Option<std::collections::HashMap<String, std::sync::Arc<crate::content_store::atoms::Atoms>>>> = Mutex::new(None);
@@ -12006,7 +12067,7 @@ pub mod cone_capture {
             .collect();
         for (name, pairs) in all {
             let key = (dir.clone(), format!("fn.{name}"));
-            DONE.lock().unwrap().get_or_insert_with(HashSet::new).remove(&key);
+            DONE.lock().unwrap().get_or_insert_with(Default::default).remove(&key);
             rows(&key.1, &["n".to_owned(), "v".to_owned()], &|c| c == 1, pairs.len(), &|r, c| Some(if c == 0 { pairs[r].0 } else { pairs[r].1 }));
         }
     }
@@ -12064,11 +12125,19 @@ pub mod cone_capture {
     pub(super) fn rows(name: &str, columns: &[String], symbol: &dyn Fn(usize) -> bool, n: usize, value: &dyn Fn(usize, usize) -> Option<i64>) {
         let Some(dir) = dir() else { return };
         ON.store(true, std::sync::atomic::Ordering::Relaxed);
-        // Every sighting, its live rows counted: a relation's first is the one written.
+        // Every sighting, its live rows counted: a relation's largest is the one written. Its first was not its
+        // state where the run grows it after (a fact table's rows and then its rules', `py_want`: 1, 35, 1; phase 0's
+        // relations, each rule library's run adding to the store's: `p0_names` 2 … 15).
         let live = (0..n).filter(|&r| columns.is_empty() || value(r, 0).is_some()).count();
         let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("sightings.tsv"))).and_then(|mut f| f.write_all(format!("{name}\t{live}\n").as_bytes()));
-        if !DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((dir.clone(), name.to_owned())) {
-            return;
+        {
+            let mut done = DONE.lock().unwrap();
+            let done = done.get_or_insert_with(Default::default);
+            let key = (dir.clone(), name.to_owned());
+            if done.get(&key).is_some_and(|&w| w >= live) {
+                return;
+            }
+            done.insert(key, live);
         }
         let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
         let folder = std::path::Path::new(&dir).join("rows");
@@ -12148,22 +12217,6 @@ pub mod cone_capture {
         }
         rows(table, &src.columns(), &|c| src.text_column(c), src.len(), &|r, c| Some(src.value(r, c)));
     }
-}
-
-/// `sorted`, the record of rows `0..n` of `rows`, written in their block (decision 0478 step 5c) where they are one
-/// part, every row of its relation: read there from now on, as a moved relation's is, so a reader of the block (the
-/// planner's `plan_at::lies_on`, `lying_of`) finds how its rows lie (the Class Executor plan S4d5a). Rows in several
-/// parts keep it here.
-fn sorted_into_block(mut sorted: runs::Sorted, rows: &Rows, n: usize) -> runs::Sorted {
-    let mut parts = rows.parts();
-    if let (Some(p), None) = (parts.next(), parts.next())
-        && p.skip() == 0
-        && p.len() as usize == n
-        && p.rel().rows.len() as usize == n
-    {
-        run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
-    }
-    sorted
 }
 
 /// Input `spec`'s relation: as the run binds it (`plan_at::held::Held::bind_input`: a bound source read in place, a
@@ -13437,7 +13490,7 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     }
     /// A relation of one row or none; else the record of a key measured where its rows lie (`Rows::key_one_of`, every
     /// part's), or, its rows in one part, a key its maker checked, or a one-column key's node-keyed index of as many
-    /// values as rows.
+    /// values as rows, or a single lying run ordered on the key's columns (`measure_one_in_lying`).
     fn one_row(&self, s: &spec::Source, cols: &[usize]) -> bool {
         let Some(rel) = self.held(s) else { return false };
         if cols.is_empty() {
@@ -13451,14 +13504,20 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
             return one;
         }
         let mut parts = rel.rows.parts();
-        let (Some(p), None) = (parts.next(), parts.next()) else { return false };
-        if p.key_held(&c16, rel.n as u32) {
-            return true;
+        if let (Some(p), None) = (parts.next(), parts.next()) {
+            if p.key_held(&c16, rel.n as u32) {
+                return true;
+            }
+            if cols.len() == 1
+                && rel.node_rows(cols[0]).is_some_and(|(ib, i)| {
+                    let h = ib.relation().node_index(i).head;
+                    h.values == h.rows && h.rows as usize == rel.n
+                })
+            {
+                return true;
+            }
         }
-        cols.len() == 1 && rel.node_rows(cols[0]).is_some_and(|(ib, i)| {
-            let h = ib.relation().node_index(i).head;
-            h.values == h.rows && h.rows as usize == rel.n
-        })
+        rerail_exec::plan_at::held::measure_one_in_lying(&rel.rows, rel.n, rel.ndead, &rel.dead, &rel.runs(), cols).unwrap_or(false)
     }
     /// Its name once the run holds it by one, its width, and whether it is a base input; a view's too.
     fn input(&self, s: &spec::Source) -> Option<rerail_exec::plan_at::InputAt> {

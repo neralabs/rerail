@@ -648,6 +648,66 @@ impl ProgramPass for AggregateDemand {
             let cols = v.columns_of(name).ok_or_else(|| format!("{name}: an aggregate's helper the program does not declare"))?;
             let decl: Vec<(String, String)> = positions.iter().map(|&k| cols[k].clone()).collect();
             let makers: Vec<RuleId> = v.rel(name).map(|rel| v.heads(rel).map(|r| r.id()).collect()).unwrap_or_default();
+            // Skip placing a demand that is provably subsumed by every maker rule's own atoms: when a demand rule is a
+            // single unconditional positive projection of relation `S` (`demand(k...) :- S(k..., _...)`) and every
+            // maker rule of `name` already contains a positive atom `S(...)` binding the exact same key positions of
+            // `name`'s head, `demand(k...)` can never filter out a single row and only adds a redundant projection
+            // stratum, self-join, and extra index (e.g. `rr_h_agg_0548...` over `rf_mbind`).
+            let same_term = |a: TermRef<'_>, b: TermRef<'_>| match (a, b) {
+                (TermRef::Var(x), TermRef::Var(y)) => x == y,
+                (TermRef::Int(x), TermRef::Int(y)) => x == y,
+                (TermRef::Str(x), TermRef::Str(y)) => x == y,
+                _ => false,
+            };
+            let subsumed_by_makers = !makers.is_empty() && made.iter().any(|d| {
+                let [Item::Own(dsrc, dlit)] = d.body.as_slice() else { return false };
+                let L::Atom(ga) = lit_at(v, *dsrc, *dlit).view() else { return false };
+                if ga.neg() { return false; }
+                let L::Agg { atom: agg_atom, .. } = lit_at(v, d.src, d.agg).view() else { return false };
+                let agg_args: Vec<TermRef<'_>> = agg_atom.args().collect();
+                let key_terms: Vec<TermRef<'_>> = d.positions.iter().map(|&k| agg_args[k]).collect();
+                // Every demanded key must be an unconstrained variable (a constant in `ga` filters `S`).
+                if !key_terms.iter().all(|t| matches!(t, TermRef::Var(_))) {
+                    return false;
+                }
+                let ga_args: Vec<TermRef<'_>> = ga.args().collect();
+                // Map each demanded key variable to its distinct column in `ga`.
+                let mut kcols: Vec<usize> = Vec::with_capacity(key_terms.len());
+                for &kt in &key_terms {
+                    let pos = ga_args.iter().enumerate().position(|(idx, &t)| !kcols.contains(&idx) && same_term(t, kt));
+                    let Some(idx) = pos else { return false };
+                    kcols.push(idx);
+                }
+                // Non-key args of `ga` must be unconstrained (wildcard or a variable appearing once in `ga`, no constants).
+                for (idx, &t) in ga_args.iter().enumerate() {
+                    if kcols.contains(&idx) { continue; }
+                    match t {
+                        TermRef::Wild => {}
+                        TermRef::Var(x) => {
+                            if ga_args.iter().filter(|a| matches!(a, TermRef::Var(y) if *y == x)).count() != 1 {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                let s_rel = v.rel_name(ga.rel());
+                makers.iter().all(|&mid| {
+                    let Some(mrule) = v.rule(mid) else { return false };
+                    let mhead: Vec<TermRef<'_>> = mrule.head().args().collect();
+                    mrule.body().any(|ml| {
+                        let L::Atom(ma) = ml.view() else { return false };
+                        if ma.neg() || v.rel_name(ma.rel()) != s_rel { return false; }
+                        let ma_args: Vec<TermRef<'_>> = ma.args().collect();
+                        if ma_args.len() != ga_args.len() { return false; }
+                        kcols.iter().zip(positions.iter()).all(|(&kc, &hp)| same_term(ma_args[kc], mhead[hp]))
+                    })
+                })
+            });
+            if subsumed_by_makers {
+                crate::code_rule_dsl::logic::profile::decision("aggregate demand", || format!("{name}: unchanged; demand subsumed by helper's own atoms"));
+                continue;
+            }
             let first = p.demands.len();
             p.decls.push((demand.clone(), decl));
             for &m in &makers {

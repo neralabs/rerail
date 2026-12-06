@@ -6385,6 +6385,14 @@ impl Source for Viewed {
         }
         laid
     }
+    /// In `node` and `core_node`, each `doc_runs` run is one document's rows so column 0 (`d`) is constant within
+    /// every run. Projections omitting `d` (such as `kind` reading `[1, 2]`) still inherit the `n` order per run.
+    fn run_constant_cols(&self) -> &[usize] {
+        match self.view {
+            View::Node | View::Core => &[0],
+            _ => &[],
+        }
+    }
     fn len(&self) -> usize {
         self.batch.firsts(self.view).total()
     }

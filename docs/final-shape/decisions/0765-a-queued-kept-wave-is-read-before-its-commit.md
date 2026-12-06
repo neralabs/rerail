@@ -128,7 +128,10 @@ Found by the same stress, `RERAIL_SQL_STRICT`, four runs at once:
   written (`write_pending`), forking where another process stored meanwhile (decision 0170). Test:
   `a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql`.
 
-Measured: 2 of 4 runs refused before; after, 32 runs, none refused, each 48 rows. The waiter in the one run that took
-the lease inside its waves was not identified: no second `Atoms` for the store, no other process on it, and none of
-this process's lease takes held it; with the yield handled, a waiter of any kind no longer sends a run to SQL.
+Measured: 2 of 4 runs refused before; after, 32 runs, none refused, each 48 rows. The waiter in the run that took the
+lease inside its waves was the process's own child: the CPU device's open probed for a C++ compiler (`c++`, by
+`posix_spawnp`) while the run held the lease, and the child inherited the lease's `flock` on `-atoms.lock`, so the
+lease seemed held by another while it ran. The CPU device now compiles no C++ at run time (its kernels are the vector
+path's, decision 0567, and the AOT Rust; `compile_from_source` is the tests' and the AOT build's), so it spawns
+nothing. With the yield handled as well, a waiter of any kind no longer sends a run to SQL.
 

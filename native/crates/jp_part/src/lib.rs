@@ -13,7 +13,7 @@ use rerail_jp_text::{FuncSetup, MadeTextSetup, SubTextSetup, TextCmpSetup, TextI
 pub const SLOTS: usize = 24;
 /// The slots a device's class record holds (`cp_*`'s `CP_SLOTS`, a queue item's `ITEM`): a device class reaches no
 /// slot past them.
-pub const DEVICE_SLOTS: usize = 12;
+pub const DEVICE_SLOTS: usize = 16;
 
 /// Every part's kind, as a chain line names it before its form (`Probe` of `Probe<Search<KeyLed>>`).
 pub const PART_NAMES: &[&str] = &["Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "MadeText", "TextCmp", "TextOp", "Witness", "NodeText", "Func"];

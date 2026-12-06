@@ -312,6 +312,9 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LBracket | T::LParen | T::Lt => d += 1,
                 T::RBracket | T::RParen | T::Gt => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return colon && self.kind_at(j) == T::RBracket && self.kind_at(j + 1) == T::RParen;

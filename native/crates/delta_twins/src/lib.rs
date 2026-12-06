@@ -41,6 +41,7 @@ pub mod cache;
 pub mod chains;
 pub mod house;
 pub mod drop;
+pub mod functions;
 pub mod intern;
 pub mod k0;
 pub mod refs;

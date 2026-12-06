@@ -176,7 +176,8 @@ impl HeldView {
 
     fn laid_made(&self) -> Laid {
         let src = self.src.laid();
-        let runs: Vec<(u32, u32, Option<Order>)> = src.runs().map(|(a, b, o)| (a, b, order_through(o, &self.cols, &self.eqs))).collect();
+        let const_cols = self.src.run_constant_cols();
+        let runs: Vec<(u32, u32, Option<Order>)> = src.runs().map(|(a, b, o)| (a, b, order_through_with_consts(o, &self.cols, &self.eqs, const_cols))).collect();
         let k = self.cols.len();
         let every = Order::on(0, &(1..k).collect::<Vec<_>>());
         let val = |id: u32| move |c: usize| self.src.value(id as usize, self.cols[c]);
@@ -233,9 +234,25 @@ impl HeldView {
 /// its value columns each where the view reads it, a column the view holds to one value (`eqs`) passed over, cut at
 /// the first it does not read; a hashed lead's columns all read. `None` where the view reads none of what leads it.
 pub fn order_through(order: &Order, cols: &[usize], eqs: &[(usize, i64)]) -> Option<Order> {
+    order_through_with_consts(order, cols, eqs, &[])
+}
+
+fn order_through_with_consts(order: &Order, cols: &[usize], eqs: &[(usize, i64)], const_cols: &[usize]) -> Option<Order> {
     let at = |c: usize| cols.iter().position(|&x| x == c);
     let held = |c: &usize| eqs.iter().any(|e| e.0 == *c);
-    let then: Vec<usize> = order.value_cols().filter(|c| !held(c)).map_while(at).collect();
+    let mut then: Vec<usize> = Vec::new();
+    for c in order.value_cols() {
+        if held(&c) {
+            continue;
+        }
+        if let Some(pos) = at(c) {
+            then.push(pos);
+        } else if const_cols.contains(&c) {
+            continue;
+        } else {
+            break;
+        }
+    }
     match order.hash_cols() {
         Some(hs) => {
             let hs: Vec<usize> = hs.map(at).collect::<Option<_>>()?;
@@ -396,7 +413,8 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
     }
     /// A relation of one row or none; else the record of a key measured where its rows lie (`Rows::key_one_of`, every
     /// part's), or, its rows in one part, a key its maker checked, or a one-column key's node-keyed index of as many
-    /// values as rows (read where its rows lie as one block, never through links a reader made).
+    /// values as rows (read where its rows lie as one block, never through links a reader made), or a single lying run
+    /// ordered on the key's columns (`measure_one_in_lying`).
     fn one_row(&self, s: &Source, cols: &[usize]) -> bool {
         let Some(r) = self.held(s) else { return false };
         if cols.is_empty() {
@@ -410,11 +428,15 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
             return one;
         }
         let mut parts = r.rows.parts();
-        let (Some(p), None) = (parts.next(), parts.next()) else { return false };
-        if p.key_held(&c16, r.n as u32) {
-            return true;
+        if let (Some(p), None) = (parts.next(), parts.next()) {
+            if p.key_held(&c16, r.n as u32) {
+                return true;
+            }
+            if cols.len() == 1 && node_rows(r, cols[0]).is_some_and(|(values, rows)| values == rows && rows as usize == r.n) {
+                return true;
+            }
         }
-        cols.len() == 1 && node_rows(r, cols[0]).is_some_and(|(values, rows)| values == rows && rows as usize == r.n)
+        measure_one_in_lying(&r.rows, r.n, r.ndead, &r.dead, &r.lying, cols).unwrap_or(false)
     }
     fn input(&self, s: &Source) -> Option<InputAt> {
         let r = self.record(s)?;
@@ -440,6 +462,63 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
     fn switches(&self) -> Switches {
         self.ctx.switches()
     }
+}
+
+/// Measures whether `cols` has at most one live row per key when `rows` lies in a single sorted run covering `0..n`
+/// whose leading columns are `cols` (in any order). Files the result via `Rows::note_key_one` so subsequent asks
+/// return in O(1) without rescanning.
+pub fn measure_one_in_lying(
+    rows: &Rows,
+    n: usize,
+    ndead: usize,
+    dead: &[u64],
+    lying: &[(u32, u32, Vec<usize>)],
+    cols: &[usize],
+) -> Option<bool> {
+    if cols.is_empty() || n <= 1 {
+        return None;
+    }
+    let mut uniq: Vec<usize> = Vec::with_capacity(cols.len());
+    for &c in cols {
+        if !uniq.contains(&c) {
+            uniq.push(c);
+        }
+    }
+    let covered = lying.iter().any(|(lo, hi, run_cols)| {
+        *lo == 0
+            && *hi as usize == n
+            && run_cols.len() >= uniq.len()
+            && uniq.iter().all(|c| run_cols[..uniq.len()].contains(c))
+    });
+    if !covered {
+        return None;
+    }
+    let c16: Vec<u16> = cols.iter().map(|&c| u16::try_from(c)).collect::<Result<_, _>>().ok()?;
+    let mut prev: Option<Vec<i64>> = None;
+    let mut one = true;
+    rows.for_rows_in(0..n, &uniq, &mut |id, vals| {
+        if dead.get(id >> 6).is_some_and(|w| w >> (id & 63) & 1 != 0) {
+            return true;
+        }
+        match &mut prev {
+            Some(p) if p.as_slice() == vals => {
+                one = false;
+                false
+            }
+            Some(p) => {
+                p.copy_from_slice(vals);
+                true
+            }
+            None => {
+                prev = Some(vals.to_vec());
+                true
+            }
+        }
+    });
+    if rows.parts().map(|p| p.len() as usize).sum::<usize>() == n {
+        rows.note_key_one(&c16, ndead as u32, one);
+    }
+    Some(one)
 }
 
 /// Column `col`'s node-keyed index (`NODE_ROWS`) in the block that holds every row of `r` as one relation, none dead:

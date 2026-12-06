@@ -603,15 +603,32 @@ impl Delta {
     }
 }
 
+/// Shared empty state for a 0-row sketch: avoids allocating and zeroing three block arrays (registers, join counters,
+/// and few-value slots) until the first row arrives.
+static ZERO_REGISTERS: [u8; REGISTERS] = [0; REGISTERS];
+static EMPTY_COUNTS: std::sync::LazyLock<Arc<Counts>> = std::sync::LazyLock::new(|| {
+    let mut counters = Vector::new();
+    counters.resize(BUCKETS, 0);
+    let mut few = Vector::new();
+    few.resize(FEW, [0; 2]);
+    Arc::new(Counts { counters, few, len: std::sync::atomic::AtomicU32::new(0) })
+});
+static EMPTY_SHARING: std::sync::LazyLock<Arc<()>> = std::sync::LazyLock::new(|| Arc::new(()));
+
 impl Sketch {
-    /// No rows, its arrays (and those it makes as it grows) in `room`.
+    /// No rows, its arrays (and those it makes as it grows) in `room`, allocated on first row.
     pub fn new_in(room: Arc<dyn Room>) -> Sketch {
-        Sketch { registers: zeros(&room, REGISTERS), counts: Arc::new(Counts::new_in(&room)), sharing: Arc::new(()), rows: 0, dense: None, sparse: None, ranks: None, room }
+        Sketch { registers: Vector::new(), counts: Arc::clone(&EMPTY_COUNTS), sharing: Arc::clone(&EMPTY_SHARING), rows: 0, dense: None, sparse: None, ranks: None, room }
     }
 
-    /// Counts of its own to write, where a clone shares them (`sharing`).
+    /// Counts and registers of its own to write: allocates in `self.room` on first write from the shared empty state,
+    /// or clones `counts` where another sketch shares them (`sharing`).
     fn own_counts(&mut self) {
-        if Arc::strong_count(&self.sharing) > 1 {
+        if self.registers.is_empty() {
+            self.registers = zeros(&self.room, REGISTERS);
+            self.counts = Arc::new(Counts::new_in(&self.room));
+            self.sharing = Arc::new(());
+        } else if Arc::strong_count(&self.sharing) > 1 {
             self.counts = Arc::new(Counts::clone(&self.counts));
             self.sharing = Arc::new(());
         }
@@ -633,6 +650,7 @@ impl Sketch {
         if n == 0 {
             return None;
         }
+        self.own_counts();
         let hs = stat_of(v, hash(v), stat);
         let (r, rho) = place(hs);
         if rho > self.registers[r] {
@@ -641,7 +659,6 @@ impl Sketch {
         if let Some(ranks) = &mut self.ranks {
             ranks[cell(r, rho)] += n as u32;
         }
-        self.own_counts();
         self.counts.count_n(hs, n as i64);
         self.rows += n;
         if let Some(sparse) = &mut self.sparse {
@@ -899,26 +916,15 @@ impl Sketch {
         (left.saturating_add(right).saturating_sub(union).min(left.min(right)) as f64) / left.max(1) as f64
     }
 
+    /// Distinct values from the registers: the floor's integer estimate (`rerail_delta_core::sketch::estimate`), the one
+    /// a device reads too.
     fn estimate(registers: impl Iterator<Item = u8>, rows: u64) -> usize {
-        if rows == 0 {
-            return 0;
-        }
-        let m = REGISTERS as f64;
-        let mut sum = 0.0;
-        let mut zeros = 0;
-        for rank in registers {
-            sum += 2f64.powi(-i32::from(rank));
-            zeros += usize::from(rank == 0);
-        }
-        let raw = 0.7213 / (1.0 + 1.079 / m) * m * m / sum;
-        let est = if raw <= 2.5 * m && zeros > 0 { m * (m / zeros as f64).ln() } else { raw };
-        (est.round() as usize).clamp(1, usize::try_from(rows).unwrap_or(usize::MAX))
+        usize::try_from(rerail_delta_core::sketch::estimate(registers, rows)).unwrap_or(usize::MAX)
     }
 
-    /// The sum of squares from join counters, at least a row a value and at most every row one value.
+    /// The sum of squares from join counters (`rerail_delta_core::sketch::sq_of`).
     fn sq_of(counters: impl Iterator<Item = i64>, rows: u64) -> u64 {
-        let est: f64 = counters.map(|c| (c as f64) * (c as f64)).sum();
-        (est.round() as u64).clamp(rows, rows.saturating_mul(rows))
+        rerail_delta_core::sketch::sq_of(counters, rows)
     }
 
     /// The sum over values of each value's rows squared.
@@ -1069,7 +1075,7 @@ impl Sketch {
         let form = if self.counts.few_len().is_some() { 0 } else if self.dense.is_some() { 1 } else if self.sparse.is_some() { 2 } else { 3 };
         out.push(form);
         varint(&mut out, self.rows);
-        out.extend_from_slice(&self.registers);
+        out.extend_from_slice(self.registers());
         for c in self.counts.counters() {
             varint(&mut out, zigzag(i64::from(c)));
         }
@@ -1134,13 +1140,22 @@ impl Sketch {
         let form = next()?;
         let mut s = Sketch::new_in(room);
         s.rows = read_varint(&mut next)?;
-        for r in 0..REGISTERS {
-            s.registers[r] = next()?;
+        let mut regs = [0u8; REGISTERS];
+        for r in &mut regs {
+            *r = next()?;
         }
-        for b in 0..BUCKETS {
-            s.counts.counter(b).store(unzigzag(read_varint(&mut next)?) as i32, Relaxed);
+        let mut ctrs = [0i32; BUCKETS];
+        for c in &mut ctrs {
+            *c = unzigzag(read_varint(&mut next)?) as i32;
         }
         let count = read_varint(&mut next)? as usize;
+        if !(form == 0 && s.rows == 0 && count == 0 && regs.iter().all(|&x| x == 0) && ctrs.iter().all(|&x| x == 0)) {
+            s.own_counts();
+            s.registers[..].copy_from_slice(&regs);
+            for (b, &c) in ctrs.iter().enumerate() {
+                s.counts.counter(b).store(c, Relaxed);
+            }
+        }
         match form {
             0 => {
                 if count > FEW {
@@ -1239,18 +1254,23 @@ impl Sketch {
 
     /// Its registers (for `overlap`, and a reader's own estimate).
     pub fn registers(&self) -> &[u8] {
-        &self.registers
+        if self.registers.is_empty() { &ZERO_REGISTERS } else { &self.registers }
     }
 
     /// Its arrays' bytes.
     pub fn bytes(&self) -> usize {
+        if self.registers.is_empty() {
+            return 0;
+        }
         self.sparse.as_ref().map_or(0, |s| s.slots.len() * 16) + self.dense.as_ref().map_or(0, |_| DENSE_WIDTH * 4) + REGISTERS + self.ranks.as_ref().map_or(0, |r| r.len() * 4) + self.counts.bytes()
     }
 
     /// Whether its arrays are in blocks (decision 0478 step 6c).
     pub fn in_blocks(&self) -> bool {
         use crate::maps::Placed;
-        self.registers.place().is_some() && self.counts.in_blocks() && self.dense.as_ref().is_none_or(|d| d.counts.place().is_some()) && self.sparse.as_ref().is_none_or(|s| s.slots.place().is_some())
+        (self.registers.is_empty() || (self.registers.place().is_some() && self.counts.in_blocks()))
+            && self.dense.as_ref().is_none_or(|d| d.counts.place().is_some())
+            && self.sparse.as_ref().is_none_or(|s| s.slots.place().is_some())
     }
 }
 

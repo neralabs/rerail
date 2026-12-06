@@ -1940,6 +1940,7 @@ code	569	0	4	-	-
 code	982	0	4	-	-
 code	983	0	4	-	-
 code	984	0	4	-	-
+code	797	0	4	-	-
 kind	2	0	;
 kind	4	1	keyword_select
 kind	5	1	keyword_delete

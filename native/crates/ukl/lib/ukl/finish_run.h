@@ -113,9 +113,13 @@ UKL_INLINE void ukl_fin_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_ph_fail(
 // A counter's arrival: whether it brought it to `target`.
 UKL_INLINE bool ukl_fin_arrive(UKL_PRIVATE UklPh* r, uint32_t at, uint32_t target)
 {
+#if UKL_SHARE
     ukl_share_fence();
+#endif
     bool last = ukl_atomic_add(&r->m[at], 1u) + 1u == target;
+#if UKL_SHARE
     ukl_share_fence();
+#endif
     return last;
 }
 

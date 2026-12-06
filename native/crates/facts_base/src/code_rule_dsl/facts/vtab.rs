@@ -983,6 +983,12 @@ pub trait Source: Send + Sync {
     /// in one. A scan of its rows reads them so, and a reader's plan reads that order in place. Every source states
     /// it; none has no order.
     fn laid(&self) -> rerail_blocks::order::Laid;
+    /// Columns that hold a single constant value within every run of `self.laid()` (e.g. `doc` in per-document
+    /// `node`/`core` runs). Projections omitting a per-run constant column still inherit the remaining columns' order
+    /// within each run without scanning and comparing every row.
+    fn run_constant_cols(&self) -> &[usize] {
+        &[]
+    }
     /// Whether its rows are a kept relation's, read where they lie in the store's mapped chain (decision 0456 step
     /// 6b): rows that are work, which a run keeps as it keeps a relation it holds, where a view of an input's columns
     /// or an index's relation is made again in less than reading it back costs.

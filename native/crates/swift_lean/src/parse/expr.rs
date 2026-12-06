@@ -136,6 +136,9 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => d += 1,
                 T::RParen | T::RBracket | T::RBrace => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         break;
@@ -751,6 +754,9 @@ impl<'a> P<'a> {
                 match self.kind_at(j) {
                     T::LParen | T::LBracket => d += 1,
                     T::RParen | T::RBracket => {
+                        if d <= 0 {
+                            return false;
+                        }
                         d -= 1;
                         if d == 0 {
                             break;
@@ -790,6 +796,9 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LBracket | T::LParen => d += 1,
                 T::RBracket | T::RParen => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return typed && self.kind_at(j) == T::RBracket && self.kind_at(j + 1) == T::LParen && self.adjacent(j);

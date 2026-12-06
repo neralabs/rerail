@@ -369,7 +369,11 @@ impl AtomsW {
         let root: *mut AtomsRoot = block.alloc_t(1);
         let ends: *mut u64 = block.alloc_t(cap64 as usize);
         let hashes: *mut u64 = block.alloc_t(cap64 as usize);
-        let table: *mut AtomicU64 = block.alloc_t(n as usize);
+        let (table_at, table_fresh) = block.try_alloc_fresh(n as usize * size_of::<AtomicU64>(), 8).expect("an atoms table within its block's reservation");
+        let table: *mut AtomicU64 = block.ptr(table_at);
+        // Its slots empty: cleared where the block's memory may hold earlier bytes (fresh memory reads zero).
+        // SAFETY: the table's bytes, just taken, this open block's alone.
+        unsafe { block.zero_where_used(table_at, n as usize * size_of::<AtomicU64>(), table_fresh) };
         // The strings last, page-aligned: a frozen block truncates their unwritten tail.
         let strings: *mut u8 = block.ptr(block.alloc(bytes_cap as usize, PAGE));
         // SAFETY: every pointer is into this block, which is open and has no other writer.
@@ -380,6 +384,10 @@ impl AtomsW {
             r.cap = cap64;
             r.bytes_cap = bytes_cap;
             r.mask = n - 1;
+            // Nothing held, nothing placed: written, never read from the memory as it was handed over.
+            r.count = AtomicU64::new(0);
+            r.bytes_len = AtomicU64::new(0);
+            r.placed = AtomicU64::new(0);
             block.span(&r.ends, ends, cap64 as usize);
             block.span(&r.hashes, hashes, cap64 as usize);
             block.span(&r.table, table, n as usize);

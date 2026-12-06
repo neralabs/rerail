@@ -50,6 +50,7 @@ pub mod join_spec;
 pub(crate) mod join_shapes;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use join_shapes::shape_names;
+pub mod class_run;
 pub mod compose;
 pub mod emit;
 pub mod issue;
@@ -167,6 +168,7 @@ impl Fx<'_> {
     }
     fn open_planned(&self, spec: &super::native::component::spec::Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<()> {
         let _span = super::profile::span(|| "engine open (load inputs, build indexes)".into());
+        let _phase = phase(3);
         if self.direct {
             super::native::component::open_spec_planned(self.db, spec, planned)?;
         } else {
@@ -176,6 +178,7 @@ impl Fx<'_> {
     }
     fn run(&self, name: &str, waves: u32) -> Result<String> {
         let _span = super::profile::span(|| "engine run (joins)".into());
+        let _phase = phase(4);
         crate::code_rule_dsl::prof::count("walk callers: Fx::run calls", 1);
         Ok(if self.direct { super::native::component::run(self.db, name, waves)? } else { self.db.query_row("SELECT set_fixpoint_run(?1, ?2)", rusqlite::params![name, waves], |r| r.get(0))? })
     }
@@ -252,6 +255,7 @@ impl Fx<'_> {
     }
     fn close(&self, name: &str) -> Result<()> {
         let _span = super::profile::span(|| "engine close".into());
+        let _phase = phase(5);
         if self.direct {
             super::native::component::close(self.db, name)?;
         } else {
@@ -364,12 +368,127 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
         // Expose zero-copy to any downstream setfix fallback stratum, compute column sketches, and update planner stats
         // (`live_stats`) so downstream strata see the true row count, NDV, fanout, frequencies, and key sets.
         let (rec, live) = super::native::component::hold_held(self.db, &name, rel);
+        if let Some(r) = super::run::current() {
+            r.width.note_rows(&name, rec.n);
+        }
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
         held.publish_derived(&name, rec);
         let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
         live_stats(&mut self.model, &name, live);
         self.native_rels.insert(name);
         Ok(())
+    }
+    fn post_requests(&mut self, _rel: usize, loc: &rerail_exec::local::LocalRel) -> anyhow::Result<rerail_blocks::vector::Vector<u64>> {
+        use super::native::component::Asked;
+        let (lo, hi) = loc.delta;
+        let mut rows: Vec<Vector<i64>> = Vec::new();
+        for id in lo..hi {
+            if !loc.is_dead(id) {
+                let mut v = rerail_blocks::vector::Vector::with_capacity(loc.k);
+                for c in 0..loc.k {
+                    v.push(loc.get(id, c));
+                }
+                rows.push(v);
+            }
+        }
+        if rows.is_empty() {
+            return Ok(rerail_blocks::vector::Vector::new());
+        }
+        if let Some(asking) = self.asking.as_deref_mut() {
+            let ticket = asking.post(&loc.name, &Asked::rows(rows)).map_err(|e| anyhow::anyhow!("{e}"))?;
+            return Ok(rerail_blocks::vector![ticket]);
+        }
+        let Some(answer) = self.answer.as_deref_mut() else {
+            return Err(anyhow::anyhow!("{}: a request, and no one to answer it", loc.name));
+        };
+        let mut pending: Vec<(String, Vec<Vector<i64>>)> = vec![(loc.name.clone(), rows)];
+        while !pending.is_empty() {
+            let mut next_held: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
+            for (req, rrows) in pending {
+                let t0 = std::time::Instant::now();
+                let given = answer(&req, &Asked::rows(rrows)).map_err(|e| anyhow::anyhow!("{e}"))?;
+                run_counts().answer_wait.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                run_counts().answer_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                for (p, got) in given {
+                    if let Some(hreq) = p.strip_prefix(super::answers::HELD_BACK) {
+                        if !got.is_empty() {
+                            next_held.entry(hreq.to_owned()).or_default().extend(got);
+                        }
+                    } else {
+                        if let Some(at) = self.logging {
+                            let log = self.answer_logs.entry(at).or_default();
+                            rerail_blocks::maps::long(|| {
+                                log.entry(p.clone()).or_default().extend(got.iter().cloned());
+                            });
+                        }
+                        let entry = self.class_answers.entry(p).or_default();
+                        for r in got {
+                            entry.push(r.iter().copied().collect());
+                        }
+                    }
+                }
+            }
+            pending = next_held.into_iter().collect();
+        }
+        Ok(rerail_blocks::vector::Vector::new())
+    }
+    fn take_answers(&mut self, rel: &str) -> Vec<Vec<i64>> {
+        self.class_answers.remove(rel).unwrap_or_default()
+    }
+    fn node_read(&self, name: &str, n: i64, more: &[i64]) -> Option<rerail_exec::plan_at::catalogue::EvalVal> {
+        let long = self.long.get_or_init(|| {
+            crate::code_rule_dsl::facts::vtab::bound_source(self.db, crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES)
+        });
+        match crate::code_rule_dsl::logic::strings::functions::node_read(name, long.as_deref(), n, more)? {
+            rusqlite::types::Value::Integer(i) => Some(rerail_exec::plan_at::catalogue::EvalVal::Int(i)),
+            rusqlite::types::Value::Text(s) => Some(rerail_exec::plan_at::catalogue::EvalVal::Text(s)),
+            _ => None,
+        }
+    }
+    fn width_limits(&self) -> (usize, bool) {
+        match super::run::current() {
+            Some(r) => (r.width.cap(), r.width.cutting()),
+            None => (super::native::width::DEFAULT_ROWS, false),
+        }
+    }
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        let mut rules = Vec::new();
+        if let Some(s) = self.specd.as_deref() {
+            let vs = &self.versions;
+            for (rk, order) in &s.orders {
+                let b = vs.at(*rk);
+                if b.rel(b.head()) == table {
+                    let line = format!("{} :- {}.", b.head_text(), b.shown(order).join(", "));
+                    if !rules.contains(&line) {
+                        rules.push(line);
+                    }
+                }
+            }
+            for (rk, _, order) in &s.probes {
+                let b = vs.at(*rk);
+                if b.rel(b.head()) == table {
+                    let line = format!("{} :- {}.", b.head_text(), b.shown(order).join(", "));
+                    if !rules.contains(&line) {
+                        rules.push(line);
+                    }
+                }
+            }
+        }
+        if cut {
+            if let Some(r) = super::run::current() {
+                if rules.is_empty() {
+                    r.width.note_cut_by(table, format!("{table}(...)"));
+                } else {
+                    for line in rules {
+                        r.width.note_cut_by(table, line);
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            let err = super::native::width::with_rules(super::native::width::too_wide(table, cap), |_| rules);
+            Err(anyhow::Error::new(Error::Sql(err)))
+        }
     }
     fn observe(&mut self, read: rerail_exec::ReadSeen) {
         rerail_exec::orders::note(read.rel, read.k, read.cols, read.probes, read.found, read.test, read.class, read.rows);
@@ -574,6 +693,9 @@ pub struct Run<'a, 'b> {
     /// The values the run's cross-file cone executors made, by executor and reads (`forms::CrossFormCall::values`),
     /// shared with its strands; held while one is made, so it is made once.
     cone_values: Arc<std::sync::Mutex<Vec<(String, Arc<dyn std::any::Any + Send + Sync>)>>>,
+    /// Root input name for each relation held in place as a zero-copy view (`hold_view_in_place`), so chained
+    /// projections (e.g. `rr_h_cover($n) :- docof($n, _)`) can reuse the root input's source and held statistics.
+    view_base: HashMap<String, String>,
     /// SPIKE: the session's tree where it holds no syntax batch (`spike_strata::Tree::bare`): the relations
     /// `spike_eval` holds for its strata, its strands' too.
     spike_bare: Arc<std::sync::OnceLock<Arc<spike_strata::Tree>>>,
@@ -634,6 +756,12 @@ pub struct Run<'a, 'b> {
     /// The static check of the program the run's part is of (decision 0364 §5): given by the caller
     /// (`Maintain::proofs`), else made of the run's own version when first asked.
     proofs: std::sync::OnceLock<Arc<wellfounded::Proofs>>,
+    /// Lazy handle to `LONG_TEXT_NODES` for `RunAt::node_read` (class/cone executor).
+    long: std::sync::OnceLock<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>>,
+    /// Request answers pending delivery to an active or resumed `ClassExecutor` stratum.
+    class_answers: BTreeMap<String, Vec<Vec<i64>>>,
+    /// Component names of strata currently suspended on `Ran::Asking` inside `ClassExecutor`.
+    class_asked: HashSet<String>,
 }
 
 /// The runner's answer to requests (`Run::answer`): a request relation and its new rows (atoms and integers), to the
@@ -1464,6 +1592,7 @@ impl<'a> Run<'a, '_> {
             _ => src.len() as i64,
         };
         super::native::component::hold_view_in_place(self.db, rel, Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
+        self.view_base.insert(rel.to_owned(), base.to_owned());
         if let Some(live) = self.view_stats_held(base, &names, cols, n, batch.is_some()) {
             self.model.stats.lazy.0.remove(rel);
             live_stats(&mut self.model, rel, live);
@@ -2926,6 +3055,7 @@ impl<'a> Run<'a, '_> {
             orders: HashMap::new(),
             keyless: HashSet::new(),
             native_rels: reads.iter().filter(|r| self.native_rels.contains(*r)).cloned().collect(),
+            view_base: self.view_base.clone(),
             spike_bare: Arc::clone(&self.spike_bare),
             demands: Default::default(),
             pending: HashMap::new(),
@@ -2945,6 +3075,9 @@ impl<'a> Run<'a, '_> {
             logs_posted: false,
             quiet: Arc::clone(&self.quiet),
             proofs: self.proofs.clone(),
+            long: std::sync::OnceLock::new(),
+            class_answers: BTreeMap::new(),
+            class_asked: HashSet::new(),
         }, arena, (0, 0), keep))
     }
 
@@ -2970,7 +3103,7 @@ impl<'a> Strand<'a> {
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members calls", 1);
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members members", members.len());
         times.clear();
-        times.resize(members.len(), (t0, t0, [0.0; 3]));
+        times.resize(members.len(), (t0, t0, [0.0; 3 + PHASES]));
         // The atoms it makes are its own until it retires (decision 0114 §4): reserved, then published.
         struct End<'r>(Option<crate::content_store::atoms::Reservation>, &'r mut crate::content_store::atoms::Reserved);
         impl Drop for End<'_> {
@@ -3539,23 +3672,36 @@ impl<'a> Run<'a, '_> {
         out
     }
 
-    /// Rule `r` as a view of a bound input (Q37): its body one positive atom of an input bound in place (no
-    /// constants, each variable once), its head distinct variables of it, and its rows the input's, one each: the
-    /// head keeps the input's key (`node`'s node, `doc`'s and `tape`'s first column) or every column. The input, its
-    /// source, and the source's column of each head column.
+    /// Rule `r` as a view of a bound input (Q37) or of an already-held unfiltered zero-copy view: its body one
+    /// positive atom (no constants, each variable once), its head distinct variables of it, and its rows the source's,
+    /// one each: the head keeps a key column (`keys_rows`) or every column. Returns `(root_base, src, cols)`.
     fn input_view(&self, r: RuleKey) -> Option<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>)> {
         let (v, rule) = self.versions.rule_at(r);
-        let (base, at) = input_view_shape(v, rule, |rel| self.inputs.contains(rel))?;
-        let base = base.as_str();
-        let args_len = rule.body().next().and_then(|l| l.atom()).map_or(0, |a| a.args().count());
-        let src = crate::code_rule_dsl::facts::vtab::bound_source(self.db, base)?;
-        let src = src.frozen().unwrap_or(src);
-        let names = crate::code_rule_dsl::facts::vtab::named(base, src.as_ref());
-        if names.len() != args_len {
+        if let Some((base, at)) = input_view_shape(v, rule, |rel| self.inputs.contains(rel)) {
+            let base = base.as_str();
+            let args_len = rule.body().next().and_then(|l| l.atom()).map_or(0, |a| a.args().count());
+            let src = crate::code_rule_dsl::facts::vtab::bound_source(self.db, base)?;
+            let src = src.frozen().unwrap_or(src);
+            let names = crate::code_rule_dsl::facts::vtab::named(base, src.as_ref());
+            if names.len() != args_len {
+                return None;
+            }
+            let cols: Vector<usize> = at.iter().map(|&c| names.iter().position(|n| *n == self.model.col(base, c))).collect::<Option<_>>()?;
+            return Some((base.to_owned(), src, cols));
+        }
+        // Chained zero-copy view: single-atom projection of an already-held unfiltered view (e.g. `rr_h_cover($n) :- docof($n, _)`).
+        let (base, at, args_len) = plain_view_shape(v, rule)?;
+        let held = super::native::component::held(self.db, &base)?;
+        let (src, vcols) = held.plain_view()?;
+        if vcols.len() != args_len {
             return None;
         }
-        let cols: Vector<usize> = at.iter().map(|&c| names.iter().position(|n| *n == self.model.col(base, c))).collect::<Option<_>>()?;
-        Some((base.to_owned(), src, cols))
+        let cols: Vector<usize> = at.iter().map(|&c| vcols[c]).collect();
+        if !cols.iter().any(|&c| src.keys_rows(c)) && at.len() != args_len {
+            return None;
+        }
+        let root = self.view_base.get(&base).cloned().unwrap_or(base);
+        Some((root, Arc::clone(src), cols))
     }
 
     /// Stratum `scc` (`rules`) as a view of an input's columns (`input_view`): its relation, and what it views.
@@ -3565,8 +3711,8 @@ impl<'a> Run<'a, '_> {
         Some((rel.to_owned(), format!("{rel} = {base}{cols:?}")))
     }
 
-    /// Stratum `scc` (`rules`) shaped as a view of an input's columns (`input_view_shape`), whether or not the input
-    /// is bound yet (a file-local part's export is bound when its first reader runs): its relation.
+    /// Stratum `scc` (`rules`) shaped as a view of an input's columns (`input_view_shape`) or of an already-held
+    /// zero-copy view: its relation.
     fn view_shaped<'s>(&self, scc: &'s super::front::Comp, rules: &[RuleKey]) -> Option<&'s str> {
         let f = self.fields();
         let (Some(rel), 1, [r]) = (scc.iter().next(), scc.len(), rules) else { return None };
@@ -3574,7 +3720,10 @@ impl<'a> Run<'a, '_> {
             return None;
         }
         let (v, rule) = self.versions.rule_at(*r);
-        input_view_shape(v, rule, |x| self.inputs.contains(x)).map(|_| rel)
+        if input_view_shape(v, rule, |x| self.inputs.contains(x)).is_some() {
+            return Some(rel);
+        }
+        plain_view_shape(v, rule).filter(|(base, _, _)| self.view_base.contains_key(base)).map(|_| rel)
     }
 
     /// T's `native_stratum`: plans with the stratum as the component being solved when a rule reads it. The stratum
@@ -4362,59 +4511,73 @@ impl<'a> Run<'a, '_> {
     }
 
     /// Attempts to fuse and execute a multi-stratum convex `cone` as a single `ClassExecutor` cone
-    /// (`RERAIL_CONE_EXEC=on`), returning `Ok(true)` if the entire cone ran and published its exits, or `Ok(false)` to
-    /// fall back cleanly to per-stratum execution.
+    /// (`RERAIL_CONE_EXEC=on`), returning `Ok((true, _))` if the entire cone ran and published its exits, or
+    /// `Ok((false, already_ended))` to fall back cleanly to per-stratum execution (skipping any stratum whose
+    /// `setfix_spec` already completed it as empty/view).
     fn try_run_fused_cone(
         &mut self,
         sccs: &Arc<super::front::Components>,
         by_stratum: &[Vec<RuleKey>],
         cone: &rerail_exec::cones::FusedCone,
-    ) -> Result<bool> {
+    ) -> Result<(bool, HashSet<usize>)> {
+        let mut already_ended = HashSet::new();
         if !self.fx().direct {
-            return Ok(false);
+            return Ok((false, already_ended));
         }
-        // Temporarily mark cone-internal relations as `native_rels` so downstream strata emit `Source::Native(rel)`
-        // which `fuse_archived_specs` rewrites into intra-cone `Source::Full(head_idx)`.
+        // Temporarily mark every relation produced inside the cone as `native_rels` so downstream cone strata emit
+        // `Source::Native(rel)` which `fuse_archived_specs` rewrites into intra-cone `Source::Full(head_idx)`.
         let mut temp_added = Vec::new();
-        for rel in &cone.internals {
-            if self.native_rels.insert(rel.clone()) {
-                temp_added.push(rel.clone());
+        for &m in &cone.strata {
+            for rel in sccs[m].iter() {
+                if self.native_rels.insert(rel.to_owned()) {
+                    temp_added.push(rel.to_owned());
+                }
             }
         }
+        let mut ended_rels: HashSet<String> = HashSet::new();
         let mut specs = Vec::with_capacity(cone.strata.len());
         let mut ran_keys: Vec<PlanKey> = Vec::new();
         let mut ok = true;
-        for &m in &cone.strata {
-            let scc = super::front::CompAt::of(sccs, m);
-            let rules = &by_stratum[m];
-            match self.setfix_spec(&scc, rules) {
-                Ok(Specced::Made(specd)) => {
-                    ran_keys.extend(specd.keys.into_iter().flatten());
-                    ran_keys.extend(specd.whole_lines.keys.into_values());
-                    specs.push(specd.spec);
-                }
-                Ok(Specced::Ended(_)) | Err(_) => {
-                    ok = false;
-                    break;
+        with_speculative_plans(|| -> Result<()> {
+            for &m in &cone.strata {
+                let scc = super::front::CompAt::of(sccs, m);
+                let rules = &by_stratum[m];
+                match self.setfix_spec(&scc, rules)? {
+                    Specced::Made(specd) => {
+                        ran_keys.extend(specd.keys.into_iter().flatten());
+                        ran_keys.extend(specd.whole_lines.keys.into_values());
+                        specs.push(specd.spec);
+                    }
+                    Specced::Ended(ran) => {
+                        if ran {
+                            already_ended.insert(m);
+                            ended_rels.extend(sccs[m].iter().map(str::to_owned));
+                        }
+                        ok = false;
+                        break;
+                    }
                 }
             }
-        }
+            Ok(())
+        })?;
         for rel in &temp_added {
-            self.native_rels.remove(rel);
+            if !ended_rels.contains(rel) {
+                self.native_rels.remove(rel);
+            }
         }
         if !ok || specs.len() != cone.strata.len() {
-            return Ok(false);
+            return Ok((false, already_ended));
         }
 
         let spec_refs: Vec<&rerail_exec::spec::Spec> = specs.iter().collect();
         let exits_set: BTreeSet<String> = cone.exits.iter().cloned().collect();
         let cone_name = cone.exits.first().map_or("cone", String::as_str);
         let Ok(fused) = rerail_exec::cones::fuse_archived_specs(cone_name, &spec_refs, &exits_set) else {
-            return Ok(false);
+            return Ok((false, already_ended));
         };
         let encoded = fused.spec.encode();
         let Some(atoms) = self.run_atoms() else {
-            return Ok(false);
+            return Ok((false, already_ended));
         };
         let planned = {
             let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
@@ -4422,22 +4585,21 @@ impl<'a> Run<'a, '_> {
             let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
             match rerail_exec::plan_at::plan_component_with_roles(&encoded, &mut facts, rerail_class_exec::CLASS_LIMITS, Some(&fused.roles)) {
                 Ok(p) => p,
-                Err(_) => return Ok(false),
+                Err(_) => return Ok((false, already_ended)),
             }
         };
-        let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
-        ce.allow_requests = false;
+        let ce = class_run::cone_executor();
         let Ok(mut prep) = rerail_exec::Executor::<Self>::prepare(&ce, &planned.as_comp_plan()) else {
-            return Ok(false);
+            return Ok((false, already_ended));
         };
         match prep.run(self) {
             Ok(rerail_exec::Ran::Done) => {
                 for key in ran_keys {
                     Model::ran(key, 1.0);
                 }
-                Ok(true)
+                Ok((true, already_ended))
             }
-            Ok(_) => Ok(false),
+            Ok(_) => Ok((false, already_ended)),
             Err(e) => Err(Error::Plan(format!("fused cone {cone_name}: {e:#}"))),
         }
     }
@@ -4449,13 +4611,7 @@ impl<'a> Run<'a, '_> {
     fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool, ce_mode: Option<&str>) -> Result<Native<Self>> {
         let setfix = Setfix { scc, rules };
         let class_exec = match ce_mode {
-            Some("on" | "1" | "true") => {
-                let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
-                // `add_answers` in planner currently delivers request answers into setfix's component map; keep
-                // request-bearing strata on setfix until `add_answers` writes to `Held`.
-                ce.allow_requests = false;
-                Some(ce)
-            }
+            Some("on" | "1" | "true") => Some(class_run::class_executor(true)),
             Some("count" | "declining") => Some(rerail_class_exec::ClassExecutor::declining()),
             _ => None,
         };
@@ -4473,7 +4629,7 @@ impl<'a> Run<'a, '_> {
                 match plan {
                     Some(p) => x.prepare(&p),
                     None => {
-                        let fallback = rerail_exec::CompPlan { rules: joins, heads: &[], planned: &[], recursive: &[], orders: &empty_orders, lattice: &[], gates: &[], requests: &[] };
+                        let fallback = rerail_exec::CompPlan { rules: joins, heads: &[], planned: &[], recursive: &[], orders: &empty_orders, lattice: &[], gates: &[], requests: &[], unsupported: None };
                         x.prepare(&fallback)
                     }
                 }
@@ -4486,12 +4642,21 @@ impl<'a> Run<'a, '_> {
                 }
             };
             let res = this.run_prepared(p)?;
-            Ok((!matches!(res, Native::Declined)).then_some(res))
-        };
-        if let Some(ref ce) = class_exec {
-            if let Some(res) = try_exec(self, ce)? {
+            if x.name() == "class" {
+                // Any synchronous request answers not consumed by this SCC belong to downstream strata (`self.answered`).
+                for (rel, rows) in std::mem::take(&mut this.class_answers) {
+                    let dst = this.answered.entry(rel).or_default();
+                    for r in rows {
+                        let mut v = rerail_blocks::vector::Vector::with_capacity(r.len());
+                        v.extend_from_slice(&r);
+                        dst.push(v);
+                    }
+                }
+                if matches!(res, Native::Asking(..)) {
+                    this.class_asked.insert(component_name(scc));
+                }
                 if matches!(res, Native::Ran) {
-                    if let Some(specd) = self.specd.take() {
+                    if let Some(specd) = this.specd.take() {
                         for key in specd.keys.into_iter().flatten() {
                             Model::ran(key, 1.0);
                         }
@@ -4500,6 +4665,11 @@ impl<'a> Run<'a, '_> {
                         }
                     }
                 }
+            }
+            Ok((!matches!(res, Native::Declined)).then_some(res))
+        };
+        if let Some(ref ce) = class_exec {
+            if let Some(res) = try_exec(self, ce)? {
                 return Ok(res);
             }
         }
@@ -4798,14 +4968,15 @@ impl<'a> Run<'a, '_> {
         // (decision 0123): its seeds', then, once its relations' rows are known, its probes' and whole plans'.
         // The component's spec: its relations, and each rule planned and written as a native join (`spec`'s own CPU
         // is the joins' specs and their checks; planning is in its `plan #…` spans).
-        let spec_span = super::profile::span(|| "spec".into());
+        let spec_span = (super::profile::span(|| "spec".into()), phase(2));
         let mut lines: Vec<SpecLine> = Vec::new();
         // The relations' lines go here, once the seeds SQL derives are known (below).
         let rel_at = lines.len();
         lines.push(SpecLine::NoWrite);
         // Its rows keep levels where a session maintains it by them (decision 0090, the `levels` qualifier), unless
-        // the static check proves it needs none (decision 0364 §5).
-        if scc.iter().any(|r| f.qualified(r, "levels")) && self.proof(scc).is_err() {
+        // the static check proves it needs none (decision 0364 §5). Non-recursive strata (`cyclic.is_empty()`) have
+        // no cyclic relations to level and need not run the well-foundedness prover.
+        if !cyclic.is_empty() && scc.iter().any(|r| f.qualified(r, "levels")) && self.proof(scc).is_err() {
             lines.push(SpecLine::Leveled(rels.iter().enumerate().filter(|(_, r)| cyclic.contains(**r)).map(|(i, _)| i).collect()));
         }
         // A component that answers requests (decision 0065 §2a) cannot fall back to SQL whole: a rule with no native
@@ -4854,11 +5025,11 @@ impl<'a> Run<'a, '_> {
         // A rule's planning, as a span named by its number and body size (`plan #0009 violation, 15 literals`).
         let rule_no = |r: RuleKey| r.number();
         let planning = |r: RuleKey, what: &str| {
-            super::profile::span(|| {
+            (super::profile::span(|| {
                 let no = rule_no(r).map_or("?".to_owned(), |k| format!("{k:04}"));
                 let (v, rule) = vs.rule_at(r);
                 format!("{what} #{no} {}, {} literals", v.rel_name(rule.head().rel()), rule.body().count())
-            })
+            }), phase(1))
         };
         let planning_key = |k: body::RuleKey, what: &str| {
             super::profile::span(|| {
@@ -5349,7 +5520,7 @@ impl<'a> Run<'a, '_> {
                     let (spec, order) = match whole.iter().find(|(p, _, _)| *p == r) {
                         Some((_, w, o)) => (w.clone(), o.clone()),
                         None => {
-                            let _span = planning_key(r, "plan whole at open");
+                            let _span = (planning_key(r, "plan whole at open"), phase(1));
                             let ((new, _, _), _) = self.model.plan_rule_live(pf, &b, None)?;
                             let Some(w) = self.whole_join_spec(&b, &new, None, &ri, scc, native_rels) else { continue };
                             whole.push((r, w.clone(), new.clone()));
@@ -5441,7 +5612,7 @@ impl<'a> Run<'a, '_> {
         }
         self.model.late(pf, &b, None, false)?;
         plan_site("a stratum's whole plan, when its wave came");
-        let span = planning(r, "plan whole when its wave came");
+        let span = (planning(r, "plan whole when its wave came"), phase(1));
         let ((order, _, _), _) = self.model.plan_rule_reused(pf, &b, None)?;
         drop(span);
         lazy.keys.insert(k, self.model.reused_key(&b, None));
@@ -5462,7 +5633,7 @@ impl<'a> Run<'a, '_> {
         let b = vs.at(r);
         self.model.late(pf, &b, Some(ai), false)?;
         plan_site("a stratum's probe, when its delta came");
-        let span = planning(r, "plan when its delta came");
+        let span = (planning(r, "plan when its delta came"), phase(1));
         let ((order, _, _), x) = self.model.plan_rule_reused(pf, &b, Some(ai))?;
         drop(span);
         let at = order.iter().position(|s| s.at == ai).expect("the delta atom");
@@ -5826,7 +5997,7 @@ impl<'a> Run<'a, '_> {
                         continue;
                     }
                     self.model.late(pf, b, None, true)?;
-                    let _span = planning(r, "replan whole");
+                    let _span = (planning(r, "replan whole"), phase(1));
                     let asked = round.len();
                     let ((new, _, _), _) = self.model.plan_rule_live_in(pf, b, None, Some(&mut round))?;
                     searched_whole.push((k, new, (round.len() > asked).then_some(asked)));
@@ -5892,7 +6063,7 @@ impl<'a> Run<'a, '_> {
                 let (r, ai) = (probes[k].0, probes[k].1);
                 let b = &line_bodies[nseeds + k];
                 self.model.late(pf, b, Some(ai), true)?;
-                let span = planning(r, "replan");
+                let span = (planning(r, "replan"), phase(1));
                 let t0 = if profiling { super::profile::now() } else { 0.0 };
                 let asked = round.len();
                 let ((new, _, _), x) = self.model.plan_rule_live_in(pf, b, Some(ai), Some(&mut round))?;
@@ -8608,7 +8779,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), view_base: HashMap::new(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }
@@ -8789,6 +8960,20 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         pinned.extend(more);
     }
+    // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): computed before `seal_only`,
+    // `unloads`, and `after_last` so every input and upstream derived relation read by a deferred stratum stays loaded
+    // and live until the cone's exit stratum runs.
+    let cone_exec_on = class_run::cone_exec_on();
+    let (cone_deferred, mut cone_at_exit) = if cone_exec_on
+        && maintaining.is_none()
+        && hooks.strata.is_none()
+        && native.contains("program")
+        && run.fx().direct
+    {
+        class_run::discover_cones(f0, &run_vs, &sccs, &by_stratum, &held_views, &stratum_of, &mut last, &pinned)
+    } else {
+        (HashSet::new(), HashMap::new())
+    };
     // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
     // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
     // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.
@@ -8900,85 +9085,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // Under kept strata (a session's cross part), only the strata that certainly run are issued (`load_early`). Not
     // in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
-    let cone_exec_on = matches!(
-        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_EXEC").as_deref(),
-        Ok("on" | "1" | "true")
-    );
     let mut board = (!cone_exec_on && issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
-    // Non-specialized multi-stratum convex cone discovery (`RERAIL_CONE_EXEC=on`): fuses 2+ eligible strata into one
-    // `ClassExecutor` cone with `Streamed` / `Local` / `Exit` head roles.
-    let mut cone_deferred: HashSet<usize> = HashSet::new();
-    let mut cone_at_exit: HashMap<usize, rerail_exec::cones::FusedCone> = HashMap::new();
-    let mut pinned = pinned;
-    if cone_exec_on && maintaining.is_none() && strata_kept.is_none() && native.contains("program") && run.fx().direct {
-        let nodes: Vec<rerail_exec::cones::StratumNode> = sccs
-            .iter()
-            .enumerate()
-            .map(|(i, scc)| {
-                let rules = &by_stratum[i];
-                let reads = stratum_reads(f0, &run_vs, scc, rules);
-                let fusable = !scc.is_empty()
-                    && !rules.is_empty()
-                    && scc.iter().all(|r| {
-                        !run.views.contains(r)
-                            && !f0.produced(r)
-                            && !f0.request(r)
-                            && !f0.has_facts(r)
-                            && f0.native(r).is_none()
-                            && !f0.gate(r)
-                    });
-                rerail_exec::cones::StratumNode {
-                    id: i,
-                    heads: scc.iter().map(str::to_owned).collect(),
-                    reads: reads.into_iter().collect(),
-                    fusable,
-                }
-            })
-            .collect();
-        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).chain(stays.iter().cloned()).collect();
-        for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
-            if let Some(&exit_at) = cone.strata.last() {
-                for &m in &cone.strata {
-                    if m != exit_at {
-                        cone_deferred.insert(m);
-                        // Ensure inputs scheduled to load at a deferred stratum are loaded by `exit_at` at latest.
-                        let deferred_loads = std::mem::take(&mut loads[m]);
-                        loads[exit_at].extend(deferred_loads);
-                    }
-                    for r in &nodes[m].reads {
-                        if !cone.internals.contains(r) {
-                            pinned.insert(r.clone());
-                            // Keep external cone inputs alive until `exit_at` finishes.
-                            let prev_last = last.get(r).copied();
-                            let entry = last.entry(r.clone()).or_insert(exit_at);
-                            if *entry < exit_at {
-                                *entry = exit_at;
-                                if let Some(pl) = prev_last {
-                                    let old_b = (pl + 1).min(sccs.len());
-                                    let new_b = (exit_at + 1).min(sccs.len());
-                                    if old_b != new_b
-                                        && let Some(pos) = after_last[old_b].iter().position(|x| x == r)
-                                    {
-                                        let moved = after_last[old_b].swap_remove(pos);
-                                        after_last[new_b].push(moved);
-                                    }
-                                }
-                            }
-                            for u_pos in m..=exit_at {
-                                if let Some(idx) = unloads[u_pos].iter().position(|x| x == r) {
-                                    let moved = unloads[u_pos].swap_remove(idx);
-                                    if exit_at + 1 < unloads.len() {
-                                        unloads[exit_at + 1].push(moved);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                cone_at_exit.insert(exit_at, cone);
-            }
-        }
-    }
     // A timeline (dev, `RERAIL_TIMELINE`): whether the run's strata go to the scoreboard, and what kept them off it.
     if super::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
         super::profile::timeline_mark(&format!(
@@ -9018,9 +9125,22 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let strata_t0 = std::time::Instant::now();
     let mut loop_times: Vec<Option<(f64, f64, u8)>> = if board.is_none() { vec![None; sccs.len()] } else { Vec::new() };
     let mut loop_open: Option<(usize, f64)> = None;
+    // `RERAIL_STRATA_TRACE`: the loop thread's CPU at each stratum's position (its check, its run here, its retire),
+    // less what the board did meanwhile for others (`issuer_cpu`: collecting, issuing, retiring, answers and waves
+    // resumed), charged to that stratum (`Board::at_loop`).
+    let mut iter_cpu: Option<(usize, f64, [f64; PHASES])> = None;
+    let mut issuer_cpu = 0.0f64;
+    let mut issuer_ph = [0.0f64; PHASES];
     super::lanes::executor().stream("strata", |stream| -> Result<()> {
     for (at, scc) in sccs.iter().enumerate() {
         if let Some(b) = board.as_mut() {
+            if let Some((p, c0, p0)) = iter_cpu.take() {
+                let p1 = phases();
+                b.at_loop(p, thread_cpu() - c0 - issuer_cpu, std::array::from_fn(|k| p1[k] - p0[k] - issuer_ph[k]));
+            }
+            if b.tracing() {
+                (iter_cpu, issuer_cpu, issuer_ph) = (Some((at, thread_cpu(), phases())), 0.0, [0.0; PHASES]);
+            }
             b.close();
         }
         if let Some((p, a)) = loop_open.take() {
@@ -9028,6 +9148,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         // Answers come as events: their strata resume. One that reads a stratum still asking waits for its answers
         // (helping nothing: the board's components go on, and are taken as they end).
+        let (i0, ip0) = (trace_cpu(), phases());
         if !asked.is_empty() {
             take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::ZERO)?;
             let reads_asked = |asked: &[Asked<Run<'_, '_>>]| {
@@ -9058,57 +9179,29 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 finish_wave(&mut run, &mut waiting, &mut outcome, &mut carry, &sccs, &last, &mut asked)?;
             }
         }
+        issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
         if let Some(b) = board.as_mut() {
             b.advance(at, &waiting.iter().map(|w| w.0).chain(asked.iter().map(|a| a.at)).collect::<Vec<_>>());
         } else {
             loop_open = Some((at, strata_t0.elapsed().as_secs_f64()));
-        }
-        if cone_deferred.contains(&at) {
-            continue;
-        }
-        if let Some(cone) = cone_at_exit.remove(&at) {
-            // Load any inputs scheduled for this exit (including those moved from deferred cone strata) before running.
-            if let Some(load) = hooks.load.as_deref_mut() {
-                let now: Vec<String> = std::mem::take(&mut loads[at]);
-                if !now.is_empty() {
-                    load(&now)?;
-                }
-            }
-            if run.try_run_fused_cone(&sccs, &by_stratum, &cone)? {
-                for &m in &cone.strata {
-                    outcome.native.insert(stratum_key(&sccs[m]));
-                }
-                continue;
-            }
-            // Fallback: run each deferred stratum of the cone individually, then let `at` run normally below.
-            for &m in &cone.strata {
-                if m == at {
-                    continue;
-                }
-                let m_rules = &by_stratum[m];
-                let m_key = stratum_key(&sccs[m]);
-                match run.native_stratum(&super::front::CompAt::of(&sccs, m), m_rules)? {
-                    Native::Ran => {
-                        outcome.native.insert(m_key);
-                    }
-                    other => {
-                        return Err(Error::Plan(format!("cone fallback stratum {m_key} returned unexpected state: {}", match other {
-                            Native::Waiting(_) => "waiting",
-                            Native::Asking(..) => "asking",
-                            Native::Declined => "declined",
-                            Native::Ran => "ran",
-                        })));
-                    }
-                }
-            }
         }
         super::lanes::prof::level(Some(level_of[at]));
         if let Some(ks) = strata_kept.as_deref_mut() {
             let (done, still): (Vector<usize>, Vector<usize>) = std::mem::take(&mut evaluated).into_iter().partition(|k| !waiting.iter().any(|w| w.0 == *k) && !asked.iter().any(|a| a.at == *k));
             evaluated = still;
             for k in done {
+                let (k0, kp0) = (trace_cpu(), phases());
                 let reads = with_answers(f0, db, &sccs[k], stratum_read_digests.remove(&k).flatten(), run.answer_logs.remove(&k));
                 kept_strata_ran(ks, db, &run, &sccs[k], reads.as_ref(), &mut fresh);
+                let dc = trace_cpu() - k0;
+                let kp1 = phases();
+                let dph = std::array::from_fn(|i| kp1[i] - kp0[i]);
+                if let Some(b) = board.as_mut() {
+                    b.at_loop(k, dc, dph);
+                }
+                issuer_cpu += dc;
+                for i in 0..PHASES { issuer_ph[i] += dph[i]; }
             }
         }
         // A relation a stratum still asking reads is kept to a later position.
@@ -9181,6 +9274,41 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         let read_out: Vec<String> = read_out.into_iter().filter(|r| !run.model.inputs.kept.contains(r)).collect();
         if !read_out.is_empty() {
             super::native::component::unindex(db, &read_out);
+        }
+        // Deferred cone strata run after `loads[at]` / `unloads[at]` / `after_last[at]` so every base input needed by
+        // the cone is already loaded and no upstream relation is released early.
+        if cone_deferred.contains(&at) {
+            continue;
+        }
+        if let Some(cone) = cone_at_exit.remove(&at) {
+            let (ran, already_ended) = run.try_run_fused_cone(&sccs, &by_stratum, &cone)?;
+            if ran {
+                for &m in &cone.strata {
+                    outcome.native.insert(stratum_key(&sccs[m]));
+                }
+                continue;
+            }
+            // Fallback: run each deferred stratum of the cone individually, then let `at` run normally below.
+            for &m in &cone.strata {
+                if m == at {
+                    continue;
+                }
+                let m_key = stratum_key(&sccs[m]);
+                if already_ended.contains(&m) {
+                    outcome.native.insert(m_key);
+                    continue;
+                }
+                let m_rules = &by_stratum[m];
+                if run.native_stratum_now(&super::front::CompAt::of(&sccs, m), m_rules)? {
+                    outcome.native.insert(m_key);
+                } else {
+                    return Err(Error::Plan(format!("cone fallback stratum {m_key} declined native execution")));
+                }
+            }
+            if already_ended.contains(&at) {
+                outcome.native.insert(stratum_key(scc));
+                continue;
+            }
         }
         // Decision 0117 step 3: a maintained run walks the base program's strata, a level at a time. At a level's
         // first stratum, every stratum of the level is placed: its producers are all below it, so whether a changed
@@ -10133,16 +10261,23 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         }
                         Ok(true)
                     };
+                    let (i0, ip0) = (trace_cpu(), phases());
                     b.collect(&mut run, stream, &ambient)?;
                     b.issue(at, &mut run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)?;
-                    b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
+                    issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
+                    let (i0, ip0) = (trace_cpu(), phases());
+                    let got = b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
                         // What the jobs that ended while the loop waits finished reading goes now (decision 0592).
                         if let Some(rl) = reads_left.as_mut() {
                             let gone = rl.finished(b.take_finished());
                             release_unread(db, run, gone, &pinned, &held, &input_set, &last, at, &mut early);
                         }
                         b.issue(at, run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)
-                    })?
+                    })?;
+                    issuer_cpu += trace_cpu() - i0;
+        { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
+                    got
                 }
                 None => issue::Got::Not,
             };
@@ -10285,6 +10420,10 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 run.model.ndv.insert((r, c), if d == 0 { 1.0 } else { d as f64 });
             }
         }
+    }
+    if let (Some((p, c0, p0)), Some(b)) = (iter_cpu.take(), board.as_mut()) {
+        let p1 = phases();
+        b.at_loop(p, thread_cpu() - c0 - issuer_cpu, std::array::from_fn(|k| p1[k] - p0[k] - issuer_ph[k]));
     }
     // The strata still asking, and those waiting on their waves, finish (each may wait on the other's).
     while !asked.is_empty() || !waiting.is_empty() {
@@ -10759,15 +10898,46 @@ fn take_answers<'a, 'b>(
         run_counts().ask_suspended.fetch_add(a.since.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         let given: Vec<(String, super::native::component::Given)> = a.tickets.iter().flat_map(|t| arrived.remove(t).unwrap_or_default()).collect();
         let _stratum = super::profile::span(|| format!("stratum {} (after its answers)", if a.key.len() > 80 { format!("{}…", &a.key[..80]) } else { a.key.clone() }));
-        let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
-        add_answers(&run.db, &mut run.answered, log, &component_name(&sccs[a.at]), &sccs[a.at], given)?;
+        let cname = component_name(&sccs[a.at]);
+        let was_class = run.class_asked.remove(&cname);
+        if was_class {
+            let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
+            if let Some(log) = log {
+                rerail_blocks::maps::long(|| {
+                    for (p, rows) in given.iter().filter(|(p, _)| !p.starts_with(super::answers::HELD_BACK)) {
+                        log.entry(p.clone()).or_default().extend(rows.iter().cloned());
+                    }
+                });
+            }
+            for (p, rows) in given {
+                if p.starts_with(super::answers::HELD_BACK) {
+                    continue;
+                }
+                if sccs[a.at].contains(&p) {
+                    let dst = run.class_answers.entry(p).or_default();
+                    for r in rows {
+                        dst.push(r.iter().copied().collect());
+                    }
+                } else {
+                    run.answered.entry(p).or_default().extend(rows);
+                }
+            }
+        } else {
+            let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
+            add_answers(&run.db, &mut run.answered, log, &cname, &sccs[a.at], given)?;
+        }
         match run.native_resume(a.d)? {
             Native::Ran => {
                 outcome.native.insert(a.key);
                 carry.extend(sccs[a.at].iter().filter(|r| !last.contains_key(*r)).map(str::to_owned));
             }
             Native::Waiting(d) => waiting.push((a.at, a.key, d)),
-            Native::Asking(d, tickets) => asked.push(Asked { at: a.at, key: a.key, d, tickets, since: std::time::Instant::now() }),
+            Native::Asking(d, tickets) => {
+                if was_class {
+                    run.class_asked.insert(cname);
+                }
+                asked.push(Asked { at: a.at, key: a.key, d, tickets, since: std::time::Instant::now() });
+            }
             Native::Declined => return Err(Error::Plan(format!("{}: a stratum that asked declined", a.key))),
         }
     }
@@ -10799,17 +10969,81 @@ fn level_trace() -> Option<String> {
 /// A member's start and end in its component's job (`run_members`), and what its running segments took: their wall,
 /// this thread's CPU in them less what it ran for others while it waited (`exec::helped`), and that helped CPU. The
 /// rest of its start-to-end is time it was parked on its device wave (`RERAIL_STRATA_TRACE`'s columns).
-type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3]);
+type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3 + PHASES]);
 
 /// Runs `f`, one running segment of a member (`MemberTime`), adding its wall, own CPU and helped CPU to `acc`.
-fn segment<R>(acc: &mut [f64; 3], f: impl FnOnce() -> R) -> R {
-    let (w0, c0, h0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped());
+fn segment<R>(acc: &mut [f64; 3 + PHASES], f: impl FnOnce() -> R) -> R {
+    let (w0, c0, h0, p0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped(), phases());
     let r = f();
     let h = rerail_accel::exec::helped() - h0;
     acc[0] += w0.elapsed().as_secs_f64();
     acc[1] += thread_cpu() - c0 - h;
     acc[2] += h;
+    // Its parts' CPU (`RERAIL_STRATA_TRACE`): what it helped others with meanwhile is in them too (the trace's
+    // helped column says how much).
+    let p1 = phases();
+    for k in 0..PHASES {
+        acc[3 + k] += p1[k] - p0[k];
+    }
     r
+}
+
+/// Whether the run's strata are traced (`RERAIL_STRATA_TRACE`): only then are the CPU clocks below read, as on macOS
+/// each read is a system call.
+pub(super) fn strata_traced() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_STRATA_TRACE").is_some())
+}
+
+/// This thread's CPU seconds where the strata are traced, else 0.
+pub(super) fn trace_cpu() -> f64 {
+    if strata_traced() { thread_cpu() } else { 0.0 }
+}
+
+/// A stratum's parts, for `RERAIL_STRATA_TRACE`: each thread's CPU in each, exclusive (a rule planned inside `spec` is
+/// planning's, not spec's). 0 none of these, 1 planning (a rule's plan, replan or kept plan taken), 2 the spec's
+/// rest (its lines, statistics asked, checks), 3 open (inputs loaded, indexes built, joins compiled), 4 run, 5 close.
+pub(super) const PHASES: usize = 6;
+
+thread_local! {
+    /// The part this thread is in and since when (its CPU), and each part's CPU so far.
+    static PHASE: std::cell::Cell<(usize, f64, [f64; PHASES])> = const { std::cell::Cell::new((0, 0.0, [0.0; PHASES])) };
+}
+
+/// Charges this thread's CPU since the last switch to the part it was in, enters `k`, and returns the part it left.
+fn phase_switch(k: usize) -> usize {
+    let now = thread_cpu();
+    PHASE.with(|p| {
+        let (cur, since, mut acc) = p.get();
+        acc[cur] += now - since;
+        p.set((k, now, acc));
+        cur
+    })
+}
+
+/// While held, this thread is in part `k` (`PHASES`); dropped, back in the part it was in. Nothing where the strata
+/// are not traced.
+pub(super) struct Phase(Option<usize>);
+
+pub(super) fn phase(k: usize) -> Phase {
+    Phase(strata_traced().then(|| phase_switch(k)))
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            phase_switch(prev);
+        }
+    }
+}
+
+/// This thread's CPU in each part so far (zeros where the strata are not traced).
+pub(super) fn phases() -> [f64; PHASES] {
+    if !strata_traced() {
+        return [0.0; PHASES];
+    }
+    let cur = PHASE.with(|p| p.get().0);
+    phase_switch(cur);
+    PHASE.with(|p| p.get().2)
 }
 
 /// This thread's CPU seconds (wasm32: `prof::single_thread_cpu`).

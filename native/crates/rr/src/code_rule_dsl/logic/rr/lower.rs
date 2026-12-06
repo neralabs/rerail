@@ -5734,12 +5734,27 @@ impl Lowerer {
             // A group naming two asked variables ties them (`child(c, fc, _), field(fc, "left", t), (v = t ;
             // within(v, t))` ties c to v): left out, the groups binding each are a product, c's rows times v's
             // (pyi047's unread_comp_var: 122 M rows, tens of GB). It stays.
+            // A single-atom group over a base relation keyed on an already-covered variable (e.g. `docof($n, _)`,
+            // `kind($n, _)`, `text($n, _)`, `span($n, _, _)`, `node(_, $n, _, _, _)`) has at most one row per binding:
+            // keeping it whole introduces no witness cross-product and avoids materializing a full-corpus `no_inline`
+            // `rr_h_cover_*` relation (e.g. 46k rows / 13 ms for `docof` and 11 ms for `kind` on python-317).
+            let single_keyed_base = || -> bool {
+                let mut iter = (0..context.len()).filter(|&k| groups[k] == g);
+                let (Some(k), None) = (iter.next(), iter.next()) else { return false };
+                let L::Atom { rel, args, neg: false } = self.lit(&context[k]) else { return false };
+                let key_col = match rel.as_str() {
+                    "docof" | "kind" | "text" | "span" | "doc" | "tape" => 0,
+                    "node" if args.len() == 5 => 1,
+                    _ => return false,
+                };
+                args.get(key_col).is_some_and(|a| matches!(self.tv(a), T::Var(v) if bound.contains(&v)))
+            };
             if bound.is_empty() && asked_in(g, false).len() <= 1 {
                 left.insert(g);
             } else if bound.is_empty() || !bound.is_subset(&covered) {
                 covered.extend(bound);
                 whole.insert(g);
-            } else if asked_in(g, false).is_subset(&bound) {
+            } else if asked_in(g, false).is_subset(&bound) && !single_keyed_base() {
                 projected.push((g, vars.iter().filter(|v| bound.contains(*v)).cloned().collect()));
             } else {
                 whole.insert(g);

@@ -99,6 +99,10 @@ pub struct CompPlan<'a> {
     pub lattice: &'a [Option<Lattice>],
     pub gates: &'a [Gate],
     pub requests: &'a [Request],
+    /// Non-empty when the component spec contains a feature the class executor does not yet execute (`Start::Base`,
+    /// `Start::From`, `Start::Rows`, `Unplanned`, SQL `Probe`, maintain-mode lines, etc.): `ClassExecutor::prepare`
+    /// declines cleanly to setfix rather than silently skipping it.
+    pub unsupported: Option<&'static str>,
 }
 
 /// A lattice's relation (decision 0124, the spec's `lattice` line): its last column the value, joined by the lattice
@@ -353,6 +357,33 @@ pub trait RunAt {
     /// Posts rows produced into request relation `rel` (`Line::Request`, S8) and returns the ticket ids to wait on.
     fn post_requests(&mut self, _rel: usize, _rows: &local::LocalRel) -> anyhow::Result<Vector<u64>> {
         Ok(Vector::new())
+    }
+    /// Drains any arrived request answers targeting head relation `rel` (`Ran::Asking` resume or synchronous answer).
+    fn take_answers(&mut self, _rel: &str) -> Vec<Vec<i64>> {
+        Vec::new()
+    }
+    /// Evaluates a node-reading function (`catalogue::node_read`: `node_text`, `node_line`, etc.) over
+    /// `LONG_TEXT_NODES`.
+    fn node_read(&self, _name: &str, _n: i64, _more: &[i64]) -> Option<plan_at::catalogue::EvalVal> {
+        None
+    }
+    /// Resolves a zero-copy shared-block tape handle (`TapeView` + tape bytes + code metadata) for first-class
+    /// `OpPlan::TapeAxis` and `OpPlan::AstMatch` operators (shared across Rust, Cranelift CLIF JIT, and GPU UKL).
+    fn tape_handle(&self, _tape_id: usize) -> Option<pipeline::TapeHandle> {
+        None
+    }
+    /// Run width cap and cut mode (`(cap, cut)`, decision 0462; default uncapped).
+    fn width_limits(&self) -> (usize, bool) {
+        (usize::MAX, false)
+    }
+    /// Called when head relation `table` reaches `cap` rows (returns `Err` when `!cut`, or records the cut and
+    /// returns `Ok(())` when `cut`).
+    fn on_width_cap(&mut self, table: &str, cap: usize, cut: bool) -> anyhow::Result<()> {
+        if cut {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("`{table}` reached {cap} rows"))
+        }
     }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);

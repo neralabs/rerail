@@ -878,7 +878,8 @@ impl Executor for Scopes {
                 shard_docs.push(acc);
             }
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                shard_docs.par_iter_mut().zip(shard_maps.par_iter()).for_each(|(acc, map)| {
+                shard_docs.par_iter_mut().enumerate().carried().for_each(|(i, acc)| {
+                    let map = &shard_maps[i];
                     for (_, out, _) in acc.iter_mut() {
                         out.remap_syms(map);
                     }
@@ -2345,7 +2346,8 @@ impl Executor for Refs {
             }
             all_syms.extend(extra_merged.syms);
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                shard_docs.par_iter_mut().zip(shard_maps.par_iter()).for_each(|(acc, map)| {
+                shard_docs.par_iter_mut().enumerate().carried().for_each(|(i, acc)| {
+                    let map = &shard_maps[i];
                     if map.is_empty() {
                         return;
                     }

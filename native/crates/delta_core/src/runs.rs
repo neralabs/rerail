@@ -306,6 +306,21 @@ pub fn begin_runs(bytes: &mut [u8], shape: &ShapeW) {
     init_runs(bytes, shape, runs_cap(shape, bytes.len()));
 }
 
+/// A begun runs block's index (its slots' keys and nets, each key column's buckets and nexts: from `keys_at` to its
+/// body's end), which its writers read before they write: the bytes a first writer clears where the block's memory may
+/// hold earlier ones (`Block::holds_earlier`; the UKL's `<name>_clear` phase, `delta_runs_index_words`).
+pub fn runs_index(bytes: &[u8]) -> core::ops::Range<usize> {
+    let h: RunsHead = word(bytes, BODY_AT);
+    assert_eq!(h.magic, RUNS_MAGIC, "a begun runs block");
+    h.keys_at as usize..BODY_AT + h.len as usize
+}
+
+/// Clears a begun runs block's index (`runs_index`): its first writer's, where its memory may hold earlier bytes.
+pub fn clear_runs_index(bytes: &mut [u8]) {
+    let r = runs_index(bytes);
+    bytes[r].fill(0);
+}
+
 /// Lays an empty runs block out in a write pin's bytes: `cap` rows of `shape`.
 pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
     let l = runs_layout(shape, cap);
@@ -504,6 +519,11 @@ impl<'a> Runs<'a> {
     /// The first place of the last value linked in key `v`'s bucket on column `c` plus one (0: none), when it indexes
     /// `c` by key (`kix_at`): the head of a walk by `key_next`, each a value's first place, of `v` or another key of
     /// its bucket.
+    /// Whether it keeps a key index on column `c` (`key_first` finds a key's places by it).
+    pub fn keyed(&self, c: usize) -> bool {
+        self.head.kix_at.get(c).is_some_and(|&k| k != 0)
+    }
+
     pub fn key_first(&self, c: usize, v: i64) -> Option<u32> {
         let kix = *self.head.kix_at.get(c)?;
         (kix != 0).then(|| word::<u32>(self.bytes, kix as usize + 4 * key_slot(v, self.head.mask)))

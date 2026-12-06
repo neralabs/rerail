@@ -3278,6 +3278,63 @@ fn a_step_that_binds_no_column_a_made_relation_is_looked_up_by_is_priced_as_read
     assert_eq!(lead.as_deref(), Some("used"), "read by their nodes, the relation that binds them leads: {work}");
 }
 
+/// A recheck (`Body::with_head_bound`) has its head's variables bound before its first step (`pre_bits != 0`).
+/// A first join sharing no variable with the head is a cross product over every recheck candidate, not a witness:
+/// discounting it by `witnessed` made `asks_at(p, k) :- sym_at(_, p, k), res(k, q), handed_sym(q)` lead with the
+/// disconnected `handed_sym(q)` (111 k rows × 1,571 candidates = 174.5 M rows) instead of probing `res(k, q)` by `$k`.
+#[test]
+fn a_rechecks_first_disconnected_join_is_priced_as_a_cross_product() {
+    let p = parse(
+        ".decl sym_at(n: node, p: symbol, k: symbol)\n\
+         .decl res(k: symbol, q: symbol)\n\
+         .decl handed_sym(q: symbol)\n\
+         .decl asks_at(p: symbol, k: symbol)\n\
+         asks_at(p, k) :- sym_at(_, p, k), res(k, q), handed_sym(q).\n\
+         .output asks_at\n",
+    )
+    .unwrap();
+    let inputs = Inputs { facts: "main.".into(), stats: "main.".into(), atoms: Some([0; 3]), native: BTreeSet::new(), batch: HashMap::new(), given: None, kept: BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let mut model = Model {
+        shapes: Default::default(),
+        docs_by_shift: false,
+        analysis: Default::default(),
+        stats: Stats::empty_of(&fields),
+        ndv: Default::default(),
+        docof: Default::default(),
+        view_src: Default::default(),
+        inputs: inputs.into(),
+        derived: derived.iter().collect(),
+    };
+    for (rel, rows, ndv) in [
+        ("sym_at", 783_000.0, vec![783_000.0, 500.0, 500.0]),
+        ("res", 172_000.0, vec![100.0, 10_000.0]),
+        ("handed_sym", 1_000.0, vec![1_000.0]),
+    ] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.into_iter().enumerate() {
+            model.ndv.insert((rel, c), n);
+            model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+        }
+    }
+    model.stats.nodes = 1_000_000.0;
+    model.stats.recheck_rows = 1_571.0;
+    let r = p.rule(crate::code_rule_dsl::logic::program_image::RuleId(0)).unwrap();
+    let lits: Vec<_> = r.body().collect();
+    let _plans = KeepPlans::start();
+    let bound = body::nth(&p, 0).with_head_bound();
+    let ((order, work, _), _) = model.plan_rule_reused(fields, &bound, None).unwrap();
+    let lead = lits[order[0].at].atom().map(|a| p.rel_name(a.rel()).to_string());
+    assert_ne!(
+        lead.as_deref(),
+        Some("handed_sym"),
+        "disconnected handed_sym(q) must not lead a recheck with (p, k) bound: order={:?} work={work}",
+        order.iter().map(|s| lits[s.at].atom().map(|a| p.rel_name(a.rel()).to_string())).collect::<Vec<_>>()
+    );
+}
+
 /// Smoking gun 10's cold case (t34, 2026-11-13): with no kept plan, `frag_str` is planned before the guest round
 /// makes `doc_role`'s rows. Empty when priced, `doc_role(d, 7)` first looked as cheap as a row, and `ann_str`
 /// crossed with it read every string per role row (7.1 M rows, none kept). A cross product after relations that

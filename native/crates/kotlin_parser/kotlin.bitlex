@@ -107,11 +107,15 @@ class u3_9e     = 0x80..0xa3
 class punct     = '.' '*' '/' ';' ',' ':' '(' ')' '{' '}' '[' ']' '<' '>' '=' '+' '-' '!' '?' '&' '|' '%' '^' '~' '@' '#' '$' '\\'
 # The bytes a line may start with and go on the line before (the scanner's no semicolon).
 class goes_on   = ',' '.' ':' '*' '%' '>' '<' '=' '{' '[' '(' '?' '|' '&' '/'
+class nul       = 0x00
+class eol       = '\n' '\r'
 
 mask last_byte  = ~next(~empty)
 # The letters' lead bytes, then each of their bytes (`uni`).
+# Note: CJK (`0x4e00..=0x9fff`) and Hangul (`0xac00..=0xd7a3`) are excluded to match
+# tree-sitter-kotlin's compiled parser.c (which only included the First/Last endpoints).
 mask u_lead2    = u_c3 & next(u2_c3) | u_c4 & next(cont) | u_c9 & next(u2_c9) | u_cd & next(u2_cd) | u_ce & next(u2_ce) | u_cf & next(u2_cf) | u_d2 & next(u2_d2)
-mask u_lead3    = u_e3 & (next(u2_81) & next(u3_81, 2) | next(u2_82) & next(u3_82, 2) | next(u2_83) & next(u3_83, 2)) | u_e4 & next(u2_b8) & next(cont, 2) | u_e5 & next(cont) & next(cont, 2) | u_ea & next(u2_b0) & next(cont, 2) | u_ed & (next(u2_ed) & next(cont, 2) | next(u2_9e) & next(u3_9e, 2))
+mask u_lead3    = u_e3 & (next(u2_81) & next(u3_81, 2) | next(u2_82) & next(u3_82, 2) | next(u2_83) & next(u3_83, 2))
 mask uni        = u_lead2 | prev(u_lead2) | u_lead3 | prev(u_lead3) | prev(u_lead3, 2)
 
 # --- Regions -----------------------------------------------------------------------------------
@@ -172,13 +176,16 @@ mask pre_at     = dollar & next(dq) | dollar & next(dollar) & next(dq, 2)
 escape "a `$` outside a string" when code & dollar & ~pre_at
 escape "a string's prefix of three `$`s or more" when code & dollar & next(dollar) & next(dollar, 2)
 
+escape "a NUL byte" when (f_line | f_block | f_chr | f_tick | f_str) & nul
 error "a block comment open at the end of the file" by tokens when f_block & last_byte
 error "a string open at the end of the file" by tokens when f_str & last_byte
 error "a character open at the end of the file" by tokens when f_chr & last_byte
 error "a backtick name open at the end of the file" by tokens when f_tick & last_byte
 # A character or a backtick name over a line is not read (the lean lexer refuses them). A
 # string over a line is: the lean lexer reads it to its quote.
-escape "a character or a backtick name over a line" when (f_chr | f_tick) & lf
+escape "a character or a backtick name over a line" when (f_chr | f_tick) & eol
+escape "an empty character literal" when o_chr & next(sq)
+escape "a character literal with more than one character" when o_chr & (~next(backslash) & ~next(high) & ~next(sq, 2) | next(backslash) & ~next(u_letter, 2) & ~next(sq, 3) | next(backslash) & next(u_letter, 2) & ~next(sq, 7))
 
 # --- Strings -----------------------------------------------------------------------------------
 
@@ -284,20 +291,20 @@ mask solid      = (code | opens) & ~ws
 # A line break after a `;` (and blanks or comments): the `;` was the semicolon.
 mask after_semi = fill(prev(code & semicolon), solid)
 # The line breaks that may end a statement: the semicolon's gap. Its tokens after decide (`semi`).
-mask lf_end     = lf & code & ~after_semi
+mask lf_end     = eol & code & ~after_semi
 # A `}` after a `;`: the `;` closed the line, so the `}` closes as after a line break.
 mask close_at   = lf_end | code & rbrace & (prev(after_semi) | prev(code & semicolon))
 
 # The first token of each line, and the bytes of a line from an `@` or a visibility modifier
 # that starts it (an accessor's, `acc_word`).
-mask line_first = solid & prev(fill(lf & code, solid))
+mask line_first = solid & prev(fill(eol & code, solid))
 # The scanner's semicolon is the line break; before a `;`, the `;` is (`semi`'s `unless before`).
 # A `;` after a line break and a comment (the scanner's semicolon is of no width at the line
 # break, and a `;` takes no statement's place): the lean parser refuses it. Through `code` alone,
 # so the token loop tests it: a region's first byte (`r_first`) is a comment's where it is a `/`,
 # as no string starts with one.
 mask r_first    = ~code & prev(code)
-mask cmt_on_lf  = r_first & slash & prev(fill(lf & code, code & ~ws | r_first))
+mask cmt_on_lf  = r_first & slash & prev(fill(eol & code, code & ~ws | r_first))
 escape "a `;` after a line break and a comment" when code & semicolon & prev(fill(cmt_on_lf, code & ~ws | r_first & ~slash))
 # `get` or `set` first on a line: an accessor, which tree-sitter reads as a declaration of its own
 # after a property's; not read yet.
@@ -419,17 +426,17 @@ skip ws
 # `constructor` on its line (`without semi`), as the lean lexer reads them; annotations may end
 # theirs. A block comment that starts the line before them the scanner reads through, where the
 # grammar does not say yet: refused where the class's rule takes the mark (`refuses taken`).
-mark head_ctor  = lf & code, before "constructor", before "public" | "private" | "internal" | "protected" "constructor" without semi, before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":" | "=" | "constructor" | "public" | "private" | "internal" | "protected"))* nest ("(" to ")" whole) "constructor", before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":" | "=" | "constructor"))* nest ("(" to ")" whole) ending ("public" | "private" | "internal" | "protected") "constructor" without semi,
+mark head_ctor  = eol & code, before "constructor", before "public" | "private" | "internal" | "protected" "constructor" without semi, before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":" | "=" | "constructor" | "public" | "private" | "internal" | "protected"))* nest ("(" to ")" whole) "constructor", before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":" | "=" | "constructor"))* nest ("(" to ")" whole) ending ("public" | "private" | "internal" | "protected") "constructor" without semi,
   refuses taken after ~";" multiline_comment with semi
 # A line break before `by` where a property's delegate or a supertype's may come: the lean
 # lexer's `asi` reads `by` on the next line there (`cx.by`), and ends the statement elsewhere.
-mark by_lf      = lf & code, before "by"
+mark by_lf      = eol & code, before "by"
 # The line break an annotation reads past (`annotation`): `semi`'s, but no semicolon of
 # tree-sitter's scanner (none is valid after an annotation) and no `asi` of the lean parser's:
 # it settles nothing and asks no question, so a comment after the annotation is the next
 # token's node's. Before `semi`, so a level that takes it takes it before it ends at `semi`;
 # taken, it passes `semi`.
-mark ann_lf     = lf & code unless after ";", unless before ";" | "}" | "," | "." | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally" | "by", unless before "else" ~"->", unless before "else" end, passes semi
+mark ann_lf     = eol & code unless after ";", unless before ";" | "}" | "," | "." | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally" | "by", unless before "else" ~"->", unless before "else" end, passes semi
 # A block comment first on the line after a line break where a semicolon may come (not after a
 # `;`): the lean lexer's `asi` reads it through, then decides by the token after it, as `semi`'s
 # questions do at that token (decision 0451), the comment's record holding `semi`'s bit of its
@@ -457,7 +464,7 @@ mark ann_lf     = lf & code unless after ";", unless before ";" | "}" | "," | ".
 #   it is the last before the token, neither dropped nor lost, though a line break is before it.
 # - Before `catch` or `finally`, the scanner inserts a semicolon of no width before the
 #   comment, which the parser of a `try` never asks: the comment is the `try`'s, as any other.
-mark semi       = lf & code unless after ";", unless before ";" | "}" | "," | "." | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally", unless before "else" ~"->", unless before "else" end, end, settles, ends,
+mark semi       = eol & code unless after ";", unless before ";" | "}" | "," | "." | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally", unless before "else" ~"->", unless before "else" end, end, settles, ends,
   drops after ~";" multiline_comment with semi before starting "aew",
   drops unless after multiline_comment before "as" | "where",
   drops unless after multiline_comment before "else" ~"->",
@@ -478,9 +485,9 @@ mark semi_close = close_at unless after ";", before "}", settles, ends
 mark as_open    = empty
 # A token first on its line, with no comment before it there: where a line break after a comment
 # decides at it (`semi`'s `loses since`).
-mark own_line   = solid & prev(fill(lf & code, ~ws))
+mark own_line   = solid & prev(fill(eol & code, ~ws))
 # A line break in the code before a token: the lean parser's `t.nl`.
-mark nl         = lf & code
+mark nl         = eol & code
 # Something between two tokens: a blank or a comment. A token without it touches the token
 # before, as the lean parser's `adjacent(0)` asks.
 mark apart      = ws & code | o_line | o_block
@@ -550,10 +557,15 @@ mark lam_params = tokens "{" (simple_identifier | backtick_name | "in" | "," | "
 # Where it does not hold, the `@` starts a declaration's modifiers. (`get` and `set` are an
 # accessor's only after a property, where this mark is not asked.)
 mark ann_expr   = tokens "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") ~("@" | "." | ":" | "(" | "<" | "::" | "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" | "fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "companion" | "constructor" | "init" | "enum"), unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "get" | "set" "}" | ";" | end, unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "get" | "set" ~";" with semi, unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "get" "(" ")" "=" | "{" | ":", unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "set" "(" (simple_identifier | backtick_name | "@" | ".")* nest ("(" to ")" whole) ending (simple_identifier | backtick_name) ")" "=" | "{" | ":", unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "set" "(" (simple_identifier | backtick_name | "@" | ".")* nest ("(" to ")" whole) ending (simple_identifier | backtick_name) ":" (~(")"))* nest ("(" | "[" to ")" | "]" whole) ")" "=" | "{" | ":"
-mark decl_mod   = tokens after ~("." | "::") "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" | "fun" | "val" | "var" | "class" | "interface" | "object" | "get" | "set" | "companion" | "constructor" | "enum" | "typealias" | "@"
+mark decl_mod   = tokens after ~("." | "::") "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" | "fun" | "val" | "var" | "class" | "interface" | "object" | "companion" | "constructor" | "enum" | "typealias" | "@"
+mark decl_mod   = tokens after ~("." | "::") "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" "get" | "set" without semi
 # An annotation's use-site target (`@get:`), and a file annotation's `@` (`@file:`).
 mark use_site   = tokens after "@" "field" | "property" | "get" | "set" | "receiver" | "param" | "setparam" | "delegate" ":"
 mark file_at    = tokens "@" "file" ":"
+# Chained `<` comparisons (not valid Kotlin) and 5+ stacked prefix operators hit tree-sitter-kotlin's
+# GLR version cap (`MAX_VERSION_COUNT`) on `<` conflicts; refuse them so they fall back to tree-sitter.
+mark lt_chain    = tokens after "<" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<"
+mark deep_prefix = tokens "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--"
 # A list's trailing comma, before its closer.
 mark trail      = tokens "," ")" | ">" | "]" | "}" | "->"
 # An import's `.` before its `*`, where the name's loop of `.`s stops.
@@ -641,6 +653,10 @@ mark recv       = tokens simple_identifier | backtick_name (simple_identifier | 
 # A receiver's `.` that is not its last: another `.`, a type argument or a `,` follows its name.
 # The receiver's loop of names goes on there.
 mark dotted     = tokens "." simple_identifier | backtick_name "." | "<" | ">" | ","
+# `(a)` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
+# `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
+# on `)`, never `parenthesized_expression` (forming either a destructuring declaration or an ERROR).
+mark paren_destr = tokens "(" simple_identifier | backtick_name ")"
 
 tree kotlin {
   node source_file whole padded = (file_at file_annotation semi)* [package_header] [import_list] (statement (semi | ';'))*
@@ -660,7 +676,7 @@ tree kotlin {
 
   # --- Statements --------------------------------------------------------------------------------
 
-  choice statement nested = declaration | lab_loop label (for_statement | while_statement | do_while_statement) | for_statement | while_statement | do_while_statement | assignment | expression [assign_tail]
+  choice statement nested = paren_destr refused | declaration | lab_loop label (for_statement | while_statement | do_while_statement) | for_statement | while_statement | do_while_statement | assignment | expression [assign_tail]
   # Statements in a block: a line break between them, and before the `}` if it likes.
   node statements nested = statement (semi statement | ';' [statement])* [semi_close]
   choice block          = '{' [statements] '}'
@@ -673,7 +689,10 @@ tree kotlin {
   node directly_assignable_expression = name
   choice assignment_operator = '=' | '+=' | '-=' | '*=' | '/=' | '%='
   # `a.b = …`, `a[i] += …`: the navigations and indexings read so far, the target's, flat.
-  choice assign_tail    = wrap assignment _ reread assignable assignment_operator expression
+  # First check the expression's root kind (`assignable_root`) so non-assignable expressions
+  # such as `infix_expression` (`a b c = 1`) are refused before `root as` retags the root.
+  choice assign_tail    = reread assignable_root wrap assignment _ reread assignable assignment_operator expression
+  reading assignable_root = keep navigation_expression indexing_expression postfix_expression parenthesized_expression simple_identifier soft_name
   reading assignable    = root as directly_assignable_expression, navigation_expression gone, indexing_expression gone, postfix_expression gone,
                           keep simple_identifier soft_name navigation_suffix indexing_suffix call_expression parenthesized_expression this_expression '!!' '++' '--'
 
@@ -840,7 +859,7 @@ tree kotlin {
   choice check_op       = is_split is_head (wrap navigation_expression _ navigation_suffix)+
                         | wrap check_expression _ ['!'] ('in' check_operand | 'is' type)
   choice is_head        = wrap check_expression _ ['!'] 'is' as_name
-  choice cmp_op         = wrap comparison_expression _ (('<' | ge '>' merge '>=' '=' | '<=') cmp_operand | '>' (as_open split_operand | cmp_operand))
+  choice cmp_op         = wrap comparison_expression _ ('<' (lt_chain refused | cmp_operand) | (ge '>' merge '>=' '=' | '<=') cmp_operand | '>' (as_open split_operand | cmp_operand))
   choice eq_op          = wrap equality_expression _ ('==' | '!=' | '===' | '!==') eq_operand
   choice conj_op        = wrap conjunction_expression _ '&&' conj_operand
   choice disj_op        = wrap disjunction_expression _ '||' disj_operand
@@ -861,7 +880,7 @@ tree kotlin {
 
   # An operand: a prefix operation, or a primary and its postfix operations, as the lean parser's
   # `unary` and `postfix`. No generic call: the operator loop reads it (`gen_op`).
-  choice unary_tight nested = prefix_expression | primary_tight (postfix_op | unless no_lambda lambda_call)*
+  choice unary_tight nested = deep_prefix refused | prefix_expression | primary_tight (postfix_op | unless no_lambda lambda_call)*
   # A prefix operator's operand: the postfix operations, no generic call (the lean parser's
   # `expr(PREFIX)`): the loop reads one over the prefix (`-h<T>()` is `call(prefix(-, h), <T>())`).
   node prefix_expression = ('!' | '-' | '+' | '++' | '--') unary_tight | ann_expr annotation expression | label_at label expression | lab_lam label expression
@@ -1046,6 +1065,6 @@ tree kotlin {
   # Every mark a rule takes is asked only where a rule takes it, as the lean parser asks each
   # question where it branches (decision 0492). Not hidden: `generic`, where a `<` that opens type
   # arguments no rule reads refuses the file.
-  hidden enum_k nq w_guard anon_fn anon_sfn as_open nl apart own_line this_at jump_at as_q as_split is_split qdot ge sfx recv dotted fn_recv semi ann_lf semi_close head_ctor named cref trail lam_params lam_bare blk use_site file_at real ann_expr decl_mod wild obj_lit ft_dot_at enum_class fun_iface acc by_lf fn_paren ty_susp ds_susp cp_mod pm tpm imp_same
+  hidden enum_k nq w_guard anon_fn anon_sfn as_open nl apart own_line this_at jump_at as_q as_split is_split qdot ge sfx recv dotted fn_recv semi ann_lf semi_close head_ctor named cref trail lt_chain deep_prefix paren_destr lam_params lam_bare blk use_site file_at real ann_expr decl_mod wild obj_lit ft_dot_at enum_class fun_iface acc by_lf fn_paren ty_susp ds_susp cp_mod pm tpm imp_same
   extra line_comment multiline_comment
 }

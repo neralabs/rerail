@@ -949,6 +949,7 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
+        let has_e = buf.len() >= g17::HEAD && buf.starts_with(MAGIC17) && u32_at(buf, g17::E_AT) != 0;
         let buf = &buf[..g17::home_end(buf)];
         let (end, blocks) = if buf.starts_with(MAGIC17) {
             g17::end_and_blocks(buf)?
@@ -965,7 +966,8 @@ impl<'a> StoredPresence<'a> {
         if end > buf.len() {
             return None;
         }
-        let at = presence::find(buf, end, blocks).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
+        let found = if has_e { presence::find_before_e(buf, end, blocks) } else { presence::find(buf, end, blocks) };
+        let at = found.ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
         Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
     }
@@ -1179,16 +1181,37 @@ impl Written {
             Written::F16(t) => (&mut t.buf, &mut t.p),
             Written::F16Z(t) => (&mut t.buf, &mut t.p),
             // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
-            // lays it with the presence where it is given `lay`).
+            // lays it with the presence where it is given `lay`). Where an E/granule list already sits after the
+            // presence (`E_AT`), relocate it after the newly laid index so `presence::find` sees the index.
             Written::F17(t) => {
-                if t.presence_bytes().is_none() || t.aux_bytes().is_some() {
+                let Some((pres_at, pres_end)) = t.presence_range() else {
+                    return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
+                };
+                if t.aux_bytes().is_some() {
                     return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
                 }
                 crate::aux_index::AuxIndex::read(aux)?;
-                let mut v = t.bytes().to_vec();
-                let at = presence::aux_at(t.bytes().len() - t.presence_bytes().map_or(0, <[u8]>::len), v.len());
+                let old_e = t.e_at();
+                let mut v = t.bytes()[..pres_end].to_vec();
+                let at = presence::aux_at(pres_at, pres_end);
                 v.resize(at, 0);
                 v.extend_from_slice(aux);
+                if old_e != 0 {
+                    let new_e = v.len().next_multiple_of(8);
+                    v.resize(new_e, 0);
+                    v.extend_from_slice(&t.bytes()[old_e..]);
+                    let delta = u32::try_from(new_e.checked_sub(old_e).ok_or("E list moved backwards")?)
+                        .map_err(|_| "format 17 E list offset overflow")?;
+                    for off in [0usize, 4, 8, 12, 16] {
+                        let cur = u32_at(&v, new_e + off);
+                        if off < 16 || cur != 0 {
+                            let next = cur.checked_add(delta).ok_or("format 17 E list offset overflow")?;
+                            v[new_e + off..new_e + off + 4].copy_from_slice(&next.to_le_bytes());
+                        }
+                    }
+                    let new_e32 = u32::try_from(new_e).map_err(|_| "format 17 E list offset overflow")?;
+                    v[g17::E_AT..g17::E_AT + 4].copy_from_slice(&new_e32.to_le_bytes());
+                }
                 *t = g17::Tape17::from_bytes(&v)?;
                 return Ok(());
             }
@@ -1288,7 +1311,7 @@ pub mod presence {
     }
 
     /// The bytes of the presence at `at` in the home `buf`, from its header (`HEAD`, its words, its faults).
-    fn len_at(buf: &[u8], at: usize) -> u64 {
+    pub(super) fn len_at(buf: &[u8], at: usize) -> u64 {
         let w = |k: usize| u64::from(u32_at(buf, at + 4 * k));
         HEAD as u64 + 8 * (w(0) + w(1)) * w(2) + 4 * w(3)
     }
@@ -1298,7 +1321,17 @@ pub mod presence {
     /// or one more than the blocks, then, where the home holds one, its auxiliary index (`aux_at`), whose header and
     /// directory are checked (`AuxIndex::read`). An auxiliary index is laid only after a presence.
     pub(super) fn find(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
-        if buf.len() == end {
+        find_in(buf, end, blocks, false)
+    }
+
+    /// [`find`] over the prefix of a format 17 home before its 8-byte-aligned E/granule list (`E_AT`), permitting
+    /// 0..7 zero alignment bytes after the presence or auxiliary index.
+    pub(super) fn find_before_e(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
+        find_in(buf, end, blocks, true)
+    }
+
+    fn find_in(buf: &[u8], end: usize, blocks: usize, padded_to_8: bool) -> Result<(usize, usize), String> {
+        if buf.len() == end || (padded_to_8 && end <= buf.len() && end.next_multiple_of(8) == buf.len() && buf[end..].iter().all(|&b| b == 0)) {
             return Ok((0, 0));
         }
         let at = at(end);
@@ -1313,7 +1346,7 @@ pub mod presence {
             return Err(bad());
         }
         let past = past as usize;
-        if past == buf.len() {
+        if past == buf.len() || (padded_to_8 && past.next_multiple_of(8) == buf.len() && buf[past..].iter().all(|&b| b == 0)) {
             return Ok((at, 0));
         }
         let aux = aux_at(at, past);
@@ -1321,7 +1354,8 @@ pub mod presence {
             return Err(bad());
         }
         let index = crate::aux_index::AuxIndex::read(&buf[aux..]).map_err(|e| format!("a tape's auxiliary index in its home: {e}"))?;
-        if aux + index.extent() != buf.len() {
+        let aux_end = aux + index.extent();
+        if aux_end != buf.len() && !(padded_to_8 && aux_end <= buf.len() && aux_end.next_multiple_of(8) == buf.len() && buf[aux_end..].iter().all(|&b| b == 0)) {
             return Err("a tape's home with bytes past its auxiliary index".into());
         }
         Ok((at, aux))
@@ -3115,6 +3149,57 @@ mod tests {
         }
     }
 
+    /// The model's spans, codes and links against every CPU reader. The compiled reads take a
+    /// separate rolling cache for 16z. The same trees can be run on a device (below).
+    #[test]
+    #[ignore = "seeded reader parity; run by name"]
+    fn generated_trees_match_the_rust_and_compiled_readers() {
+        let jit = rerail_clif::jit::Reads::new();
+        generated_tapes(|d, lang, number, image| {
+            if let Written::F16Z(z) = image {
+                let cache = ZCache::of([z]);
+                let reader = z.reader(lang, Some(&cache)).unwrap();
+                same(d, &reader, number);
+                let jit_cache = ZCache::of([z]);
+                let view = jit_cache.view_for(&z.view(lang).unwrap());
+                same_reads(&jit, &reader, z.as_bytes(), &view, jit_cache.at());
+            } else {
+                let reader = image.reader(lang).unwrap();
+                same(d, &reader, number);
+                let view = view_in_place(image.as_bytes(), lang).unwrap();
+                same_reads(&jit, &reader, image.as_bytes(), &view, std::ptr::null());
+            }
+        });
+    }
+
+    fn generated_tapes(mut check: impl FnMut(&crate::aux_index::sample::Doc, &Lang, &[u32], &Written)) {
+        use crate::aux_index::sample::Doc;
+        let count = std::env::var("RERAIL_FUZZ_TREES").map_or(64, |v| v.parse::<u32>().unwrap());
+        assert!(count > 0);
+        let sizes = [1, 11, 12, 13, 31, 32, 33, 63, 64, 65, 255, 256, 257, Z - 1, Z, Z + 1, 2 * Z + 1];
+        let trees: Box<dyn Iterator<Item = Doc>> = match Doc::fuzz_corpus() {
+            Some(trees) => Box::new(trees.into_iter()),
+            None => Box::new((0..count).map(|seed| Doc::generated(seed, sizes[seed as usize % sizes.len()]))),
+        };
+        let mut nodes = 0;
+        let mut trees_checked = 0;
+        for d in trees {
+            trees_checked += 1;
+            nodes += d.len();
+            let lang = lang_of(&d.table);
+            let number = numbers(&lang, &d.table).unwrap();
+            for name in ["16", "16z", "17", "17p", "17l", "17b"] {
+                let format = crate::Format::parse(name).unwrap();
+                let image = write_present(&lang, d.len(), &d.source, crate::newlines::Terminators::Lf, 0, format, |i| {
+                    let (code, start, end, subtree_end) = d.nodes[i];
+                    Node { number: number[code as usize], start, end, subtree_end }
+                }).unwrap();
+                check(&d, &lang, &number, &image);
+            }
+        }
+        eprintln!("{trees_checked} trees, {nodes} nodes, six tape layouts");
+    }
+
     /// The CLIF reads (decision 0310) read every node as this crate's readers do: format 16 with every side list
     /// in use, and 16z; the format's numbers they are written for are this crate's.
     #[test]
@@ -3879,7 +3964,6 @@ mod tests {
     /// `<ukl/reads/tape.h>` reads 16; `tape_z.h` reads both. Without a device it passes, saying so.
     #[test]
     fn the_device_reads_read_every_node_as_the_crate_does() {
-        use rerail_clif::view::cache;
         if rerail_gpu::shared::get().is_none() {
             eprintln!("no device: the reads as UKL did not run");
             return;
@@ -3911,7 +3995,12 @@ mod tests {
         }
         // 16z: the tape, then its cache (each block decoded once into it), passed by its offset.
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
-        let mut view = z.view(&lang).unwrap();
+        device_reads_z(z_reads, &z, &lang);
+    }
+
+    fn device_reads_z(z_reads: &rerail_gpu::kernels::Program, z: &Tape16Z, lang: &Lang) {
+        use rerail_clif::view::cache;
+        let mut view = z.view(lang).unwrap();
         let blocks = z.p.block_count() as u32;
         let spec = cache::Spec::new(3, blocks + 1, view.columns[3] as usize);
         let at = z.as_bytes().len().next_multiple_of(64);
@@ -3919,7 +4008,23 @@ mod tests {
         bytes.resize(at + spec.bytes(), 0);
         spec.init(&mut bytes[at..]).unwrap();
         (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
-        same_device_reads(z_reads, "16z, tape_z.h", &z.reader(&lang, Some(&ZCache::of([&z]))).unwrap(), &bytes, &view, at);
+        same_device_reads(z_reads, "16z, tape_z.h", &z.reader(lang, Some(&ZCache::of([z]))).unwrap(), &bytes, &view, at);
+    }
+
+    #[test]
+    #[ignore = "generated reader parity on a compute device"]
+    fn generated_trees_match_the_device_readers() {
+        assert!(rerail_gpu::shared::get().is_some(), "this campaign requires a device");
+        let (name, text) = super::device_reads_kernel("tape_z.h");
+        let program = rerail_gpu::kernels::program(&name, &text).unwrap();
+        generated_tapes(|_, lang, _, image| match image {
+            Written::F16Z(z) => device_reads_z(program, z, lang),
+            _ => {
+                let view = view_in_place(image.as_bytes(), lang).unwrap();
+                let reader = image.reader(lang).unwrap();
+                same_device_reads(program, reader.format(), &reader, image.as_bytes(), &view, 0);
+            }
+        });
     }
 
     /// Decision 0353 step 4b: a rolling cache shared by threads (`view::cache`, its stamps checked after each read)
