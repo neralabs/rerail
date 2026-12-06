@@ -1434,8 +1434,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                     Lit::Atom(a) if a.neg() && v.rel_name(a.rel()) == "guest_of" && is_neg_guest_check(v, a) => {
                         guard.require_host = true;
                     }
-                    Lit::Atom(a) if a.neg() && v.rel_name(a.rel()) == "host_node" => {
-                        guard.require_host = true;
+                    Lit::Atom(a) if a.neg() && matches!(v.rel_name(a.rel()), "ann_host" | "host_node") => {
+                        // Already ignored on host batches in `plan_body`.
                     }
                     Lit::Cmp { l: lhs, op: CmpOp::Lt, r: TermRef::Int(lim) }
                         if matches!(lhs, TermRef::Call(f, _) if v.text(f) == "doc") =>
@@ -1499,14 +1499,17 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         }
     }
 
-    // Static topological cardinality estimates (`1..=100`) per relation so `lit_cost` prefers starting joins from
-    // sparse relations (e.g., `first_for` ~15, `tp_owner` ~15) instead of identifier-sized relations (`nameref` ~80)!
-    let mut rel_est_card: Vec<u32> = vec![35; rels.len()];
     let mut is_global_ext = vec![false; rels.len()];
     for ext in &externals {
         if ext.doc_col.is_none() && ext.node_col.is_none() {
             is_global_ext[ext.rel_id] = true;
         }
+    }
+
+    // Static topological cardinality estimates (`1..=100`) per relation so `lit_cost` prefers starting joins from
+    // sparse relations (e.g., `first_for` ~15, `tp_owner` ~15) instead of identifier-sized relations (`nameref` ~80)!
+    let mut rel_est_card: Vec<u32> = vec![35; rels.len()];
+    for ext in &externals {
         rel_est_card[ext.rel_id] = if matches!(
             ext.name.as_str(),
             "doc" | "pkg" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field"
@@ -1581,12 +1584,14 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         }
 
         if !is_rec {
+            let active_rules: Vec<RuleRef<'_>> =
+                scc_rules.into_iter().filter(|r| !rule_reads_pos_host_node(v, *r)).collect();
             // Identity-alias elimination: if a non-exit single-head SCC has exactly one active rule
             // `A(v0, ..., vk) :- B(v0, ..., vk)` with identical column schema and no extra filters, alias
             // `A` directly to `B` and skip materializing millions of copied rows (e.g., `wstart` <- `wstart_tape`)!
-            if scc_ids.len() == 1 && !rels[scc_ids[0]].is_exit && scc_rules.len() == 1 {
+            if scc_ids.len() == 1 && !rels[scc_ids[0]].is_exit && active_rules.len() == 1 {
                 let rid = scc_ids[0];
-                let rule = scc_rules[0];
+                let rule = active_rules[0];
                 let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
                 let mut hvars: Vec<Slot> = Vec::with_capacity(hargs.len());
                 let mut distinct_vars = true;
@@ -1616,8 +1621,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                     }
                 }
             }
-            let mut compiled = Vec::with_capacity(scc_rules.len());
-            for rule in scc_rules {
+            let mut compiled = Vec::with_capacity(active_rules.len());
+            for rule in active_rules {
                 compiled.push(
                     compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
                         .map_err(|e| (Some(rule.head().rel()), e))?,
@@ -2982,7 +2987,7 @@ fn lit_cost(
                                     }
                                 }
                             }
-                            Some(if has_bvar && all_doc_path { 55 } else { 42 })
+                            Some(if has_bvar && all_doc_path { 65 } else { 52 })
                         } else {
                             Some(120 + cart_pen)
                         }

@@ -101,6 +101,9 @@ pub(super) fn cone_gpu_fraction() -> f32 {
 }
 
 pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassExecutor {
+    if cone_capture_on() {
+        return rerail_class_exec::ClassExecutor::declining();
+    }
     let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
     ce.allow_requests = allow_requests;
     ce.gpu_fraction = cone_gpu_fraction();

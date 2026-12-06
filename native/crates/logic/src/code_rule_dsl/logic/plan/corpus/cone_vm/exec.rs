@@ -758,6 +758,15 @@ fn run_keyed_walk(
                 return false;
             }
             if let Some(g) = &st.shared_global {
+                if cols.len() == 2 {
+                    let Some(a) = to_global_val(row[cols[0]], g.cols[0], n_const, syms, &g.syms) else {
+                        return false;
+                    };
+                    let Some(b) = to_global_val(row[cols[1]], g.cols[1], n_const, syms, &g.syms) else {
+                        return false;
+                    };
+                    return g.store.contains_2(a, b);
+                }
                 for (i, &wc) in cols.iter().enumerate() {
                     let Some(gv) = to_global_val(row[wc], g.cols[i], n_const, syms, &g.syms) else {
                         return false;
@@ -2158,8 +2167,8 @@ fn eval_step(
                     return;
                 }
                 if g.store.width == 0 {
-                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
-                    return;
+                    pc += 1;
+                    continue;
                 }
                 let w = g.store.width;
                 let n_const = cone.const_strs.len();
@@ -2241,7 +2250,8 @@ fn eval_step(
                         g.store.contains_exact(&v)
                     };
                     if hit {
-                        eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                        pc += 1;
+                        continue;
                     }
                     return;
                 }
@@ -2453,7 +2463,8 @@ fn eval_step(
                     false
                 };
                 if !exists {
-                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                    pc += 1;
+                    continue;
                 }
                 return;
             }
