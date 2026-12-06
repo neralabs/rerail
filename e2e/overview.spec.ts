@@ -178,7 +178,7 @@ test("redrawing Overview does not undo a History link", async ({ page, rerail })
 
   await expect(page).toHaveURL(/#history$/u);
   await expect(content(page)).toHaveAttribute("data-view", "history");
-  await expect(rangeButton(page, 9999)).toHaveAttribute("aria-pressed", "true");
+  await expect(content(page).locator('.rangectl button[data-i="9999"]')).toHaveAttribute("aria-pressed", "true");
 
   await page.goBack();
   await expect(content(page)).toHaveAttribute("data-view", "overview");
