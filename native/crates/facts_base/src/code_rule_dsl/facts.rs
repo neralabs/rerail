@@ -23,6 +23,8 @@ pub mod producers;
 pub mod propagate;
 /// Rows in blocks the CPU and GPU read in place (decision 0325): setfix's relations' and the vtab's `Relation`'s.
 pub mod rows;
+/// Zero-copy `Source` adapter over committed `rerail_blocks::layer::Layer` blocks (decision 0736, Option A).
+pub mod layer_source;
 // cratify: `set_census` is rerail-transducer's (it mounts it)
 #[allow(dead_code)]
 pub mod vtab;

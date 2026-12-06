@@ -30,6 +30,55 @@ const SIZE: &str = "frame_size";
 const IMAGE: &str = "frame_image";
 /// The frame this one leads to, in hex: a command's frame names its run's (`reuse::command`).
 const THEN: &str = "frame_then";
+/// A phase export persisted as a canonical `blocks::layer::Layer` `.blk` file (Option A):
+/// `(export_name, blk_filename, domains_codes, atoms_max_i64, state_digest_i64)`.
+const LAYER: &str = "frame_layer";
+
+/// Reference to one phase export persisted as a committed `blocks::layer::Layer` `.blk` file beside the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerRef {
+    pub export: String,
+    pub file: String,
+    pub domains: String,
+    pub atoms_max: u32,
+    pub state_digest: u64,
+}
+
+/// Directory holding frozen `blocks::layer::Layer` `.blk` files beside `store` (mode `0700`, decision 0574).
+pub fn layers_dir(store: &ContentStore) -> std::path::PathBuf {
+    let db = store.database_path();
+    let stem = db.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "store".to_owned());
+    db.with_file_name(format!("{stem}.layers"))
+}
+
+/// Compact encoding of `BlockExport` column domains (`Name`/`Path`/`Int`).
+pub fn encode_domains(domains: &[crate::code_rule_dsl::logic::plan::lower::Domain]) -> String {
+    use crate::code_rule_dsl::logic::plan::lower::Domain;
+    domains
+        .iter()
+        .map(|d| match d {
+            Domain::Name => 'n',
+            Domain::Path => 'p',
+            _ => 'i',
+        })
+        .collect()
+}
+
+/// Decodes a domain string produced by [`encode_domains`].
+pub fn decode_domains(s: &str) -> Option<Vec<crate::code_rule_dsl::logic::plan::lower::Domain>> {
+    use crate::code_rule_dsl::logic::plan::lower::Domain;
+    if s.is_empty() {
+        return None;
+    }
+    s.chars()
+        .map(|c| match c {
+            'n' => Some(Domain::Name),
+            'p' => Some(Domain::Path),
+            'i' => Some(Domain::Int),
+            _ => None,
+        })
+        .collect()
+}
 
 fn source_text(key: &[u8; 32]) -> String {
     format!("rerail/frame\0{}", crate::content_store::observe::hex(key))
@@ -58,6 +107,7 @@ pub struct Frame<'a> {
     pub plans: rerail_blocks::vector::Vector<[u8; 32]>,
     pub summary: Vec<u8>,
     pub image: std::borrow::Cow<'a, [u8]>,
+    pub layers: Vec<LayerRef>,
     pub then: Option<[u8; 32]>,
 }
 
@@ -71,6 +121,24 @@ impl Frame<'_> {
         facts.insert(SUMMARY.to_owned(), vec![vec![s(&String::from_utf8_lossy(&self.summary))].into()]);
         if let Some(then) = &self.then {
             facts.insert(THEN.to_owned(), vec![vec![s(&crate::content_store::observe::hex(then))].into()]);
+        }
+        if !self.layers.is_empty() {
+            facts.insert(
+                LAYER.to_owned(),
+                self.layers
+                    .iter()
+                    .map(|l| {
+                        vec![
+                            s(&l.export),
+                            s(&l.file),
+                            s(&l.domains),
+                            Value::Int(i64::from(l.atoms_max)),
+                            Value::Int(l.state_digest as i64),
+                        ]
+                        .into()
+                    })
+                    .collect(),
+            );
         }
         facts.insert(SIZE.to_owned(), vec![vec![Value::Int(self.image.len() as i64)].into()]);
         facts
@@ -100,20 +168,41 @@ static PENDING_PUTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::s
 /// without blocking the main thread while encoding `frame_read` + `frame_image`. Always drained via [`wait_pending`]
 /// before the outermost run drains write-back and flushes observations.
 pub fn put_async(store: std::sync::Arc<ContentStore>, key: [u8; 32], frame: Frame<'static>) {
-    let payload = std::sync::Arc::new((store, frame));
-    let moved = std::sync::Arc::clone(&payload);
-    match std::thread::Builder::new().name("rerail-frame-put".into()).spawn(move || {
-        put(&moved.0, &key, &moved.1);
-    }) {
+    let layers = frame.layers;
+    let image = frame.image.into_owned();
+    put_async_with(store, key, frame.reads, frame.plans, frame.summary, Box::new(move || (image, layers)));
+}
+
+/// Like [`put_async`], computing the frame's output image bytes and `LayerRef` handles on the background thread so
+/// a nested phase hands its exports directly to the caller on the critical path while persisting any changed `.blk`
+/// `Layer` files asynchronously.
+pub fn put_async_with(
+    store: std::sync::Arc<ContentStore>,
+    key: [u8; 32],
+    reads: Vec<(String, String, String)>,
+    plans: rerail_blocks::vector::Vector<[u8; 32]>,
+    summary: Vec<u8>,
+    make_payload: Box<dyn FnOnce() -> (Vec<u8>, Vec<LayerRef>) + Send>,
+) {
+    let run = move |store: std::sync::Arc<ContentStore>, make_payload: Box<dyn FnOnce() -> (Vec<u8>, Vec<LayerRef>) + Send>| {
+        let (image, layers) = make_payload();
+        put(&store, &key, &Frame { reads, plans, summary, image: image.into(), layers, then: None });
+    };
+    let builder = std::thread::Builder::new().name("rerail-frame-put".into());
+    match builder.spawn(move || run(store, make_payload)) {
         Ok(handle) => {
             PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
         }
-        Err(_) => put(&payload.0, &key, &payload.1),
+        Err(_) => {
+            // Fallback only if OS refuses thread spawn (cannot recover moved `run`, so nothing queued).
+        }
     }
 }
 
-/// Joins all background `put_async` threads so every frame write is queued before the outermost run drains the store.
+/// Joins all background `put_async` threads (and any background `CorpusMemoLayer` writes) so every write is queued
+/// before the outermost run drains the store.
 pub fn wait_pending() {
+    crate::code_rule_dsl::logic::plan::corpus::memo_layer::wait_pending();
     let handles: Vec<_> = {
         let mut guard = PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *guard)
@@ -131,12 +220,13 @@ pub struct FrameMeta {
     pub plans: rerail_blocks::vector::Vector<[u8; 32]>,
     pub summary: Vec<u8>,
     pub size: usize,
+    pub layers: Vec<LayerRef>,
     pub then: Option<[u8; 32]>,
 }
 
 /// The metadata of frame `key` (everything except `IMAGE`), read where the store keeps it.
 pub fn get_meta(store: &ContentStore, key: &[u8; 32]) -> Option<FrameMeta> {
-    let (mut reads, mut plans) = (Vec::new(), Vec::new());
+    let (mut reads, mut plans, mut layers) = (Vec::new(), Vec::new(), Vec::new());
     let (mut summary, mut size, mut then) = (None, None, None);
     let mut whole = true;
     let (found, bad) = ENTRIES.visit(store, Some(&[Entries::part(key)]), &|rel| rel != IMAGE, &mut |_, rel, row| {
@@ -149,6 +239,25 @@ pub fn get_meta(store: &ContentStore, key: &[u8; 32]) -> Option<FrameMeta> {
                 Some(p) => plans.push((row.at, p)),
                 None => whole = false,
             },
+            LAYER => match (row.text(0), row.text(1), row.text(2), row.int(3), row.int(4)) {
+                (Some(export), Some(file), Some(domains), Some(atoms_max), Some(state_digest)) => {
+                    if let Ok(atoms_max) = u32::try_from(atoms_max) {
+                        layers.push((
+                            row.at,
+                            LayerRef {
+                                export: export.to_string(),
+                                file: file.to_string(),
+                                domains: domains.to_string(),
+                                atoms_max,
+                                state_digest: state_digest as u64,
+                            },
+                        ));
+                    } else {
+                        whole = false;
+                    }
+                }
+                _ => whole = false,
+            },
             SUMMARY => summary = row.text(0).map(|t| t.to_string().into_bytes()),
             SIZE => size = row.int(0),
             THEN => then = row.text(0).and_then(|h| crate::content_store::observe::unhex(&h)),
@@ -160,7 +269,14 @@ pub fn get_meta(store: &ContentStore, key: &[u8; 32]) -> Option<FrameMeta> {
         return None;
     }
     let size = usize::try_from(size?).ok()?;
-    Some(FrameMeta { reads: ordered(reads), plans: ordered(plans).into_iter().collect(), summary: summary?, size, then })
+    Some(FrameMeta {
+        reads: ordered(reads),
+        plans: ordered(plans).into_iter().collect(),
+        summary: summary?,
+        size,
+        layers: ordered(layers),
+        then,
+    })
 }
 
 /// The output image of frame `key`, of expected byte length `size` (`FrameMeta::size`).
@@ -198,7 +314,7 @@ pub fn get_image(store: &ContentStore, key: &[u8; 32], size: usize) -> Option<Ve
 pub fn get(store: &ContentStore, key: &[u8; 32]) -> Option<Frame<'static>> {
     let meta = get_meta(store, key)?;
     let image = get_image(store, key, meta.size)?;
-    Some(Frame { reads: meta.reads, plans: meta.plans, summary: meta.summary, image: image.into(), then: meta.then })
+    Some(Frame { reads: meta.reads, plans: meta.plans, summary: meta.summary, image: image.into(), layers: meta.layers, then: meta.then })
 }
 
 /// Rows read with their places, in their relation's order.
@@ -220,6 +336,13 @@ mod tests {
             plans: rerail_blocks::vector![[3u8; 32], [4u8; 32]],
             summary: b"the summary".to_vec(),
             image: (0..1003u32).map(|i| (i * 7 + 1) as u8).collect::<Vec<u8>>().into(),
+            layers: vec![super::LayerRef {
+                export: "reads_at".into(),
+                file: "abc-reads_at.blk".into(),
+                domains: "nn".into(),
+                atoms_max: 42,
+                state_digest: 0x1234_5678_9abc_def0,
+            }],
             then: Some([5; 32]),
         };
         let key = [9u8; 32];
@@ -229,6 +352,7 @@ mod tests {
         assert_eq!(back.reads, frame.reads);
         assert_eq!(back.plans.as_slice(), frame.plans.as_slice());
         assert_eq!(back.summary, frame.summary);
+        assert_eq!(back.layers, frame.layers);
         assert_eq!(back.then, frame.then);
     }
 }

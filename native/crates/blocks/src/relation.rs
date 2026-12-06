@@ -994,6 +994,9 @@ impl RelationW for Relation {
 
     unsafe fn try_reserve_index_cap(&self, block: &Block, cols: &[u16], n: u32, cap: usize) -> Option<IndexRoom> {
         assert!(!cols.is_empty() && cols.len() <= MAX_KEY, "a key of {} columns", cols.len());
+        if !block.is_writable() {
+            return None;
+        }
         // SAFETY: the caller's: this relation's descriptor is ours to change.
         unsafe {
             // Chunks the block's free list takes back when the index is forgotten (`forget_indexes`). Its buckets
@@ -1789,6 +1792,11 @@ impl<'a> View<'a> {
         View { chain: self.chain.map(|s| s.counted(reads)), ..self }
     }
 
+
+    /// A trace's state as the floor reads it (`chain`): `None` for a relation's view.
+    pub fn floor(&self) -> Option<rerail_delta_core::trace::State<'a>> {
+        self.chain
+    }
 
     /// Whether it is a trace's state (`chain`).
     #[inline]

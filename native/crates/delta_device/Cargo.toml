@@ -26,7 +26,8 @@ rerail-delta-device = { path = ".", features = ["test-hooks"] }
 # The CPU device's Rust of the programs (`the_cpu_programs_rust_is_the_checked_in_one`): written by the vector path's
 # Rust (`group_rust`), checked in to `rerail-ukl-rust`'s `delta`, by the digest its device finds them by.
 rerail-ukl-vec = { path = "../ukl_vec", features = ["test-hooks"] }
+# The UKL library's preprocessor and its headers: the delta headers checked in their programs' context
+# (`every_delta_header_is_opencl_c_1_2_in_its_program`).
+rerail-ukl = { path = "../ukl", features = ["test-hooks"] }
 # The sample operations' twins: the references the UKL versions are checked against.
 rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }
-# The OpenCL gate of the delta headers (`ukl/delta/`) after this crate's prelude (`the_delta_headers_are_opencl_c_1_2`).
-rerail-ukl = { path = "../ukl", features = ["test-hooks"] }

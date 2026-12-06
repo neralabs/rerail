@@ -9,6 +9,17 @@ fn production(pattern: &str) -> &'static str {
 }
 
 #[test]
+fn oversized_regex_is_refused_within_nfa_limit() {
+    let err = lower(&Source::regex(r"(?:\w{1000}){1000}"), Domain::ANY)
+        .expect_err("oversized bounded-repetition regex must be refused");
+    assert!(
+        err.0.contains("size limit"),
+        "expected size-limit error, got: {}",
+        err.0
+    );
+}
+
+#[test]
 fn productions_take_the_cheapest_exact_plan() {
     assert_eq!(production("(?s).*"), "always");
     assert_eq!(production(""), "always");

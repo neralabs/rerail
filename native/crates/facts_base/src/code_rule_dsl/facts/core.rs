@@ -908,6 +908,14 @@ impl<'a> FactsIn<'a> {
         }
         on_tape!(self, |t| t.table().len())
     }
+    /// Stable address of this tape's immutable `CodeTable` (shared across every file of the same language), for
+    /// caching per-code derived metadata once per language instead of per document.
+    pub fn code_table_key(&self) -> usize {
+        if self.tape.is_none() {
+            return 0;
+        }
+        on_tape!(self, |t| t.table() as *const _ as usize)
+    }
     /// Code `code`'s kind atom and field: what `kind` and `field` answer for a node of that code (the views' derived
     /// table of the tape's codes, decision 0353 step 4c).
     pub fn code_entry(&self, code: u32) -> (u32, u16) {
@@ -1021,6 +1029,21 @@ impl<'a> FactsIn<'a> {
         on_tape!(self, |t| {
             for r in t.preorder_kept(0, pass) {
                 visit(r.id, r.code, r.end, r.start, r.stop);
+            }
+        });
+    }
+    /// Visits every node in preorder using the tape's SIMD group reader, passing `(id, code, start, stop, parent)`
+    /// (`parent == NONE` at the root).
+    pub fn preorder_all_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(0, pass) {
+                visit(r.id, r.code, r.start, r.stop, r.parent);
             }
         });
     }

@@ -178,7 +178,10 @@ pub fn decode(src: &[u8], at: usize) -> Option<(char, usize)> {
 /// Unicode's `Alphabetic` is `\p{L}`. Any other character past ASCII in a name is refused.
 fn letter(c: char) -> Option<bool> {
     let u = c as u32;
-    let sure = matches!(u, 0xc0..=0x24f | 0x370..=0x3ff | 0x400..=0x4ff | 0x3040..=0x30ff | 0x4e00..=0x9fff | 0xac00..=0xd7a3)
+    // Note: tree-sitter-kotlin's compiled parser.c only includes the First/Last endpoints
+    // of CJK (`0x4e00`, `0x9fff`) and Hangul (`0xac00`, `0xd7a3`) rather than their ranges,
+    // so refuse CJK/Hangul identifiers to match tree-sitter-kotlin's parser table.
+    let sure = matches!(u, 0xc0..=0x24f | 0x370..=0x3ff | 0x400..=0x4ff | 0x3040..=0x30ff)
         && u != 0xd7
         && u != 0xf7
         && u != 0x37e
@@ -360,7 +363,8 @@ impl<'s> Lexer<'s> {
         }
     }
 
-    /// The comment starting at `at`, if one does; an unclosed `/*` refused. Block comments nest.
+    /// The comment starting at `at`, if one does. Block comments nest; an unclosed `/*` runs to
+    /// the file's end (matching tree-sitter-kotlin's scanner).
     #[inline]
     pub fn comment(&self, at: usize) -> R<Option<Extra>> {
         if self.at(at) != b'/' {
@@ -375,10 +379,10 @@ impl<'s> Lexer<'s> {
                 }
                 Ok(Some(Extra { start: at as u32, end: end as u32, block: false }))
             }
-            b'*' => match self.block_comment_end(at) {
-                Some(end) => Ok(Some(Extra { start: at as u32, end: end as u32, block: true })),
-                None => Err(Refusal::Lex(at as u32)),
-            },
+            b'*' => {
+                let end = self.block_comment_end(at).unwrap_or(self.src.len());
+                Ok(Some(Extra { start: at as u32, end: end as u32, block: true }))
+            }
             _ => Ok(None),
         }
     }
@@ -968,10 +972,7 @@ impl<'s> Lexer<'s> {
                             }
                             k
                         } else {
-                            match self.block_comment_end(i) {
-                                Some(e) => e,
-                                None => return (Asi::No, from as u32),
-                            }
+                            self.block_comment_end(i).unwrap_or(n)
                         };
                         from = end;
                         continue 'call;
@@ -1010,7 +1011,7 @@ impl<'s> Lexer<'s> {
                         // it marks the token's end past the comment, the comment is lost: a
                         // zero-width comment there (and the scanner asked again from there), or a
                         // semicolon there.
-                        let Some(end) = self.block_comment_end(i) else { return (Asi::No, from as u32) };
+                        let end = self.block_comment_end(i).unwrap_or(n);
                         let mut k = end;
                         while space(self.at(k)) {
                             k += 1;

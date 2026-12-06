@@ -122,6 +122,7 @@ scripts/build/farm/dashboard --open                # a live page: each host's CP
 scripts/build/farm/diagnose [DIR | --all]          # why a checkout's builds miss the shared cache
 scripts/dev/test-remote -- cargo nextest run --lib --profile gate
 scripts/dev/live-test-remote PACKAGE --lib -- FILTER   # Relax's live loop on a host
+scripts/build/farm/idle register NAME --follow -- COMMAND   # idle work: COMMAND on every host it fits, in what other work leaves
 ```
 
 The hosts differ in speed by up to 7 times, each at its own cores (`status` shows each one's measured

@@ -3616,7 +3616,8 @@ UKL_LARGE void round_one(Bases JB, JSPACE const RoundP* p, UKL_GLOBAL uint32_t* 
     }
     *REF(JSPACE uint32_t*, p->round) = cur + 1u;
     // Read by the phases after it. Where plain data is not shared within a dispatch, its phase's finisher is a later
-    // dispatch's (`UKL_CHAIN_LATER`), whose start orders these writes.
+    // dispatch's (`UKL_CHAIN_LATER`), whose start orders these writes, or this group alone in its dispatch, whose
+    // barrier does.
 #if UKL_SHARE
     ukl_share_release();
 #endif
@@ -4211,7 +4212,9 @@ UKL_INLINE bool phase_light(Bases JB, UKL_GLOBAL const uint32_t* phases, UKL_GLO
 // the item counted, and where it finishes its phase, the next phase reset and its groups. Those the next dispatch's
 // (`slot` of dispatch `d + 1`), or, where they are few and light enough to run here and `inline` allows, none
 // written: the phase and one, for this group to run each of its items itself. 0 where the group is done with the
-// phase: not its finisher, a park, the program's end, or the next dispatch's.
+// phase: not its finisher, a park, the program's end, or the next dispatch's. Where plain data is not shared within a
+// dispatch, its caller allows `inline` only to a group alone in its dispatch (`join_run`'s `alone`), whose phases run
+// here are its own too.
 // The finisher of phase `p` (dispatch `d`'s): the phase after it entered, and its groups given.
 UKL_INLINE uint32_t prog_finished(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL uint32_t* ctl,
                                   UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
@@ -4241,32 +4244,42 @@ UKL_INLINE uint32_t prog_finished(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOB
         n = phase_texts(JB, jobs, items, phases, segs, done, target, p);
         ukl_atomic_store(&ctl[0], p);
         ukl_atomic_store(&ctl[3], 2u);
+        // Not here: this dispatch's claims would stop them again.
+        inline_ok = false;
 #endif
     } else {
         n = phase_enter(JB, ctl, phases, segs, done, target, phase_after(ctl, p, end, nphases), end, nphases);
     }
-#if UKL_SHARE
     if (inline_ok && (n == 1u || (n != 0u && n <= JOIN_INLINE_GROUPS && phase_light(JB, phases, segs, ukl_atomic_poll(&ctl[0]))))) {
+#if UKL_SHARE
         ukl_share_release();
+#endif
         return ukl_atomic_poll(&ctl[0]) + 1u;
     }
-#else
-    (void)inline_ok;
-#endif
     ukl_atomic_store(&ctl[4], n);
     ukl_chain_set(slot + 4u * (d + 1u), n);
     ukl_atomic_store(&ctl[1], d + 1u);
     return 0u;
 }
 
+// Whether phase `p` of `nphases` is quiet (the host's word after the phases' table, `metal_join::quiet_phases`): it
+// writes none of the counts the phases that can follow it are sized by, so its last group, whatever group, sees every
+// count its finish reads (each written in an earlier dispatch), where plain data is not shared within one too.
+UKL_INLINE bool phase_quiet(UKL_GLOBAL const uint32_t* phases, uint32_t nphases, uint32_t p)
+{
+    return phases[4u * nphases + p] != 0u;
+}
+
 // Lane 0 of a group whose item `item` of phase `p` ran (`whole`: not a size script parked; `back`: an item put back):
 // the item counted, and where it finishes its phase, `prog_finished`, or (`UKL_CHAIN_LATER`) the next dispatch, one
-// group, marked to (`ctl[3]`'s bit 2). The writes the parks and the next dispatch's counts tell of are read by the
-// host or a later dispatch: the dispatch's end orders them.
+// group, marked to (`ctl[3]`'s bit 2). `alone`: the group is its dispatch's only one, or plain data is shared within a
+// dispatch (`join_run`): it finishes here, and may run the next phases itself (`inline_ok`); a group of a quiet phase
+// (`phase_quiet`) finishes here too. The writes the parks and
+// the next dispatch's counts tell of are read by the host or a later dispatch: the dispatch's end orders them.
 UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL uint32_t* ctl,
                                 UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
                                 UKL_GLOBAL uint32_t* done, UKL_GLOBAL uint32_t* target, UKL_GLOBAL uint32_t* slot, uint32_t p, uint32_t item,
-                                bool whole, uint32_t back, uint32_t d, uint32_t end, uint32_t nphases, bool inline_ok)
+                                bool whole, uint32_t back, uint32_t d, uint32_t end, uint32_t nphases, bool inline_ok, bool alone)
 {
     if (back != 0u) ukl_atomic_store(&ctl[2], 0u);
     // A parked one is not counted: the phase has no finisher, the chain ends, and the host puts the item back once it
@@ -4277,7 +4290,14 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL
         return 0u;
     }
     uint32_t want = ukl_atomic_poll(&target[p]);
-    uint32_t f = ukl_chain_count(&done[p], want != 0u ? want : phases[4u * p + 1u], slot + 4u * (d + 1u));
+    // Where plain data is not shared within a dispatch, a group alone or of a quiet phase finishes in place; only one
+    // alone runs the next phases itself (`inline_ok && alone`): theirs read what this phase's other groups wrote.
+#if UKL_SHARE
+    bool sees = alone;
+#else
+    bool sees = alone || phase_quiet(phases, nphases, p);
+#endif
+    uint32_t f = ukl_chain_count(&done[p], want != 0u ? want : phases[4u * p + 1u], slot + 4u * (d + 1u), sees);
     if (f == UKL_CHAIN_NOT) return 0u;
     if (f == UKL_CHAIN_LATER) {
         // One group (`ctl[4]` too: a chain that starts again there runs one).
@@ -4286,7 +4306,7 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL
         ukl_atomic_store(&ctl[1], d + 1u);
         return 0u;
     }
-    return prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, end, nphases, inline_ok);
+    return prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, end, nphases, inline_ok && alone);
 }
 
 // The program (decisions 0603, 0674): a chain of dispatches, a phase's groups a dispatch, a group of `JOIN_TG` threads
@@ -4302,6 +4322,11 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL
 // script parked and the arena's pages were mapped), a phase's texts released (`ctl[9]`'s bit 30), a gate's room
 // released (bit 29; the host's jump in `ctl[7]` where its tail runs first).
 //
+// Where plain data is not shared within a dispatch, a dispatch of one group is alone (`alone`: its counts, `slot`'s, the
+// dispatch before wrote): it sees every write its phase's finisher reads, its own ordered by its barrier, so it finishes
+// in place and runs the next phases itself as a finisher where plain data is shared does; a dispatch of more groups
+// leaves its phase to the next, one group (`UKL_CHAIN_LATER`), which goes on as one alone.
+//
 // `ctl`: 0 the phase running, 1 the dispatch (0 the start; the host empties it at each chain), 2 an item put back and
 // one, 3 the phase's `none` (bit 0), whether its groups run its texts (bit 1) and whether the dispatch, one group, finishes
 // the phase (bit 2: `UKL_CHAIN_LATER`, where plain data is not shared within a dispatch), 4 the groups its finisher gave the
@@ -4312,12 +4337,12 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL
 // top bit (released by the host, bit 30), or a phase parked after its gate's rooms with its top two bits (released,
 // bit 29); then each phase's items done, each phase's groups as reset (0: all its items; a phase of segments, theirs),
 // then each dispatch's counts. `phases`: each phase's first item, its items, its first segment and its segments
-// (`segs`). Ordering: a group's writes, a device barrier and fence, then its count; the finisher's fence after its
-// count, then its writes, its fence; the next dispatch after.
+// (`segs`), then each phase's quiet word (`phase_quiet`). Ordering: a group's writes, a device barrier and fence, then
+// its count; the finisher's fence after its count, then its writes, its fence; the next dispatch after.
 UKL_DEFINE_KERNEL(join, join_run,
                   RWBUFFER, Job,       jobs,    "[jobs]",
                   ROBUFFER, Item,      items,   "[items]",
-                  ROBUFFER, uint32_t,  phases,  "[4 * phases]",
+                  ROBUFFER, uint32_t,  phases,  "[5 * phases]",
                   ROBUFFER, Seg,       segs,    "[segs]",
                   RWBUFFER, ScanLevel, scans,   "[scans]",
                   ROBUFFER, SortPass,  sorts,   "[sorts]",
@@ -4380,24 +4405,49 @@ UKL_DEFINE_KERNEL(join, join_run,
         ukl_atomic_store(&ctl[1], 1u);
         return;
     }
+    uint32_t group = 0u, item = 0u, gi = 0u, gn = 0u, ph = 0u;
     if ((mode & 4u) != 0u) {
-        // A dispatch of one group that finishes the phase the dispatch before ran (`UKL_CHAIN_LATER`): its first thread.
-        if (l != 0u) return;
-        ukl_atomic_and(&ctl[3], ~4u);
-        // Its dispatch counted with the phase's (`ctl[8]`: the programs' dispatches, `prog_finished` counting the one
-        // its groups ran): the phase took two.
-        ukl_atomic_add(&ctl[8], 1u);
-        prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, a.end, a.phases, false);
-        return;
+        // A dispatch of one group that finishes the phase the dispatch before ran (`UKL_CHAIN_LATER`), its first thread
+        // deciding; alone, it runs the next phases itself where they are few and light, as below.
+        if (l == 0u) {
+            ukl_atomic_and(&ctl[3], ~4u);
+            // Its dispatch counted with the phase's (`ctl[8]`: the programs' dispatches, `prog_finished` counting the
+            // one its groups ran): the phase took two.
+            ukl_atomic_add(&ctl[8], 1u);
+            uint32_t q = prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, a.end, a.phases, true);
+            took[0] = q;
+            if (q != 0u) {
+                uint32_t gr = 0u;
+                took[3] = phase_groups(phases, target, q - 1u);
+                took[1] = phase_item(JB, jobs, items, phases, segs, q - 1u, 0u, ukl_atomic_poll(&ctl[3]) & 1u, false, &gr);
+                took[4] = gr;
+            }
+        }
+        ukl_tg_barrier_device();
+        uint32_t q = took[0];
+        gn = took[3];
+        item = took[1];
+        group = took[4];
+        ukl_tg_barrier();
+        if (q == 0u) return;
+        p = q - 1u;
+        back = 0u;
+        ph = 1u;
+    } else {
+        item = back != 0u ? back - 1u : phase_item(JB, jobs, items, phases, segs, p, g, mode & 1u, (mode & 2u) != 0u, &group);
+        if (back != 0u) group = items[item].group;
     }
-    uint32_t group = 0u;
-    uint32_t item = back != 0u ? back - 1u : phase_item(JB, jobs, items, phases, segs, p, g, mode & 1u, (mode & 2u) != 0u, &group);
-    if (back != 0u) group = items[item].group;
+    // Whether its finishes are in place (`prog_finish`, lane 0's): where plain data is not shared within a dispatch,
+    // only alone.
+#if UKL_SHARE
+    bool alone = true;
+#else
+    bool alone = l == 0u && ukl_atomic_poll(&slot[4u * d]) == 1u;
+#endif
     // The group's item, then whether it finishes its phase; a finisher whose next phase is few and light runs it
     // itself (`prog_finish`), each of its groups in turn (`gi` of its `gn`; 0: the dispatch's own item), each counted,
     // its last one making it the phase's finisher. Once begun, all of a phase's groups run here: no other group has
     // them. At most `JOIN_INLINE` phases (`ph`); its lane 0 deciding, the group following.
-    uint32_t gi = 0u, gn = 0u, ph = 0u;
     for (uint32_t k = 0u; k < JOIN_INLINE * JOIN_INLINE_GROUPS; k++) {
         bool whole = true;
         if (item != 0xFFFFFFFFu) {
@@ -4408,7 +4458,7 @@ UKL_DEFINE_KERNEL(join, join_run,
         // The group's writes, then the item counted (`prog_finish`, lane 0's `whole`, a size script's).
         ukl_tg_barrier_device();
         if (l == 0u) {
-            uint32_t q = prog_finish(JB, jobs, items, ctl, phases, segs, done, target, slot, p, item, whole, back, d, a.end, a.phases, ph + 1u < JOIN_INLINE);
+            uint32_t q = prog_finish(JB, jobs, items, ctl, phases, segs, done, target, slot, p, item, whole, back, d, a.end, a.phases, ph + 1u < JOIN_INLINE, alone);
             if (q != 0u) {
                 took[0] = q;
                 took[2] = 0u;
@@ -4458,10 +4508,13 @@ typedef struct AxisP {
 UKL_STATIC_ASSERT(sizeof(AxisP) == 40, "AxisP: size");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(AxisP, rows_at) == 24, "AxisP.rows_at");
 
-UKL_INLINE bool axis_in(Bases JB, UKL_GLOBAL const AxisP* p, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const uint32_t* bits, uint32_t q) {
+UKL_INLINE bool axis_in(UKL_GLOBAL const AxisP* p, UKL_GLOBAL const uint32_t* bits,
+                        UKL_GLOBAL const uint8_t* ch, uint64_t entry, UKL_GLOBAL const uint8_t* t,
+                        UKL_GLOBAL const uint32_t* view, UKL_GLOBAL const uint8_t* zc,
+                        UKL_GLOBAL const uint8_t* ls, uint64_t la, UKL_GLOBAL const uint8_t* codes,
+                        uint32_t idx) {
     if (p->bits == 0u) return true;
-    uint32_t memo = NONE;
-    uint32_t at = (uint32_t)vread(JB, 1u, d, q, 2u, &memo);
+    uint32_t at = (uint32_t)clif_view_node(ch, entry, t, view, zc, ls, la, codes, idx, 2u);
     return ((bits[at >> 5] >> (at & 31u)) & 1u) != 0u;
 }
 
@@ -4491,19 +4544,21 @@ UKL_DEFINE_KERNEL(join, axis_count,
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
+    UKL_GLOBAL const uint8_t* zc = view_zcache(JB, d);
+    UKL_GLOBAL const uint8_t* codes = view_codes(JB, d);
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t count = 0u;
     uint32_t below = v - first;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), below);
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
-        if (axis_in(JB, p, d, bits, first + up)) {
+        if (axis_in(p, bits, ch, e->entry, t, e->view, zc, ls, la, codes, up)) {
             // With the child: a row only where a node lies between (`below` climbed past the node itself).
             if (p->child == 0u || below != v - first) count++;
             if (p->inside == 0u) break;
         }
         below = up;
-        up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), up);
+        up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, up);
     }
     start[v] = count;
 }
@@ -4527,30 +4582,31 @@ UKL_DEFINE_KERNEL(join, axis_write,
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
+    UKL_GLOBAL const uint8_t* zc = view_zcache(JB, d);
+    UKL_GLOBAL const uint8_t* codes = view_codes(JB, d);
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t at = start[v];
-    uint32_t memo = NONE;
-    int64_t n_id = vread(JB, 1u, d, v, 1u, &memo);
     uint32_t below = v - first;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), below);
+    uint64_t n_id = clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, below, 1u);
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
-        if (axis_in(JB, p, d, bits, first + up)) {
+        if (axis_in(p, bits, ch, e->entry, t, e->view, zc, ls, la, codes, up)) {
             if (p->child == 0u) {
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(JB, 1u, d, first + up, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, n_id);
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, up, 1u));
                 at++;
             } else if (below != v - first) {
                 // The last hop: the member's child the climb came up through, and the field it hangs by.
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(JB, 1u, d, first + up, 1u, &memo));
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, (uint64_t)vread(JB, 1u, d, first + below, 1u, &memo));
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), below));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, n_id);
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, up, 1u));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, below, 1u));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, zc, ls, la, codes, below));
                 at++;
             }
             if (p->inside == 0u) break;
         }
         below = up;
-        up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), up);
+        up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, up);
     }
 }

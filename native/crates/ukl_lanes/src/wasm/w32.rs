@@ -353,10 +353,6 @@ pub unsafe fn ix_on(k: R<8>, a: R<8>) -> R<8> {
 #[inline]
 #[target_feature(enable = "simd128")]
 pub unsafe fn ld_u8(b: *const u8, ix: R<8>, s: usize) -> R<8> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u8).read_unaligned() as u32); 8]);
-	}
 	let a = words8(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -368,10 +364,6 @@ pub unsafe fn ld_u8(b: *const u8, ix: R<8>, s: usize) -> R<8> {
 #[inline]
 #[target_feature(enable = "simd128")]
 pub unsafe fn ld_i8(b: *const u8, ix: R<8>, s: usize) -> R<8> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const i8).read_unaligned() as i32 as u32); 8]);
-	}
 	let a = words8(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -383,10 +375,6 @@ pub unsafe fn ld_i8(b: *const u8, ix: R<8>, s: usize) -> R<8> {
 #[inline]
 #[target_feature(enable = "simd128")]
 pub unsafe fn ld_u16(b: *const u8, ix: R<8>, s: usize) -> R<8> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u16).read_unaligned() as u32); 8]);
-	}
 	let a = words8(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -398,10 +386,6 @@ pub unsafe fn ld_u16(b: *const u8, ix: R<8>, s: usize) -> R<8> {
 #[inline]
 #[target_feature(enable = "simd128")]
 pub unsafe fn ld_i16(b: *const u8, ix: R<8>, s: usize) -> R<8> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const i16).read_unaligned() as i32 as u32); 8]);
-	}
 	let a = words8(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -413,10 +397,6 @@ pub unsafe fn ld_i16(b: *const u8, ix: R<8>, s: usize) -> R<8> {
 #[inline]
 #[target_feature(enable = "simd128")]
 pub unsafe fn ld_u32(b: *const u8, ix: R<8>, s: usize) -> R<8> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u32).read_unaligned() as u32); 8]);
-	}
 	let a = words8(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -428,11 +408,6 @@ pub unsafe fn ld_u32(b: *const u8, ix: R<8>, s: usize) -> R<8> {
 #[inline]
 #[target_feature(enable = "simd128")]
 pub unsafe fn ld_u64(b: *const u8, ix: R<8>, s: usize) -> R<16> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		let v = (b.add(u as usize * s) as *const u64).read_unaligned();
-		return R(core::array::from_fn(|r| vdupq_n_u32(if r < 8 { v as u32 } else { (v >> 32) as u32 })));
-	}
 	let a = words8(ix);
 	let mut g = [0u32; 64];
 	for j in 0..32 {

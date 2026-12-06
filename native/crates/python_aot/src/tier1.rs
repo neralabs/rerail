@@ -26,7 +26,7 @@ pub struct Lexed {
 }
 
 /// Each byte's record kind, as a token's first byte.
-const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 7, 6, 8, 9, 10, 11, 1, 2, 3, 14, 12, 15, 13];
+const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 1, 0, 1, 1, 17, 0, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 8, 7, 9, 10, 11, 12, 2, 3, 4, 15, 13, 16, 14];
 
 /// `check escape_sequence`: the end of the check's grammar's match from the start of `b` (the bytes from the token's,
 /// to the source's end), or none.
@@ -319,8 +319,8 @@ static LO_2: [u8; 16] = [0x00, 0x20, 0x43, 0x40, 0x08, 0x00, 0x04, 0x00, 0x00, 0
 static HI_2: [u8; 16] = [0x00, 0x00, 0x80, 0x10, 0x06, 0x09, 0x26, 0x49, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 
 /// The classes' nibble tables, pair 4 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
-static LO_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04];
-static HI_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x0d, 0x02, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+static LO_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x10, 0x01, 0x04];
+static HI_4: [u8; 16] = [0x10, 0x00, 0x00, 0x00, 0x0d, 0x02, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 
 /// The token's first byte's group (`dispatch`), as simdjson's `classify`: a byte's bit `r` is set in both where it is of product `r`'s high and low nibbles; each product is one group's.
 static DISPATCH_LO: [u32; 16] = [0x188123, 0x1d0043, 0x610803, 0x1d1003, 0x450007, 0x450043, 0x390043, 0x1d2003, 0x1d0043, 0x1d0042, 0x1e0042, 0x406c3, 0x404d2, 0x8402c2, 0x44683, 0xc004b];
@@ -399,17 +399,19 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         let k_m_lf = cur[0];
         let k_m_word = cur[1];
         let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | bits_before(src, base, 1, |c| matches!(c, b'e' | b'E')))) & (cur[5] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'0'..=b'9')))));
-        let k_t99 = (cur[2] | cur[4]);
-        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
-        let k_t80 = ((cur[8] | 0u64) | cur[9]);
-        let k_t94 = (cur[8] | cur[9]);
+        let k_t100 = (cur[2] | cur[4]);
+        let k_t72 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
+        let k_t81 = ((cur[8] | 0u64) | cur[9]);
+        let k_t95 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
         let k_m_rbrace = cur[10];
-        let k_t89 = (cur[11] | cur[0]);
+        let k_t90 = (cur[11] | cur[0]);
+        let k_t82 = (!(!0u64 & valid(n, base as isize + 1)) & lv);
         let k_m_ws = cur[12];
-        let k_t72_a = cur[13];
-        let k_t76 = (cur[13] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
-        let k_m_hash = cur[14];
+        let k_t71 = (cur[13] & (!(cur[0] >> 1 | bits_after(src, n, base, 1, |c| (c == b'\n'))) & lv));
+        let k_t73_a = cur[14];
+        let k_t77 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[15];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 {
         let s = base + firsts.trailing_zeros() as usize;
@@ -431,7 +433,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         // At an interpolation's end (an interpolation's `=`).
         let rd_end_bad = |s: usize| ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))));
         // At an interpolation's end (an empty interpolation; a comment in an interpolation).
-        let rd_code_bad = |s: usize| (s == rd_open + 1) || (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
+        let rd_code_bad = |s: usize| (rd_open != usize::MAX && s == rd_open + 1) || (rd_code != usize::MAX && s > rd_code && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
         // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `rbrace`, its spec, its conversion are the string reader's.
         let rd_pick = if rd_on && rd_level == 0 {
             if ((src[s] == b'}')) {
@@ -467,7 +469,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                 // `#`
                 12 => 5,
                 // `.`
-                14 => if (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
+                14 => if ((((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     2
                 } else if (!(((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     3
@@ -489,9 +491,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     usize::MAX
                 },
                 // `:}`
-                17 | 23 => {
-                    3
-                },
+                17 | 23 => 3,
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
                 18 | 19 | 20 => 0,
                 // `BFRTUbfrtu`
@@ -510,7 +510,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     let l = brun_last(n, base, k_m_word, s, |p: isize, esc: &mut u64| unsafe { w_m_word(src, n, p, esc) });
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if (at_e3(src, n, s)) {
+                    if (at_e2(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -528,7 +528,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         l
                     };
                     let l = l.max(s);
-                    (l, 13, false, 0x0, 0)
+                    (l, 14, false, 0x0, 0)
                 }
 ,
                 2 => {
@@ -542,15 +542,15 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         l
                     };
                     let l = l.max(s);
-                    if bcount_in(n, base, k_t99, s, l, |p: isize, esc: &mut u64| unsafe { w_t99(src, n, p, esc) }) >= 1 {
-                        hits |= 1 << 6;
+                    if bcount_in(n, base, k_t100, s, l, |p: isize, esc: &mut u64| unsafe { w_t100(src, n, p, esc) }) >= 1 {
+                        hits |= 1 << 8;
                     }
                     // a string prefix of three letters or more
-                    if bfirst_in(n, base, k_t71, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t71(src, n, p, esc) }).is_some() {
+                    if bfirst_in(n, base, k_t72, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t72(src, n, p, esc) }).is_some() {
                         refused = true;
                         break 'tokens;
                     }
-                    (l, 15, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 16, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 3 => {
@@ -559,7 +559,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     let l = l.max(s);
                     // scan depth: its bits in the token's bytes, all of them code
                     let mut q = s;
-                    while let Some(i) = bfirst_in(n, base, k_t80, q, l, |p: isize, esc: &mut u64| unsafe { w_t80(src, n, p, esc) }) {
+                    while let Some(i) = bfirst_in(n, base, k_t81, q, l, |p: isize, esc: &mut u64| unsafe { w_t81(src, n, p, esc) }) {
                         if (((i < n && matches!(src[i], b'(' | b'[' | b'{')) || false)) {
                             c_depth += 1;
                             if c_depth > 31 {
@@ -574,7 +574,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     // A template's code: its brackets, as the walk counts them (`i_deep`: past its bound, or a close at its level 0).
                     if rd_on {
                         let mut q = s;
-                        while let Some(i) = bfirst_in(n, base, k_t94, q, l, |p: isize, esc: &mut u64| unsafe { w_t94(src, n, p, esc) }) {
+                        while let Some(i) = bfirst_in(n, base, k_t95, q, l, |p: isize, esc: &mut u64| unsafe { w_t95(src, n, p, esc) }) {
                             if ((i < n && matches!(src[i], b'(' | b'[' | b'{'))) {
                                 if rd_total == 7 {
                                     refused = true;
@@ -593,7 +593,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         }
                     }
                     // punct: a triple's last byte starts a pair: at the token's first byte
-                    if (at_e6(src, n, s)) {
+                    if (at_e5(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -611,14 +611,23 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         l
                     };
                     let l = l.max(s);
-                    (l, 12, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 13, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 5 => {
                     // `comment`: read cmt
-                    let l = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_m_lf(src, n, p, esc) }).unwrap_or(n) - 1;
+                    let l = {
+                        let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_m_eol(src, n, p, esc) }).unwrap_or(n);
+                        let last = c - 1;
+                        // a NUL byte in a comment
+                        if wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_m_nul(src, n, p, esc, upto(p, c - 1)) }).is_some() {
+                            refused = true;
+                            break 'tokens;
+                        }
+                        last
+                    };
                     let l = l.max(s);
-                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x80, 0)
+                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x200, 0)
                 }
 ,
                 6 => {
@@ -650,12 +659,12 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                             {
                                 let (a, z) = (q + 1, q + 2);
                                 // SAFETY: room for a record a byte: the piece's first byte is after the record before's last.
-                                unsafe { out.add(len + 1 + more).write(Rec { start: a as u32, last: z as u32, code: 5 }) };
+                                unsafe { out.add(len + 1 + more).write(Rec { start: a as u32, last: z as u32, code: 6 }) };
                                 more += 1;
                             }
                         }
                 // Its text, from stop to stop (`string_text`, the lean lexer's `string`'s loop).
-                let Some((c, cl, to_code)) = (unsafe { string_text::<true>(src, n, out, len, &mut more, qi, fl, seg, o1, [8, 9, 11, 10, 6, 7]) }) else {
+                let Some((c, cl, to_code)) = (unsafe { string_text::<true>(src, n, out, len, &mut more, qi, fl, seg, o1, [9, 10, 12, 11, 7, 8]) }) else {
                     refused = true;
                     break 'tokens;
                 };
@@ -684,7 +693,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         q
                     };
                     let l = l.max(s);
-                    (l, 14, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 15, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 7 => {
@@ -704,7 +713,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                             break 'tokens;
                         }
                 // Its text, from stop to stop (`string_text`, the lean lexer's `string`'s loop).
-                let Some((c, cl, to_code)) = (unsafe { string_text::<true>(src, n, out, len, &mut more, qi, fl, seg, o1, [8, 9, 11, 10, 6, 7]) }) else {
+                let Some((c, cl, to_code)) = (unsafe { string_text::<true>(src, n, out, len, &mut more, qi, fl, seg, o1, [9, 10, 12, 11, 7, 8]) }) else {
                     refused = true;
                     break 'tokens;
                 };
@@ -722,6 +731,10 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         } else {
                             // The string ended: the template around it is open again.
                             (rd_on, rd_q, rd_fl, rd_level) = if rd_depth > 0 {
+                                if rd_depth > rd_around.len() {
+                                    refused = true;
+                                    break 'tokens;
+                                }
                                 rd_depth -= 1;
                                 let (q, f, v) = rd_around[rd_depth];
                                 (true, q, f, v)
@@ -735,7 +748,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         s
                     };
                     let l = l.max(s);
-                    (l, 3, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 4, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 8 => {
@@ -763,8 +776,13 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                             break 'tokens;
                         };
                         let c = e - 1;
-                        if bfirst_in(n, base, k_t89, s, c - 1, |p: isize, esc: &mut u64| unsafe { w_t89(src, n, p, esc) }).is_some() {
+                        if bfirst_in(n, base, k_t90, s, c, |p: isize, esc: &mut u64| unsafe { w_t90(src, n, p, esc) }).is_some() {
                             // a `{` or a line break in a format spec
+                            refused = true;
+                            break 'tokens;
+                        }
+                        if bfirst_in(n, base, k_t82, s, c, |p: isize, esc: &mut u64| unsafe { w_t82(src, n, p, esc) }).is_some() {
+                            // a format spec open at the end of the file
                             refused = true;
                             break 'tokens;
                         }
@@ -772,7 +790,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         c
                     };
                     let l = l.max(s);
-                    (l, 2, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 3, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 9 => {
@@ -788,11 +806,11 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     };
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if bfirst_in(n, base, k_t71, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t71(src, n, p, esc) }).is_some() {
+                    if bfirst_in(n, base, k_t72, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t72(src, n, p, esc) }).is_some() {
                         refused = true;
                         break 'tokens;
                     }
-                    (l, 1, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 2, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 10 => {
@@ -819,7 +837,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         if extra {
             // An extra keeps the marks of its own gap; its tests' hits go to the next grammar token.
                 if g_depth == 0 && (rec_0) {
-                    marks |= 1 << 0;
+                    marks |= 1 << 1;
                 }
             pending |= hits & 0xffff | hits >> 16;
         } else if rd_bare {
@@ -827,18 +845,18 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
             marks = 0;
         } else {
             let tested = pending | hits;
-                // `newline`
+                // `indent`
                 if (tested >> 0 & 1 == 1 || g_depth == 0 && (acc_0)) {
                     marks |= 1 << 0;
                 }
-                // `indent`
+                // `newline`
                 if (tested >> 1 & 1 == 1 || g_depth == 0 && (acc_0)) {
                     marks |= 1 << 1;
                 }
                 // `dedent`: its carrier's bit (`DERIVED`)
                 // `real`
-                if (tested >> 6 & 1 == 1) {
-                    marks |= 1 << 6;
+                if (tested >> 8 & 1 == 1) {
+                    marks |= 1 << 8;
                 }
             from = s + 1;
             before = word;
@@ -862,13 +880,18 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
             len += 1 + more;
             more = 0;
         }
+        // a bare carriage return: in the gap and the token
+        if bfirst_in(n, base, k_t71, at, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t71(src, n, p, esc) }).is_some() {
+            refused = true;
+            break 'tokens;
+        }
         // a tab or a form feed in a line's indentation: in the gap and the token
-        if { let mut q = at; loop { match bfirst_in(n, base, k_t72_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t72_a(src, n, p, esc) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+        if { let mut q = at; loop { match bfirst_in(n, base, k_t73_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t73_a(src, n, p, esc) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
             refused = true;
             break 'tokens;
         }
         // a tab or a form feed starting the file: in the gap and the token
-        if bfirst_in(n, base, k_t76, at, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t76(src, n, p, esc) }).is_some() {
+        if bfirst_in(n, base, k_t77, at, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t77(src, n, p, esc) }).is_some() {
             refused = true;
             break 'tokens;
         }
@@ -886,12 +909,16 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
     if rd_code != usize::MAX && rd_code < n && wfirst_in(n, rd_code, n - 1, |p: isize, esc: &mut u64| unsafe { l_m_hash(src, n, p, esc, upto(p, n - 1)) }).is_some() {
         refused = true;
     }
+    // a bare carriage return: in the gap after the last token
+    if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t71(src, n, p, esc, upto(p, n - 1)) }).is_some() {
+        refused = true;
+    }
     // a tab or a form feed in a line's indentation: in the gap after the last token
-    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t72_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t73_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
         refused = true;
     }
     // a tab or a form feed starting the file: in the gap after the last token
-    if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t76(src, n, p, esc, upto(p, n - 1)) }).is_some() {
+    if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t77(src, n, p, esc, upto(p, n - 1)) }).is_some() {
         refused = true;
     }
     let _ = (from, from_record, before, pending);
@@ -1146,14 +1173,14 @@ fn is_p2(src: &[u8], n: usize, q: usize) -> bool {
 /// Whether the test holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
-fn at_e3(src: &[u8], n: usize, q: usize) -> bool {
+fn at_e2(src: &[u8], n: usize, q: usize) -> bool {
     (((is_pw(src, n, q) && (q + 1 < n && matches!(src[q + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (q + 2 < n && matches!(src[q + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((q + 3 < n && matches!(src[q + 3], b'\'' | b'"')) || ((q + 3 < n && matches!(src[q + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (q + 4 < n && matches!(src[q + 4], b'\'' | b'"')))))
 }
 
 /// Whether the test holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
-fn at_e4(src: &[u8], n: usize, q: usize) -> bool {
+fn at_e3(src: &[u8], n: usize, q: usize) -> bool {
     (q < n && !{ let mut k6 = q; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd })
 }
 
@@ -1161,13 +1188,13 @@ fn at_e4(src: &[u8], n: usize, q: usize) -> bool {
 #[inline]
 #[allow(unused_variables, dead_code)]
 fn is_two_start_three(src: &[u8], n: usize, q: usize) -> bool {
-    ((q + 3 <= n && matches!(&src[q..q + 3], b"**=" | b"//=" | b"<<=" | b">>=")) && ((q + 2 <= n && matches!(&src[q..q + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) && at_e4(src, n, q)))
+    ((q + 3 <= n && matches!(&src[q..q + 3], b"**=" | b"//=" | b"<<=" | b">>=")) && ((q + 2 <= n && matches!(&src[q..q + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) && at_e3(src, n, q)))
 }
 
 /// Whether the test holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
-fn at_e6(src: &[u8], n: usize, q: usize) -> bool {
+fn at_e5(src: &[u8], n: usize, q: usize) -> bool {
     (is_two_start_three(src, n, q) && ((q + 2) + 2 <= n && matches!(&src[(q + 2)..(q + 2) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")))
 }
 
@@ -1205,14 +1232,6 @@ unsafe fn cls_lf(src: &[u8], n: usize, p: isize) -> u64 {
 #[allow(unused_variables)]
 unsafe fn w_m_lf(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     unsafe { cls_lf(src, n, p) }
-}
-
-/// Class `dot`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_dot(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x2e);
-    padded(b, q, p)
 }
 
 /// Class `pfx`'s bits in the 64 bytes from `p`: none past the file or before it.
@@ -1259,6 +1278,14 @@ unsafe fn cls_digit(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
+/// Class `dot`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_dot(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x2e);
+    padded(b, q, p)
+}
+
 /// `m_word`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
@@ -1275,10 +1302,10 @@ unsafe fn cls_quote(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
-/// `t71`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t72`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t71(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t72(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     { let a = (((unsafe { cls_pfx(src, n, p) } & (!(unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) & valid(n, p))) & (unsafe { cls_pfx(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x72 | 0x52 | 0x62 | 0x42 | 0x66 | 0x46 | 0x74 | 0x54 | 0x75 | 0x55)) << 63)) & (unsafe { cls_pfx(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x72 | 0x52 | 0x62 | 0x42 | 0x66 | 0x46 | 0x74 | 0x54 | 0x75 | 0x55)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x72 | 0x52 | 0x62 | 0x42 | 0x66 | 0x46 | 0x74 | 0x54 | 0x75 | 0x55)) << 63)); if a == 0 { 0 } else { a & ((unsafe { cls_quote(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27 | 0x22)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27 | 0x22)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x27 | 0x22)) << 63) | ((unsafe { cls_pfx(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x72 | 0x52 | 0x62 | 0x42 | 0x66 | 0x46 | 0x74 | 0x54 | 0x75 | 0x55)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x72 | 0x52 | 0x62 | 0x42 | 0x66 | 0x46 | 0x74 | 0x54 | 0x75 | 0x55)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x72 | 0x52 | 0x62 | 0x42 | 0x66 | 0x46 | 0x74 | 0x54 | 0x75 | 0x55)) << 63) & (unsafe { cls_quote(src, n, p) } >> 4 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27 | 0x22)) << 60 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27 | 0x22)) << 61 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x27 | 0x22)) << 62 | u64::from(p + 67 < n as isize && matches!(unsafe { *src.get_unchecked((p + 67) as usize) }, 0x27 | 0x22)) << 63))) } }
 }
 
@@ -1307,10 +1334,10 @@ unsafe fn w_m_num_run(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ((unsafe { cls_word(src, n, p) } | unsafe { cls_dot(src, n, p) }) | ((unsafe { cls_sign(src, n, p) } & (unsafe { cls_exp_l(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45)))) & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63)))
 }
 
-/// `t99`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t100`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t99(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t100(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_dot(src, n, p) } | unsafe { cls_exp_l(src, n, p) })
 }
 
@@ -1332,17 +1359,17 @@ unsafe fn cls_closes(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
-/// `t80`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t81`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t80(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t81(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ((unsafe { cls_opens(src, n, p) } | 0u64) | unsafe { cls_closes(src, n, p) })
 }
 
-/// `t94`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t95`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t94(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t95(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_opens(src, n, p) } | unsafe { cls_closes(src, n, p) })
 }
 
@@ -1351,6 +1378,37 @@ unsafe fn w_t94(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
 #[allow(unused_variables)]
 unsafe fn w_m_dot(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     unsafe { cls_dot(src, n, p) }
+}
+
+/// Class `eol`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_eol(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let c4 = s::classify(v, &LO_4, &HI_4);
+    let b = s::to_bitmask(s::test(c4, s::splat(0x10)));
+    padded(b, q, p)
+}
+
+/// `m_eol`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_m_eol(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    unsafe { cls_eol(src, n, p) }
+}
+
+/// Class `nul`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_nul(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x00);
+    padded(b, q, p)
+}
+
+/// `m_nul`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn l_m_nul(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+    (live & unsafe { cls_nul(src, n, p) })
 }
 
 /// `t1`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
@@ -1383,11 +1441,18 @@ unsafe fn cls_lbrace(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
-/// `t89`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t90`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t89(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t90(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_lbrace(src, n, p) } | unsafe { cls_lf(src, n, p) })
+}
+
+/// `t82`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_t82(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    (!(!0u64 & valid(n, (p + 1))) & valid(n, p))
 }
 
 /// Class `bslash`'s bits in the 64 bytes from `p`: none past the file or before it.
@@ -1396,6 +1461,21 @@ unsafe fn cls_bslash(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x5c);
     padded(b, q, p)
+}
+
+/// Class `cr`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_cr(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x0d);
+    padded(b, q, p)
+}
+
+/// `t71`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_t71(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    (unsafe { cls_cr(src, n, p) } & (!(unsafe { cls_lf(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x0a)) << 63) & valid(n, p)))
 }
 
 /// Class `tab_ff`'s bits in the 64 bytes from `p`: none past the file or before it.
@@ -1407,31 +1487,38 @@ unsafe fn cls_tab_ff(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
-/// `t72_a`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t73_a`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t72_a(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t73_a(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     unsafe { cls_tab_ff(src, n, p) }
 }
 
-/// `t76`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+/// `t77`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn w_t76(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+unsafe fn w_t77(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_tab_ff(src, n, p) } & (!(!0u64 & valid(n, (p - 1))) & valid(n, p)))
 }
 
-/// `t72_a`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+/// `t71`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn l_t72_a(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+unsafe fn l_t71(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+    ((live & unsafe { cls_cr(src, n, p) }) & (!(unsafe { cls_lf(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x0a)) << 63) & valid(n, p)))
+}
+
+/// `t73_a`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn l_t73_a(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     (live & unsafe { cls_tab_ff(src, n, p) })
 }
 
-/// `t76`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+/// `t77`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn l_t76(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+unsafe fn l_t77(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     ((live & unsafe { cls_tab_ff(src, n, p) }) & (!(!0u64 & valid(n, (p - 1))) & valid(n, p)))
 }
 
@@ -1457,17 +1544,17 @@ unsafe fn l_m_hash(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> 
     (live & unsafe { cls_hash(src, n, p) })
 }
 
+/// `t94`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_t94(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    ((((unsafe { cls_sq(src, n, p) } | unsafe { cls_dq(src, n, p) }) | unsafe { cls_bslash(src, n, p) }) | unsafe { cls_lbrace(src, n, p) }) | unsafe { cls_rbrace(src, n, p) })
+}
+
 /// `t93`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline(always)]
 #[allow(unused_variables)]
 unsafe fn w_t93(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    ((((unsafe { cls_sq(src, n, p) } | unsafe { cls_dq(src, n, p) }) | unsafe { cls_bslash(src, n, p) }) | unsafe { cls_lbrace(src, n, p) }) | unsafe { cls_rbrace(src, n, p) })
-}
-
-/// `t92`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t92(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     ((unsafe { cls_sq(src, n, p) } | unsafe { cls_dq(src, n, p) }) | unsafe { cls_bslash(src, n, p) })
 }
 
@@ -1478,26 +1565,18 @@ unsafe fn w_m_lbrace(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     unsafe { cls_lbrace(src, n, p) }
 }
 
-/// `t81`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn l_t81(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
-    (live & (!(!0u64 & valid(n, (p + 1))) & valid(n, p)))
-}
-
 /// `t82`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
 unsafe fn l_t82(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
-    ((live & unsafe { cls_lf(src, n, p) }) & (!escaped_step(unsafe { cls_bslash(src, n, p) }, esc) & valid(n, p)))
+    (live & (!(!0u64 & valid(n, (p + 1))) & valid(n, p)))
 }
 
-/// Class `cr`'s bits in the 64 bytes from `p`: none past the file or before it.
+/// `t83`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
-unsafe fn cls_cr(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x0d);
-    padded(b, q, p)
+#[allow(unused_variables)]
+unsafe fn l_t83(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+    ((live & unsafe { cls_lf(src, n, p) }) & (!escaped_step(unsafe { cls_bslash(src, n, p) }, esc) & valid(n, p)))
 }
 
 /// `m_cr`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
@@ -1507,31 +1586,31 @@ unsafe fn l_m_cr(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u6
     (live & unsafe { cls_cr(src, n, p) })
 }
 
-/// `t84`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn l_t84(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
-    (((live & (!escaped_step(unsafe { cls_bslash(src, n, p) }, esc) & valid(n, p))) & unsafe { cls_sq(src, n, p) }) & (((((unsafe { cls_sq(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 63) & (unsafe { cls_sq(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27)) << 63)) & (unsafe { cls_sq(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x27)) << 63)) & (!(unsafe { cls_sq(src, n, p) } >> 4 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 60 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27)) << 61 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x27)) << 62 | u64::from(p + 67 < n as isize && matches!(unsafe { *src.get_unchecked((p + 67) as usize) }, 0x27)) << 63) & valid(n, (p + 1)))) & (!(escaped_step(unsafe { cls_bslash(src, n, p) }, esc) >> 1 | *esc << 63) & valid(n, (p + 1)))))
-}
-
 /// `t85`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
 unsafe fn l_t85(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+    (((live & (!escaped_step(unsafe { cls_bslash(src, n, p) }, esc) & valid(n, p))) & unsafe { cls_sq(src, n, p) }) & (((((unsafe { cls_sq(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 63) & (unsafe { cls_sq(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27)) << 63)) & (unsafe { cls_sq(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x27)) << 63)) & (!(unsafe { cls_sq(src, n, p) } >> 4 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x27)) << 60 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x27)) << 61 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x27)) << 62 | u64::from(p + 67 < n as isize && matches!(unsafe { *src.get_unchecked((p + 67) as usize) }, 0x27)) << 63) & valid(n, (p + 1)))) & (!(escaped_step(unsafe { cls_bslash(src, n, p) }, esc) >> 1 | *esc << 63) & valid(n, (p + 1)))))
+}
+
+/// `t86`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn l_t86(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     (((live & (!escaped_step(unsafe { cls_bslash(src, n, p) }, esc) & valid(n, p))) & unsafe { cls_dq(src, n, p) }) & (((((unsafe { cls_dq(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 63) & (unsafe { cls_dq(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x22)) << 63)) & (unsafe { cls_dq(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x22)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x22)) << 63)) & (!(unsafe { cls_dq(src, n, p) } >> 4 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 60 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x22)) << 61 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x22)) << 62 | u64::from(p + 67 < n as isize && matches!(unsafe { *src.get_unchecked((p + 67) as usize) }, 0x22)) << 63) & valid(n, (p + 1)))) & (!(escaped_step(unsafe { cls_bslash(src, n, p) }, esc) >> 1 | *esc << 63) & valid(n, (p + 1)))))
 }
 
-/// `t91`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
+/// `t92`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
-unsafe fn l_t91(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
+unsafe fn l_t92(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     ((live & (!unsafe { cls_bslash(src, n, p) } & valid(n, p))) & (!{ let a = escaped_step(unsafe { cls_bslash(src, n, p) }, esc); if a == 0 { 0 } else { a & ((unsafe { cls_quote(src, n, p) } | unsafe { cls_bslash(src, n, p) }) | unsafe { cls_lf(src, n, p) }) } } & valid(n, p)))
 }
 
-/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `rbrace`, `lbrace`, `ws`, `tab_ff`, `hash`), each's bits in the block at `base`, a byte of the file: one load, and one
+/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `rbrace`, `lbrace`, `ws`, `cr`, `tab_ff`, `hash`), each's bits in the block at `base`, a byte of the file: one load, and one
 /// classify a pair of nibble tables, as the lean lexer's `Window`. None past the file.
 #[inline(always)]
-unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 15] {
+unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 16] {
     let block: &[u8; 64] = src[base..base + 64].try_into().expect("the padded source");
     let lv = valid(n, base as isize);
     // The block's load and its tables (safe: `std::simd`'s operations).
@@ -1541,7 +1620,7 @@ unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 15] {
         let c1 = s::classify(v, &LO_1, &HI_1);
         let c2 = s::classify(v, &LO_2, &HI_2);
         let c4 = s::classify(v, &LO_4, &HI_4);
-        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv, s::eq_mask(v, 0x23) & lv]
+        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::eq_mask(v, 0x0d) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv, s::eq_mask(v, 0x23) & lv]
     }
 }
 
@@ -1557,7 +1636,7 @@ unsafe fn string_text<const WRITE: bool>(src: &[u8], n: usize, out: *mut Rec, le
     // Its text, from stop to stop (the lean lexer's `string_stop`): its quote, its escape, an interpolation's braces.
     let mut at = t0;
     let (c, cl, to_code) = loop {
-        let Some(p) = (if fl & 0x04 != 0 { wfirst_bit(n, at, |p: isize, esc: &mut u64| unsafe { w_t93(src, n, p, esc) }) } else { wfirst_bit(n, at, |p: isize, esc: &mut u64| unsafe { w_t92(src, n, p, esc) }) }) else {
+        let Some(p) = (if fl & 0x04 != 0 { wfirst_bit(n, at, |p: isize, esc: &mut u64| unsafe { w_t94(src, n, p, esc) }) } else { wfirst_bit(n, at, |p: isize, esc: &mut u64| unsafe { w_t93(src, n, p, esc) }) }) else {
             // A string open at the file's end.
             return None;
         };
@@ -1671,11 +1750,11 @@ unsafe fn string_text<const WRITE: bool>(src: &[u8], n: usize, out: *mut Rec, le
         }
         break (p, if fl & 0x80 != 0 { p + 2 } else { p }, false);
     };
-    if wfirst_in(n, seg, c - 1, |p: isize, esc: &mut u64| unsafe { l_t81(src, n, p, esc, upto(p, c - 1)) }).is_some() {
+    if wfirst_in(n, seg, c - 1, |p: isize, esc: &mut u64| unsafe { l_t82(src, n, p, esc, upto(p, c - 1)) }).is_some() {
         // a string open at the end of the file
         return None;
     }
-    if fl & 0x80 == 0 && wfirst_in(n, seg, c - 1, |p: isize, esc: &mut u64| unsafe { l_t82(src, n, p, esc, upto(p, c - 1)) }).is_some() {
+    if fl & 0x80 == 0 && wfirst_in(n, seg, c - 1, |p: isize, esc: &mut u64| unsafe { l_t83(src, n, p, esc, upto(p, c - 1)) }).is_some() {
         // a line break in a one-line string that no backslash escapes
         return None;
     }
@@ -1683,11 +1762,15 @@ unsafe fn string_text<const WRITE: bool>(src: &[u8], n: usize, out: *mut Rec, le
         // a carriage return in a string
         return None;
     }
-    if fl & 0x80 != 0 && (match qi { 0 => wfirst_in(n, o1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t84(src, n, p, esc, upto(p, c - 1)) }).is_some(), _ => wfirst_in(n, o1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t85(src, n, p, esc, upto(p, c - 1)) }).is_some() }) {
+    if wfirst_in(n, seg, c - 1, |p: isize, esc: &mut u64| unsafe { l_m_nul(src, n, p, esc, upto(p, c - 1)) }).is_some() {
+        // a NUL byte in a string
+        return None;
+    }
+    if fl & 0x80 != 0 && (match qi { 0 => wfirst_in(n, o1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t85(src, n, p, esc, upto(p, c - 1)) }).is_some(), _ => wfirst_in(n, o1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t86(src, n, p, esc, upto(p, c - 1)) }).is_some() }) {
         // a triple-quoted string closed by four quotes or more
         return None;
     }
-    if fl & 0x01 != 0 && o1 < c && !wfirst_in(n, o1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, c - 1)) }).is_some() {
+    if fl & 0x01 != 0 && o1 < c && !wfirst_in(n, o1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t92(src, n, p, esc, upto(p, c - 1)) }).is_some() {
         // a raw string of backslashes only
         return None;
     }
@@ -1774,7 +1857,7 @@ pub(crate) fn word_at(src: &[u8], s: usize, len: usize) -> u32 {
 
 /// The marks tier 1's records leave to tier 2 (decisions 0623, 0655): those it asks of the bytes (`ASKED`), those whose
 /// token tests it asks (`TESTED`), and the token marks its code reads no bit of (it asks them of the tokens).
-pub const UNRECORDED: u32 = 0x1c;
+pub const UNRECORDED: u32 = 0x7c;
 
 /// The marks whose token tests tier 2 asks (decision 0655 step 6): none, the records hold them.
 pub const TESTED: u32 = 0;
@@ -1794,7 +1877,7 @@ pub const DERIVED: u32 = 0x4;
 pub fn derived(b: u32, marks: u32, before: u32) -> bool {
     let _ = before;
     match b {
-        2 => marks >> 0 & 1 == 1,
+        2 => marks >> 1 & 1 == 1,
         _ => false,
     }
 }
@@ -1806,7 +1889,7 @@ pub const fn carried(before: u32, bits: u32) -> u32 {
     let _ = before;
     let mut r = bits;
     if bits >> 2 & 1 == 1 {
-        r |= 1 << 0;
+        r |= 1 << 1;
     }
     r
 }
@@ -1830,7 +1913,7 @@ pub fn code_at(recs: &[Rec], xs: &[Rec], q: usize) -> bool {
     let q = q as u32;
     let within = |rs: &[Rec]| rs.partition_point(|r| r.start <= q).checked_sub(1).is_some_and(|k| rs[k].last >= q);
     let k = recs.partition_point(|r| r.start <= q);
-    let region = k > 0 && recs[k - 1].last >= q && matches!(recs[k - 1].code & 0xff, 2 | 3 | 14);
+    let region = k > 0 && recs[k - 1].last >= q && matches!(recs[k - 1].code & 0xff, 3 | 4 | 15);
     !region && !within(xs)
 }
 
@@ -1975,7 +2058,7 @@ impl Entry {
         let frames = if self.rd_on { self.rd_depth + 1 } else { 0 };
         let mut i = d.saturating_sub(usize::from(self.rd_total));
         for f in 0..frames {
-            let (q, fl, lv) = if f < self.rd_depth { self.rd_around[f] } else { (self.rd_q, self.rd_fl, self.rd_level) };
+            let (q, fl, lv) = if f < self.rd_depth && f < self.rd_around.len() { self.rd_around[f] } else { (self.rd_q, self.rd_fl, self.rd_level) };
             if i < MAXD {
                 nest[i] = usize::from(rd_kind(q, fl));
             }
@@ -2014,6 +2097,10 @@ impl Entry {
             self.rd_around[f] = fr[f];
         }
         self.rd_total = total;
+    }
+
+    fn over_nest(&self) -> bool {
+        self.rd_on && self.rd_depth > self.rd_around.len()
     }
 
     /// The values a lane keeps of its entry (`Lane::keep`), `from`'s: the interpolation's `{` (1), where its code began
@@ -2297,17 +2384,19 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let k_m_lf = cur[0];
         let k_m_word = cur[1];
         let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | bits_before(src, base, 1, |c| matches!(c, b'e' | b'E')))) & (cur[5] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'0'..=b'9')))));
-        let k_t99 = (cur[2] | cur[4]);
-        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
-        let k_t80 = ((cur[8] | 0u64) | cur[9]);
-        let k_t94 = (cur[8] | cur[9]);
+        let k_t100 = (cur[2] | cur[4]);
+        let k_t72 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
+        let k_t81 = ((cur[8] | 0u64) | cur[9]);
+        let k_t95 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
         let k_m_rbrace = cur[10];
-        let k_t89 = (cur[11] | cur[0]);
+        let k_t90 = (cur[11] | cur[0]);
+        let k_t82 = (!(!0u64 & valid(n, base as isize + 1)) & lv);
         let k_m_ws = cur[12];
-        let k_t72_a = cur[13];
-        let k_t76 = (cur[13] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
-        let k_m_hash = cur[14];
+        let k_t71 = (cur[13] & (!(cur[0] >> 1 | bits_after(src, n, base, 1, |c| (c == b'\n'))) & lv));
+        let k_t73_a = cur[14];
+        let k_t77 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[15];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 || force.is_some() {
         let s = match force {
@@ -2337,7 +2426,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let rd_end_bad = |s: usize| ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))));
         // At an interpolation's end (an empty interpolation; a comment in an interpolation).
         rd_code_read(reads);
-        let rd_code_bad = |s: usize| (s == rd_open + 1) || (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
+        let rd_code_bad = |s: usize| (rd_open != usize::MAX && s == rd_open + 1) || (rd_code != usize::MAX && s > rd_code && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
         // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `rbrace`, its spec, its conversion are the string reader's.
         rd_top(reads);
         let rd_pick = if rd_on && rd_level == 0 {
@@ -2374,7 +2463,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 // `#`
                 12 => 5,
                 // `.`
-                14 => if (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
+                14 => if ((((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     2
                 } else if (!(((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     3
@@ -2396,9 +2485,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     usize::MAX
                 },
                 // `:}`
-                17 | 23 => {
-                    3
-                },
+                17 | 23 => 3,
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
                 18 | 19 | 20 => 0,
                 // `BFRTUbfrtu`
@@ -2419,7 +2506,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let l = brun_last(n, base, k_m_word, s, |p: isize, esc: &mut u64| unsafe { w_m_word(src, n, p, esc) });
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if (at_e3(src, n, s)) {
+                    if (at_e2(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -2437,7 +2524,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         l
                     };
                     let l = l.max(s);
-                    (l, 13, false, 0x0, 0)
+                    (l, 14, false, 0x0, 0)
                 }
 ,
                 2 => {
@@ -2451,15 +2538,15 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         l
                     };
                     let l = l.max(s);
-                    if bcount_in(n, base, k_t99, s, l, |p: isize, esc: &mut u64| unsafe { w_t99(src, n, p, esc) }) >= 1 {
-                        hits |= 1 << 6;
+                    if bcount_in(n, base, k_t100, s, l, |p: isize, esc: &mut u64| unsafe { w_t100(src, n, p, esc) }) >= 1 {
+                        hits |= 1 << 8;
                     }
                     // a string prefix of three letters or more
-                    if bfirst_in(n, base, k_t71, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t71(src, n, p, esc) }).is_some() {
+                    if bfirst_in(n, base, k_t72, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t72(src, n, p, esc) }).is_some() {
                         refused = true;
                         break 'tokens;
                     }
-                    (l, 15, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 16, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 3 => {
@@ -2468,7 +2555,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let l = l.max(s);
                     // scan depth: its bits in the token's bytes, all of them code
                     let mut q = s;
-                    while let Some(i) = bfirst_in(n, base, k_t80, q, l, |p: isize, esc: &mut u64| unsafe { w_t80(src, n, p, esc) }) {
+                    while let Some(i) = bfirst_in(n, base, k_t81, q, l, |p: isize, esc: &mut u64| unsafe { w_t81(src, n, p, esc) }) {
                         if (((i < n && matches!(src[i], b'(' | b'[' | b'{')) || false)) {
                             sh_push(reads, 255);
                             c_depth += 1;
@@ -2485,7 +2572,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     // A template's code: its brackets, as the walk counts them (`i_deep`: past its bound, or a close at its level 0).
                     if rd_on {
                         let mut q = s;
-                        while let Some(i) = bfirst_in(n, base, k_t94, q, l, |p: isize, esc: &mut u64| unsafe { w_t94(src, n, p, esc) }) {
+                        while let Some(i) = bfirst_in(n, base, k_t95, q, l, |p: isize, esc: &mut u64| unsafe { w_t95(src, n, p, esc) }) {
                             if ((i < n && matches!(src[i], b'(' | b'[' | b'{'))) {
                                 if rd_total == 7 {
                                     refused = true;
@@ -2504,7 +2591,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         }
                     }
                     // punct: a triple's last byte starts a pair: at the token's first byte
-                    if (at_e6(src, n, s)) {
+                    if (at_e5(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -2522,14 +2609,23 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         l
                     };
                     let l = l.max(s);
-                    (l, 12, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 13, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 5 => {
                     // `comment`: read cmt
-                    let l = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_m_lf(src, n, p, esc) }).unwrap_or(n) - 1;
+                    let l = {
+                        let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_m_eol(src, n, p, esc) }).unwrap_or(n);
+                        let last = c - 1;
+                        // a NUL byte in a comment
+                        if wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_m_nul(src, n, p, esc, upto(p, c - 1)) }).is_some() {
+                            refused = true;
+                            break 'tokens;
+                        }
+                        last
+                    };
                     let l = l.max(s);
-                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x80, 0)
+                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x200, 0)
                 }
 ,
                 6 => {
@@ -2562,13 +2658,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                                 let (a, z) = (q + 1, q + 2);
                                 // SAFETY: room for a record a byte: the piece's first byte is after the record before's last.
                                 if WRITE {
-                                    unsafe { out.add(len + 1 + more).write(Rec { start: a as u32, last: z as u32, code: 5 }) };
+                                    unsafe { out.add(len + 1 + more).write(Rec { start: a as u32, last: z as u32, code: 6 }) };
                                 }
                                 more += 1;
                             }
                         }
                 // Its text, from stop to stop (`string_text`, the lean lexer's `string`'s loop).
-                let Some((c, cl, to_code)) = (unsafe { string_text::<WRITE>(src, n, out, len, &mut more, qi, fl, seg, o1, [8, 9, 11, 10, 6, 7]) }) else {
+                let Some((c, cl, to_code)) = (unsafe { string_text::<WRITE>(src, n, out, len, &mut more, qi, fl, seg, o1, [9, 10, 12, 11, 7, 8]) }) else {
                     refused = true;
                     break 'tokens;
                 };
@@ -2602,7 +2698,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         q
                     };
                     let l = l.max(s);
-                    (l, 14, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 15, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 7 => {
@@ -2623,7 +2719,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                             break 'tokens;
                         }
                 // Its text, from stop to stop (`string_text`, the lean lexer's `string`'s loop).
-                let Some((c, cl, to_code)) = (unsafe { string_text::<WRITE>(src, n, out, len, &mut more, qi, fl, seg, o1, [8, 9, 11, 10, 6, 7]) }) else {
+                let Some((c, cl, to_code)) = (unsafe { string_text::<WRITE>(src, n, out, len, &mut more, qi, fl, seg, o1, [9, 10, 12, 11, 7, 8]) }) else {
                     refused = true;
                     break 'tokens;
                 };
@@ -2648,6 +2744,10 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         } else {
                             // The string ended: the template around it is open again.
                             (rd_on, rd_q, rd_fl, rd_level) = if rd_depth > 0 {
+                                if rd_depth > rd_around.len() {
+                                    refused = true;
+                                    break 'tokens;
+                                }
                                 rd_depth -= 1;
                                 let (q, f, v) = rd_around[rd_depth];
                                 (true, q, f, v)
@@ -2661,7 +2761,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         s
                     };
                     let l = l.max(s);
-                    (l, 3, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 4, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 8 => {
@@ -2689,8 +2789,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                             break 'tokens;
                         };
                         let c = e - 1;
-                        if bfirst_in(n, base, k_t89, s, c - 1, |p: isize, esc: &mut u64| unsafe { w_t89(src, n, p, esc) }).is_some() {
+                        if bfirst_in(n, base, k_t90, s, c, |p: isize, esc: &mut u64| unsafe { w_t90(src, n, p, esc) }).is_some() {
                             // a `{` or a line break in a format spec
+                            refused = true;
+                            break 'tokens;
+                        }
+                        if bfirst_in(n, base, k_t82, s, c, |p: isize, esc: &mut u64| unsafe { w_t82(src, n, p, esc) }).is_some() {
+                            // a format spec open at the end of the file
                             refused = true;
                             break 'tokens;
                         }
@@ -2700,7 +2805,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         c
                     };
                     let l = l.max(s);
-                    (l, 2, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 3, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 9 => {
@@ -2716,11 +2821,11 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     };
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if bfirst_in(n, base, k_t71, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t71(src, n, p, esc) }).is_some() {
+                    if bfirst_in(n, base, k_t72, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t72(src, n, p, esc) }).is_some() {
                         refused = true;
                         break 'tokens;
                     }
-                    (l, 1, false, 0x0, word_at(src, s, l + 1 - s))
+                    (l, 2, false, 0x0, word_at(src, s, l + 1 - s))
                 }
 ,
                 10 => {
@@ -2747,7 +2852,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         if extra {
             // An extra keeps the marks of its own gap; its tests' hits go to the next grammar token.
                 if g_depth == 0 && (rec_0) {
-                    marks |= 1 << 0;
+                    marks |= 1 << 1;
                 }
             pending |= hits & 0xffff | hits >> 16;
         } else if rd_bare {
@@ -2755,18 +2860,18 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             marks = 0;
         } else {
             let tested = pending | hits;
-                // `newline`
+                // `indent`
                 if (tested >> 0 & 1 == 1 || g_depth == 0 && (acc_0)) {
                     marks |= 1 << 0;
                 }
-                // `indent`
+                // `newline`
                 if (tested >> 1 & 1 == 1 || g_depth == 0 && (acc_0)) {
                     marks |= 1 << 1;
                 }
                 // `dedent`: its carrier's bit (`DERIVED`)
                 // `real`
-                if (tested >> 6 & 1 == 1) {
-                    marks |= 1 << 6;
+                if (tested >> 8 & 1 == 1) {
+                    marks |= 1 << 8;
                 }
             from = s + 1;
             before = word;
@@ -2794,13 +2899,18 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             len += 1 + more;
             more = 0;
         }
+        // a bare carriage return: in the gap and the token
+        if bfirst_in(n, base, k_t71, at, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t71(src, n, p, esc) }).is_some() {
+            refused = true;
+            break 'tokens;
+        }
         // a tab or a form feed in a line's indentation: in the gap and the token
-        if { let mut q = at; loop { match bfirst_in(n, base, k_t72_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t72_a(src, n, p, esc) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+        if { let mut q = at; loop { match bfirst_in(n, base, k_t73_a, q, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t73_a(src, n, p, esc) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
             refused = true;
             break 'tokens;
         }
         // a tab or a form feed starting the file: in the gap and the token
-        if bfirst_in(n, base, k_t76, at, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t76(src, n, p, esc) }).is_some() {
+        if bfirst_in(n, base, k_t77, at, if rd_end != usize::MAX { rd_end } else { l }, |p: isize, esc: &mut u64| unsafe { w_t77(src, n, p, esc) }).is_some() {
             refused = true;
             break 'tokens;
         }
@@ -2830,17 +2940,20 @@ fn finish(src: &[u8], n: usize, e: &Entry, refused_io: &mut bool) {
     if rd_code != usize::MAX && rd_code < n && wfirst_in(n, rd_code, n - 1, |p: isize, esc: &mut u64| unsafe { l_m_hash(src, n, p, esc, upto(p, n - 1)) }).is_some() {
         refused = true;
     }
-    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t72_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+    if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t71(src, n, p, esc, upto(p, n - 1)) }).is_some() {
         refused = true;
     }
-    if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t76(src, n, p, esc, upto(p, n - 1)) }).is_some() {
+    if at < n && { let mut q = at; loop { match wfirst_in(n, q, n - 1, |p: isize, esc: &mut u64| unsafe { l_t73_a(src, n, p, esc, upto(p, n - 1)) }) { Some(i) if { let mut k0 = i; loop { if (k0 >= 1 && (k0 - 1 < n && (src[k0 - 1] == b'\n'))) { break true; } if (k0 < n && !(k0 < n && matches!(src[k0], b' ' | 0x09 | 0x0c | 0x0d))) || k0 == 0 { break false; } k0 -= 1; } } => break Some(i), Some(i) => q = i + 1, None => break None } } }.is_some() {
+        refused = true;
+    }
+    if at < n && wfirst_in(n, at, n - 1, |p: isize, esc: &mut u64| unsafe { l_t77(src, n, p, esc, upto(p, n - 1)) }).is_some() {
         refused = true;
     }
     *refused_io = refused;
 }
 
 /// The regions a chunk can start inside (`Force`): each its number, its row, its closer's offset and its level.
-const REGIONS: [(usize, usize, usize, usize); 35] = [(0, 7, 1, 0), (1, 7, 1, 0), (2, 7, 1, 0), (3, 7, 1, 0), (4, 7, 1, 0), (5, 7, 1, 0), (6, 7, 1, 0), (7, 7, 1, 0), (8, 7, 1, 0), (9, 7, 1, 0), (10, 7, 1, 0), (11, 7, 1, 0), (12, 7, 1, 0), (13, 7, 1, 0), (14, 7, 1, 0), (15, 7, 1, 0), (16, 7, 1, 0), (17, 7, 1, 0), (18, 7, 1, 0), (19, 7, 1, 0), (20, 7, 1, 0), (21, 7, 1, 0), (22, 7, 1, 0), (23, 7, 1, 0), (24, 7, 1, 0), (25, 7, 1, 0), (26, 7, 1, 0), (27, 7, 1, 0), (28, 7, 1, 0), (29, 7, 1, 0), (30, 7, 1, 0), (31, 7, 1, 0), (8, 8, 2, 0), (8, 9, 1, 0), (usize::MAX, 5, 1, 0)];
+const REGIONS: [(usize, usize, usize, usize); 34] = [(0, 7, 1, 0), (1, 7, 1, 0), (2, 7, 1, 0), (3, 7, 1, 0), (4, 7, 1, 0), (5, 7, 1, 0), (6, 7, 1, 0), (7, 7, 1, 0), (8, 7, 1, 0), (9, 7, 1, 0), (10, 7, 1, 0), (11, 7, 1, 0), (12, 7, 1, 0), (13, 7, 1, 0), (14, 7, 1, 0), (15, 7, 1, 0), (16, 7, 1, 0), (17, 7, 1, 0), (18, 7, 1, 0), (19, 7, 1, 0), (20, 7, 1, 0), (21, 7, 1, 0), (22, 7, 1, 0), (23, 7, 1, 0), (24, 7, 1, 0), (25, 7, 1, 0), (26, 7, 1, 0), (27, 7, 1, 0), (28, 7, 1, 0), (29, 7, 1, 0), (30, 7, 1, 0), (31, 7, 1, 0), (8, 8, 2, 0), (8, 9, 1, 0)];
 
 
 /// No stage 1 runs before the loop: a chunk carries none of it.
@@ -3501,6 +3614,9 @@ pub fn apply(s: &Summary, e: &Entry, recs: usize) -> Option<(Entry, usize, bool)
         }
     }
     x.set_levels(&nest, &held, opened, rest + usize::from(l.pn));
+    if x.over_nest() {
+        return Some((Entry::START, recs + l.recs, true));
+    }
     // What the lane keeps of its entry (`keep`): the entry's.
     x.carry(e, l.keep);
     Some((x, recs + l.recs, l.refused))
@@ -3670,6 +3786,10 @@ pub mod strata {
         pub punct: u64,
         /// Class `junk`.
         pub junk: u64,
+        /// Class `nul`.
+        pub nul: u64,
+        /// Class `eol`.
+        pub eol: u64,
         /// Class `pair_byte_2a`.
         pub pair_byte_2a: u64,
         /// Class `pair_byte_2f`.
@@ -3707,7 +3827,7 @@ pub mod strata {
     }
 
     impl Zero for B {
-        const ZERO: B = B { blank: 0, lf: 0, ws: 0, hash: 0, word: 0, alpha: 0, digit: 0, dot: 0, opens: 0, closes: 0, quote: 0, bslash: 0, high: 0, tab_ff: 0, sq: 0, dq: 0, cr: 0, pfx: 0, raw_l: 0, bytes_l: 0, f_l: 0, t_l: 0, lbrace: 0, rbrace: 0, colon: 0, bang: 0, eq: 0, lt_gt: 0, conv_l: 0, esc_one: 0, hex: 0, x_l: 0, u_l: 0, uu_l: 0, nn_l: 0, bytes_esc: 0, sign: 0, zero: 0, x_any: 0, o_any: 0, b_any: 0, exp_l: 0, punct: 0, junk: 0, pair_byte_2a: 0, pair_byte_2f: 0, pair_byte_3d: 0, pair_byte_21: 0, pair_byte_3c: 0, pair_byte_3e: 0, pair_byte_2d: 0, pair_byte_2b: 0, pair_byte_25: 0, pair_byte_26: 0, pair_byte_7c: 0, pair_byte_5e: 0, pair_byte_40: 0, pair_byte_3a: 0, pair_byte_5c: 0, esc_bslash: 0, esc_lbrace: 0 };
+        const ZERO: B = B { blank: 0, lf: 0, ws: 0, hash: 0, word: 0, alpha: 0, digit: 0, dot: 0, opens: 0, closes: 0, quote: 0, bslash: 0, high: 0, tab_ff: 0, sq: 0, dq: 0, cr: 0, pfx: 0, raw_l: 0, bytes_l: 0, f_l: 0, t_l: 0, lbrace: 0, rbrace: 0, colon: 0, bang: 0, eq: 0, lt_gt: 0, conv_l: 0, esc_one: 0, hex: 0, x_l: 0, u_l: 0, uu_l: 0, nn_l: 0, bytes_esc: 0, sign: 0, zero: 0, x_any: 0, o_any: 0, b_any: 0, exp_l: 0, punct: 0, junk: 0, nul: 0, eol: 0, pair_byte_2a: 0, pair_byte_2f: 0, pair_byte_3d: 0, pair_byte_21: 0, pair_byte_3c: 0, pair_byte_3e: 0, pair_byte_2d: 0, pair_byte_2b: 0, pair_byte_25: 0, pair_byte_26: 0, pair_byte_7c: 0, pair_byte_5e: 0, pair_byte_40: 0, pair_byte_3a: 0, pair_byte_5c: 0, esc_bslash: 0, esc_lbrace: 0 };
     }
 
     /// Stratum 1's nibble tables, pair 0 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
@@ -3732,8 +3852,8 @@ pub mod strata {
 
     /// Stratum 1's nibble tables, pair 4 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
     /// `b`'s high and low nibbles.
-    static LO_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04];
-    static HI_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x0d, 0x02, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    static LO_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x10, 0x01, 0x04];
+    static HI_4: [u8; 16] = [0x10, 0x00, 0x00, 0x00, 0x0d, 0x02, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 
     /// Stratum 1's nibble tables, pair 5 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
     /// `b`'s high and low nibbles.
@@ -3810,6 +3930,8 @@ pub mod strata {
         let exp_l = s::to_bitmask(s::test(c4, s::splat(0x08))) & lv;
         let punct = s::to_bitmask(s::test(c5, s::splat(0x1f))) & lv;
         let junk = s::to_bitmask(s::test(c6, s::splat(0x3f))) & lv;
+        let nul = s::eq_mask(v, 0x00) & lv;
+        let eol = s::to_bitmask(s::test(c4, s::splat(0x10))) & lv;
         let pair_byte_2a = s::eq_mask(v, 0x2a) & lv;
         let pair_byte_2f = s::eq_mask(v, 0x2f) & lv;
         let pair_byte_3d = s::eq_mask(v, 0x3d) & lv;
@@ -3827,7 +3949,7 @@ pub mod strata {
         let pair_byte_5c = s::eq_mask(v, 0x5c) & lv;
         let esc_bslash = super::escaped_step(bslash, &mut k.bslash);
         let esc_lbrace = super::escaped_step(lbrace, &mut k.lbrace);
-        B { blank, lf, ws, hash, word, alpha, digit, dot, opens, closes, quote, bslash, high, tab_ff, sq, dq, cr, pfx, raw_l, bytes_l, f_l, t_l, lbrace, rbrace, colon, bang, eq, lt_gt, conv_l, esc_one, hex, x_l, u_l, uu_l, nn_l, bytes_esc, sign, zero, x_any, o_any, b_any, exp_l, punct, junk, pair_byte_2a, pair_byte_2f, pair_byte_3d, pair_byte_21, pair_byte_3c, pair_byte_3e, pair_byte_2d, pair_byte_2b, pair_byte_25, pair_byte_26, pair_byte_7c, pair_byte_5e, pair_byte_40, pair_byte_3a, pair_byte_5c, esc_bslash, esc_lbrace }
+        B { blank, lf, ws, hash, word, alpha, digit, dot, opens, closes, quote, bslash, high, tab_ff, sq, dq, cr, pfx, raw_l, bytes_l, f_l, t_l, lbrace, rbrace, colon, bang, eq, lt_gt, conv_l, esc_one, hex, x_l, u_l, uu_l, nn_l, bytes_esc, sign, zero, x_any, o_any, b_any, exp_l, punct, junk, nul, eol, pair_byte_2a, pair_byte_2f, pair_byte_3d, pair_byte_21, pair_byte_3c, pair_byte_3e, pair_byte_2d, pair_byte_2b, pair_byte_25, pair_byte_26, pair_byte_7c, pair_byte_5e, pair_byte_40, pair_byte_3a, pair_byte_5c, esc_bslash, esc_lbrace }
     }
 
     /// Blocks `from..from + out.len()`'s stratum 1 written in `out`, from the carries `c` into block `from` (left as
@@ -3994,6 +4116,12 @@ pub mod strata {
             }
             if (b.junk >> bit & 1 == 1) != matches!(c, 0x00..=0x08 | 0x0b | 0x0e..=0x1f | 0x24 | 0x3f | 0x5c | 0x60 | 0x7f) {
                 return Some(format!("class `junk` at byte {i}"));
+            }
+            if (b.nul >> bit & 1 == 1) != matches!(c, 0x00) {
+                return Some(format!("class `nul` at byte {i}"));
+            }
+            if (b.eol >> bit & 1 == 1) != matches!(c, 0x0a | 0x0d) {
+                return Some(format!("class `eol` at byte {i}"));
             }
             if (b.pair_byte_2a >> bit & 1 == 1) != matches!(c, 0x2a) {
                 return Some(format!("class `pair_byte_2a` at byte {i}"));
@@ -4235,7 +4363,7 @@ pub mod strata {
 
     #[inline(always)]
     fn ends(m: &M, q: usize) -> Ends {
-        Ends { ins: [m.b(q).hash, ((m.b(q).sq & (!m_sq3(m, q) & m.lv(q))) & (!m_format_q(m, q) & m.lv(q))), ((m.b(q).dq & (!m_dq3(m, q) & m.lv(q))) & (!m_format_q(m, q) & m.lv(q))), (m_sq3(m, q) & (!m_format_q(m, q) & m.lv(q))), (m_dq3(m, q) & (!m_format_q(m, q) & m.lv(q))), ((m.b(q).sq & (!m_sq3(m, q) & m.lv(q))) & m_format_q(m, q)), ((m.b(q).dq & (!m_dq3(m, q) & m.lv(q))) & m_format_q(m, q)), (m_sq3(m, q) & m_format_q(m, q)), (m_dq3(m, q) & m_format_q(m, q)), m.b(q).rbrace, m.b(q).rbrace, m.b(q).rbrace, m.b(q).rbrace, m.b(q).colon], all: [m.b(q).lf, m_sq_c(m, q), m_dq_c(m, q), m_sq3_c(m, q), m_dq3_c(m, q), m_sq_c(m, q) | m_i_open(m, q), m_dq_c(m, q) | m_i_open(m, q), m_sq3_c(m, q) | m_i_open(m, q), m_dq3_c(m, q) | m_i_open(m, q), m_sq_c(m, q) | m_i_open(m, q), m_dq_c(m, q) | m_i_open(m, q), m_sq3_c(m, q) | m_i_open(m, q), m_dq3_c(m, q) | m_i_open(m, q), (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63)], second: [0u64, 0u64, 0u64, 0u64, 0u64, m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), 0u64], opens: m.b(q).opens, closes: m.b(q).closes }
+        Ends { ins: [m.b(q).hash, ((m.b(q).sq & (!m_sq3(m, q) & m.lv(q))) & (!m_format_q(m, q) & m.lv(q))), ((m.b(q).dq & (!m_dq3(m, q) & m.lv(q))) & (!m_format_q(m, q) & m.lv(q))), (m_sq3(m, q) & (!m_format_q(m, q) & m.lv(q))), (m_dq3(m, q) & (!m_format_q(m, q) & m.lv(q))), ((m.b(q).sq & (!m_sq3(m, q) & m.lv(q))) & m_format_q(m, q)), ((m.b(q).dq & (!m_dq3(m, q) & m.lv(q))) & m_format_q(m, q)), (m_sq3(m, q) & m_format_q(m, q)), (m_dq3(m, q) & m_format_q(m, q)), m.b(q).rbrace, m.b(q).rbrace, m.b(q).rbrace, m.b(q).rbrace, m.b(q).colon], all: [m.b(q).eol, m_sq_c(m, q), m_dq_c(m, q), m_sq3_c(m, q), m_dq3_c(m, q), m_sq_c(m, q) | m_i_open(m, q), m_dq_c(m, q) | m_i_open(m, q), m_sq3_c(m, q) | m_i_open(m, q), m_dq3_c(m, q) | m_i_open(m, q), m_sq_c(m, q) | m_i_open(m, q), m_dq_c(m, q) | m_i_open(m, q), m_sq3_c(m, q) | m_i_open(m, q), m_dq3_c(m, q) | m_i_open(m, q), (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63)], second: [0u64, 0u64, 0u64, 0u64, 0u64, m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), 0u64], opens: m.b(q).opens, closes: m.b(q).closes }
     }
 
     /// The first bit in `from..to` of the mask whose block `q` is `w(q)`.
@@ -4566,7 +4694,7 @@ pub mod strata {
             return None;
         }
         let r3 = r3x | r3y;
-        let close = (m.b(q).lf) & live;
+        let close = (m.b(q).eol) & live;
         Some(Sh {
             qx,
             qy,
@@ -5823,11 +5951,11 @@ pub mod strata {
     }
 
     /// Each token statement's record kind (`u8::MAX`: its first byte's, `FIRST_KIND`).
-    const KIND_OF: [u8; TOKENS] = [255, 13, 15, 255, 12, 255, 14, 14, 14, 14, 14, 14, 14, 14, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 3, 3, 3, 3, 255, 6, 6, 7, 9, 11, 10, 8, 4, 6, 6, 7, 9, 11, 10, 8, 255, 6, 6, 7, 9, 11, 10, 8, 4, 6, 6, 7, 9, 11, 10, 8, 2, 1, 255];
+    const KIND_OF: [u8; TOKENS] = [255, 14, 16, 255, 13, 255, 15, 15, 15, 15, 15, 15, 15, 15, 255, 7, 7, 255, 6, 10, 12, 11, 9, 255, 7, 7, 255, 6, 10, 12, 11, 9, 255, 7, 7, 255, 6, 10, 12, 11, 9, 255, 7, 7, 255, 6, 10, 12, 11, 9, 255, 7, 7, 8, 6, 10, 12, 11, 9, 255, 7, 7, 8, 6, 10, 12, 11, 9, 255, 7, 7, 8, 6, 10, 12, 11, 9, 255, 7, 7, 8, 6, 10, 12, 11, 9, 4, 4, 4, 4, 255, 7, 7, 8, 10, 12, 11, 9, 5, 7, 7, 8, 10, 12, 11, 9, 255, 7, 7, 8, 10, 12, 11, 9, 5, 7, 7, 8, 10, 12, 11, 9, 3, 2, 255];
     /// Each byte's record kind, as a token's first byte.
-    const FIRST_KIND: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 7, 6, 8, 9, 10, 11, 1, 2, 3, 14, 12, 15, 13];
+    const FIRST_KIND: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 1, 0, 1, 1, 17, 0, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 8, 7, 9, 10, 11, 12, 2, 3, 4, 15, 13, 16, 14];
     /// Each token statement's extra bits (none: a grammar token).
-    const EXTRA: [u32; TOKENS] = [0x0, 0x0, 0x0, 0x0, 0x0, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
+    const EXTRA: [u32; TOKENS] = [0x0, 0x0, 0x0, 0x0, 0x0, 0x200, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
     /// Whether a token statement's token may be a word.
     const WORDED: [bool; TOKENS] = [true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true];
 
@@ -5876,6 +6004,7 @@ pub mod strata {
                 | (m.dw(20, q) & (!((!0u64 & m.lv(q)) >> 1 | (!0u64 & m.lv(q.wrapping_add(1))) << 63) & m.lv(q)))
                 | ((((((m.r(q).f[1] | m.r(q).f[2]) | m.r(q).f[5]) | m.r(q).f[6]) | m.r(q).f[9]) | m.r(q).f[10]) & (m.b(q).lf & (!m.b(q).esc_bslash & m.lv(q))))
                 | (m.dw(20, q) & m.b(q).cr)
+                | (m.dw(20, q) & m.b(q).nul)
                 | (m.dw(10, q) & ((m.b(q).quote >> 3 | m.b(q.wrapping_add(1)).quote << 61) & (!(((m.b(q).quote >> 4 | m.b(q.wrapping_add(1)).quote << 60) & (m.b(q).quote >> 5 | m.b(q.wrapping_add(1)).quote << 59)) & (!(m.b(q).quote >> 6 | m.b(q.wrapping_add(1)).quote << 58) & m.lv(q))) & m.lv(q))))
                 | ((m.dw(21, q) & (((((m.r(q).f[3] | m.r(q).f[4]) | m.r(q).f[7]) | m.r(q).f[8]) | m.r(q).f[11]) | m.r(q).f[12])) & ((((m.r(q).f[3] | m.r(q).f[7]) | m.r(q).f[11]) & (((!m.b(q).esc_bslash & m.lv(q)) & m.b(q).sq) & (m.dw(22, q) >> 1 | m.dw(22, q.wrapping_add(1)) << 63))) | (((m.r(q).f[4] | m.r(q).f[8]) | m.r(q).f[12]) & (((!m.b(q).esc_bslash & m.lv(q)) & m.b(q).dq) & (m.dw(23, q) >> 1 | m.dw(23, q.wrapping_add(1)) << 63)))))
                 | (m.dw(11, q) & (m.b(q).nn_l >> 1 | m.b(q.wrapping_add(1)).nn_l << 63))
@@ -5886,8 +6015,11 @@ pub mod strata {
                 | (((m.dw(28, q) & m.b(q).rbrace) & (!m.dw(14, q) & m.lv(q))) & (!(m.dw(14, q) << 1 | m.dw(14, q.wrapping_sub(1)) >> 63) & m.lv(q)))
                 | (m.dw(29, q) & m.b(q).hash)
                 | m.r(q).deep
-                | (m.r(q).f[13] & (m.b(q).lbrace | m.b(q).lf))
+                | ((m.r(q).f[13] | ((m.r(q).f[13] << 1 | m.r(q.wrapping_sub(1)).f[13] >> 63) & (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63))) & (m.b(q).lbrace | m.b(q).lf))
+                | ((m.r(q).f[13] | ((m.r(q).f[13] << 1 | m.r(q.wrapping_sub(1)).f[13] >> 63) & (m.b(q).rbrace >> 1 | m.b(q.wrapping_add(1)).rbrace << 63))) & (!((!0u64 & m.lv(q)) >> 1 | (!0u64 & m.lv(q.wrapping_add(1))) << 63) & m.lv(q)))
                 | (((m.dw(27, q) | m.r(q).o[13]) | m.dw(16, q)) & ((m.dw(30, q) << 1 | m.dw(30, q.wrapping_sub(1)) >> 63) | ((m.b(q).blank << 1 | m.b(q.wrapping_sub(1)).blank >> 63) & (m.dw(30, q) << 2 | m.dw(30, q.wrapping_sub(1)) >> 62))))
+                | (m.r(q).f[0] & m.b(q).nul)
+                | (m.b(q).cr & (!(m.b(q).lf >> 1 | m.b(q.wrapping_add(1)).lf << 63) & m.lv(q)))
                 | ((((m.dw(31, q) & m.dw(32, q)) & (m.b(q).pfx >> 1 | m.b(q.wrapping_add(1)).pfx << 63)) & (m.b(q).pfx >> 2 | m.b(q.wrapping_add(1)).pfx << 62)) & ((m.b(q).quote >> 3 | m.b(q.wrapping_add(1)).quote << 61) | ((m.b(q).pfx >> 3 | m.b(q.wrapping_add(1)).pfx << 61) & (m.b(q).quote >> 4 | m.b(q.wrapping_add(1)).quote << 60))))
                 | (m.dw(31, q) & m.b(q).bslash)
                 | (m.dw(31, q) & m.b(q).high)
@@ -5919,7 +6051,7 @@ pub mod strata {
         let (mut pending, mut hits) = (0u32, 0u32);
         let _ = (m, &mut pending, &mut hits);
             if t.kind == "integer" && count(t.start, t.end, |q| ((m.b(q).dot & m.dw(34, q)) | ((m.b(q).exp_l & m.dw(34, q)) & (!m.dw(35, q) & m.lv(q))))) >= 1 {
-                hits |= 1 << 6;
+                hits |= 1 << 8;
             }
         (pending, hits)
     }
@@ -5969,7 +6101,7 @@ pub mod strata {
             pending |= after;
             if EXTRA[t.k] != 0 {
                 if first(gap, t.start, |q| ((m.b(q).lf & m.dw(31, q)) & m.c(q).depth0)).is_some() {
-                    marks |= 1 << 0;
+                    marks |= 1 << 1;
                 }
                 if first(gap, t.start, |q| ((m.b(q).lf & m.dw(31, q)) & m.c(q).depth0)).is_some() {
                     marks |= 1 << 2;
@@ -6453,7 +6585,7 @@ pub mod strata {
     /// Mask `dot_start` at block `q` (none past the text).
     #[inline(always)]
     fn m_dot_start(m: &M, q: usize) -> u64 {
-        ((((m_code(m, q) & m.b(q).dot) & (m.b(q).digit >> 1 | m.b(q.wrapping_add(1)).digit << 63)) & (!(m_w(m, q) << 1 | m_w(m, q.wrapping_sub(1)) >> 63) & m.lv(q)))) & m.inside(q)
+        (((((m_code(m, q) & m.b(q).dot) & (m.b(q).digit >> 1 | m.b(q.wrapping_add(1)).digit << 63)) & (!(m_w(m, q) << 1 | m_w(m, q.wrapping_sub(1)) >> 63) & m.lv(q))) & (!(m.b(q).dot << 1 | m.b(q.wrapping_sub(1)).dot >> 63) & m.lv(q)))) & m.inside(q)
     }
 
     /// Mask `num_run` at block `q` (none past the text).
@@ -6507,7 +6639,7 @@ pub mod strata {
     /// Mask `p_start` at block `q` (none past the text).
     #[inline(always)]
     fn m_p_start(m: &M, q: usize) -> u64 {
-        ((((((m_code(m, q) & m.b(q).punct) & (!m_second(m, q) & m.lv(q))) & (!m_number(m, q) & m.lv(q))) & (!m_conv_at(m, q) & m.lv(q))) & (!m.fw(6, q) & m.lv(q)))) & m.inside(q)
+        (((((((m_code(m, q) & m.b(q).punct) & (!m_second(m, q) & m.lv(q))) & (!m_number(m, q) & m.lv(q))) & (!m_conv_at(m, q) & m.lv(q))) & (!m.fw(6, q) & m.lv(q))) & (!(m.b(q).bang & (!(m.b(q).eq >> 1 | m.b(q.wrapping_add(1)).eq << 63) & m.lv(q))) & m.lv(q)))) & m.inside(q)
     }
 
     /// Mask `str_at` at block `q` (none past the text).
@@ -6748,7 +6880,7 @@ pub mod strata {
 }
 
 /// The code's bit of a line's first token: where a level opens or the levels close (decision 0732).
-pub const LINE: u32 = 1;
+pub const LINE: u32 = 0;
 
 /// Whether a token of word `w` is a header's last: a level opens at the line's first token after it.
 #[inline(always)]

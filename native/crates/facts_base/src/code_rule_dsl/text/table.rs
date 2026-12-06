@@ -205,7 +205,7 @@ fn pack(mut units: Vec<(Hir, Option<&Plan>)>, parts: &mut Vec<(Vec<u8>, u32)>) -
     while at < units.len() {
         let hirs: Vec<Hir> = units[at..].iter().map(|u| u.0.clone()).collect();
         let left = hirs.len();
-        let mut try_part = |n: usize| match part(&hirs[..n], true) {
+        let try_part = |n: usize| match part(&hirs[..n], true) {
             Ok(p) => Ok(Some(p)),
             Err(Unmade::Big(_)) => Ok(None),
             Err(Unmade::Not(why)) => Err(why),
@@ -255,8 +255,9 @@ fn pack(mut units: Vec<(Hir, Option<&Plan>)>, parts: &mut Vec<(Vec<u8>, u32)>) -
 /// `hirs` (any matching) as one part's bytes, header included, and its states. `limit`: its determinization bounded by
 /// what a part holds (a trial of how many alternatives fit), not `bounded`'s few times that.
 fn part(hirs: &[Hir], limit: bool) -> Result<(Vec<u8>, u32), Unmade> {
+    const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
     let nfa = thompson::Compiler::new()
-        .configure(thompson::Config::new().utf8(false))
+        .configure(thompson::Config::new().utf8(false).nfa_size_limit(Some(NFA_SIZE_LIMIT)))
         .build_many_from_hir(hirs)
         .map_err(|e| Unmade::Not(format!("its automaton: {e}")))?;
     let dfa = dense::Builder::new()
@@ -427,13 +428,17 @@ fn build_replacer(pattern: &str) -> Result<(Vec<u8>, u32), String> {
     if !props.look_set().subtract(ends).is_empty() {
         return Err("a regex with a look other than the text's start and end".into());
     }
-    let forward = thompson::Compiler::new().build_from_hir(&hir).map_err(|e| format!("its automaton: {e}"))?;
+    const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+    let forward = thompson::Compiler::new()
+        .configure(thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
+        .build_from_hir(&hir)
+        .map_err(|e| format!("its automaton: {e}"))?;
     let fdfa = dense::Builder::new()
         .configure(bounded(dense::Config::new().match_kind(MatchKind::LeftmostFirst).start_kind(StartKind::Unanchored)))
         .build_from_nfa(&forward)
         .map_err(|e| format!("its automaton: {e}"))?;
     let reverse = thompson::Compiler::new()
-        .configure(thompson::Config::new().reverse(true).which_captures(thompson::WhichCaptures::None))
+        .configure(thompson::Config::new().reverse(true).which_captures(thompson::WhichCaptures::None).nfa_size_limit(Some(NFA_SIZE_LIMIT)))
         .build_from_hir(&hir)
         .map_err(|e| format!("its reverse automaton: {e}"))?;
     let rdfa = dense::Builder::new()
@@ -568,7 +573,11 @@ fn build_group(pattern: &str, group: &Group) -> Result<(Vec<u8>, u32), String> {
     use regex_automata::util::primitives::PatternID;
     let hir = regex_syntax::ParserBuilder::new().build().parse(pattern).map_err(|e| format!("its regex: {e}"))?;
     let seek = !hir.properties().look_set_prefix().contains(regex_syntax::hir::Look::Start);
-    let nfa = thompson::Compiler::new().build_from_hir(&hir).map_err(|e| format!("its automaton: {e}"))?;
+    const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+    let nfa = thompson::Compiler::new()
+        .configure(thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
+        .build_from_hir(&hir)
+        .map_err(|e| format!("its automaton: {e}"))?;
     let index = match group {
         Group::Name(name) => nfa.group_info().to_index(PatternID::ZERO, name).ok_or_else(|| format!("a group it does not name ({name})"))?,
         Group::Index(i) => Some(*i).filter(|&i| i < nfa.group_info().group_len(PatternID::ZERO)).ok_or_else(|| format!("a group it does not have ({i})"))?,

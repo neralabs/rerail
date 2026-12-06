@@ -1213,7 +1213,7 @@ fn json_tier2_is_opencl_c_1_2() {
             p = p.define(k, Some(v));
         }
         let src = p.file(main, json().tier2).run(main).unwrap_or_else(|e| panic!("{e}"));
-        let Some(checked) = rerail_ukl::opencl_c_1_2(&format!("JSON's tier 2 at width {width}"), &src) else {
+        let Some(checked) = rerail_ukl::check::opencl_c_1_2(&format!("JSON's tier 2 at width {width}"), &src) else {
             eprintln!("no clang here: JSON's tier 2 preprocessed for OpenCL, not compiled");
             return;
         };

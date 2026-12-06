@@ -71,7 +71,7 @@ pub(super) enum Atom {
     AllFields,
 }
 
-impl P<'_> {
+impl P<'_, '_> {
     /// An expression, its operators those of level `min` and above, given `field`.
     pub(super) fn expr(&mut self, min: u8, field: u8) -> R<u32> {
         let id = self.expr_or_all(min, false)?;
@@ -837,14 +837,16 @@ impl P<'_> {
             self.expect_punct(b")", K::TRParen)?;
             return Ok(());
         }
-        if self.unit_next()? {
+        if self.unit_next()? && !self.no_unit_args.contains(&self.at) {
             // `extract(epoch from t)`: `unit: object_reference`, `from`, a term, by commas. Where it
             // does not hold (`substring(a from 1 for 2)`), the `from` form below.
+            let pos = self.at;
             let saved = self.save();
             if self.unit_arguments().is_ok() {
                 return Ok(());
             }
             self.restore(saved);
+            self.no_unit_args.insert(pos);
         }
         let mut first = true;
         loop {

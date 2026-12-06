@@ -729,3 +729,551 @@ impl<const S: usize> Step<S> for TextOp {
         next.take(c);
     }
 }
+
+/// Numeric text functions executed by `Func` (`caps::Names`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumOp {
+    Cmp,
+    Len,
+    Instr,
+}
+
+/// Text-producing functions executed by `Func` (`caps::DeviceFn::Text` / `RegexReplace`).
+#[derive(Clone, Copy, Debug)]
+pub enum TextFnOp {
+    Lower,
+    Head,
+    Dir,
+    Substr,
+    Slice,
+    SqlSubstr,
+    AsciiLower,
+    AsciiUpper,
+    PkgUp,
+    Trim,
+    LTrim,
+    TrimSet,
+    LTrimSet,
+    RTrimSet,
+    /// `text::table::Replacer` automata bytes in the automata block.
+    RxReplace { tab: *const u8 },
+    /// `text::table::GroupProgram` bytes in the automata block.
+    RxGroup { prog: *const u8 },
+}
+
+/// Operation executed by `Func` (monomorphic enum dispatch over pure block/slice data, zero `dyn` or fn pointers).
+#[derive(Clone, Copy, Debug)]
+pub enum FuncOp {
+    /// Compiled DFA text test (`text::table::Table` parts at `tab` in the automata block).
+    Test { x: Opnd, tab: *const u8, parts: u32, want: bool },
+    /// Function of text(s) to integer (`str_cmp`, `rr_strlen`, `sql_instr`).
+    Num { f: NumOp, x: Opnd, y: Option<Opnd>, to: usize, test_val: Option<Val> },
+    /// Function of text(s)/number(s) to text (`TextFnOp`).
+    Text {
+        f: TextFnOp,
+        x: Opnd,
+        y: Option<Opnd>,
+        n0: Option<Val>,
+        n1: Option<Val>,
+        to: usize,
+        found: bool,
+        test_val: Option<Val>,
+    },
+}
+
+/// A function/test step (`Kind::Func`) over a chunk's live rows.
+pub struct Func;
+pub struct FuncSetup {
+    pub atoms: *const u8,
+    pub book: Texts,
+    pub op: FuncOp,
+    pub unheld: core::cell::Cell<u64>,
+    xbuf: core::cell::RefCell<Vec<u8>>,
+    ybuf: core::cell::RefCell<Vec<u8>>,
+    obuf: core::cell::RefCell<Vec<u8>>,
+    rxs: core::cell::RefCell<Vec<u32>>,
+}
+
+impl FuncSetup {
+    pub fn new(atoms: *const u8, book: Texts, op: FuncOp) -> Self {
+        FuncSetup {
+            atoms,
+            book,
+            op,
+            unheld: Default::default(),
+            xbuf: Default::default(),
+            ybuf: Default::default(),
+            obuf: Default::default(),
+            rxs: Default::default(),
+        }
+    }
+}
+
+#[inline]
+unsafe fn read_u32_le(p: *const u8, word: usize) -> u32 {
+    unsafe { core::ptr::read_unaligned(p.add(word * 4).cast::<u32>()) }.to_le()
+}
+
+/// Compiled DFA text test (`text::table::Table` layout: `parts` tables back-to-back).
+#[inline]
+unsafe fn run_dfa_test(tab: *const u8, parts: u32, bytes: &[u8]) -> bool {
+    let mut part = tab;
+    for _ in 0..parts {
+        let ns = unsafe { read_u32_le(part, 0) } as usize;
+        let nc = unsafe { read_u32_le(part, 1) } as usize;
+        let mut st = unsafe { read_u32_le(part, 2) } as usize;
+        let size = unsafe { read_u32_le(part, 3) } as usize;
+        let cls = unsafe { core::slice::from_raw_parts(part.add(16), 256) };
+        let next = unsafe { core::slice::from_raw_parts(part.add(16 + 256), ns * nc) };
+        let eoi = unsafe { core::slice::from_raw_parts(part.add(16 + 256 + ns * nc), ns) };
+        let acc = unsafe { core::slice::from_raw_parts(part.add(16 + 256 + ns * nc + ns), ns) };
+        for &b in bytes {
+            st = next[st * nc + cls[b as usize] as usize] as usize;
+        }
+        if acc[eoi[st] as usize] != 0 {
+            return true;
+        }
+        part = unsafe { part.add(size) };
+    }
+    false
+}
+
+/// Forward+reverse DFA regex `replace_all` (`parts.uglykl`'s `cp_rx_replace`).
+unsafe fn run_rx_replace(g: *const u8, x: &[u8], z: &[u8], out: &mut Vec<u8>) {
+    const NONE: usize = usize::MAX;
+    let fs = unsafe { read_u32_le(g, 0) } as usize;
+    let fc = unsafe { read_u32_le(g, 1) } as usize;
+    let fstart0 = unsafe { read_u32_le(g, 2) } as usize;
+    let fstart1 = unsafe { read_u32_le(g, 3) } as usize;
+    let fdead = unsafe { read_u32_le(g, 4) } as usize;
+    let rs_cnt = unsafe { read_u32_le(g, 5) } as usize;
+    let rc = unsafe { read_u32_le(g, 6) } as usize;
+    let rstart0 = unsafe { read_u32_le(g, 7) } as usize;
+    let rstart1 = unsafe { read_u32_le(g, 8) } as usize;
+    let rdead = unsafe { read_u32_le(g, 9) } as usize;
+    let ft_ptr = unsafe { g.add(read_u32_le(g, 10) as usize) };
+    let rt_ptr = unsafe { g.add(read_u32_le(g, 11) as usize) };
+    let ft = unsafe { core::slice::from_raw_parts(ft_ptr, 256) };
+    let fnext = unsafe { core::slice::from_raw_parts(ft_ptr.add(256), fs * fc) };
+    let feoi = unsafe { core::slice::from_raw_parts(ft_ptr.add(256 + fs * fc), fs) };
+    let facc = unsafe { core::slice::from_raw_parts(ft_ptr.add(256 + fs * fc + fs), fs) };
+    let rt = unsafe { core::slice::from_raw_parts(rt_ptr, 256) };
+    let rnext = unsafe { core::slice::from_raw_parts(rt_ptr.add(256), rs_cnt * rc) };
+    let reoi = unsafe { core::slice::from_raw_parts(rt_ptr.add(256 + rs_cnt * rc), rs_cnt) };
+    let racc = unsafe { core::slice::from_raw_parts(rt_ptr.add(256 + rs_cnt * rc + rs_cnt), rs_cnt) };
+    let n = x.len();
+    let mut pos = 0usize;
+    while pos < n {
+        let mut st = if pos == 0 { fstart0 } else { fstart1 };
+        let mut last = NONE;
+        let mut dead = false;
+        for i in pos..n {
+            let q = fnext[st * fc + ft[x[i] as usize] as usize] as usize;
+            if q == fdead {
+                dead = true;
+                break;
+            }
+            if facc[q] != 0 {
+                last = i;
+            }
+            st = q;
+        }
+        if !dead && facc[feoi[st] as usize] != 0 {
+            last = n;
+        }
+        if last == NONE {
+            break;
+        }
+        let e = last;
+        let lo = pos.saturating_sub(1);
+        let mut first = NONE;
+        let mut rs = if e == n { rstart0 } else { rstart1 };
+        let mut rd = false;
+        let mut k = e;
+        while k > lo {
+            let q = rnext[rs * rc + rt[x[k - 1] as usize] as usize] as usize;
+            if q == rdead {
+                rd = true;
+                break;
+            }
+            if racc[q] != 0 {
+                first = k;
+            }
+            rs = q;
+            k -= 1;
+        }
+        if !rd && pos == 0 && racc[reoi[rs] as usize] != 0 {
+            first = 0;
+        }
+        if first == NONE || first < pos {
+            break;
+        }
+        out.extend_from_slice(&x[pos..first]);
+        out.extend_from_slice(z);
+        pos = e;
+    }
+    out.extend_from_slice(&x[pos..]);
+}
+
+/// Pike VM capture-group extraction (`parts.uglykl`'s `cp_rx_group`).
+unsafe fn run_rx_group(g: *const u8, x: &[u8], scratch: &mut Vec<u32>) -> Option<(usize, usize)> {
+    const NONE: u32 = u32::MAX;
+    let s_cnt = unsafe { read_u32_le(g, 0) } as usize;
+    let start_id = unsafe { read_u32_le(g, 2) };
+    let cap = unsafe { read_u32_le(g, 3) } as usize;
+    let st_off = unsafe { read_u32_le(g, 4) } as usize;
+    let seek = unsafe { read_u32_le(g, 5) } != 0;
+    let need = 8 * s_cnt + 2 * cap + 4;
+    if scratch.len() < need {
+        scratch.resize(need, 0);
+    }
+    let closure = |list_base: usize, count: &mut usize, stack_base: usize, m: &mut [u32], sid: u32, pos: u32, n: u32, c0: u32, c1: u32| {
+        let mut cur = [c0, c1];
+        m[stack_base] = sid;
+        m[stack_base + 1] = 0;
+        let mut sp = 1usize;
+        for _ in 0..(2 * cap + 2) {
+            if sp == 0 {
+                break;
+            }
+            sp -= 1;
+            let a = m[stack_base + 2 * sp];
+            let old = m[stack_base + 2 * sp + 1];
+            if (a & 0x8000_0000) != 0 {
+                cur[(a & 1) as usize] = old;
+                continue;
+            }
+            let au = a as usize;
+            let sparse_idx = m[list_base + s_cnt + au] as usize;
+            if sparse_idx < *count && m[list_base + sparse_idx] == a {
+                continue;
+            }
+            m[list_base + s_cnt + au] = *count as u32;
+            m[list_base + *count] = a;
+            m[list_base + 2 * s_cnt + 2 * *count] = cur[0];
+            m[list_base + 2 * s_cnt + 2 * *count + 1] = cur[1];
+            *count += 1;
+            let at = st_off + 4 * au;
+            let kind = unsafe { read_u32_le(g, at) };
+            let s1 = unsafe { read_u32_le(g, at + 1) };
+            let s2 = unsafe { read_u32_le(g, at + 2) };
+            if kind == 3 {
+                let mut k = s1 as usize;
+                while k > 0 && sp < cap {
+                    m[stack_base + 2 * sp] = unsafe { read_u32_le(g, s2 as usize + k - 1) };
+                    m[stack_base + 2 * sp + 1] = 0;
+                    sp += 1;
+                    k -= 1;
+                }
+            } else if kind == 4 && sp + 2 <= cap {
+                if s1 < 2 {
+                    m[stack_base + 2 * sp] = 0x8000_0000 | s1;
+                    m[stack_base + 2 * sp + 1] = cur[s1 as usize];
+                    sp += 1;
+                    cur[s1 as usize] = pos;
+                }
+                m[stack_base + 2 * sp] = s2;
+                m[stack_base + 2 * sp + 1] = 0;
+                sp += 1;
+            } else if kind == 5 && ((s1 == 0 && pos == 0) || (s1 == 1 && pos == n)) && sp < cap {
+                m[stack_base + 2 * sp] = s2;
+                m[stack_base + 2 * sp + 1] = 0;
+                sp += 1;
+            }
+        }
+    };
+    let n = x.len() as u32;
+    let bases = [0usize, 4 * s_cnt];
+    let stack_base = 8 * s_cnt;
+    let mut counts = [0usize, 0usize];
+    let mut c = 0usize;
+    let mut got0 = NONE;
+    let mut got1 = NONE;
+    let mut matched = false;
+    closure(bases[0], &mut counts[0], stack_base, scratch, start_id, 0, n, NONE, NONE);
+    let mut pos = 0u32;
+    while pos <= n && (counts[c] > 0 || (seek && !matched)) {
+        counts[1 - c] = 0;
+        let b = if pos < n { u32::from(x[pos as usize]) } else { 0 };
+        let cur_base = bases[c];
+        let next_base = bases[1 - c];
+        for i in 0..counts[c] {
+            let sid = scratch[cur_base + i] as usize;
+            let at = st_off + 4 * sid;
+            let kind = unsafe { read_u32_le(g, at) };
+            let c0 = scratch[cur_base + 2 * s_cnt + 2 * i];
+            let c1 = scratch[cur_base + 2 * s_cnt + 2 * i + 1];
+            if kind == 6 {
+                got0 = c0;
+                got1 = c1;
+                matched = true;
+                break;
+            }
+            if pos == n {
+                continue;
+            }
+            let mut next = NONE;
+            if kind == 1 {
+                let lo = unsafe { read_u32_le(g, at + 1) };
+                let hi = unsafe { read_u32_le(g, at + 2) };
+                if lo <= b && b <= hi {
+                    next = unsafe { read_u32_le(g, at + 3) };
+                }
+            } else if kind == 2 {
+                let nr = unsafe { read_u32_le(g, at + 1) } as usize;
+                let rs = unsafe { read_u32_le(g, at + 2) } as usize;
+                for k in 0..nr {
+                    let lo = unsafe { read_u32_le(g, rs + 3 * k) };
+                    let hi = unsafe { read_u32_le(g, rs + 3 * k + 1) };
+                    if lo <= b && b <= hi {
+                        next = unsafe { read_u32_le(g, rs + 3 * k + 2) };
+                        break;
+                    }
+                }
+            }
+            if next != NONE {
+                closure(next_base, &mut counts[1 - c], stack_base, scratch, next, pos + 1, n, c0, c1);
+            }
+        }
+        if seek && !matched && pos < n {
+            closure(next_base, &mut counts[1 - c], stack_base, scratch, start_id, pos + 1, n, NONE, NONE);
+        }
+        c = 1 - c;
+        pos += 1;
+    }
+    if got0 != NONE && got1 != NONE && got0 <= got1 && (got1 as usize) <= x.len() {
+        Some((got0 as usize, got1 as usize))
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn utf8_char_count(x: &[u8]) -> usize {
+    x.iter().filter(|&&b| b & 0xc0 != 0x80).count()
+}
+
+#[inline]
+fn utf8_char_byte(x: &[u8], target: usize) -> usize {
+    let mut chars = 0usize;
+    let mut i = 0usize;
+    while i < x.len() && chars < target {
+        let c = x[i];
+        let step = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 };
+        i = (i + step).min(x.len());
+        chars += 1;
+    }
+    i
+}
+
+#[inline]
+fn utf8_char_len(x: &[u8], i: usize) -> usize {
+    let c = x[i];
+    let k = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 };
+    k.min(x.len() - i)
+}
+
+#[inline]
+fn trim_has(ch: &[u8], y: &[u8], space: bool) -> bool {
+    if space {
+        return ch == b" ";
+    }
+    let mut j = 0usize;
+    while j < y.len() {
+        let m = utf8_char_len(y, j);
+        if &y[j..j + m] == ch {
+            return true;
+        }
+        j += m;
+    }
+    false
+}
+
+impl<const S: usize> Step<S> for Func {
+    type Setup<'a> = FuncSetup;
+    fn run<N: Rest<S>>(s: &FuncSetup, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        if n == 0 {
+            next.take(c);
+            return;
+        }
+        let mut xb = s.xbuf.borrow_mut();
+        let mut yb = s.ybuf.borrow_mut();
+        let mut ob = s.obuf.borrow_mut();
+        let mut rxs = s.rxs.borrow_mut();
+        let ids = s.book.borrow().ids;
+        match s.op {
+            FuncOp::Test { x, tab, parts, want } => {
+                for &r in &at[..n] {
+                    let r = r as usize;
+                    xb.clear();
+                    let held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
+                    if !held && !ids {
+                        s.unheld.set(s.unheld.get() + 1);
+                    }
+                    // SAFETY: `tab` points into the run's automata block, kept alive across the run.
+                    let ok = unsafe { run_dfa_test(tab, parts, &xb) };
+                    if ok != want {
+                        c.live[r / 64] &= !(1 << (r % 64));
+                    }
+                }
+            }
+            FuncOp::Num { f, x, y, to, test_val } => {
+                for &r in &at[..n] {
+                    let r = r as usize;
+                    xb.clear();
+                    let mut held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
+                    if let Some(yo) = y {
+                        yb.clear();
+                        held &= opnd_bytes(s.atoms, &s.book, yo, c, r, &mut yb);
+                    }
+                    if !held && !ids {
+                        s.unheld.set(s.unheld.get() + 1);
+                    }
+                    let res: i64 = match f {
+                        NumOp::Cmp => xb.cmp(&yb) as i64,
+                        NumOp::Len => utf8_char_count(&xb) as i64,
+                        NumOp::Instr => {
+                            let found = if yb.is_empty() { Some(0) } else { xb.windows(yb.len()).position(|w| w == &yb[..]) };
+                            found.map_or(0, |idx| utf8_char_count(&xb[..idx]) as i64 + 1)
+                        }
+                    };
+                    if let Some(tv) = test_val {
+                        if val(tv, c, r) != res {
+                            c.live[r / 64] &= !(1 << (r % 64));
+                        }
+                    } else {
+                        c.cols[to][r] = res;
+                    }
+                }
+            }
+            FuncOp::Text { f, x, y, n0, n1, to, found, test_val } => {
+                for &r in &at[..n] {
+                    let r = r as usize;
+                    xb.clear();
+                    let mut held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
+                    if let Some(yo) = y {
+                        yb.clear();
+                        held &= opnd_bytes(s.atoms, &s.book, yo, c, r, &mut yb);
+                    }
+                    if !held && !ids {
+                        s.unheld.set(s.unheld.get() + 1);
+                    }
+                    ob.clear();
+                    let out_slice: &[u8] = match f {
+                        TextFnOp::Lower => {
+                            if let Ok(st) = core::str::from_utf8(&xb) {
+                                ob.extend_from_slice(st.to_lowercase().as_bytes());
+                            } else {
+                                ob.extend_from_slice(&xb);
+                            }
+                            &ob
+                        }
+                        TextFnOp::AsciiLower => {
+                            ob.extend(xb.iter().map(u8::to_ascii_lowercase));
+                            &ob
+                        }
+                        TextFnOp::AsciiUpper => {
+                            ob.extend(xb.iter().map(u8::to_ascii_uppercase));
+                            &ob
+                        }
+                        TextFnOp::Head => {
+                            let end = xb.iter().position(|&b| b == b'.').unwrap_or(xb.len());
+                            &xb[..end]
+                        }
+                        TextFnOp::Dir => {
+                            let end = xb.iter().rposition(|&b| b == b'/').unwrap_or(0);
+                            &xb[..end]
+                        }
+                        TextFnOp::Substr | TextFnOp::Slice | TextFnOp::SqlSubstr => {
+                            let a0 = n0.map_or(0, |v| val(v, c, r));
+                            let a1 = n1.map_or(0, |v| val(v, c, r));
+                            let nc = utf8_char_count(&xb) as i64;
+                            let code = match f {
+                                TextFnOp::Substr => 3,
+                                TextFnOp::Slice => 4,
+                                _ => 7,
+                            };
+                            let (ca, cb) = substr_range(code, a0, a1, nc);
+                            let ba = utf8_char_byte(&xb, ca as usize);
+                            let bb = utf8_char_byte(&xb, cb as usize);
+                            &xb[ba..bb]
+                        }
+                        TextFnOp::PkgUp => {
+                            let k = n0.map_or(0, |v| val(v, c, r));
+                            let mut end = xb.len();
+                            if k > 0 {
+                                let mut seen = 0i64;
+                                end = 0;
+                                for i in (0..xb.len()).rev() {
+                                    if xb[i] == b'.' {
+                                        seen += 1;
+                                        if seen == k {
+                                            end = i;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            &xb[..end]
+                        }
+                        TextFnOp::Trim | TextFnOp::LTrim | TextFnOp::TrimSet | TextFnOp::LTrimSet | TextFnOp::RTrimSet => {
+                            let space = matches!(f, TextFnOp::Trim | TextFnOp::LTrim);
+                            let mut from = 0usize;
+                            let mut end = xb.len();
+                            if !matches!(f, TextFnOp::RTrimSet) {
+                                while from < end {
+                                    let k = utf8_char_len(&xb, from);
+                                    if !trim_has(&xb[from..from + k], &yb, space) {
+                                        break;
+                                    }
+                                    from += k;
+                                }
+                            }
+                            if matches!(f, TextFnOp::Trim | TextFnOp::TrimSet | TextFnOp::RTrimSet) {
+                                while end > from {
+                                    let mut i = end - 1;
+                                    while i > from && (xb[i] & 0xc0) == 0x80 {
+                                        i -= 1;
+                                    }
+                                    if !trim_has(&xb[i..end], &yb, space) {
+                                        break;
+                                    }
+                                    end = i;
+                                }
+                            }
+                            &xb[from..end]
+                        }
+                        TextFnOp::RxReplace { tab } => {
+                            unsafe { run_rx_replace(tab, &xb, &yb, &mut ob) };
+                            &ob
+                        }
+                        TextFnOp::RxGroup { prog } => {
+                            let Some((a, b)) = (unsafe { run_rx_group(prog, &xb, &mut rxs) }) else {
+                                c.live[r / 64] &= !(1 << (r % 64));
+                                continue;
+                            };
+                            &xb[a..b]
+                        }
+                    };
+                    if let Some(tv) = test_val {
+                        let ok = atom(s.atoms, val(tv, c, r)).is_some_and(|want| want == out_slice);
+                        if !ok {
+                            c.live[r / 64] &= !(1 << (r % 64));
+                        }
+                    } else if found {
+                        // SAFETY: atoms directory is mapped for the run.
+                        match unsafe { rerail_blocks::atoms::find_through(s.atoms, out_slice, rerail_blocks::atoms::text_hash(out_slice)) } {
+                            Some(a) => c.cols[to][r] = i64::from(a),
+                            None => c.live[r / 64] &= !(1 << (r % 64)),
+                        }
+                    } else {
+                        c.cols[to][r] = s.book.borrow_mut().made(out_slice);
+                    }
+                }
+            }
+        }
+        next.take(c);
+    }
+}

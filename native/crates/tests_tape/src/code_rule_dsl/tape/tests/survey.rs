@@ -138,8 +138,8 @@ impl Survey {
         let view = crate::code_rule_dsl::language::parse_input(dialect, source);
         let Some(tree) = reader.parser.parse(view.as_ref(), None) else { return };
         let error = tree.root_node().has_error();
-        let ours = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lean.parse(&grammar, &source.into(), &|| false)));
-        let theirs = TapeImage::encode(tree.root_node(), &grammar, &view, &|| false);
+        let ours = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_own(lean, &grammar, &source.into(), &|| false)));
+        let theirs = TapeImage::encode(tree.root_node(), &grammar, source, &|| false);
         let (outcome, detail) = match ours {
             Err(panic) => {
                 let message = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
@@ -148,7 +148,10 @@ impl Survey {
             Ok(None) if error => (Outcome::RefusedError, String::new()),
             Ok(None) => (Outcome::Refused, String::new()),
             Ok(Some(Err(why))) => (Outcome::Failed, format!("{why:?}")),
-            Ok(Some(Ok(_))) if error => (Outcome::AcceptedError, String::new()),
+            Ok(Some(Ok(_))) if error => {
+                let errors = crate::code_rule_dsl::soundness::SyntaxErrors::collect(tree.root_node());
+                (Outcome::AcceptedError, format!("tree-sitter syntax error regions: {:?}", errors.regions))
+            }
             Ok(Some(Ok(image))) => match &theirs {
                 Err(why) => (Outcome::Failed, format!("tree-sitter's tape: {why}")),
                 Ok(theirs) => {
@@ -362,7 +365,7 @@ const PACK_LIMITS: [&str; 6] = ["-c", "core.packedGitLimit=256m", "-c", "core.pa
 /// Each tape the parser wrote against tree-sitter's: empty where all are the same, else the first
 /// difference.
 fn compare(ours: &FileImage, theirs: &FileImage, grammar: &Grammar) -> String {
-    if ours.primary.to_bytes().ok() != theirs.primary.to_bytes().ok() {
+    if !same_tape(&ours.primary, &theirs.primary) {
         return format!("the host's tape\n{}", first_difference(&python_tape_plain(&ours.primary, grammar), &python_tape_plain(&theirs.primary, grammar)));
     }
     if ours.derived.len() != theirs.derived.len() {
@@ -372,7 +375,7 @@ fn compare(ours: &FileImage, theirs: &FileImage, grammar: &Grammar) -> String {
         if a.text != b.text {
             return format!("derived document {i}'s text");
         }
-        if a.tape.to_bytes().ok() != b.tape.to_bytes().ok() {
+        if !same_tape(&a.tape, &b.tape) {
             return format!("derived document {i}'s tape");
         }
     }

@@ -69,7 +69,36 @@ pub fn table_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> V
     (BODY_AT..bytes.len() / 4 * 4).step_by(4).map(|at| vec![i64::from(rerail_blocks::gens::word::<u32>(bytes, at))]).collect()
 }
 
+/// `intern_made`'s shape (R13: `intern` over the texts a run's functions made): the hash phase a lane an entry past
+/// those done, each text probed in the atoms' hash table, found ids written in place; then the scan, one item, in the
+/// room's order.
+static MADE_PHASE: [Phase; 2] = [
+    Phase { name: "hash", found: Found::Indirect, unit: Unit::Lane, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },
+    Phase { name: "scan", found: Found::Fixed, unit: Unit::Lane, inside: Inside::Nothing, across: Across::Ordered, output: Output::InPlace, bounds: &[] },
+];
+
+/// `intern_made`: rw a wave's value room · read its texts · rw the atoms.
+pub static INTERN_MADE: Signature = Signature::of(
+    &crate::op::interfaces::INTERN_MADE,
+    ParamsLayout::of::<rerail_delta_twins::NoParams>(),
+    &MADE_PHASE,
+    Independence::Not("one writer of the atoms"),
+    made_facts,
+);
+
+/// `intern_made`'s written slots by meaning: the room's header and each entry (its value, text place and length), and
+/// the atoms' strings by id (`intern_facts`').
+pub fn made_facts(t: &Table<'_>, slot: usize, bytes: &[u8], sealed: Option<usize>) -> Vec<Vec<i64>> {
+    use rerail_delta_twins::wave as w;
+    if slot == twin::MADE_ATOMS {
+        return intern_facts(t, twin::ATOMS, bytes, sealed);
+    }
+    w::vals_facts(bytes)
+}
+
 pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
+    let made = reg.declare(&INTERN_MADE)?;
+    reg.register_reference(Version::twin(made, "intern_made twin", twin::INTERN_MADE, &MADE_PHASE))?;
     let intern = reg.declare(&INTERN)?;
     reg.register_reference(Version::twin(intern, "intern twin", twin::INTERN, &INTERN_PHASE))?;
     let language = reg.declare(&LANGUAGE)?;

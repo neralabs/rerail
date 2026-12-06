@@ -122,7 +122,7 @@ fn expansion(source: &str, defines: &[(String, Option<String>)], at: Option<std:
     let (x, paths) = p.expanded(MAIN).ok()?;
     let main = paths.iter().position(|p| p == MAIN)? as u32;
     let text = String::from_utf8(x.text.clone()).ok()?;
-    let mut segments = segments(&x, main, source);
+    let mut segments = segments(&x, main, &text, source);
     segments.index();
     let dialect = GrammarDialect::UglyklExpanded;
     let grammar = Grammar::embedded(dialect).ok()?;
@@ -136,7 +136,7 @@ fn expansion(source: &str, defines: &[(String, Option<String>)], at: Option<std:
 }
 
 /// Where each stretch of the expansion `x` stands in the kernel `source` (file `main`).
-fn segments(x: &rerail_c_pp::tokens::Expanded, main: u32, source: &str) -> SegmentMap {
+fn segments(x: &rerail_c_pp::tokens::Expanded, main: u32, text: &str, source: &str) -> SegmentMap {
     let mut map = SegmentMap::new();
     let len = x.text.len();
     // An `#include`'s line in the kernel, for a header file `file`'s text: the includes followed to the kernel's.
@@ -144,8 +144,8 @@ fn segments(x: &rerail_c_pp::tokens::Expanded, main: u32, source: &str) -> Segme
         loop {
             let (from, at) = (*x.included.get(file as usize)?)?;
             if from == main {
-                let at = at as usize;
-                let end = source[at.min(source.len())..].find('\n').map_or(source.len(), |k| at + k);
+                let at = source.floor_char_boundary((at as usize).min(source.len()));
+                let end = source[at..].find('\n').map_or(source.len(), |k| at + k);
                 return Some(at..end);
             }
             file = from;
@@ -154,9 +154,14 @@ fn segments(x: &rerail_c_pp::tokens::Expanded, main: u32, source: &str) -> Segme
     let mut last = 0..0;
     for (k, o) in x.origins.iter().enumerate() {
         let (at, end) = (o.at as usize, x.origins.get(k + 1).map_or(len, |n| n.at as usize));
+        if at >= end || !text.is_char_boundary(at) || !text.is_char_boundary(end) {
+            continue;
+        }
         let (anchor, copied) = if o.exp == 0 && o.file == main {
-            let from = (o.off as usize).min(source.len());
-            (from..(from + (end - at)).min(source.len()), true)
+            let from = source.floor_char_boundary((o.off as usize).min(source.len()));
+            let to = source.ceil_char_boundary((from + (end - at)).min(source.len()));
+            let copied = to - from == end - at && x.text[at..end] == source.as_bytes()[from..to];
+            (from..to, copied)
         } else if o.exp == 0 {
             (include(o.file).unwrap_or(last.clone()), false)
         } else if o.exp == rerail_c_pp::tokens::MADE {
@@ -169,7 +174,11 @@ fn segments(x: &rerail_c_pp::tokens::Expanded, main: u32, source: &str) -> Segme
                 c = call(p.parent);
             }
             match c {
-                Some(c) if c.file == main => (c.start as usize..(c.end as usize).min(source.len()), false),
+                Some(c) if c.file == main => {
+                    let from = source.floor_char_boundary((c.start as usize).min(source.len()));
+                    let to = source.ceil_char_boundary((c.end as usize).min(source.len())).max(from);
+                    (from..to, false)
+                }
                 Some(c) => (include(c.file).unwrap_or(last.clone()), false),
                 None => (last.clone(), false),
             }

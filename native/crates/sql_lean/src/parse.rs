@@ -52,26 +52,36 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     let start = if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 };
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            b: blocks,
-            at: start,
-            last_end: start,
-            look: None,
-            w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
-            frames: Vec::with_capacity(64),
-            held: Vec::with_capacity(64),
-            extras: Vec::with_capacity(16),
-            flushed: 0,
-            kids: Vec::with_capacity(64),
-            is_held: Vec::with_capacity(64),
-            out: Vec::with_capacity(64),
-            keep: Vec::with_capacity(64),
-            depth: 0,
-            memo: (usize::MAX, Tok { t: T::Eof, s: 0, e: 0, w: 0 }),
+        let w = {
+            let budget = || finish.exhausted();
+            let mut p = P {
+                src,
+                b: blocks,
+                at: start,
+                last_end: start,
+                look: None,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
+                frames: Vec::with_capacity(64),
+                held: Vec::with_capacity(64),
+                extras: Vec::with_capacity(16),
+                flushed: 0,
+                kids: Vec::with_capacity(64),
+                is_held: Vec::with_capacity(64),
+                out: Vec::with_capacity(64),
+                keep: Vec::with_capacity(64),
+                depth: 0,
+                memo: (usize::MAX, Tok { t: T::Eof, s: 0, e: 0, w: 0 }),
+                budget: &budget,
+                ticks: 0,
+                no_tx: std::collections::HashSet::new(),
+                no_block: std::collections::HashSet::new(),
+                no_unit_args: std::collections::HashSet::new(),
+            };
+            p.program()?;
+            blocks = p.b;
+            p.w
         };
-        p.program()?;
-        match finish.finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             // A value past the guessed widths: read again at the wider ones.
             Err(Redo(nw)) => {
@@ -79,7 +89,6 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
                     return Err(Refusal::TooLarge);
                 }
                 widths = nw;
-                blocks = p.b;
             }
         }
     }
@@ -396,7 +405,7 @@ enum Ctx<'a> {
 
 const NONE: Ctx<'static> = Ctx::Sure(&[]);
 
-pub(crate) struct P<'s> {
+pub(crate) struct P<'s, 'b> {
     src: &'s [u8],
     b: Blocks<'s>,
     /// Where the next token's white space starts (after the last token read).
@@ -422,9 +431,14 @@ pub(crate) struct P<'s> {
     /// The last token read (`lex`), and where its read started: read again from there, it is the
     /// same token. `restore` clears it (the extras it read may be gone).
     memo: (usize, Tok),
+    budget: &'b dyn Fn() -> bool,
+    ticks: u32,
+    no_tx: std::collections::HashSet<usize>,
+    no_block: std::collections::HashSet<usize>,
+    no_unit_args: std::collections::HashSet<usize>,
 }
 
-impl<'s> P<'s> {
+impl<'s, 'b> P<'s, 'b> {
     #[inline(always)]
     fn byte(&self, at: usize) -> u8 {
         self.src.get(at).copied().unwrap_or(0)
@@ -464,7 +478,17 @@ impl<'s> P<'s> {
         self.extras.truncate(s.extras);
     }
 
+    #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks & 4095 == 0 && (self.budget)() {
+            return Err(Refusal::TooLarge);
+        }
+        Ok(())
+    }
+
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH { self.refuse() } else { Ok(()) }
     }
@@ -883,6 +907,7 @@ impl<'s> P<'s> {
     /// The next token.
     #[inline]
     fn peek(&mut self) -> R<Tok> {
+        self.tick()?;
         match self.look {
             Some(t) => Ok(t),
             None => self.lex(),

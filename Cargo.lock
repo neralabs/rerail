@@ -5011,6 +5011,7 @@ dependencies = [
  "regex",
  "rerail-adapters",
  "rerail-cpython",
+ "rerail-delta-twins",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
@@ -5133,10 +5134,14 @@ dependencies = [
 name = "rerail-delta-twins"
 version = "0.1.0"
 dependencies = [
+ "regex",
+ "regex-automata",
+ "regex-syntax",
  "rerail-blocks",
  "rerail-delta-twins",
  "rerail-rr-syntax",
  "rerail-uglycl",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -5598,6 +5603,7 @@ dependencies = [
  "rerail-accel",
  "rerail-blocks",
  "rerail-clif",
+ "rerail-delta-twins",
  "rerail-device",
  "rerail-facts-base",
  "rerail-lang",
@@ -5733,7 +5739,11 @@ dependencies = [
  "rerail-jc-scan-keyed-text-2",
  "rerail-jc-scan-keyed-text-3",
  "rerail-jc-scan-keyed-text-4",
+ "rerail-jc-scan-keyed-text-5",
+ "rerail-jc-scan-nodes-1",
  "rerail-jc-scan-text-1",
+ "rerail-jc-scan-text-2",
+ "rerail-jc-scan-text-nodes-1",
 ]
 
 [[package]]
@@ -5934,12 +5944,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jc-scan-keyed-text-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
 name = "rerail-jc-scan-text-1"
 version = "0.1.0"
 dependencies = [
  "rerail-join-site",
  "rerail-jp-chain",
  "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
  "rerail-jp-part",
  "rerail-jp-scan",
  "rerail-jp-text",
@@ -6086,6 +6146,7 @@ dependencies = [
  "rerail-jp-chain",
  "rerail-jp-rowprog",
  "rerail-jp-text",
+ "rerail-reads",
  "rerail-ukl-rust",
 ]
 
@@ -6245,6 +6306,7 @@ dependencies = [
  "rerail-accel",
  "rerail-blocks",
  "rerail-clif",
+ "rerail-delta-twins",
  "rerail-device",
  "rerail-lang",
  "rerail-observe",
@@ -6318,6 +6380,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-delta-twins",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-ecma",
@@ -9929,6 +9992,8 @@ dependencies = [
  "rerail-gpu",
  "rerail-html-lean",
  "rerail-java-lean",
+ "rerail-json-aot",
+ "rerail-kotlin-aot",
  "rerail-kotlin-lean",
  "rerail-lang",
  "rerail-lang-ecma",
@@ -9942,8 +10007,10 @@ dependencies = [
  "rerail-markdown-lean",
  "rerail-php-lean",
  "rerail-prof",
+ "rerail-python-aot",
  "rerail-python-lean",
  "rerail-rr",
+ "rerail-rr-aot",
  "rerail-rr-parser",
  "rerail-rr-syntax",
  "rerail-rust-lean",
@@ -9957,6 +10024,7 @@ dependencies = [
  "rerail-tests-tape",
  "rerail-transducer",
  "rerail-tree-watch",
+ "rerail-uglycl",
  "rerail-vue-lean",
  "rerail-workspace",
  "roaring",
@@ -10636,6 +10704,7 @@ dependencies = [
 name = "rerail-ukl-lanes"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "rerail-simd",
 ]
 
