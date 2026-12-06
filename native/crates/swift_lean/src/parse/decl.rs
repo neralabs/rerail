@@ -264,6 +264,11 @@ impl<'a> P<'a> {
 
     /// The declaration next, at `level`.
     pub(super) fn declaration(&mut self, d: Decl, level: Level) -> R<()> {
+        if !matches!(level, Level::Member | Level::Protocol)
+            && matches!(d, Decl::Init | Decl::Deinit | Decl::Subscript | Decl::Associatedtype)
+        {
+            return self.refuse();
+        }
         let kind = match d {
             Decl::Import => K::ImportDeclaration,
             Decl::Property => K::PropertyDeclaration,
@@ -771,13 +776,38 @@ impl<'a> P<'a> {
             T::Custom => {
                 self.leaf(K::CustomOperator, f::NAME)?;
             }
-            t if super::punct(t).is_some() && (!matches!(t, T::LParen | T::Lt) || t == T::Lt && self.kind_at(1) == T::LParen) => {
+            t @ (T::Plus
+            | T::Minus
+            | T::Star
+            | T::Slash
+            | T::Percent
+            | T::Eq
+            | T::EqEq
+            | T::EqEqEq
+            | T::PlusEq
+            | T::MinusEq
+            | T::StarEq
+            | T::SlashEq
+            | T::PercentEq
+            | T::PlusPlus
+            | T::MinusMinus
+            | T::Bang
+            | T::Tilde
+            | T::Pipe
+            | T::Caret
+            | T::LtLt
+            | T::GtGt
+            | T::Amp
+            | T::Gt) => {
                 let k = super::punct(t).expect("an operator");
                 if t == T::Bang {
                     self.leaf(K::Bang, f::NAME)?;
                 } else {
                     self.tkf(k, f::NAME)?;
                 }
+            }
+            T::Lt if self.kind_at(1) == T::LParen => {
+                self.tkf(K::TLt, f::NAME)?;
             }
             _ => return self.refuse(),
         }
@@ -1034,12 +1064,8 @@ impl<'a> P<'a> {
             loop {
                 match p.peek() {
                     T::RBrace => return Ok(()),
-                    // A `;` in a protocol's body: tree-sitter fails there (seen).
-                    T::Semi if level == Level::Protocol => return p.refuse(),
-                    T::Semi => {
-                        p.bump()?;
-                        continue;
-                    }
+                    // A bare `;` in a type or protocol body: tree-sitter treats it as an error.
+                    T::Semi => return p.refuse(),
                     T::Hash if p.directive_next() => {
                         p.directive()?;
                         if p.cc_call {

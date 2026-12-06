@@ -89,6 +89,7 @@ impl<'a> P<'a> {
     pub(super) fn expr_prec(&mut self, s: Slot, min: u8) -> R<N> {
         self.deeper()?;
         let mut left = self.unary(s)?;
+        let mut cast_chain = left.kind == K::CastExpression;
         loop {
             let t = self.tok();
             if let Some(op) = assignment(t.kind) {
@@ -145,9 +146,13 @@ impl<'a> P<'a> {
                     // `(a) + b * c`: tree-sitter keeps a cast of `+b` too, and takes it where a
                     // `*`, `/` or `%` follows the operand (`(a) + b` is a sum); refused.
                     let lone = matches!(t.kind, T::Plus | T::Minus) && self.last_end == self.lone_paren;
+                    let is_add = matches!(t.kind, T::Plus | T::Minus);
+                    if !is_add {
+                        cast_chain = false;
+                    }
                     left = self.wrap(left, K::BinaryExpression, s, slot(f::LEFT, Ctx::Expr));
                     self.leaf(op, f::OPERATOR, C_NONE)?;
-                    if matches!(t.kind, T::Plus | T::Minus) {
+                    if is_add && !cast_chain {
                         self.additive = self.i;
                     }
                     let right = self.expr_prec(slot(f::RIGHT, Ctx::Expr), p + 1)?;

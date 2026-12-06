@@ -695,7 +695,7 @@ impl<'a> P<'a> {
                     part = 1;
                     continue;
                 }
-                1 if c == b'[' => {
+                1 if c == b'[' && lexed != Lexed::Word => {
                     self.gap.clear();
                     return Ok(None);
                 }
@@ -908,6 +908,9 @@ impl<'a> P<'a> {
             }
             self.at = end;
             self.last = end;
+            if self.at >= self.src.len() || matches!(self.byte(self.at), b'\n' | b'\r') {
+                return self.refuse();
+            }
             let (n, _) = self.paragraph()?;
             let close = self.blocks(Ctx::Container, n)?;
             return self.end_container(close);
@@ -1147,6 +1150,11 @@ impl<'a> P<'a> {
     /// An HTML block from its start: its lines, to its end condition, and its `_block_close`.
     fn html_block(&mut self, t: Tok) -> R<Option<Tok>> {
         let kind = t.tok;
+        if kind == HTML_BLOCK_4_START {
+            // `tree-sitter-md`'s `_html_block_4` has a GLR conflict on `>` between closing the
+            // block (`seq('>', _close_block)`) and staying in `_line`; refuse to tree-sitter.
+            return Err(Refusal::Parse(t.start as u32));
+        }
         self.open(K::HtmlBlock, 0, t.start);
         self.take(t);
         // Where an end condition has been met (`_close_block`): the rest are lines to the close.

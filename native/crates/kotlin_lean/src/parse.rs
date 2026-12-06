@@ -57,6 +57,7 @@ pub(crate) struct P<'a> {
     kw_at: usize,
     budget: &'a dyn Fn() -> bool,
     ticks: u32,
+    prefix_depth: u16,
     split_memo: std::collections::HashMap<usize, bool>,
 }
 
@@ -97,6 +98,7 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
                 kw_at: usize::MAX,
                 budget: &budget,
                 ticks: 0,
+                prefix_depth: 0,
                 split_memo: std::collections::HashMap::new(),
             };
             if let Err(r) = p.source_file() {
@@ -531,13 +533,22 @@ impl<'a> P<'a> {
                 e += 1;
             }
             // In tree-sitter-kotlin, `shebang_line` is `SEQ("#!", /[^\r\n]*/)` without
-            // `token.immediate`, so a comment right after `#!` is parsed as an extra inside
-            // `shebang_line`: refuse and let tree-sitter handle it.
+            // `token.immediate`, so a comment right after `#!` (including across newlines when
+            // the shebang line itself is empty) is parsed as an extra inside `shebang_line`:
+            // refuse and let tree-sitter handle it.
             let mut k = first.end as usize;
             while k < e && matches!(self.src[k], b' ' | b'\t' | b'\x0b' | b'\x0c') {
                 k += 1;
             }
-            if self.src[k..e].starts_with(b"/*") || self.src[k..e].starts_with(b"//") {
+            if k == e {
+                let mut m = e;
+                while m < self.src.len() && matches!(self.src[m], b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c') {
+                    m += 1;
+                }
+                if self.src[m..].starts_with(b"/*") || self.src[m..].starts_with(b"//") {
+                    return self.refuse();
+                }
+            } else if self.src[k..e].starts_with(b"/*") || self.src[k..e].starts_with(b"//") {
                 return self.refuse();
             }
             // Drop any tokens/extras pre-lexed by `lex_batch` inside `first.end..e` so comments

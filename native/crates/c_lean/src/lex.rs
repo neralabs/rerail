@@ -831,6 +831,9 @@ impl<'s> Lexer<'s> {
             match self.at(i) {
                 b'\'' if i > start => return Some(i + 1),
                 b'\'' | b'\n' => return None,
+                // In tree-sitter-c/cpp, `//` and `/*` beat the 1-char `character` token by
+                // longest match, turning the rest into a comment extra instead of char content.
+                b'/' if matches!(self.at(i + 1), b'/' | b'*') => return None,
                 b'\\' => i = self.escape_end(i)?,
                 _ if i >= self.src.len() => return None,
                 _ => i += 1,
@@ -990,31 +993,65 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     let mut is_float = c0 == b'.';
     if at(i) == b'.' {
         is_float = true;
-        i = digits(src, i + 1, hexd).unwrap_or(i + 1);
+        i = digits(src, i + 1, if cpp && !is_hex { dec } else { hexd }).unwrap_or(i + 1);
     }
     // The longest match: a hex run's last `e`/`p` is the exponent's where a sign and a digit
     // follow it (`1.5E-3`, `0x1e+5`). In C++, `p`/`P` binary exponents only apply to hex numbers
-    // (decimal `00p000_` is `00` + user-defined literal suffix `p000_`).
-    if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && hexd(at(i + 1)) {
+    // (decimal `00p000_` is `00` + user-defined literal suffix `p000_`), and exponent digits are
+    // decimal (`1.5e-constexpr` must not consume `c` as a hex exponent digit).
+    let exp_d = if cpp { dec } else { hexd };
+    if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && exp_d(at(i + 1)) {
         is_float = true;
-        i = digits(src, i + 1, hexd).unwrap_or(i + 1);
+        i = digits(src, i + 1, exp_d).unwrap_or(i + 1);
     } else if if cpp { matches!(at(i), b'e' | b'E') || (is_hex && matches!(at(i), b'p' | b'P')) } else { matches!(at(i), b'e' | b'E' | b'p' | b'P') } {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
-        if let Some(e) = digits(src, k, if cpp { dec } else { hexd }) {
+        if let Some(e) = digits(src, k, exp_d) {
             is_float = true;
             i = e;
         }
     }
-    while if cpp {
+    if cpp {
         if is_float {
-            matches!(at(i), b'f' | b'F' | b'l' | b'L')
+            if matches!(at(i), b'f' | b'F' | b'l' | b'L') {
+                i += 1;
+            }
         } else {
-            matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'z' | b'Z')
+            // C++ integer suffix: `([uU](ll|LL|l|L|z|Z)? | (ll|LL|l|L|z|Z)[uU]?)`.
+            // Greedy repetition (`-0zz`) would steal the start of a user-defined `literal_suffix`.
+            let u = |b: u8| matches!(b, b'u' | b'U');
+            let l = |b: u8| matches!(b, b'l' | b'L');
+            let z = |b: u8| matches!(b, b'z' | b'Z');
+            if u(at(i)) {
+                i += 1;
+                if l(at(i)) {
+                    let first = at(i);
+                    i += 1;
+                    if at(i) == first {
+                        i += 1;
+                    }
+                } else if z(at(i)) {
+                    i += 1;
+                }
+            } else if l(at(i)) {
+                let first = at(i);
+                i += 1;
+                if at(i) == first {
+                    i += 1;
+                }
+                if u(at(i)) {
+                    i += 1;
+                }
+            } else if z(at(i)) {
+                i += 1;
+                if u(at(i)) {
+                    i += 1;
+                }
+            }
         }
     } else {
-        matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D')
-    } {
-        i += 1;
+        while matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D') {
+            i += 1;
+        }
     }
     // A name's byte right after a number is no token tree-sitter reads apart in C (refused);
     // in C++, the remaining trailing identifier is a `literal_suffix` (`5fexplicit` -> `5` +
