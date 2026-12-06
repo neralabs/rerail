@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn is_tape_pred(name: &str) -> bool {
     matches!(
         name,
-        "kind" | "field" | "child" | "node" | "node_order" | "text" | "docof" | "within" | "precedes" | "split_dot" | "host_node"
+        "kind" | "field" | "child" | "node" | "node_order" | "text" | "name" | "op_at" | "docof" | "within" | "precedes" | "split_dot" | "host_node"
     ) || is_transduced_ks_pred(name)
 }
 
@@ -100,6 +100,10 @@ fn resolve_func(name: &str, arity: usize) -> Option<ResolvedFn> {
         "doc" if arity == 1 => return Some(ResolvedFn::DocOf),
         "text_len" if arity == 1 => return Some(ResolvedFn::TextLen),
         "rr_node_text" | "rr_node_text_any" if arity == 1 => return Some(ResolvedFn::NodeText),
+        "rr_node_name" if arity == 1 => return Some(ResolvedFn::NodeName),
+        "rr_node_str" if arity == 1 => return Some(ResolvedFn::NodeStr),
+        "rr_node_value" if arity == 1 => return Some(ResolvedFn::NodeValue),
+        "rr_node_op_at" if arity == 2 => return Some(ResolvedFn::NodeOpAt),
         "rr_node_order" if arity == 1 => return Some(ResolvedFn::NodeOrder),
         "cat" if arity == 2 => return Some(ResolvedFn::DotCat),
         "concat" | "str_concat" if arity >= 2 => return Some(ResolvedFn::Concat),
@@ -166,6 +170,10 @@ enum ResolvedFn {
     DocOf,
     TextLen,
     NodeText,
+    NodeName,
+    NodeStr,
+    NodeValue,
+    NodeOpAt,
     NodeOrder,
     DotCat,
     Concat,
@@ -177,7 +185,16 @@ enum ResolvedFn {
 fn func_ret_type(name: &str, arity: usize) -> ColType {
     match resolve_func(name, arity) {
         Some(ResolvedFn::DocOf | ResolvedFn::TextLen | ResolvedFn::NodeOrder | ResolvedFn::StrTest(_)) => ColType::Int,
-        Some(ResolvedFn::NodeText | ResolvedFn::DotCat | ResolvedFn::Concat | ResolvedFn::Set) => ColType::Sym,
+        Some(
+            ResolvedFn::NodeText
+            | ResolvedFn::NodeName
+            | ResolvedFn::NodeStr
+            | ResolvedFn::NodeValue
+            | ResolvedFn::NodeOpAt
+            | ResolvedFn::DotCat
+            | ResolvedFn::Concat
+            | ResolvedFn::Set,
+        ) => ColType::Sym,
         Some(ResolvedFn::Eval { ret, .. }) => ret,
         None => ColType::Int,
     }
@@ -291,7 +308,7 @@ fn infer_doc_pin_cols(v: &Version) -> FxHashMap<String, Vec<usize>> {
         }
     };
     // Seed tape predicates and declared node/place/doc columns.
-    for name in ["kind", "node_order", "text", "host_node", "op"] {
+    for name in ["kind", "node_order", "text", "name", "op_at", "host_node", "op"] {
         add(&mut map, name, 0);
     }
     add(&mut map, "field", 0);
@@ -566,7 +583,6 @@ pub fn discover_per_file_cones(
             || name.contains("ann_host")
             || name.contains("ann_parse")
             || name.starts_with("rr_embed_")
-            || name.starts_with("rr_value_")
             || name.starts_with("rr_ast_")
             || name.starts_with("rr_token_")
             || name.starts_with("matchall_")
@@ -633,7 +649,6 @@ pub fn discover_per_file_cones(
             || matches!(
                 name,
                 "builtin"
-                    | "env"
                     | "references_given"
                     | "references_include"
                     | "references_exclude"
@@ -710,7 +725,7 @@ pub fn discover_per_file_cones(
                 Some("qualifier".into())
             } else if is_qual(name, "staged") && !outputs.contains(&r) {
                 Some("staged_pending_cut".into())
-            } else if name.starts_with("staged_") || name.starts_with("rr_embed_") || name.starts_with("rr_value_") || name.contains("ann_host") || name.contains("ann_parse") {
+            } else if name.starts_with("staged_") || name.starts_with("rr_embed_") || name.contains("ann_host") || name.contains("ann_parse") {
                 Some("prefix".into())
             } else if let Some(decl) = v.decl_of(name) {
                 if let Some((cn, ct)) = decl.cols().find(|(_, t)| !matches!(v.text(*t), "node" | "int" | "sym" | "number" | "symbol" | "doc")) {
@@ -1573,6 +1588,126 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
     let stratum_req_kinds = compute_stratum_req_kinds(&rels, &strata_plans);
     let stratum_req_rels = compute_stratum_req_rels(&rels, &strata_plans);
 
+    // Sparse top-down subtree eligibility & child-CSR demand analysis.
+    fn expr_uses_node_order(e: &Expr) -> bool {
+        match e {
+            Expr::NodeOrder(_) => true,
+            Expr::TextLen(x)
+            | Expr::NodeText(x)
+            | Expr::NodeName(x)
+            | Expr::NodeStr(x)
+            | Expr::NodeValue(x)
+            | Expr::InSymSet(x, _) => expr_uses_node_order(x),
+            Expr::DotCat(a, b) | Expr::NodeOpAt(a, b) => expr_uses_node_order(a) || expr_uses_node_order(b),
+            Expr::Concat(xs) => xs.iter().any(expr_uses_node_order),
+            Expr::StrTest { subject, pattern, .. } => expr_uses_node_order(subject) || expr_uses_node_order(pattern),
+            Expr::StrTestConst { subject, .. } => expr_uses_node_order(subject),
+            Expr::Call { args, .. } => args.iter().any(|(a, _)| expr_uses_node_order(a)),
+            Expr::Reg(_) | Expr::ConstInt(_) | Expr::ConstSym(_) | Expr::DocOf => false,
+        }
+    }
+    let mut needs_children = false;
+    let mut sparse_ok = !tape_schema.reads_kind_var
+        && !tape_schema.reads_field_var
+        && tape_schema.kind_sets.is_empty()
+        && externals.iter().all(|e| e.node_col.is_none());
+    let mut sparse_kinds: Vec<u16> = Vec::new();
+    let mut scan_rule_ops = |r: &RulePlan, ops: &[Op]| {
+        if r.head_args.iter().any(expr_uses_node_order) {
+            sparse_ok = false;
+        }
+        for op in ops {
+            match op {
+                Op::ScanKind { kind_id, .. } => sparse_kinds.push(*kind_id),
+                Op::FieldFromParent { .. }
+                | Op::ChildFromParent { .. }
+                | Op::AggChildCount { .. } => {
+                    needs_children = true;
+                }
+                Op::AntiField { parent_reg, child_reg, .. }
+                | Op::AntiChild { parent_reg, child_reg, .. } => {
+                    needs_children = true;
+                    if parent_reg.is_none() || child_reg.is_some() {
+                        sparse_ok = false;
+                    }
+                }
+                Op::EvalBind { expr, .. } => {
+                    if expr_uses_node_order(expr) {
+                        sparse_ok = false;
+                    }
+                }
+                Op::Cmp { l, r, .. } => {
+                    if expr_uses_node_order(l) || expr_uses_node_order(r) {
+                        sparse_ok = false;
+                    }
+                }
+                Op::WithinDescendants { .. } => {
+                    needs_children = true;
+                    sparse_ok = false;
+                }
+                Op::ScanKindVar { .. }
+                | Op::ScanField { .. }
+                | Op::ScanChild { .. }
+                | Op::ScanText { .. }
+                | Op::NearestFromAnc { .. }
+                | Op::ScanNearest { .. }
+                | Op::ScanInsideKs { .. }
+                | Op::ScanHasKs { .. }
+                | Op::NearChildFromAnc { .. }
+                | Op::InsideKsFromAnc { .. }
+                | Op::ScanAllNodes { .. }
+                | Op::NodeOrder { .. }
+                | Op::ScanNodeStart { .. }
+                | Op::FieldFromChild { .. }
+                | Op::ChildFromChild { .. }
+                | Op::Nearest { .. }
+                | Op::NearChild { .. }
+                | Op::InsideKs { .. }
+                | Op::HasKs { .. }
+                | Op::CheckWithin { .. }
+                | Op::WithinAncestors { .. }
+                | Op::CheckPrecedes { .. } => {
+                    sparse_ok = false;
+                }
+                _ => {}
+            }
+        }
+    };
+    for sp in &strata_plans {
+        match sp {
+            StratumPlan::NonRecursive { rules, .. } => {
+                for r in rules {
+                    scan_rule_ops(r, &r.ops);
+                }
+            }
+            StratumPlan::Recursive { seed_rules, rec_rules, .. } => {
+                for r in seed_rules {
+                    scan_rule_ops(r, &r.ops);
+                }
+                for r in rec_rules {
+                    scan_rule_ops(r, &r.ops);
+                    for (_, dops) in &r.delta_variants {
+                        scan_rule_ops(r, dops);
+                    }
+                }
+            }
+            StratumPlan::KeyedWalk(kw) => {
+                for r in &kw.seed_rules {
+                    scan_rule_ops(r, &r.ops);
+                }
+                for r in &kw.post_rules {
+                    scan_rule_ops(r, &r.ops);
+                }
+            }
+        }
+    }
+    tape_schema.skip_children = !needs_children;
+    if sparse_ok && !sparse_kinds.is_empty() {
+        sparse_kinds.sort_unstable();
+        sparse_kinds.dedup();
+        tape_schema.sparse_root_kinds = sparse_kinds;
+    }
+
     Ok(CompiledCone {
         name,
         digest: disc.digest,
@@ -1590,6 +1725,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         stratum_req_kinds,
         stratum_req_rels,
         dyn_matchers: std::sync::RwLock::new(FxHashMap::default()),
+        code_tables: std::sync::RwLock::new(Vec::new()),
     })
 }
 
@@ -2078,9 +2214,14 @@ fn infer_slot_types(v: &Version, rule: RuleRef<'_>, rels: &[RelMeta], rel_id_of:
                 if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
                 if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Int); }
             }
-            "text" => {
+            "text" | "name" => {
                 if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
                 if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Sym); }
+            }
+            "op_at" => {
+                if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
+                if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Int); }
+                if let Some(s) = args.get(2).and_then(|t| t.var()) { map.insert(s, ColType::Sym); }
             }
             "docof" => {
                 if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
@@ -2197,6 +2338,23 @@ fn lower_term(
                 ResolvedFn::NodeText => {
                     let (e, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
                     Ok((Expr::NodeText(Box::new(e)), ColType::Sym))
+                }
+                ResolvedFn::NodeName => {
+                    let (e, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
+                    Ok((Expr::NodeName(Box::new(e)), ColType::Sym))
+                }
+                ResolvedFn::NodeStr => {
+                    let (e, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
+                    Ok((Expr::NodeStr(Box::new(e)), ColType::Sym))
+                }
+                ResolvedFn::NodeValue => {
+                    let (e, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
+                    Ok((Expr::NodeValue(Box::new(e)), ColType::Sym))
+                }
+                ResolvedFn::NodeOpAt => {
+                    let (n, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
+                    let (i, _) = lower_term(v, args_vec[1], reg_of, slot_ty, intern_const)?;
+                    Ok((Expr::NodeOpAt(Box::new(n), Box::new(i)), ColType::Sym))
                 }
                 ResolvedFn::NodeOrder => {
                     let (e, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
@@ -2555,6 +2713,15 @@ fn lit_cost(
                     let s_b = args.get(1).is_some_and(|t| !matches!(t, TermRef::Wild) && vars_bound(*t));
                     if n_b { Some(6) } else if s_b { Some(85) } else { None }
                 }
+                "name" => {
+                    let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                    n_b.then_some(6)
+                }
+                "op_at" => {
+                    let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                    let i_b = args.get(1).is_some_and(|t| !matches!(t, TermRef::Wild) && vars_bound(*t));
+                    (n_b && i_b).then_some(6)
+                }
                 "node" => {
                     let k_var_b = args.get(2).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s)) {
@@ -2632,6 +2799,8 @@ fn lit_cost(
                         Some(12)
                     } else if matches!(name, "doc" | "pkg" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field") {
                         Some(15)
+                    } else if matches!(name, "str" | "value" | "node_text") {
+                        Some(42 + cart_pen)
                     } else {
                         Some(35 + cart_pen)
                     }
@@ -2925,6 +3094,33 @@ fn emit_lit(
                         bound.insert(n_slot);
                         ops.push(Op::ScanText { node_reg: reg_of[&n_slot], sym_src });
                     }
+                    Ok(())
+                }
+                "name" => {
+                    let n_slot = args[0].var().ok_or("cone_vm: name arg0 not var")?;
+                    if !bound.contains(&n_slot) {
+                        return Err("cone_vm: name arg0 unbound".into());
+                    }
+                    let sym_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                    ops.push(Op::NameOfNode { node_reg: reg_of[&n_slot], sym_bind });
+                    Ok(())
+                }
+                "op_at" => {
+                    let n_slot = args[0].var().ok_or("cone_vm: op_at arg0 not var")?;
+                    if !bound.contains(&n_slot) {
+                        return Err("cone_vm: op_at arg0 unbound".into());
+                    }
+                    let idx_src = match args[1] {
+                        TermRef::Int(k) => RegOrConst::Const(k),
+                        TermRef::Var(s) => RegOrConst::Reg(reg_of[&s]),
+                        TermRef::Call(_, _) => {
+                            let r = hoist_call_to_reg(v, args[1], reg_of, slot_ty, intern_const, next_reg, ops)?;
+                            RegOrConst::Reg(r)
+                        }
+                        _ => return Err("cone_vm: op_at arg1 unbound".into()),
+                    };
+                    let sym_bind = make_bind(args[2], bound, intern_const, next_reg, ops)?;
+                    ops.push(Op::OpAtOfNode { node_reg: reg_of[&n_slot], idx_src, sym_bind });
                     Ok(())
                 }
                 "node" => {
@@ -3286,6 +3482,45 @@ fn emit_neg_atom(
                 _ => return Err("cone_vm: neg text arg1".into()),
             };
             ops.push(Op::AntiText { node_reg: nr, sym_src });
+            Ok(())
+        }
+        "name" => {
+            let nr = reg_of[&args[0].var().ok_or("cone_vm: neg name arg0")?];
+            let sym_src = match args[1] {
+                TermRef::Wild => None,
+                TermRef::Str(sa) => Some(RegOrConst::Const(i64::from(intern_const(v.text(sa))))),
+                TermRef::Var(s) => Some(RegOrConst::Reg(reg_of[&s])),
+                TermRef::Call(_, _) => {
+                    let r = hoist_call_to_reg(v, args[1], reg_of, slot_ty, intern_const, next_reg, ops)?;
+                    Some(RegOrConst::Reg(r))
+                }
+                _ => return Err("cone_vm: neg name arg1".into()),
+            };
+            ops.push(Op::AntiNodeName { node_reg: nr, sym_src });
+            Ok(())
+        }
+        "op_at" => {
+            let nr = reg_of[&args[0].var().ok_or("cone_vm: neg op_at arg0")?];
+            let idx_src = match args[1] {
+                TermRef::Int(k) => RegOrConst::Const(k),
+                TermRef::Var(s) => RegOrConst::Reg(reg_of[&s]),
+                TermRef::Call(_, _) => {
+                    let r = hoist_call_to_reg(v, args[1], reg_of, slot_ty, intern_const, next_reg, ops)?;
+                    RegOrConst::Reg(r)
+                }
+                _ => return Err("cone_vm: neg op_at arg1".into()),
+            };
+            let sym_src = match args[2] {
+                TermRef::Wild => None,
+                TermRef::Str(sa) => Some(RegOrConst::Const(i64::from(intern_const(v.text(sa))))),
+                TermRef::Var(s) => Some(RegOrConst::Reg(reg_of[&s])),
+                TermRef::Call(_, _) => {
+                    let r = hoist_call_to_reg(v, args[2], reg_of, slot_ty, intern_const, next_reg, ops)?;
+                    Some(RegOrConst::Reg(r))
+                }
+                _ => return Err("cone_vm: neg op_at arg2".into()),
+            };
+            ops.push(Op::AntiOpAt { node_reg: nr, idx_src, sym_src });
             Ok(())
         }
         "host_node" => {

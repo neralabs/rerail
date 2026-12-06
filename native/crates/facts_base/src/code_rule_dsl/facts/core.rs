@@ -1020,6 +1020,11 @@ impl<'a> FactsIn<'a> {
     /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
     /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
     pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        self.preorder_subtree_visit(0, visit);
+    }
+    /// Streams `(tape_node, code, subtree_end, start, stop)` in preorder for the subtree rooted at tape node `first`
+    /// using format 17's SIMD group reader (`Tape::preorder_kept`).
+    pub fn preorder_subtree_visit(&self, first: u32, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
         if self.is_empty() {
             return;
         }
@@ -1027,9 +1032,30 @@ impl<'a> FactsIn<'a> {
             std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
         let pass = &*EMPTY;
         on_tape!(self, |t| {
-            for r in t.preorder_kept(0, pass) {
+            for r in t.preorder_kept(first as usize, pass) {
                 visit(r.id, r.code, r.end, r.start, r.stop);
             }
+        });
+    }
+    /// Whether this document has a backing tape and auxiliary `DocIndex`.
+    #[inline]
+    pub fn has_tape(&self) -> bool {
+        self.facts.tape.is_some()
+    }
+    /// Visits every tape node whose code is in the sorted slice `codes`, using `Tape::match_groups` (64 nodes per SIMD step).
+    pub fn match_codes_visit(&self, codes: &[u32], mut visit: impl FnMut(u32)) {
+        if self.is_empty() || codes.is_empty() {
+            return;
+        }
+        let set = rerail_tape_format::tape::CodeSet::Few(codes);
+        on_tape!(self, |t| {
+            t.match_groups(&set, |base, mut m| {
+                while m != 0 {
+                    let tz = m.trailing_zeros() as usize;
+                    visit((base + tz) as u32);
+                    m &= m - 1;
+                }
+            });
         });
     }
     /// Visits every node in preorder using the tape's SIMD group reader, passing `(id, code, start, stop, parent)`

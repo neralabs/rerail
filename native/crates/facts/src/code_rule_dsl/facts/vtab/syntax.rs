@@ -3505,6 +3505,33 @@ impl Batch {
         };
         cell.get_or_init(make).clone()
     }
+
+    /// Direct per-node semantic read (`rr_node_name`, `rr_node_str`, `rr_node_value`, `rr_node_op_at`)
+    /// given `(doc_idx, local_id, tape_id)` — identical semantics to `LongTexts::node_read` without cell lookup.
+    pub fn node_read_local(&self, doc_idx: usize, local: u32, x: u32, name: &str, arg: Option<i64>) -> Option<String> {
+        let p = self.docs.get(doc_idx)?;
+        let dialect = self.dialects.get(p.tag())?;
+        let f = p.f();
+        match name {
+            "rr_node_name" => match self.shape {
+                Shape::Core => core_rr::node_name(f, dialect, x),
+                Shape::T => t_value(TRel::Name, dialect.class(f, x), f, dialect, x),
+            },
+            "rr_node_str" => match self.shape {
+                Shape::Core => core_rr::node_str(f, dialect, x),
+                Shape::T => t_value(TRel::Str, dialect.class(f, x), f, dialect, x),
+            },
+            "rr_node_value" => {
+                let atom = *tape_rows::values(self, doc_idx)?.get(local as usize)?;
+                if atom == NONE { None } else { self.atoms.value(atom).ok().flatten() }
+            }
+            "rr_node_op_at" => {
+                let i = usize::try_from(arg?).ok();
+                Some(i.and_then(|i| tree::node_operators(f, dialect, x).nth(i)).unwrap_or_default().to_owned())
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Batch {

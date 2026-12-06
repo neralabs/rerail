@@ -165,7 +165,7 @@ impl<'a> WorkerState<'a> {
         }
         let delta_ranges = vec![(0, 0); stores.len()];
         WorkerState {
-            tape_cache: TapeCodeCache::new(&cone.tape_schema),
+            tape_cache: TapeCodeCache::new(&cone.tape_schema, &cone.code_tables),
             tape_buf: DocTapeBuf::default(),
             stores,
             is_static_rel,
@@ -282,7 +282,7 @@ fn run_doc(
     let doc_key = i64::from(batch.docs.key(doc_idx));
     let prof_on = ws.stratum_ns.is_some();
     let t_tape = prof_on.then(std::time::Instant::now);
-    let tape = DocTape::read_into(&mut ws.tape_buf, p, doc_key, &cone.tape_schema, &mut ws.tape_cache);
+    let tape = DocTape::read_into(&mut ws.tape_buf, batch, doc_idx, p, doc_key, &cone.tape_schema, &mut ws.tape_cache);
     if let Some(t0) = t_tape {
         ws.tape_ns += t0.elapsed().as_nanos() as u64;
     }
@@ -425,19 +425,40 @@ fn run_doc(
     }
 
     // Extract ONLY exit relations (zero-copy `std::mem::take` for packed rows)!
+    let sparse_local = tape.sparse_local;
     let mut exits = Vec::with_capacity(cone.exit_rel_ids.len());
     for &rid in &cone.exit_rel_ids {
         let st = &mut stores[rid];
         if st.kind == StoreKind::NodeBits {
             let mut packed = Vec::with_capacity(st.node_list.len());
-            for &n in &st.node_list {
-                packed.push(i64::from(n));
+            if sparse_local.is_empty() {
+                for &n in &st.node_list {
+                    packed.push(i64::from(n));
+                }
+            } else {
+                for &n in &st.node_list {
+                    packed.push(i64::from(sparse_local[n as usize]));
+                }
             }
             exits.push(packed);
         } else if st.width == 0 {
             exits.push(if st.has_empty_row { vec![1] } else { Vec::new() });
         } else {
-            exits.push(std::mem::take(&mut st.rows));
+            let mut rows = std::mem::take(&mut st.rows);
+            if !sparse_local.is_empty() && !rows.is_empty() {
+                let cols = &cone.rels[rid].cols;
+                let w = cols.len();
+                if cols.contains(&ColType::Node) {
+                    for row in rows.chunks_exact_mut(w) {
+                        for (c, &ct) in cols.iter().enumerate() {
+                            if ct == ColType::Node {
+                                row[c] = i64::from(sparse_local[row[c] as usize]);
+                            }
+                        }
+                    }
+                }
+            }
+            exits.push(rows);
         }
     }
     DocOut { doc_idx, exits }
@@ -756,6 +777,39 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
         Expr::NodeText(inner) => {
             let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
             ((n as usize) < tape.n).then(|| i64::from(syms.intern(tape.text(n))))
+        }
+        Expr::NodeName(inner) => {
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None)?;
+            Some(i64::from(syms.intern(&s)))
+        }
+        Expr::NodeStr(inner) => {
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None)?;
+            Some(i64::from(syms.intern(&s)))
+        }
+        Expr::NodeValue(inner) => {
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None)?;
+            Some(i64::from(syms.intern(&s)))
+        }
+        Expr::NodeOpAt(node_e, idx_e) => {
+            let n = eval_expr(cone, node_e, tape, regs, syms)? as u32;
+            let i = eval_expr(cone, idx_e, tape, regs, syms)?;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(i))?;
+            Some(i64::from(syms.intern(&s)))
         }
         Expr::NodeOrder(inner) => {
             let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
@@ -1196,6 +1250,56 @@ fn eval_step(
                 && match sym_src {
                     None => true,
                     Some(src) => tape.text(n) == syms.get(read_rc(*src, regs) as u32),
+                };
+            if !hit {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::NameOfNode { node_reg, sym_bind } => {
+            let n = regs[*node_reg as usize] as u32;
+            if (n as usize) < tape.n
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None)
+                && apply_sym_bind(*sym_bind, &s, regs, syms)
+            {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiNodeName { node_reg, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let hit = (n as usize) < tape.n
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None) {
+                    None => false,
+                    Some(s) => match sym_src {
+                        None => true,
+                        Some(src) => s.as_str() == syms.get(read_rc(*src, regs) as u32),
+                    },
+                };
+            if !hit {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::OpAtOfNode { node_reg, idx_src, sym_bind } => {
+            let n = regs[*node_reg as usize] as u32;
+            let idx = read_rc(*idx_src, regs);
+            if (n as usize) < tape.n
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(idx))
+                && !s.is_empty()
+                && apply_sym_bind(*sym_bind, &s, regs, syms)
+            {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiOpAt { node_reg, idx_src, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let idx = read_rc(*idx_src, regs);
+            let hit = (n as usize) < tape.n
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(idx)) {
+                    None => false,
+                    Some(s) if s.is_empty() => false,
+                    Some(s) => match sym_src {
+                        None => true,
+                        Some(src) => s.as_str() == syms.get(read_rc(*src, regs) as u32),
+                    },
                 };
             if !hit {
                 eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
@@ -1941,8 +2045,9 @@ impl Executor for CompiledCone {
             let tot_s: u64 = tot_stratum_ns.iter().sum();
             let kw_cnt = self.strata.iter().filter(|s| matches!(s, StratumPlan::KeyedWalk(_))).count();
             eprintln!(
-                "[cone_vm prof] {} docs={} rels={} exits={} strata={} (KeyedWalk={}) tape={:.2}ms strata={:.2}ms",
+                "[cone_vm prof] {} docs={} rels={} exits={} strata={} (KeyedWalk={}, sparse={}) tape={:.2}ms strata={:.2}ms",
                 self.name, active.len(), self.rels.len(), self.exit_rel_ids.len(), self.strata.len(), kw_cnt,
+                self.tape_schema.sparse_root_kinds.len(),
                 tot_tape_ns as f64 / 1e6, tot_s as f64 / 1e6
             );
             let mut order: Vec<usize> = (0..self.strata.len()).collect();

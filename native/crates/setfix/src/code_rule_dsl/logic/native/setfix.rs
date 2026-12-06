@@ -9324,7 +9324,7 @@ pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>,
         // Remaining columns `1..k`: collapse consecutive equal runs (common on sorted `(col0, col1)` pairs and
         // low-NDV columns) and pre-size/fit to avoid redundant second-pass re-hashing.
         for c in 1..k {
-            let mut sk = Sketch::expecting(n.min(4096));
+            let mut sk = Sketch::expecting(n);
             with_stat_hash(false, |stat| {
                 let mut cur = flat[c];
                 let mut run = 1u64;
@@ -9573,6 +9573,16 @@ pub fn kept_rel(conn: &Connection, table: &str) -> Option<Arc<InRel>> {
 /// Holds `table` in `conn`'s run as relation `of` (`hold_as`) where every live row of `of` passes `keep` (t52 step 3:
 /// a filter every row passes is its relation), read where they lie to check. The rows held; `None` where `of` is not
 /// held as rows, or a row fails `keep`.
+pub fn hold_as_of(conn: &Connection, table: &str, of: &str) -> Option<usize> {
+    let rel = on(conn).derived.read().get(of).cloned()?;
+    if rel.view.is_some() {
+        return None;
+    }
+    let n = rel.len();
+    hold_as(conn, table, rel);
+    Some(n)
+}
+
 pub fn hold_as_where_all(conn: &Connection, table: &str, of: &str, keep: impl Fn(&dyn crate::code_rule_dsl::facts::vtab::Source, usize) -> bool) -> Option<usize> {
     let rel = on(conn).derived.read().get(of).cloned()?;
     if rel.view.is_some() {

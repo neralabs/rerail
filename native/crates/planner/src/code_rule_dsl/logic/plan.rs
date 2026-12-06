@@ -10265,7 +10265,11 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             && !placement::device_on()
             && let Some((of, bounds)) = { let (v, rule) = run.versions.rule_at(*r); plain_filter(&f0, rel, v, rule) }
             && run.native_rels.contains(&of)
-            && let Some(n) = super::native::component::hold_as_where_all(db, rel, &of, |src, row| bounds.iter().all(|&(c, b)| src.value(row, c) < b))
+            && let Some(n) = if bounds.is_empty() {
+                super::native::component::hold_as_of(db, rel, &of)
+            } else {
+                super::native::component::hold_as_where_all(db, rel, &of, |src, row| bounds.iter().all(|&(c, b)| src.value(row, c) < b))
+            }
         {
             super::profile::stratum(&skey, "a filter every row passes: its relation's rows (t52 step 3)", || format!("{of}: {n} rows"));
             super::profile::decision("filters every row passes, read as their relation", || format!("{rel} as {of}"));
