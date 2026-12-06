@@ -1195,6 +1195,67 @@ fn constant_keyed(rules: &[Rule<'_>], component: &super::Comp) -> bool {
     }
 }
 
+/// A component where one counter-gated relation `g` (e.g. `rf_want(q, h)` with `h < 16`) strictly advances its
+/// bounded counter column `c` on every recursive rule of `g`, and removing `g`'s rules leaves no value cycle in the
+/// remaining relations (e.g. `rf_want_q`/`rf_walk`/`rf_hit`/`rf_renamed`/`rf_link_via` without carrying `h`):
+/// by induction on the finite counter layers `0..B`, each layer of `g` and of `component \ {g}` is finite.
+fn counter_stratified(p: &Prog<'_>, rules: &[Rule<'_>], component: &super::Comp, moves: &Moves) -> bool {
+    for g in component.iter() {
+        let ints = p.columns(g, "int");
+        if ints.is_empty() {
+            continue;
+        }
+        let mut g_rules = Vec::new();
+        let mut rest_rules = Vec::new();
+        for &r in rules {
+            if r.head_rel() == g {
+                g_rules.push(r);
+            } else {
+                rest_rules.push(r);
+            }
+        }
+        if g_rules.is_empty() || rest_rules.is_empty() {
+            continue;
+        }
+        // Only valid if removing `g`'s rules breaks every value cycle in the component.
+        if value_cycle(p, &rest_rules, component) {
+            continue;
+        }
+        for c in ints {
+            let valid = g_rules.iter().all(|&rule| {
+                let mut reads_comp = false;
+                let mut g_atoms = Vec::new();
+                for lit in rule.body() {
+                    if let Some(a) = lit.atom().filter(|a| component.contains(rule.rel(*a))) {
+                        reads_comp = true;
+                        if rule.rel(a) == g {
+                            if a.neg() {
+                                return false;
+                            }
+                            g_atoms.push(a);
+                        }
+                    }
+                }
+                if !reads_comp {
+                    // Seed rule: reads nothing in the component, so layer 0 is finite.
+                    return true;
+                }
+                if g_atoms.is_empty() {
+                    // Reads `component \ {g}` without gating on a strictly advancing `g` counter.
+                    return false;
+                }
+                let bounds = Bounds::new(rule, component);
+                let ed = edges(rule, moves);
+                g_atoms.iter().all(|&a| count_step(rule, &bounds, &ed, Some(c), a.args().nth(c)) == Some(true))
+            });
+            if valid {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The components with a value cycle, each bounded by its keys; fails on one that is not
 /// (`Error::UnboundedValueCycle`). It reads the version's rules in place, its components as the tree's strata made
 /// them (`graph::components_by_name`).
@@ -1361,6 +1422,7 @@ fn checked(v: &Version, given: &Given, within: Option<&BTreeSet<String>>) -> Res
                     })
             })
         });
+        let ok = ok || counter_stratified(&p, &rules, component, &moves);
         if !ok {
             let rule = first.unwrap_or_else(|| rules.iter().zip(&creating).find(|(_, c)| **c).map(|(r, _)| r.shown()).unwrap_or_default());
             return Err(Error::UnboundedValueCycle { component: component.names(), rule });

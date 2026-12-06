@@ -1338,13 +1338,30 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        let (n, live) = {
-            let _span = super::profile::span(|| "form rows: held".to_owned());
-            component::retain_cells_live(self.db, rel, out.cells, vec![b'i'; width])?
+        let is_read = {
+            let v = &self.versions.placed(self.version).v;
+            v.rel(rel).is_some_and(|rid| {
+                v.rules().any(|r| r.reads().any(|a| a.rel() == rid))
+                    || self.fields().natives().iter().any(|n| n.reads.contains(&rid))
+            })
         };
-        self.native_rels.insert(rel.to_owned());
-        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
-        live_stats(&mut self.model, rel, live);
+        let n = if is_read {
+            let (n, live) = {
+                let _span = super::profile::span(|| "form rows: held".to_owned());
+                component::retain_cells_live(self.db, rel, out.cells, vec![b'i'; width])?
+            };
+            self.native_rels.insert(rel.to_owned());
+            let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+            live_stats(&mut self.model, rel, live);
+            n
+        } else {
+            let n = {
+                let _span = super::profile::span(|| "form rows: held".to_owned());
+                component::retain_cells_count(self.db, rel, out.cells, vec![b'i'; width])?
+            };
+            self.native_rels.insert(rel.to_owned());
+            n
+        };
         let asked = || calls.iter().map(|(c, k)| k.as_ref().map_or("all keys".to_owned(), |k| format!("{} keys asked of column {c}", k.len()))).collect::<Vec<_>>().join(", ");
         super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), n));
         Ok(n)

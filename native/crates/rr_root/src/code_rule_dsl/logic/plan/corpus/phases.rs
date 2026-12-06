@@ -2062,33 +2062,41 @@ fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<
     let mut b = Builder::on(v);
     let ids: BTreeSet<_> = reading.iter().map(|r| r.id()).collect();
     b.retain(|r| !ids.contains(&r.id()));
-    let mut made: BTreeSet<String> = BTreeSet::new();
+    // Coalesce multiple open-read projections of the same per-file relation into ONE export holding the union of
+    // kept non-placing columns: avoids exporting e.g. 5 copies of `rf_unq_sym` or 4 copies of `rf_ref_bare` across
+    // every chunk, while preserving the exact single-read name when a relation has only one read pattern.
+    let mut union_kept: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for r in &reading {
         for l in r.body() {
             if let Lit::Atom(a) = l.view()
                 && let Some((rel, kept)) = open(a)
-                && made.insert(name(&rel, &kept))
             {
-                let types = v.columns_of(&rel).unwrap_or_default();
-                let cols: Vec<(String, String)> = kept.iter().map(|&c| (format!("c{c}"), types[c].1.clone())).collect();
-                let cols: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-                let any = name(&rel, &kept);
-                b.fields().declare(&any, &cols);
-                let vars: Vec<String> = (0..types.len()).map(|c| format!("c{c}")).collect();
-                let head: Vec<T<'_>> = kept.iter().map(|&c| T::Var(vars[c].as_str())).collect();
-                let body: Vec<T<'_>> = (0..types.len()).map(|c| if kept.contains(&c) { T::Var(vars[c].as_str()) } else { T::Wild }).collect();
-                b.rule().head(any.as_str(), &head).atom(rel.as_str(), &body).finish().map_err(Error::Plan)?;
+                union_kept.entry(rel).or_default().extend(kept);
             }
         }
+    }
+    let mut made: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
+    for (rel, cols_set) in union_kept {
+        let kept: Vec<usize> = cols_set.into_iter().collect();
+        let types = v.columns_of(&rel).unwrap_or_default();
+        let cols: Vec<(String, String)> = kept.iter().map(|&c| (format!("c{c}"), types[c].1.clone())).collect();
+        let cols: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
+        let any = name(&rel, &kept);
+        b.fields().declare(&any, &cols);
+        let vars: Vec<String> = (0..types.len()).map(|c| format!("c{c}")).collect();
+        let head: Vec<T<'_>> = kept.iter().map(|&c| T::Var(vars[c].as_str())).collect();
+        let body: Vec<T<'_>> = (0..types.len()).map(|c| if kept.contains(&c) { T::Var(vars[c].as_str()) } else { T::Wild }).collect();
+        b.rule().head(any.as_str(), &head).atom(rel.as_str(), &body).finish().map_err(Error::Plan)?;
+        made.insert(rel, (any, kept));
     }
     for r in &reading {
         let mut rb = b.rule().head_from(v, *r, r.head());
         for l in r.body() {
             rb = match l.view() {
-                Lit::Atom(a) if let Some((rel, kept)) = open(a) => {
+                Lit::Atom(a) if let Some((rel, _)) = open(a) => {
                     let args: Vec<TermRef<'_>> = a.args().collect();
+                    let (any, kept) = made.get(&rel).expect("made above");
                     let terms: Vec<T<'_>> = kept.iter().map(|&c| t_of(*r, args[c])).collect();
-                    let any = made.get(&name(&rel, &kept)).expect("made above");
                     rb.atom_with(any.as_str(), &terms, a.neg(), a.gated())
                 }
                 _ => rb.lit(v, *r, l),
