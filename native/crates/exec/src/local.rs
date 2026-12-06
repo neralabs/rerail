@@ -556,48 +556,52 @@ impl LocalOrder {
             if cols.len() == 1 {
                 let mut delta: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, prev + i as u32)).collect();
                 delta.sort_unstable();
-                let pairs: Vec<(i64, u32)> = if prev == 0 {
-                    delta
+                let mut emit = |pos: usize, v0: i64, id: u32| {
+                    if pos % rerail_blocks::order::FENCE == 0 {
+                        fences_dst[pos / rerail_blocks::order::FENCE] = v0;
+                    }
+                    ids_dst[pos] = id;
+                    if p == 1 {
+                        prints_dst[pos] = rerail_blocks::order::print_vals(core::iter::once(v0));
+                    }
+                };
+                if prev == 0 {
+                    for (pos, (v0, id)) in delta.into_iter().enumerate() {
+                        emit(pos, v0, id);
+                    }
                 } else {
-                    let mut merged = Vec::with_capacity(total);
                     let old_ids = self.ids();
-                    let (mut i, mut j) = (0usize, 0usize);
+                    let (mut i, mut j, mut out) = (0usize, 0usize, 0usize);
                     let old_len = old_ids.len();
                     let c0 = cols[0];
                     let mut cur_old = if old_len > 0 { (rows.get(old_ids[0], c0), old_ids[0]) } else { (0, 0) };
                     while i < old_len && j < delta.len() {
                         if cur_old <= delta[j] {
-                            merged.push(cur_old);
+                            emit(out, cur_old.0, cur_old.1);
                             i += 1;
                             if i < old_len {
                                 let id = old_ids[i];
                                 cur_old = (rows.get(id, c0), id);
                             }
                         } else {
-                            merged.push(delta[j]);
+                            let (v0, id) = delta[j];
+                            emit(out, v0, id);
                             j += 1;
                         }
+                        out += 1;
                     }
                     while i < old_len {
-                        merged.push(cur_old);
+                        emit(out, cur_old.0, cur_old.1);
                         i += 1;
+                        out += 1;
                         if i < old_len {
                             let id = old_ids[i];
                             cur_old = (rows.get(id, c0), id);
                         }
                     }
-                    merged.extend_from_slice(&delta[j..]);
-                    merged
-                };
-                for (pos, &(v0, id)) in pairs.iter().enumerate() {
-                    if pos % rerail_blocks::order::FENCE == 0 {
-                        fences_dst[pos / rerail_blocks::order::FENCE] = v0;
-                    }
-                    ids_dst[pos] = id;
-                }
-                if p == 1 {
-                    for (pos, &(v0, _)) in pairs.iter().enumerate() {
-                        prints_dst[pos] = rerail_blocks::order::print_vals(core::iter::once(v0));
+                    for &(v0, id) in &delta[j..] {
+                        emit(out, v0, id);
+                        out += 1;
                     }
                 }
             } else {
@@ -628,12 +632,27 @@ impl LocalOrder {
                 } else {
                     delta.sort_unstable_by(cmp_triple);
                 }
-                let triples: Vec<(i64, i64, u32)> = if prev == 0 {
-                    delta
+                let mut emit = |pos: usize, v0: i64, v1: i64, id: u32| {
+                    if pos % rerail_blocks::order::FENCE == 0 {
+                        fences_dst[pos / rerail_blocks::order::FENCE] = v0;
+                    }
+                    ids_dst[pos] = id;
+                    if p == 1 {
+                        prints_dst[pos] = rerail_blocks::order::print_vals(core::iter::once(v0));
+                    } else if p == 2 {
+                        prints_dst[pos] = rerail_blocks::order::print_vals([v0, v1].into_iter());
+                    } else if p > 2 {
+                        let it = [v0, v1].into_iter().chain(cols[2..p].iter().map(|&c| rows.get(id, c)));
+                        prints_dst[pos] = rerail_blocks::order::print_vals(it);
+                    }
+                };
+                if prev == 0 {
+                    for (pos, (v0, v1, id)) in delta.into_iter().enumerate() {
+                        emit(pos, v0, v1, id);
+                    }
                 } else {
-                    let mut merged = Vec::with_capacity(total);
                     let old_ids = self.ids();
-                    let (mut i, mut j) = (0usize, 0usize);
+                    let (mut i, mut j, mut out) = (0usize, 0usize, 0usize);
                     let old_len = old_ids.len();
                     let (c0, c1) = (cols[0], cols[1]);
                     let mut cur_old = if old_len > 0 {
@@ -644,46 +663,31 @@ impl LocalOrder {
                     };
                     while i < old_len && j < delta.len() {
                         if cmp_triple(&cur_old, &delta[j]) != Ordering::Greater {
-                            merged.push(cur_old);
+                            emit(out, cur_old.0, cur_old.1, cur_old.2);
                             i += 1;
                             if i < old_len {
                                 let id = old_ids[i];
                                 cur_old = (rows.get(id, c0), rows.get(id, c1), id);
                             }
                         } else {
-                            merged.push(delta[j]);
+                            let (v0, v1, id) = delta[j];
+                            emit(out, v0, v1, id);
                             j += 1;
                         }
+                        out += 1;
                     }
                     while i < old_len {
-                        merged.push(cur_old);
+                        emit(out, cur_old.0, cur_old.1, cur_old.2);
                         i += 1;
+                        out += 1;
                         if i < old_len {
                             let id = old_ids[i];
                             cur_old = (rows.get(id, c0), rows.get(id, c1), id);
                         }
                     }
-                    merged.extend_from_slice(&delta[j..]);
-                    merged
-                };
-                for (pos, &(v0, _, id)) in triples.iter().enumerate() {
-                    if pos % rerail_blocks::order::FENCE == 0 {
-                        fences_dst[pos / rerail_blocks::order::FENCE] = v0;
-                    }
-                    ids_dst[pos] = id;
-                }
-                if p == 1 {
-                    for (pos, &(v0, _, _)) in triples.iter().enumerate() {
-                        prints_dst[pos] = rerail_blocks::order::print_vals(core::iter::once(v0));
-                    }
-                } else if p == 2 {
-                    for (pos, &(v0, v1, _)) in triples.iter().enumerate() {
-                        prints_dst[pos] = rerail_blocks::order::print_vals([v0, v1].into_iter());
-                    }
-                } else if p > 2 {
-                    for (pos, &(v0, v1, id)) in triples.iter().enumerate() {
-                        let it = [v0, v1].into_iter().chain(cols[2..p].iter().map(|&c| rows.get(id, c)));
-                        prints_dst[pos] = rerail_blocks::order::print_vals(it);
+                    for &(v0, v1, id) in &delta[j..] {
+                        emit(out, v0, v1, id);
+                        out += 1;
                     }
                 }
             }
@@ -1517,19 +1521,16 @@ impl LocalRel {
         }
     }
 
-    /// Closes the current round: sets `delta = (round_start, n)`, advances `round_start = n`, and syncs all orders.
+    /// Closes the current round: sets `delta = (round_start, n)` and advances `round_start = n`.
+    /// Orders are synced lazily on demand by `ensure_order` / `ensure_order_upto` / `into_held`, avoiding O(rounds * N)
+    /// order rebuilds for recursive relations that are only scanned via `HeadDelta` and never probed.
     /// Returns `true` if any new rows were produced in this round.
     pub fn advance_round(&mut self) -> bool {
         let lo = self.round_start;
         let hi = self.n;
         self.delta = (lo, hi);
         self.round_start = hi;
-        if hi > lo {
-            self.sync_orders();
-            true
-        } else {
-            false
-        }
+        hi > lo
     }
 
     /// Closes the current round without eagerly re-syncing `orders`: sets `delta = (round_start, n)` and advances
@@ -1771,6 +1772,8 @@ mod tests {
         assert!(r.advance_round());
         assert_eq!(r.delta, (2, 3));
 
+        // Orders sync lazily on demand (`ensure_order`).
+        assert_eq!(r.ensure_order(&[0], false), key_ix);
         out.clear();
         r.orders[key_ix].probe(&r.rows, &[2], Some(r.delta), &mut out);
         assert_eq!(out, vec![2]);

@@ -153,17 +153,179 @@ impl RowBucket {
     }
 }
 
+/// Compact read-only hash index for large shared globals (`SharedGlobalRel`): packs all row indices contiguously
+/// in `row_ids` (`4 B/row`), group spans in `ranges` (`8 B/distinct key`), and an exact-capacity `HashTable<u32>`
+/// (`4 B/bucket` instead of `64 B/bucket` for `FxHashMap<SmallKey, RowBucket>`), cutting memory 10-15x.
+pub struct PackedKeyIndex {
+    row_ids: Vec<u32>,
+    ranges: Vec<(u32, u32)>,
+    table: hashbrown::HashTable<u32>,
+}
+
+#[inline]
+fn hash_row_cols(rows: &[i64], width: usize, cols: &[u8], r: u32) -> u64 {
+    let base = r as usize * width;
+    let mut h = FxBuildHasher.build_hasher();
+    for &c in cols {
+        h.write_i64(rows[base + c as usize]);
+    }
+    h.finish()
+}
+
+#[inline]
+fn hash_small_key_vals(key: &SmallKey) -> u64 {
+    let mut h = FxBuildHasher.build_hasher();
+    match key {
+        SmallKey::One(a) => h.write_i64(*a),
+        SmallKey::Two(a, b) => {
+            h.write_i64(*a);
+            h.write_i64(*b);
+        }
+        SmallKey::Three(a, b, c) => {
+            h.write_i64(*a);
+            h.write_i64(*b);
+            h.write_i64(*c);
+        }
+        SmallKey::Many(v) => {
+            for &x in v {
+                h.write_i64(x);
+            }
+        }
+    }
+    h.finish()
+}
+
+#[inline]
+fn small_key_matches_row(key: &SmallKey, cols: &[u8], row: &[i64]) -> bool {
+    match key {
+        SmallKey::One(a) => row[cols[0] as usize] == *a,
+        SmallKey::Two(a, b) => row[cols[0] as usize] == *a && row[cols[1] as usize] == *b,
+        SmallKey::Three(a, b, c) => {
+            row[cols[0] as usize] == *a && row[cols[1] as usize] == *b && row[cols[2] as usize] == *c
+        }
+        SmallKey::Many(v) => cols.iter().zip(v.iter()).all(|(&c, &x)| row[c as usize] == x),
+    }
+}
+
+#[inline]
+fn row_cols_eq(rows: &[i64], width: usize, cols: &[u8], a: u32, b: u32) -> bool {
+    let ba = a as usize * width;
+    let bb = b as usize * width;
+    for &c in cols {
+        let ci = c as usize;
+        if rows[ba + ci] != rows[bb + ci] {
+            return false;
+        }
+    }
+    true
+}
+
+impl PackedKeyIndex {
+    pub fn build(cols: &[u8], rows: &[i64], width: usize) -> Self {
+        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        if nrows == 0 {
+            return PackedKeyIndex {
+                row_ids: Vec::new(),
+                ranges: Vec::new(),
+                table: hashbrown::HashTable::new(),
+            };
+        }
+        let mut row_ids: Vec<u32> = (0..nrows as u32).collect();
+        match cols {
+            [c0] => {
+                let c0 = *c0 as usize;
+                row_ids.sort_unstable_by_key(|&r| rows[r as usize * width + c0]);
+            }
+            [c0, c1] => {
+                let (c0, c1) = (*c0 as usize, *c1 as usize);
+                row_ids.sort_unstable_by_key(|&r| {
+                    let b = r as usize * width;
+                    (rows[b + c0], rows[b + c1])
+                });
+            }
+            [c0, c1, c2] => {
+                let (c0, c1, c2) = (*c0 as usize, *c1 as usize, *c2 as usize);
+                row_ids.sort_unstable_by_key(|&r| {
+                    let b = r as usize * width;
+                    (rows[b + c0], rows[b + c1], rows[b + c2])
+                });
+            }
+            _ => {
+                row_ids.sort_unstable_by(|&a, &b| {
+                    let (ba, bb) = (a as usize * width, b as usize * width);
+                    for &c in cols {
+                        let ci = c as usize;
+                        let ord = rows[ba + ci].cmp(&rows[bb + ci]);
+                        if ord != std::cmp::Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    std::cmp::Ordering::Equal
+                });
+            }
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut start = 0usize;
+        while start < nrows {
+            let first = row_ids[start];
+            let mut end = start + 1;
+            while end < nrows && row_cols_eq(rows, width, cols, first, row_ids[end]) {
+                end += 1;
+            }
+            ranges.push((start as u32, end as u32));
+            start = end;
+        }
+        ranges.shrink_to_fit();
+        let mut table = hashbrown::HashTable::with_capacity(ranges.len());
+        for (ri, &(s, _)) in ranges.iter().enumerate() {
+            let h = hash_row_cols(rows, width, cols, row_ids[s as usize]);
+            table.insert_unique(h, ri as u32, |&other| {
+                let os = ranges[other as usize].0 as usize;
+                hash_row_cols(rows, width, cols, row_ids[os])
+            });
+        }
+        PackedKeyIndex { row_ids, ranges, table }
+    }
+
+    #[inline]
+    pub fn probe(&self, key: &SmallKey, cols: &[u8], rows: &[i64], width: usize) -> &[u32] {
+        if self.ranges.is_empty() {
+            return &[];
+        }
+        let h = hash_small_key_vals(key);
+        let Some(&ri) = self.table.find(h, |&ri| {
+            let r = self.row_ids[self.ranges[ri as usize].0 as usize] as usize * width;
+            small_key_matches_row(key, cols, &rows[r..r + width])
+        }) else {
+            return &[];
+        };
+        let (s, e) = self.ranges[ri as usize];
+        &self.row_ids[s as usize..e as usize]
+    }
+}
+
+pub enum KeyIndexData {
+    Dynamic(FxHashMap<SmallKey, RowBucket>),
+    Packed(PackedKeyIndex),
+}
+
 /// Hash index mapping a tuple of key columns to row indices in `RelStore::rows`.
 pub struct KeyIndex {
     pub cols: Vec<u8>,
-    pub map: FxHashMap<SmallKey, RowBucket>,
+    pub data: KeyIndexData,
     /// Row index up to which this index is built (supports incremental extension during recursive fixpoints!).
     pub upto: usize,
 }
 
 impl KeyIndex {
     pub fn new(cols: Vec<u8>) -> Self {
-        KeyIndex { cols, map: FxHashMap::default(), upto: 0 }
+        KeyIndex { cols, data: KeyIndexData::Dynamic(FxHashMap::default()), upto: 0 }
+    }
+
+    pub fn new_packed(cols: Vec<u8>, rows: &[i64], width: usize) -> Self {
+        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let packed = PackedKeyIndex::build(&cols, rows, width);
+        KeyIndex { cols, data: KeyIndexData::Packed(packed), upto: nrows }
     }
 
     pub fn extend(&mut self, rows: &[i64], width: usize) {
@@ -171,6 +333,9 @@ impl KeyIndex {
         if self.upto >= nrows {
             return;
         }
+        let KeyIndexData::Dynamic(map) = &mut self.data else {
+            return;
+        };
         let mut buf = [0i64; 8];
         let klen = self.cols.len();
         for r in self.upto..nrows {
@@ -183,7 +348,7 @@ impl KeyIndex {
             } else {
                 SmallKey::Many(self.cols.iter().map(|&c| rows[base + c as usize]).collect())
             };
-            match self.map.entry(key) {
+            match map.entry(key) {
                 std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().push(r as u32),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(RowBucket::One(r as u32));
@@ -194,8 +359,11 @@ impl KeyIndex {
     }
 
     #[inline]
-    pub fn probe(&self, key: &SmallKey) -> &[u32] {
-        self.map.get(key).map_or(&[], RowBucket::as_slice)
+    pub fn probe(&self, key: &SmallKey, rows: &[i64], width: usize) -> &[u32] {
+        match &self.data {
+            KeyIndexData::Dynamic(map) => map.get(key).map_or(&[], RowBucket::as_slice),
+            KeyIndexData::Packed(p) => p.probe(key, &self.cols, rows, width),
+        }
     }
 }
 
@@ -355,7 +523,9 @@ impl RelStore {
             }
         }
         for ix in &mut self.indexes {
-            ix.map.clear();
+            if let KeyIndexData::Dynamic(map) = &mut ix.data {
+                map.clear();
+            }
             ix.upto = 0;
         }
         if !self.agg_indexes.is_empty() {
@@ -399,8 +569,10 @@ impl RelStore {
             self.dedup_3 = FxHashSet::default();
         }
         for ix in &mut self.indexes {
-            if ix.map.capacity() > MAX_MAP_CAP {
-                ix.map = FxHashMap::default();
+            if let KeyIndexData::Dynamic(map) = &mut ix.data
+                && map.capacity() > MAX_MAP_CAP
+            {
+                *map = FxHashMap::default();
             }
         }
         if self.agg_indexes.capacity() > 64 {
@@ -761,6 +933,29 @@ impl RelStore {
         self.indexes.len() - 1
     }
 
+    /// Builds a compact read-only `PackedKeyIndex` for `cols` (used on `SharedGlobalRel` so large cross-phase
+    /// relations like `py_names__reads_at` do not allocate hundreds of MB of `FxHashMap<SmallKey, RowBucket>`).
+    pub fn ensure_packed_index(&mut self, cols: &[u8]) -> usize {
+        if let Some(pos) = self.indexes.iter().position(|ix| ix.cols.as_slice() == cols) {
+            return pos;
+        }
+        let ix = KeyIndex::new_packed(cols.to_vec(), &self.rows, self.width);
+        self.indexes.push(ix);
+        self.indexes.len() - 1
+    }
+
+    /// Freezes a read-only `SharedGlobalRel` store: shrinks `rows` to exact size and drops dedup tables whenever
+    /// no full-width membership check (`contains_exact`) reads this relation.
+    pub fn finalize_global(&mut self, needs_contains: bool) {
+        self.rows.shrink_to_fit();
+        if !needs_contains {
+            self.dedup_rows = hashbrown::HashTable::new();
+            self.dedup_1 = FxHashSet::default();
+            self.dedup_2 = FxHashSet::default();
+            self.dedup_3 = FxHashSet::default();
+        }
+    }
+
     /// Ensures an aggregate index exists for `key` (called after the target stratum has finished).
     pub fn ensure_agg_index(&mut self, key: &AggIndexKey) {
         if self.agg_indexes.contains_key(key) {
@@ -856,5 +1051,51 @@ impl RelStore {
             f(cur);
             cur = self.next_row[cur as usize];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_key_index_matches_dynamic_for_all_key_widths() {
+        let mut st = RelStore::new(4, StoreKind::Table, 0);
+        let input = [
+            [10, 1, 100, 1000],
+            [20, 2, 200, 2000],
+            [10, 1, 100, 1001],
+            [10, 2, 300, 3000],
+            [30, 1, 100, 4000],
+        ];
+        for row in &input {
+            assert!(st.insert(row));
+        }
+        // Duplicate insert ignored.
+        assert!(!st.insert(&input[0]));
+
+        let i1 = st.ensure_packed_index(&[0]);
+        let i2 = st.ensure_packed_index(&[0, 1]);
+        let i3 = st.ensure_packed_index(&[0, 1, 2]);
+        let i4 = st.ensure_packed_index(&[0, 1, 2, 3]);
+        st.finalize_global(false);
+
+        let mut got1 = st.indexes[i1].probe(&SmallKey::One(10), &st.rows, 4).to_vec();
+        got1.sort_unstable();
+        assert_eq!(got1, vec![0, 2, 3]);
+        assert!(st.indexes[i1].probe(&SmallKey::One(99), &st.rows, 4).is_empty());
+
+        let mut got2 = st.indexes[i2].probe(&SmallKey::Two(10, 1), &st.rows, 4).to_vec();
+        got2.sort_unstable();
+        assert_eq!(got2, vec![0, 2]);
+        assert!(st.indexes[i2].probe(&SmallKey::Two(20, 1), &st.rows, 4).is_empty());
+
+        let mut got3 = st.indexes[i3].probe(&SmallKey::Three(10, 1, 100), &st.rows, 4).to_vec();
+        got3.sort_unstable();
+        assert_eq!(got3, vec![0, 2]);
+
+        let got4 = st.indexes[i4].probe(&SmallKey::Many(vec![30, 1, 100, 4000]), &st.rows, 4);
+        assert_eq!(got4, &[4]);
+        assert!(st.indexes[i4].probe(&SmallKey::Many(vec![30, 1, 100, 9999]), &st.rows, 4).is_empty());
     }
 }

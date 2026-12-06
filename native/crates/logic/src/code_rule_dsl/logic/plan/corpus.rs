@@ -6138,7 +6138,9 @@ fn run_observed_within(
     #[derive(Default)]
     struct RunBuiltSources(parking_lot::RwLock<RunBuiltSourcesInner>);
     let built_sources = crate::code_rule_dsl::logic::profile::shared::<RunBuiltSources>();
-    let built_cap = rerail_accel::budget::share(256 << 20);
+    // Cap at 128 MiB regardless of `RERAIL_MEMORY_MB` so large budgets (e.g. 8 GiB) do not scale `RunBuiltSources`
+    // to 2 GiB of pinned anonymous `FACTS` blocks across phases (`tape decompress` over 30k files costs <0.4s CPU).
+    let built_cap = rerail_accel::budget::share(256 << 20).min(128 << 20);
     let claims: [parking_lot::Mutex<()>; 64] = std::array::from_fn(|_| parking_lot::Mutex::new(()));
     let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
@@ -6252,7 +6254,8 @@ fn run_observed_within(
                 let digest_span = crate::code_rule_dsl::logic::profile::span(|| "digest".into());
                 let fdigest = core::digest(&facts);
                 drop(digest_span);
-                let bytes = facts.tape_bytes() + facts.source.len() + std::mem::size_of::<BuiltSource>();
+                let tape_extra = if tape.is_some() { facts.tape_bytes() / 2 } else { 0 };
+                let bytes = facts.tape_bytes() + tape_extra + facts.source.len() + std::mem::size_of::<BuiltSource>();
                 let result = Arc::new((Arc::new(facts), tape, fdigest));
                 {
                     let mut inner = built_sources.0.write();
@@ -10644,8 +10647,20 @@ fn run_observed_within(
                 let _ = memo_layer::persist_snapshot(store, persist_args);
             }
         }
-        // Chunks are done; drop the materialized per-key stage digest index before `cross` and `write`.
+        // Chunks are done; release per-chunk caches before `stats`, `cross`, and `write` so they do not stack with
+        // base-relation statistics or cross-file evaluation.
         stage_digests.release_index();
+        cone_vm::release_caches(true);
+        if !nested {
+            let mut inner = built_sources.0.write();
+            inner.entries.clear();
+            inner.entries.shrink_to_fit();
+            inner.bytes = 0;
+        }
+        {
+            let (files, bytes) = own_sources.release();
+            crate::code_rule_dsl::logic::profile::decision("source texts read once (decision 0300)", || format!("{files} kept texts left untaken as the waves ended, {:.1} MB", bytes as f64 / 1e6));
+        }
         // A base relation's statistics (decision 0458): kept beside its documents' table, of the rows its digest
         // names. Kept of these rows, they stand; kept of the table's documents, the changed documents' old rows are
         // counted out and their new ones in (0096 §3's patch, of the documents rather than memo entries); else counted
@@ -11109,12 +11124,7 @@ fn run_observed_within(
         let given = calls.borrow_mut().answer_all(&asks.iter().map(|(r, rows)| (r.as_str(), rows)).collect::<Vec<_>>(), &*state)?;
         Ok(given.into_iter().flatten().collect())
     };
-    // The source texts no wave took (decision 0300), and the chunks' freed pages, go back as the cross part begins
-    // (`release_behind`).
-    {
-        let (files, bytes) = own_sources.release();
-        crate::code_rule_dsl::logic::profile::decision("source texts read once (decision 0300)", || format!("{files} kept texts left untaken as the waves ended, {:.1} MB", bytes as f64 / 1e6));
-    }
+    // The chunks' freed pages go back as the cross part begins (`release_behind`).
     crate::code_rule_dsl::prof::release_behind();
     phase("stats", statements.count());
     // What the file-local part left queued (the files' stats) goes to the writer now, not with the cross part's
@@ -12748,9 +12758,9 @@ fn run_observed_within(
     crate::code_rule_dsl::logic::profile::decision("the corpus batch's documents (Q332)", || format!("{corpus_docs:?}"));
     let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, stage_shared: shared_taken.len(), cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, outputs_image, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
-    // Release idle `cone_vm` worker pools and dead `global_cache` entries before returning so a finished phase
+    // Release idle `cone_vm` worker pools and `global_cache` entries before returning so a finished phase
     // (such as `py_names`) does not keep its peak per-worker buffers resident alongside the reading program.
-    cone_vm::release_caches();
+    cone_vm::release_caches(true);
     Ok(report)
 }
 

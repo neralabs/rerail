@@ -21,9 +21,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 static COMPILED_CACHE: LazyLock<Mutex<FxHashMap<[u8; 32], (Arc<ir::CompiledCone>, &'static dyn Executor)>>> =
     LazyLock::new(|| Mutex::new(FxHashMap::default()));
 
-/// Releases idle pooled `WorkerState`s and prunes dead `global_cache` entries across all compiled cones
-/// (called when a phase or corpus run finishes so prior phases do not pin peak memory).
-pub fn release_caches() {
+/// Releases idle pooled `WorkerState`s and prunes (or clears, when `clear_globals` is set) `global_cache` entries
+/// across all compiled cones (called when a phase or corpus run finishes its chunks so prior phases do not pin peak
+/// memory into `stats`/`cross`/`write`).
+pub fn release_caches(clear_globals: bool) {
     let cones: Vec<Arc<ir::CompiledCone>> = COMPILED_CACHE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -31,7 +32,7 @@ pub fn release_caches() {
         .map(|(c, _)| Arc::clone(c))
         .collect();
     for c in cones {
-        c.release_caches();
+        c.release_caches(clear_globals);
     }
 }
 

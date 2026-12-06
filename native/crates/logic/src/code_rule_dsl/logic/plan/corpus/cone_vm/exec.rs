@@ -235,22 +235,32 @@ impl WorkerState {
     }
 }
 
-/// Pre-builds every `KeyIndex` and `AggIndex` referenced by `cone.strata` for global relation `rel_id`.
+/// Pre-builds every `KeyIndex` (as a compact `PackedKeyIndex`) and `AggIndex` referenced by `cone.strata` for
+/// read-only global relation `rel_id`, then drops unused dedup tables and shrinks `store.rows`.
 fn prebuild_global_indexes(cone: &CompiledCone, rel_id: usize, store: &mut RelStore) {
     if store.is_empty() {
         return;
     }
+    let mut needs_contains = false;
     let mut scan_ops = |ops: &[Op]| {
         for op in ops {
             match op {
                 Op::ProbeRel { rel_id: r, delta_only: false, key_cols, eq_checks, .. } if *r == rel_id => {
-                    if !key_cols.is_empty() && !(key_cols.len() == store.width && eq_checks.is_empty()) {
-                        store.ensure_index(key_cols);
+                    if !key_cols.is_empty() {
+                        if key_cols.len() == store.width && eq_checks.is_empty() {
+                            needs_contains = true;
+                        } else {
+                            store.ensure_packed_index(key_cols);
+                        }
                     }
                 }
                 Op::AntiRel { rel_id: r, key_cols, .. } if *r == rel_id => {
-                    if !key_cols.is_empty() && key_cols.len() != store.width {
-                        store.ensure_index(key_cols);
+                    if !key_cols.is_empty() {
+                        if key_cols.len() == store.width {
+                            needs_contains = true;
+                        } else {
+                            store.ensure_packed_index(key_cols);
+                        }
                     }
                 }
                 Op::AggRel { rel_id: r, index_key, .. } if *r == rel_id => {
@@ -288,6 +298,7 @@ fn prebuild_global_indexes(cone: &CompiledCone, rel_id: usize, store: &mut RelSt
             }
         }
     }
+    store.finalize_global(needs_contains);
 }
 
 /// Looks up an already-built `SharedGlobalRel` cache hit without inserting a new slot.
@@ -468,45 +479,50 @@ fn get_or_build_global_rel(
         let w = ext.cols.len();
         let all_cols: Vec<usize> = (0..w).collect();
         let has_sym = ext.cols.contains(&ColType::Sym);
-        let mut flat = Vec::with_capacity(nrows * w);
-        let mut atom_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
-        let mut unique_atoms: Vec<i64> = Vec::new();
-        src.for_rows_in(0..nrows, &all_cols, &mut |_r, row| {
-            for (c, &ct) in ext.cols.iter().enumerate() {
-                let v = row[c];
-                if has_sym && ct == ColType::Sym {
-                    let idx = *atom_to_idx.entry(v).or_insert_with(|| {
-                        let next = unique_atoms.len();
-                        unique_atoms.push(v);
-                        next
-                    });
-                    flat.push(idx as i64);
-                } else {
-                    flat.push(v);
-                }
-            }
-            true
-        });
         let mut syms = SymInterner::default();
         for s in cone.const_strs.iter().skip(1) {
             syms.intern(s);
         }
-        let sym_map: Vec<i64> = if unique_atoms.is_empty() {
-            Vec::new()
-        } else {
-            let strs = (call.call.texts)(&unique_atoms)?;
-            strs.iter().map(|s| i64::from(syms.intern(s))).collect()
-        };
         let mut store = RelStore::new(w, StoreKind::Table, 0);
         if w == 0 {
             if nrows > 0 {
                 store.insert(&[]);
             }
         } else if !has_sym {
-            for row in flat.chunks_exact(w) {
+            store.rows.reserve_exact(nrows * w);
+            src.for_rows_in(0..nrows, &all_cols, &mut |_r, row| {
                 store.insert(row);
-            }
+                true
+            });
         } else {
+            let mut flat = Vec::with_capacity(nrows * w);
+            let mut atom_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
+            let mut unique_atoms: Vec<i64> = Vec::new();
+            src.for_rows_in(0..nrows, &all_cols, &mut |_r, row| {
+                for (c, &ct) in ext.cols.iter().enumerate() {
+                    let v = row[c];
+                    if ct == ColType::Sym {
+                        let idx = *atom_to_idx.entry(v).or_insert_with(|| {
+                            let next = unique_atoms.len();
+                            unique_atoms.push(v);
+                            next
+                        });
+                        flat.push(idx as i64);
+                    } else {
+                        flat.push(v);
+                    }
+                }
+                true
+            });
+            drop(atom_to_idx);
+            let sym_map: Vec<i64> = if unique_atoms.is_empty() {
+                Vec::new()
+            } else {
+                let strs = (call.call.texts)(&unique_atoms)?;
+                strs.iter().map(|s| i64::from(syms.intern(s))).collect()
+            };
+            drop(unique_atoms);
+            store.rows.reserve_exact(nrows * w);
             let mut row_buf = vec![0i64; w];
             for raw in flat.chunks_exact(w) {
                 for (c, &ct) in ext.cols.iter().enumerate() {
@@ -2621,7 +2637,7 @@ fn eval_step(
                 let Some(key) = make_global_small_key(key_cols, key_srcs, g, n_const, regs, syms) else {
                     return;
                 };
-                'gmrows: for &r in ix.probe(&key) {
+                'gmrows: for &r in ix.probe(&key, &g.store.rows, w) {
                     let row = &g.store.rows[r as usize * w..(r as usize + 1) * w];
                     for &(a, b) in eq_checks {
                         if row[a as usize] != row[b as usize] {
@@ -2747,7 +2763,7 @@ fn eval_step(
             };
             let key = make_small_key(key_srcs, regs);
             let w = st.width;
-            'mrows: for &r in ix.probe(&key) {
+            'mrows: for &r in ix.probe(&key, &st.rows, w) {
                 let row = &st.rows[r as usize * w..(r as usize + 1) * w];
                 for &(a, b) in eq_checks {
                     if row[a as usize] != row[b as usize] {
@@ -2805,9 +2821,9 @@ fn eval_step(
                 } else if let Some(ix) = g.store.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
                     if let Some(key) = make_global_small_key(key_cols, key_srcs, g, n_const, regs, syms) {
                         if const_checks.is_empty() && reg_checks.is_empty() && eq_checks.is_empty() {
-                            !ix.probe(&key).is_empty()
+                            !ix.probe(&key, &g.store.rows, w).is_empty()
                         } else {
-                            ix.probe(&key).iter().any(|&r| {
+                            ix.probe(&key, &g.store.rows, w).iter().any(|&r| {
                                 let row = &g.store.rows[r as usize * w..(r as usize + 1) * w];
                                 const_checks.iter().all(|&(c, v)| row[c as usize] == v)
                                     && reg_checks.iter().all(|&(c, reg)| {
@@ -2878,7 +2894,7 @@ fn eval_step(
                 found
             } else if let Some(ix) = st.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
                 let key = make_small_key(key_srcs, regs);
-                !ix.probe(&key).is_empty()
+                !ix.probe(&key, &st.rows, st.width).is_empty()
             } else {
                 false
             };
