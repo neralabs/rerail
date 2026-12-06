@@ -127,9 +127,10 @@ pub fn gpu_chain_names(plan: &ConePlan, pi: usize) -> Option<Vec<&'static str>> 
     Some(names)
 }
 
-/// Returns `true` if pipeline `pi` of `plan` has a pre-generated GPU UKL kernel in `rerail_join_classes::classes::KERNELS`.
+/// Returns `true` if pipeline `pi` of `plan` has either a pre-generated GPU UKL kernel in `KERNELS` or lowers
+/// cleanly through the general `ConePlan` → UKL (`ukl_vec` SSA / Metal / CUDA / OpenCL / WGSL) compiler.
 pub fn is_gpu_pipeline_eligible(plan: &ConePlan, pi: usize) -> bool {
-    gpu_chain_names(plan, pi).is_some()
+    gpu_chain_names(plan, pi).is_some() || crate::ukl_cone::lower_cone_to_ukl(plan, pi).is_some()
 }
 
 /// Pre-resolved shared input blocks and in-block hash indexes for a GPU UKL pipeline launch.
@@ -503,8 +504,8 @@ pub fn run_prepared_gpu(
     Ok(None)
 }
 
-/// Runs `plan` 100% on the GPU over shared `Facts` blocks when eligible and a GPU is available, else falls back
-/// cleanly to CPU `runner::run_cone`.
+/// Runs `plan` 100% on the GPU over shared `Facts` blocks (and shared `LocalOrderBlock`s / `TapeView`s) when eligible
+/// and a GPU is available, else falls back cleanly to CPU `runner::run_cone`.
 pub fn run_cone_gpu<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
@@ -513,20 +514,88 @@ pub fn run_cone_gpu<R: RunAt + ?Sized>(
     run_cone_hybrid(plan, at, jit, 1.0)
 }
 
-/// Simultaneous Hybrid CPU+GPU scheduler over a `ConePlan` using shared `rerail_blocks` `Facts` blocks:
+/// Unified GPU backend dispatch plan: either a pre-compiled `BUILT` chain (`join_classes::device`) or a dynamically
+/// lowered general `ConePlan` → UKL (`ukl_cone`, supporting `InSet`, arith `Func`, `Probe`/`Semi`/`Anti`/`Agg` over
+/// shared `LocalOrderBlock`s, `TapeAxis`, `AstMatch`, and fused `Streamed` multi-stage cones).
+enum GpuBackendPlan {
+    Built(PreparedGpuPipeline),
+    GeneralUkl(crate::ukl_cone::PreparedUklCone),
+}
+
+impl GpuBackendPlan {
+    fn head(&self) -> usize {
+        match self {
+            GpuBackendPlan::Built(p) => p.head,
+            GpuBackendPlan::GeneralUkl(p) => p.prog.head,
+        }
+    }
+
+    fn is_deduped(&self) -> bool {
+        matches!(self, GpuBackendPlan::Built(_))
+    }
+
+    fn run(
+        &self,
+        plan: &ConePlan,
+        root_pi: usize,
+        inputs: &[Arc<HeldRel>],
+        window: ScanWindow,
+    ) -> anyhow::Result<Option<GpuPipelineOut>> {
+        match self {
+            GpuBackendPlan::Built(p) => run_prepared_gpu(plan, root_pi, inputs, p, window),
+            GpuBackendPlan::GeneralUkl(p) => {
+                let out = crate::ukl_cone::run_prepared_ukl_cone(p, window)?;
+                Ok(Some(GpuPipelineOut {
+                    part: out.part,
+                    rows: out.rows,
+                    launches: out.launches,
+                    seconds: out.seconds,
+                }))
+            }
+        }
+    }
+}
+
+/// Simultaneous Hybrid CPU+GPU scheduler over a `ConePlan` using shared `rerail_blocks` `Facts` blocks, shared-block
+/// `LocalOrderBlock`s, and shared `TapeView` blocks:
 /// - Evaluates `ConePlan::plan_descriptors` + `choose_placement` (`Cpu`, `Gpu`, or `Hybrid { split }`).
-/// - In `Gpu` mode: dispatches 100% on GPU UKL and adopts the GPU-written `FactsPart` zero-copy.
+/// - Tries pre-compiled `BUILT` UKL (`join_classes::device`) first, then general `ConePlan` → UKL (`ukl_cone`),
+///   handling `InSet`, arithmetic `Func`, `Probe`/`Semi`/`Anti`/`Agg` over shared `LocalOrderBlock`s, `TapeAxis`,
+///   `AstMatch`, and fused `Streamed` multi-stage cones!
+/// - In `Gpu` mode: dispatches 100% on GPU UKL and adopts output rows into `LocalRel`.
 /// - In `Hybrid` mode: spawns the GPU UKL dispatch on `[0..split)` and runs the CPU SIMD Cranelift JIT / AOT
 ///   worker on `[split..total)` **simultaneously** inside `std::thread::scope` over the exact same frozen input
-///   blocks, then adopts GPU's `FactsPart` zero-copy and merges CPU's rows with full deduplication & width caps!
+///   blocks, `LocalOrderBlock`s, and tapes, then merges outputs with full deduplication & width caps!
 pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
+    run_cone_hybrid_inner(plan, at, jit, gpu_fraction, false)
+}
+
+/// Like [`run_cone_hybrid`], but forces the general `ConePlan` → UKL (`ukl_cone`) path even when a `BUILT` chain
+/// exists (used to test and benchmark general UKL + shared `LocalOrderBlock` execution directly).
+pub fn run_cone_ukl_hybrid<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction: f32,
+) -> anyhow::Result<GpuExecutionReport> {
+    run_cone_hybrid_inner(plan, at, jit, gpu_fraction, true)
+}
+
+fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction: f32,
+    force_general_ukl: bool,
+) -> anyhow::Result<GpuExecutionReport> {
     let t0 = Instant::now();
-    // Only single-stage single-root acyclic non-lattice cones partition across GPU+CPU windows right now.
+    // Single-stage single-root acyclic non-lattice cones (including multi-stage `SinkPlan::Stream` chains fused into
+    // one root!) partition cleanly across GPU+CPU `ScanWindow`s.
     let eligible_shape = plan.stages.len() == 1
         && plan.gates.is_empty()
         && plan.requests.is_empty()
@@ -541,8 +610,10 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
         runner::run_cone(plan, at, jit)?;
         return Ok(GpuExecutionReport { wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     };
-    let head_idx = plan.pipelines[root_pi].head;
-    if plan.heads[head_idx].lattice.is_some() {
+    let exit_head = plan
+        .flatten_streamed_pipeline(root_pi)
+        .map_or(plan.pipelines[root_pi].head, |f| f.head);
+    if plan.heads[exit_head].lattice.is_some() {
         runner::run_cone(plan, at, jit)?;
         return Ok(GpuExecutionReport { wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     }
@@ -554,7 +625,11 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     let input_rows: Vec<u32> = inputs.iter().map(|r| r.n as u32).collect();
     let total_rows = input_rows[*scan_inp];
     let descs = plan.plan_descriptors(root_pi, &input_rows);
-    let has_gpu = gpu_available();
+    let has_gpu = if force_general_ukl {
+        rerail_gpu::shared::get().is_some()
+    } else {
+        gpu_available()
+    };
     let decision = choose_placement(&descs, total_rows, has_gpu, gpu_fraction);
 
     if decision.target == PLACEMENT_CPU {
@@ -562,8 +637,25 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
         return Ok(GpuExecutionReport { decision, wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     }
 
-    // Prepare frozen shared blocks & build any missing in-block hash indexes ONCE before concurrent CPU+GPU reads!
-    let Some(prep) = prepare_gpu_pipeline(plan, root_pi, &inputs)? else {
+    // Prepare frozen shared blocks & build any missing in-block hash indexes or shared-block `LocalOrderBlock`s ONCE
+    // before spawning concurrent CPU+GPU reads!
+    let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
+    let backend_plan = if !force_general_ukl {
+        if let Some(p) = prepare_gpu_pipeline(plan, root_pi, &inputs)? {
+            Some(GpuBackendPlan::Built(p))
+        } else {
+            crate::ukl_cone::prepare_ukl_cone(plan, root_pi, &inputs, None, &mut input_orders, |ti| {
+                at.tape_handle(ti)
+            })?
+            .map(GpuBackendPlan::GeneralUkl)
+        }
+    } else {
+        crate::ukl_cone::prepare_ukl_cone(plan, root_pi, &inputs, None, &mut input_orders, |ti| {
+            at.tape_handle(ti)
+        })?
+        .map(GpuBackendPlan::GeneralUkl)
+    };
+    let Some(backend) = backend_plan else {
         runner::run_cone(plan, at, jit)?;
         return Ok(GpuExecutionReport {
             decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, ..decision },
@@ -577,16 +669,16 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     merged.set_row_cap_all(cap);
 
     let (gpu_out, cpu_locals_opt) = if decision.target == PLACEMENT_GPU {
-        let g = run_prepared_gpu(plan, root_pi, &inputs, &prep, ScanWindow { lo: 0, hi: total_rows })?;
+        let g = backend.run(plan, root_pi, &inputs, ScanWindow { lo: 0, hi: total_rows })?;
         (g, None)
     } else {
         debug_assert_eq!(decision.target, PLACEMENT_HYBRID);
         let split = decision.split;
         let gpu_win = ScanWindow { lo: 0, hi: split };
         let cpu_win = ScanWindow { lo: split, hi: total_rows };
-        // Simultaneous CPU + GPU execution over the EXACT same frozen input `Facts` blocks!
+        // Simultaneous CPU + GPU execution over the EXACT same frozen input `Facts` blocks, `LocalOrderBlock`s & tapes!
         std::thread::scope(|scope| -> anyhow::Result<(Option<GpuPipelineOut>, Option<LocalRels>)> {
-            let gpu_task = scope.spawn(|| run_prepared_gpu(plan, root_pi, &inputs, &prep, gpu_win));
+            let gpu_task = scope.spawn(|| backend.run(plan, root_pi, &inputs, gpu_win));
             let cpu_res = runner::run_cone_windowed(plan, at, jit, cpu_win);
             let gpu_res = gpu_task.join().map_err(|_| anyhow::anyhow!("GPU worker thread panicked"))?;
             Ok((gpu_res?, Some(cpu_res?)))
@@ -606,26 +698,29 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     let gpu_rows = gout.rows;
     let mut cpu_rows = 0u32;
 
-    if let Some(dst) = merged.get_mut(prep.head) {
+    if let Some(dst) = merged.get_mut(backend.head()) {
         if gout.rows > 0 {
-            if gout.rows <= dst.row_cap {
-                // Zero-copy adoption of GPU-written `FactsPart` directly into `LocalRel`!
+            if backend.is_deduped() && gout.rows <= dst.row_cap {
+                // Zero-copy adoption of already-deduplicated GPU-written `FactsPart` directly into `LocalRel`!
                 dst.append_fresh_part(gout.part, gout.rows);
             } else {
-                // Truncate GPU output to `row_cap` and flag capped.
+                // Deduplicate GPU-emitted rows into `dst` while enforcing `dst.row_cap`.
                 let k = dst.k;
                 let mut row = vec![0i64; k];
-                for id in 0..dst.row_cap {
+                for id in 0..gout.rows {
                     for (c, slot) in row.iter_mut().enumerate() {
                         *slot = gout.part.rel().get(id, c);
                     }
+                    if dst.n >= dst.row_cap {
+                        dst.capped = true;
+                        break;
+                    }
                     dst.push_unique(&row);
                 }
-                dst.capped = true;
             }
         }
         if let Some(ref cpu_locals) = cpu_locals_opt {
-            if let Some(src) = cpu_locals.get(prep.head) {
+            if let Some(src) = cpu_locals.get(backend.head()) {
                 cpu_rows = src.len();
                 dst.merge_from(src);
             }

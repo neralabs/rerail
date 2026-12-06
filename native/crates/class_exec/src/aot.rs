@@ -976,9 +976,9 @@ fn build_keyled_read<'a, R: RunAt + ?Sized>(
             let ord = &ctx.input_orders[inp_idx][ord_idx];
             let perm = make_perm(&ord.cols, key_cols).ok_or_else(|| anyhow::anyhow!("perm mismatch"))?;
             let run = Run {
-                ids: Ids::List(&ord.ids),
-                fences: &ord.fences,
-                prints: &ord.prints,
+                ids: Ids::List(ord.ids()),
+                fences: ord.fences(),
+                prints: ord.prints(),
                 printed: ord.printed,
             };
             Ok(KeyLedRead::new(run, ord.cols.clone(), perm, all_cols, segs_of(&rel.rows), Dead::bits(&rel.dead)))
@@ -988,9 +988,9 @@ fn build_keyled_read<'a, R: RunAt + ?Sized>(
             let ord = &loc.orders[ord_idx];
             let perm = make_perm(&ord.cols, key_cols).ok_or_else(|| anyhow::anyhow!("perm mismatch"))?;
             let run = Run {
-                ids: Ids::List(&ord.ids),
-                fences: &ord.fences,
-                prints: &ord.prints,
+                ids: Ids::List(ord.ids()),
+                fences: ord.fences(),
+                prints: ord.prints(),
                 printed: ord.printed,
             };
             Ok(KeyLedRead::new(run, ord.cols.clone(), perm, all_cols, segs_of(&loc.rows), Dead::bits(&loc.dead)))

@@ -7,7 +7,7 @@ description = "The class and cone executor behind rerail-exec: computes signatur
 
 [features]
 default = ["device"]
-device = ["rerail-join-classes/device", "dep:rerail-accel-gpu"]
+device = ["rerail-join-classes/device", "dep:rerail-accel-gpu", "dep:rerail-gpu", "dep:rerail-ukl", "dep:rerail-ukl-vec"]
 
 [dependencies]
 anyhow = "1"
@@ -23,6 +23,9 @@ rerail-join-site = { path = "../join_site" }
 rerail-jp-rowprog = { path = "../jp_rowprog" }
 rerail-logic-core = { path = "../logic_core", default-features = false }
 rerail-accel-gpu = { path = "../../../accel/gpu", optional = true }
+rerail-gpu = { path = "../../../gpu", optional = true }
+rerail-ukl = { path = "../ukl", optional = true }
+rerail-ukl-vec = { path = "../ukl_vec", optional = true }
 cranelift-codegen = "=0.125.4"
 cranelift-frontend = "=0.125.4"
 cranelift-module = "=0.125.4"

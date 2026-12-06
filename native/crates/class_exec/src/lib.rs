@@ -11,9 +11,11 @@
 
 pub mod aot;
 pub mod gpu;
+pub mod gpu_plan;
 pub mod jit;
 pub mod runner;
 pub mod tape;
+pub mod ukl_cone;
 #[cfg(test)]
 mod runner_tests;
 

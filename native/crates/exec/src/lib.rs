@@ -23,6 +23,8 @@ pub mod local;
 pub mod pipeline;
 /// Multi-stratum convex cone discovery and spec fusion (`ConeGraph`, `fuse_specs`) for non-specialized cones.
 pub mod cones;
+/// Shared-block GPU planning data plane (`PlanBlock`, `RelPlanStats`, `JoinAtomDesc`, `GpuPlanResult`).
+pub mod gpu_plan;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

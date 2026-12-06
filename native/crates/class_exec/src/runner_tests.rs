@@ -1698,6 +1698,232 @@ fn bench_aot_vs_generic_and_fused_cones() {
             m6_aot / m6_hyb
         );
     }
+
+    // --- Workload 7: General ConePlan → UKL (`Streamed` + `InSet` + arith + `Probe` + `Anti` + `Agg::Max` over shared-block `LocalOrderBlock`) ---
+    #[cfg(feature = "device")]
+    {
+        use rerail_exec::HeadInfo;
+        use rerail_exec::pipeline::{
+            AggKind, ConeStage, KeyPlan, OfPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TermPlan,
+        };
+        use rerail_join_forms::{Emit, Form};
+
+        const N7: i64 = 50_000;
+        let src_rows: Vec<[i64; 2]> = (0..N7).map(|i| [i, (i * 7 + 3) % 97]).collect();
+        let lkp_rows: Vec<[i64; 2]> = (0..N7).filter(|i| i % 2 == 0).map(|i| [i, i * 5 + 11]).collect();
+        let ban_rows: Vec<[i64; 1]> = (0..N7).filter(|i| i % 10 == 0).map(|i| [i]).collect();
+        let scr_rows: Vec<[i64; 2]> = (0..N7 * 2).map(|j| [j / 2, (j * 13) % 500]).collect();
+
+        let src_refs: Vec<&[i64]> = src_rows.iter().map(|r| r.as_slice()).collect();
+        let lkp_refs: Vec<&[i64]> = lkp_rows.iter().map(|r| r.as_slice()).collect();
+        let ban_refs: Vec<&[i64]> = ban_rows.iter().map(|r| r.as_slice()).collect();
+        let scr_refs: Vec<&[i64]> = scr_rows.iter().map(|r| r.as_slice()).collect();
+
+        let mut r7_tpl = TestRun::new();
+        let sh = r7_tpl.add_rel("src", 2, &src_refs, vec![(0, src_refs.len() as u32, vec![0, 1])], true);
+        let lh = r7_tpl.add_rel("lkp", 2, &lkp_refs, vec![(0, lkp_refs.len() as u32, vec![0, 1])], true);
+        let bh = r7_tpl.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        let ch = r7_tpl.add_rel("scr", 2, &scr_refs, vec![(0, scr_refs.len() as u32, vec![0, 1])], true);
+
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "mod".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 2,
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Const(11)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![0, 2, 5, 7, 9] },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 3,
+                    args: vec![KeyPlan::Slot(0), KeyPlan::Slot(1)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::Func {
+                    name: "mul".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 4,
+                    args: vec![KeyPlan::Slot(3), KeyPlan::Const(3)],
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Stream {
+                consumer: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1), TermPlan::Slot(4)],
+                target_binds: vec![(0, 0), (1, 1), (2, 2)],
+                target_consts: vec![],
+                target_tests: vec![],
+            },
+            digest: 0,
+        }
+        .finalize();
+        let p1 = PipelinePlan {
+            id: 1,
+            head: 1,
+            delta: None,
+            rule: 1,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Streamed,
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1), (2, 2)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(1),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![(1, 3)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(2),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![],
+                    tests: vec![],
+                    range: None,
+                    neg: true,
+                    semi: false,
+                },
+                OpPlan::Agg {
+                    src: ProbeSrc::Input(3),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    tests: vec![],
+                    col: Some(1),
+                    out: 4,
+                    bind: true,
+                    kind: AggKind::Max,
+                    bound: Some((KeyPlan::Const(400), true)),
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2), TermPlan::Slot(3), TermPlan::Slot(4)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone7 = ConePlan {
+            name: "w7_general_ukl_streamed".into(),
+            inputs: vec![
+                Source::Native("src".into()),
+                Source::Native("lkp".into()),
+                Source::Native("ban".into()),
+                Source::Native("scr".into()),
+            ],
+            heads: vec![
+                HeadInfo {
+                    name: "mid".into(),
+                    k: 3,
+                    types: vec![b'i'; 3],
+                    role: HeadRole::Streamed,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+                HeadInfo {
+                    name: "out".into(),
+                    k: 4,
+                    types: vec![b'i'; 4],
+                    role: HeadRole::Exit,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+            ],
+            first_orders: vec![vec![], vec![0, 1, 2, 3]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0, p1],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0x0707_7777,
+        };
+        let clone_r7 = || {
+            let mut r = TestRun::new();
+            r.rels.insert("src".into(), Arc::clone(&sh));
+            r.rels.insert("lkp".into(), Arc::clone(&lh));
+            r.rels.insert("ban".into(), Arc::clone(&bh));
+            r.rels.insert("scr".into(), Arc::clone(&ch));
+            r
+        };
+        let mut t7_gen = Vec::new();
+        let mut t7_jit = Vec::new();
+        let mut t7_gpu = Vec::new();
+        let mut t7_hyb = Vec::new();
+        let mut w7_rows = 0usize;
+        for iter in 0..6 {
+            let mut r0 = clone_r7();
+            let t0 = Instant::now();
+            runner::run_cone(&cone7, &mut r0, &NoJit).expect("w7 gen");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 { w7_rows = r0.exits["out"].n; } else { t7_gen.push(ms); }
+
+            let mut rj = clone_r7();
+            let t0 = Instant::now();
+            runner::run_cone(&cone7, &mut rj, &*jit).expect("w7 jit");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(r0.exit_rows("out"), rj.exit_rows("out"), "W7 JIT parity");
+            } else { t7_jit.push(ms); }
+
+            let mut rg = clone_r7();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_ukl_hybrid(&cone7, &mut rg, &*jit, 1.0).expect("w7 gpu");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(r0.exit_rows("out"), rg.exit_rows("out"), "W7 GPU UKL parity");
+            } else { t7_gpu.push(ms); }
+
+            let mut rh = clone_r7();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_ukl_hybrid(&cone7, &mut rh, &*jit, 0.5).expect("w7 hyb");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(r0.exit_rows("out"), rh.exit_rows("out"), "W7 Hybrid UKL parity");
+            } else { t7_hyb.push(ms); }
+        }
+        let m7_gen = median_ms(t7_gen);
+        let m7_jit = median_ms(t7_jit);
+        let m7_gpu = median_ms(t7_gpu);
+        let m7_hyb = median_ms(t7_hyb);
+        println!(
+            "[W7 50k general Streamed+InSet+Arith+Probe+Anti+AggMax UKL] rows={w7_rows} | gen={m7_gen:.2} ms | clif_JIT={m7_jit:.2} ms ({:.2}x) | gpu_UKL={m7_gpu:.2} ms ({:.2}x) | hyb_UKL={m7_hyb:.2} ms ({:.2}x)",
+            m7_gen / m7_jit,
+            m7_gen / m7_gpu,
+            m7_gen / m7_hyb
+        );
+    }
 }
 
 #[test]
@@ -1857,15 +2083,19 @@ fn shared_block_order_morsels_and_width_cap() {
     }
     let oi = loc.ensure_order(&[0], false);
     let ord = &loc.orders[oi];
+    let ob = ord.order_block().expect("shared rerail_blocks::Block for LocalOrder");
     let view = ord.view();
     assert_eq!(view.len, 200);
-    assert_eq!(view.ids_ptr, ord.ids.as_ptr());
-    assert_eq!(view.fences_ptr, ord.fences.as_ptr());
-    assert_eq!(view.prints_ptr, ord.prints.as_ptr());
+    assert_eq!(view.ids_ptr, ord.ids().as_ptr());
+    assert_eq!(view.fences_ptr, ord.fences().as_ptr());
+    assert_eq!(view.prints_ptr, ord.prints().as_ptr());
+    assert!(ob.block().holds(view.ids_ptr));
+    assert!(ob.block().holds(view.fences_ptr));
+    assert!(ob.block().holds(view.prints_ptr));
     assert_eq!(view.fences_len as usize, 200usize.div_ceil(rerail_blocks::order::FENCE));
     // Sorted order must begin with row holding value 0 (pushed last = id 199).
-    assert_eq!(loc.get(ord.ids[0], 0), 0);
-    assert_eq!(loc.get(ord.ids[199], 0), 199);
+    assert_eq!(loc.get(ord.ids()[0], 0), 0);
+    assert_eq!(loc.get(ord.ids()[199], 0), 199);
 
     // 2) `run_cone_morsels` over 4 disjoint `ScanWindow`s (2,000 rows -> 4 × 500) on a 2-stratum streamed cone:
     //    single-window vs 4-morsel generic vs 4-morsel Cranelift Tier 2 JIT!
@@ -2923,4 +3153,612 @@ fn held_view_fast_paths_avoid_ids_materialization_and_row_at_reads() {
     assert!(src.lookup_read_at_calls.load(Ordering::Relaxed) >= 3, "probe join must use lookup_read_at");
     assert!(src.test_at_calls.load(Ordering::Relaxed) >= 3, "semi probe must use test_at");
     assert!(src.for_rows_in_calls.load(Ordering::Relaxed) >= 1, "whole view scan must use for_rows_in");
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        AggKind, AstInst, ConeStage, KeyPlan, OfPlan, OpPlan, PLACEMENT_GPU, PLACEMENT_HYBRID, PipelinePlan, ProbeSrc,
+        ScanSrc, SinkPlan, TapeAxisKind, TapeCode, TapeHandle, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+    use rerail_tape_format::f16;
+    use rerail_tape_format::newlines::Terminators;
+    use rerail_tape_format::tape::{CodeTable, Entry};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+
+    // --- Case A: Multi-stage Streamed cone (Scan -> InSet + int Func -> Stream -> Probe + Anti + bounded Agg::Max) ---
+    // Exercises shared-block `LocalOrderBlock` zero-copy probes on GPU + simultaneous Hybrid CPU+GPU!
+    {
+        const N: i64 = 4_096;
+        let src_rows: Vec<[i64; 2]> = (0..N).map(|i| [i, (i * 5 + 1) % 31]).collect();
+        let lkp_rows: Vec<[i64; 2]> = (0..N).filter(|i| i % 2 == 0).map(|i| [i, i * 3 + 7]).collect();
+        let ban_rows: Vec<[i64; 1]> = (0..N).filter(|i| i % 8 == 0).map(|i| [i]).collect();
+        let scr_rows: Vec<[i64; 2]> = (0..N * 2).map(|j| [j / 2, (j * 17) % 120]).collect();
+
+        let src_refs: Vec<&[i64]> = src_rows.iter().map(|r| r.as_slice()).collect();
+        let lkp_refs: Vec<&[i64]> = lkp_rows.iter().map(|r| r.as_slice()).collect();
+        let ban_refs: Vec<&[i64]> = ban_rows.iter().map(|r| r.as_slice()).collect();
+        let scr_refs: Vec<&[i64]> = scr_rows.iter().map(|r| r.as_slice()).collect();
+
+        let mut tpl = TestRun::new();
+        let sh = tpl.add_rel("src", 2, &src_refs, vec![(0, src_refs.len() as u32, vec![0, 1])], true);
+        let lh = tpl.add_rel("lkp", 2, &lkp_refs, vec![(0, lkp_refs.len() as u32, vec![0, 1])], true);
+        let bh = tpl.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        let ch = tpl.add_rel("scr", 2, &scr_refs, vec![(0, scr_refs.len() as u32, vec![0, 1])], true);
+
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "mod".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 2,
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Const(11)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![0, 3, 7] },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 3,
+                    args: vec![KeyPlan::Slot(0), KeyPlan::Slot(1)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::Func {
+                    name: "mul".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 4,
+                    args: vec![KeyPlan::Slot(3), KeyPlan::Const(3)],
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Stream {
+                consumer: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1), TermPlan::Slot(4)],
+                target_binds: vec![(0, 0), (1, 1), (2, 2)],
+                target_consts: vec![],
+                target_tests: vec![],
+            },
+            digest: 0,
+        }
+        .finalize();
+        let p1 = PipelinePlan {
+            id: 1,
+            head: 1,
+            delta: None,
+            rule: 1,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Streamed,
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1), (2, 2)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(1),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![(1, 3)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(2),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![],
+                    tests: vec![],
+                    range: None,
+                    neg: true,
+                    semi: false,
+                },
+                OpPlan::Agg {
+                    src: ProbeSrc::Input(3),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    tests: vec![],
+                    col: Some(1),
+                    out: 4,
+                    bind: true,
+                    kind: AggKind::Max,
+                    bound: Some((KeyPlan::Const(90), true)),
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2), TermPlan::Slot(3), TermPlan::Slot(4)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone = ConePlan {
+            name: "test_general_ukl_streamed".into(),
+            inputs: vec![
+                Source::Native("src".into()),
+                Source::Native("lkp".into()),
+                Source::Native("ban".into()),
+                Source::Native("scr".into()),
+            ],
+            heads: vec![
+                HeadInfo {
+                    name: "mid".into(),
+                    k: 3,
+                    types: vec![b'i'; 3],
+                    role: HeadRole::Streamed,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+                HeadInfo {
+                    name: "out".into(),
+                    k: 4,
+                    types: vec![b'i'; 4],
+                    role: HeadRole::Exit,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+            ],
+            first_orders: vec![vec![], vec![0, 1, 2, 3]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0, p1],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xABCD_1001,
+        };
+
+        // 1) Verify `ukl_vec` SSA lowering + SSA verifier + WGSL codegen!
+        let prog = crate::ukl_cone::lower_cone_to_ukl(&cone, 0).expect("lower_cone_to_ukl Case A");
+        let ssa = crate::ukl_cone::compile_ukl_cone_ssa(&prog).expect("compile_ukl_cone_ssa Case A");
+        assert!(ssa.funcs >= 1 && ssa.ssa_blocks > 0 && ssa.ssa_insts > 0, "Case A SSA must be non-empty: {ssa:?}");
+
+        let mk_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("src".into(), Arc::clone(&sh));
+            r.rels.insert("lkp".into(), Arc::clone(&lh));
+            r.rels.insert("ban".into(), Arc::clone(&bh));
+            r.rels.insert("scr".into(), Arc::clone(&ch));
+            r
+        };
+
+        let mut r_gen = mk_run();
+        runner::run_cone(&cone, &mut r_gen, &NoJit).expect("Case A generic");
+        let want = r_gen.exit_rows("out");
+        assert!(!want.is_empty(), "Case A must produce rows");
+
+        let mut r_jit = mk_run();
+        runner::run_cone(&cone, &mut r_jit, &*jit).expect("Case A jit");
+        assert_eq!(r_jit.exit_rows("out"), want, "Case A Cranelift JIT parity");
+
+        let mut r_gpu = mk_run();
+        let rep_gpu = crate::gpu::run_cone_ukl_hybrid(&cone, &mut r_gpu, &*jit, 1.0).expect("Case A gpu");
+        assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU, "Case A must run on GPU: {rep_gpu:?}");
+        assert!(rep_gpu.gpu_rows > 0, "Case A GPU must emit rows");
+        assert_eq!(r_gpu.exit_rows("out"), want, "Case A 100% GPU UKL parity");
+
+        let mut r_hyb = mk_run();
+        let rep_hyb = crate::gpu::run_cone_ukl_hybrid(&cone, &mut r_hyb, &*jit, 0.5).expect("Case A hybrid");
+        assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID, "Case A must run Hybrid: {rep_hyb:?}");
+        assert!(rep_hyb.gpu_rows > 0 && rep_hyb.cpu_rows > 0, "Case A Hybrid must split across GPU and CPU: {rep_hyb:?}");
+        assert_eq!(r_hyb.exit_rows("out"), want, "Case A Hybrid CPU+GPU UKL parity");
+    }
+
+    // --- Case B: `TapeAxis` (named_only scalar + expanding) & branching `AstMatch` on format-16 tape ---
+    {
+        const N_GROUPS: usize = 1_500; // 1 root + 1500 * 5 = 7501 nodes (> GPU placement threshold)
+        // Code 0: root (kind=1, named)
+        // Code 1: group/call (kind=10, named)
+        // Code 2: unnamed punct token (kind=99, flags=0 -> UNNAMED!)
+        // Code 3: fn name (kind=20, field=1, named)
+        // Code 4: arg list (kind=30, field=2, named)
+        // Code 5: arg leaf (kind=40, named)
+        let codes = vec![
+            TapeCode { kind: 1, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 10, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 99, field: 0, flags: 0, _pad: [0; 3] },
+            TapeCode { kind: 20, field: 1, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 30, field: 2, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 40, field: 0, flags: 1, _pad: [0; 3] },
+        ];
+        let entries: Vec<Entry> = codes
+            .iter()
+            .map(|c| Entry { kind: c.kind, field: c.field, flags: c.flags, alias: None, classes: Vec::new() })
+            .collect();
+        let lang = f16::Lang::new(CodeTable::new(entries), [4, 2, 2], 1).expect("lang");
+        let total_nodes = 1 + N_GROUPS * 5;
+        let src_bytes = vec![b'x'; total_nodes * 2];
+        let mut nodes_spec = Vec::with_capacity(total_nodes);
+        nodes_spec.push(f16::Node { number: 0, start: 0, end: (total_nodes * 2) as u64, subtree_end: total_nodes });
+        for i in 0..N_GROUPS {
+            let base = 1 + i * 5;
+            let p = (base * 2) as u64;
+            // group node (base + 0): children are unnamed punct (base+1), fn (base+2), args (base+3 -> leaf base+4)
+            nodes_spec.push(f16::Node { number: 1, start: p, end: p + 10, subtree_end: base + 5 });
+            nodes_spec.push(f16::Node { number: 2, start: p, end: p + 2, subtree_end: base + 2 });
+            nodes_spec.push(f16::Node { number: 3, start: p + 2, end: p + 4, subtree_end: base + 3 });
+            nodes_spec.push(f16::Node { number: 4, start: p + 4, end: p + 10, subtree_end: base + 5 });
+            nodes_spec.push(f16::Node { number: 5, start: p + 6, end: p + 8, subtree_end: base + 5 });
+        }
+        let written = f16::write(&lang, nodes_spec.len(), &src_bytes, Terminators::Lf, 0, false, |i| nodes_spec[i])
+            .expect("write f16");
+        let f16::Written::F16(tape16) = written else { panic!("f16") };
+        let tape_bytes = tape16.as_bytes();
+        let view = f16::view_in_place(tape_bytes, &lang).expect("view f16");
+        let handle = TapeHandle {
+            bytes_ptr: tape_bytes.as_ptr(),
+            bytes_len: tape_bytes.len(),
+            view: &view as *const _,
+            cache: std::ptr::null(),
+            codes_ptr: codes.as_ptr(),
+            codes_len: codes.len() as u32,
+            node_base: 100, // non-zero node_base to verify global/local offset math!
+            doc_id: 7,
+        };
+        let all_nodes: Vec<[i64; 1]> = (0..total_nodes as i64).map(|i| [i + 100]).collect();
+        let all_refs: Vec<&[i64]> = all_nodes.iter().map(|r| r.as_slice()).collect();
+        let mut tpl = TestRun::new();
+        let nh = tpl.add_rel("nodes", 1, &all_refs, vec![(0, total_nodes as u32, vec![0])], true);
+
+        let mk_tape_run = || {
+            let mut r = TestRun::new();
+            r.tapes.push(handle);
+            r.rels.insert("nodes".into(), Arc::clone(&nh));
+            r
+        };
+
+        // B1: `TapeAxis` (named_only FirstChild skipping unnamed punct + NextSibling + Start + expanding Children)
+        let p_axis = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::Kind,
+                    node: KeyPlan::Slot(0),
+                    out: 1,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: false,
+                },
+                OpPlan::Eq { a: KeyPlan::Slot(1), b: KeyPlan::Const(10) },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::FirstChild,
+                    node: KeyPlan::Slot(0),
+                    out: 2,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: true, // MUST skip unnamed code 2 and land on code 3 (kind 20)!
+                },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::NextSibling,
+                    node: KeyPlan::Slot(2),
+                    out: 3,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: true, // lands on code 4 (kind 30)
+                },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::Children,
+                    node: KeyPlan::Slot(3),
+                    out: 4,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: true, // expands to leaf code 5 (kind 40)
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2), TermPlan::Slot(4)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone_axis = ConePlan {
+            name: "test_tape_axis_ukl".into(),
+            inputs: vec![Source::Native("nodes".into())],
+            heads: vec![HeadInfo {
+                name: "axis_out".into(),
+                k: 3,
+                types: vec![b'i'; 3],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1, 2]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p_axis],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xABCD_2002,
+        };
+        let prog_axis = crate::ukl_cone::lower_cone_to_ukl(&cone_axis, 0).expect("lower TapeAxis");
+        let ssa_axis = crate::ukl_cone::compile_ukl_cone_ssa(&prog_axis).expect("ssa TapeAxis");
+        assert!(ssa_axis.ssa_insts > 0, "TapeAxis SSA must be non-empty");
+
+        let mut r_ag = mk_tape_run();
+        runner::run_cone(&cone_axis, &mut r_ag, &NoJit).expect("TapeAxis cpu");
+        let want_axis = r_ag.exit_rows("axis_out");
+        assert_eq!(want_axis.len(), N_GROUPS, "TapeAxis must match all {N_GROUPS} groups");
+
+        let mut r_agpu = mk_tape_run();
+        let rep_agpu = crate::gpu::run_cone_ukl_hybrid(&cone_axis, &mut r_agpu, &*jit, 1.0).expect("TapeAxis gpu");
+        assert_eq!(rep_agpu.decision.target, PLACEMENT_GPU);
+        assert_eq!(r_agpu.exit_rows("axis_out"), want_axis, "TapeAxis GPU UKL parity");
+
+        let mut r_ahyb = mk_tape_run();
+        let rep_ahyb = crate::gpu::run_cone_ukl_hybrid(&cone_axis, &mut r_ahyb, &*jit, 0.5).expect("TapeAxis hybrid");
+        assert_eq!(rep_ahyb.decision.target, PLACEMENT_HYBRID);
+        assert!(rep_ahyb.gpu_rows > 0 && rep_ahyb.cpu_rows > 0);
+        assert_eq!(r_ahyb.exit_rows("axis_out"), want_axis, "TapeAxis Hybrid UKL parity");
+
+        // B2: Branching `AstMatch` (`EachChild { named: true }` + `Fork` + `Capture` + `Emit`)
+        let ast_prog = vec![
+            AstInst::Kind(10),                   // 0
+            AstInst::Capture(0),                 // 1
+            AstInst::EachChild { named: true },  // 2
+            AstInst::Fork { target: 8, greedy: true }, // 3 -> branch 2 at pc=8
+            AstInst::Kind(20),                   // 4
+            AstInst::Field(1),                   // 5
+            AstInst::Capture(1),                 // 6
+            AstInst::Emit,                       // 7 (branch 1 emits [group, fn])
+            AstInst::Kind(30),                   // 8 (branch 2 matches args -> leaf)
+            AstInst::FirstChild { named: true }, // 9
+            AstInst::Kind(40),                   // 10
+            AstInst::Capture(1),                 // 11
+            AstInst::Emit,                       // 12 (branch 2 emits [group, leaf])
+        ];
+        let p_ast = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::AstMatch {
+                    tape: 0,
+                    root: KeyPlan::Slot(0),
+                    program: ast_prog,
+                    captures: vec![(0, 1), (1, 2)],
+                    max_matches: 0,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(1), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone_ast = ConePlan {
+            name: "test_branching_ast_match_ukl".into(),
+            inputs: vec![Source::Native("nodes".into())],
+            heads: vec![HeadInfo {
+                name: "ast_out".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p_ast],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xABCD_3003,
+        };
+        let prog_ast = crate::ukl_cone::lower_cone_to_ukl(&cone_ast, 0).expect("lower AstMatch");
+        let ssa_ast = crate::ukl_cone::compile_ukl_cone_ssa(&prog_ast).expect("ssa AstMatch");
+        assert!(ssa_ast.ssa_insts > 0, "Branching AstMatch SSA must be non-empty");
+
+        let mut r_mg = mk_tape_run();
+        runner::run_cone(&cone_ast, &mut r_mg, &NoJit).expect("AstMatch cpu");
+        let want_ast = r_mg.exit_rows("ast_out");
+        assert_eq!(want_ast.len(), N_GROUPS * 2, "Branching AstMatch must emit 2 matches per group");
+
+        let mut r_mj = mk_tape_run();
+        runner::run_cone(&cone_ast, &mut r_mj, &*jit).expect("AstMatch jit");
+        assert_eq!(r_mj.exit_rows("ast_out"), want_ast, "AstMatch JIT parity");
+
+        let mut r_mgpu = mk_tape_run();
+        let rep_mgpu = crate::gpu::run_cone_ukl_hybrid(&cone_ast, &mut r_mgpu, &*jit, 1.0).expect("AstMatch gpu");
+        assert_eq!(rep_mgpu.decision.target, PLACEMENT_GPU);
+        assert_eq!(r_mgpu.exit_rows("ast_out"), want_ast, "Branching AstMatch 100% GPU UKL parity");
+
+        let mut r_mhyb = mk_tape_run();
+        let rep_mhyb = crate::gpu::run_cone_ukl_hybrid(&cone_ast, &mut r_mhyb, &*jit, 0.5).expect("AstMatch hybrid");
+        assert_eq!(rep_mhyb.decision.target, PLACEMENT_HYBRID);
+        assert!(rep_mhyb.gpu_rows > 0 && rep_mhyb.cpu_rows > 0);
+        assert_eq!(r_mhyb.exit_rows("ast_out"), want_ast, "Branching AstMatch Hybrid UKL parity");
+    }
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn gpu_planning_on_shared_block_matches_cpu_and_avoids_cross_products() {
+    use rerail_exec::gpu_plan::{
+        ATOM_FLAG_NEG, ATOM_FLAG_RECHECK, COL_NO_VAR, JoinAtomDesc, PLANNER_MODE_DP, PLANNER_MODE_GREEDY, PlanBlock,
+        RelPlanStats, plan_block_cpu,
+    };
+    use rerail_exec::local::LocalOrder;
+    use rerail_exec::pipeline::{PLACEMENT_HYBRID, PlanOpDesc};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mk_atom = |rel_idx: u32, vars: &[Option<u8>], flags: u32| -> JoinAtomDesc {
+        let mut a = JoinAtomDesc {
+            rel_idx,
+            arity: vars.len() as u32,
+            flags,
+            ..Default::default()
+        };
+        for (c, &v) in vars.iter().enumerate() {
+            if let Some(id) = v {
+                a.col_var[c] = id;
+                a.var_mask |= 1u64 << id;
+            } else {
+                a.col_var[c] = COL_NO_VAR;
+            }
+        }
+        a
+    };
+
+    // 1) Verify `cone_plan_ukl` itself compiles through `ukl_vec` SSA + passes SSA verifier!
+    let ssa = crate::gpu_plan::compile_gpu_plan_ssa().expect("compile_gpu_plan_ssa");
+    assert!(ssa.funcs >= 1 && ssa.ssa_blocks > 0 && ssa.ssa_insts > 0, "GPU planner SSA: {ssa:?}");
+
+    // 2) Build real `RelPlanStats` directly from `HeldRel` + shared-block `LocalOrder`!
+    let mut r = TestRun::new();
+    let seed_data: Vec<[i64; 2]> = (0..500i64).map(|i| [i, i / 10]).collect(); // (node, doc): FD node -> doc
+    let edge_data: Vec<[i64; 2]> = (0..20_000i64).map(|i| [i % 5_000, i % 4_000]).collect();
+    let huge_data: Vec<[i64; 2]> = (0..100_000i64).map(|i| [i % 4_000, i % 3_000]).collect();
+    let ban_data: Vec<[i64; 1]> = (0..200i64).map(|i| [i * 2]).collect();
+
+    let seed_refs: Vec<&[i64]> = seed_data.iter().map(|x| x.as_slice()).collect();
+    let edge_refs: Vec<&[i64]> = edge_data.iter().map(|x| x.as_slice()).collect();
+    let huge_refs: Vec<&[i64]> = huge_data.iter().map(|x| x.as_slice()).collect();
+    let ban_refs: Vec<&[i64]> = ban_data.iter().map(|x| x.as_slice()).collect();
+
+    let h_seed = r.add_rel("seed", 2, &seed_refs, vec![(0, seed_refs.len() as u32, vec![0, 1])], true);
+    let h_edge = r.add_rel("edge", 2, &edge_refs, vec![(0, edge_refs.len() as u32, vec![0, 1])], true);
+    let h_huge = r.add_rel("huge", 2, &huge_refs, vec![(0, huge_refs.len() as u32, vec![0, 1])], true);
+    let h_ban = r.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+
+    let mut ord_edge = LocalOrder::key_led_with_keys(vec![0, 1], 1);
+    ord_edge.sync(&h_edge.rows, 2, h_edge.n as u32);
+    let mut ord_ban = LocalOrder::key_led_with_keys(vec![0], 1);
+    ord_ban.sync(&h_ban.rows, 1, h_ban.n as u32);
+
+    let mut s_seed = RelPlanStats::from_held_rel(&h_seed, &[], 1 << 1); // col 1 ($doc) FD from col 0 ($node)
+    s_seed.ndv[0] = 500;
+    s_seed.ndv[1] = 50;
+    let mut s_edge = RelPlanStats::from_held_rel(&h_edge, &[ord_edge], 0);
+    s_edge.ndv[0] = 5_000;
+    s_edge.ndv[1] = 4_000;
+    let mut s_huge = RelPlanStats::from_held_rel(&h_huge, &[], 0);
+    s_huge.ndv[0] = 4_000;
+    s_huge.ndv[1] = 3_000;
+    let mut s_ban = RelPlanStats::from_held_rel(&h_ban, &[ord_ban], 0);
+    s_ban.ndv[0] = 200;
+
+    // Atoms (exact DP mode: 3 positive + 1 deferred Anti):
+    //   0: huge(v2, v3) [ATOM_FLAG_RECHECK] -- disconnected if picked first or before edge!
+    //   1: edge(v0, v2)                     -- connects seed(v0) -> v2
+    //   2: seed(v0, v1)                     -- smallest starting atom (500 rows)
+    //   3: !ban(v0) [ATOM_FLAG_NEG]         -- deferred anti-join; MUST schedule right after atom 2 binds v0!
+    let atoms = vec![
+        mk_atom(2, &[Some(2), Some(3)], ATOM_FLAG_RECHECK),
+        mk_atom(1, &[Some(0), Some(2)], 0),
+        mk_atom(0, &[Some(0), Some(1)], 0),
+        mk_atom(3, &[Some(0)], ATOM_FLAG_NEG),
+    ];
+    let ops = vec![
+        PlanOpDesc { op_tag: 0, src_rows: 100_000, sel_ppm: 1_000_000, arity: 2, gpu_capable: 1, cost_weight: 2, _pad: 0 },
+        PlanOpDesc { op_tag: 1, src_rows: 100_000, sel_ppm: 500_000, arity: 1, gpu_capable: 1, cost_weight: 8, _pad: 0 },
+        PlanOpDesc { op_tag: 3, src_rows: 100_000, sel_ppm: 800_000, arity: 1, gpu_capable: 1, cost_weight: 6, _pad: 0 },
+    ];
+
+    let pb = PlanBlock::build(&[s_seed, s_edge, s_huge, s_ban], &atoms, &ops, 0, 100_000, true, 0.5);
+    let cpu_res = plan_block_cpu(&pb);
+    // Reset result region so GPU must write it fresh in-place!
+    pb.write_result(Default::default());
+    let gpu_res = crate::gpu_plan::plan_block_gpu(&pb).expect("plan_block_gpu DP");
+
+    assert_eq!(gpu_res, cpu_res, "GPU PlanBlock DP result must be bit-exact equal to CPU reference");
+    assert_eq!(gpu_res.planner_mode, PLANNER_MODE_DP);
+    assert_eq!(gpu_res.n_order, 4);
+    assert_eq!(
+        &gpu_res.order[..4],
+        &[2, 3, 1, 0],
+        "planner must start with seed(2), eagerly fire !ban(3) once v0 binds, then edge(1), then huge(0) last!"
+    );
+    assert_eq!(gpu_res.placement.target, PLACEMENT_HYBRID);
+    assert_eq!(gpu_res.placement.split, 50_000);
+
+    // 3) Greedy mode (> 8 positive atoms): 10 positive atoms + 1 deferred Anti
+    let mut greedy_rels = Vec::new();
+    let mut greedy_atoms = Vec::new();
+    for i in 0..10u32 {
+        let mut st = RelPlanStats::default();
+        st.rows = if i == 5 { 100 } else { 10_000 + u64::from(i) * 500 };
+        st.ndv[0] = st.rows.max(1);
+        st.ndv[1] = (st.rows / 2).max(1);
+        st.indexed_col_mask = 1;
+        greedy_rels.push(st);
+        greedy_atoms.push(mk_atom(i, &[Some(i as u8), Some((i + 1) as u8)], 0));
+    }
+    greedy_atoms.push(mk_atom(0, &[Some(5)], ATOM_FLAG_NEG));
+
+    let pb_g = PlanBlock::build(&greedy_rels, &greedy_atoms, &ops, 0, 100_000, true, 1.0);
+    let cpu_g = plan_block_cpu(&pb_g);
+    pb_g.write_result(Default::default());
+    let gpu_g = crate::gpu_plan::plan_block_gpu(&pb_g).expect("plan_block_gpu Greedy");
+    assert_eq!(gpu_g, cpu_g, "GPU PlanBlock Greedy result must be bit-exact equal to CPU reference");
+    assert_eq!(gpu_g.planner_mode, PLANNER_MODE_GREEDY);
+    assert_eq!(gpu_g.n_order, 11);
+    assert_eq!(gpu_g.order[0], 5, "greedy must pick smallest relation (atom 5) first");
+    assert_eq!(gpu_g.order[1], 10, "greedy must eagerly schedule !neg(v5) right after atom 5 binds v5");
 }

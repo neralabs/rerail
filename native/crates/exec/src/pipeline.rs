@@ -1437,15 +1437,31 @@ impl ConePlan {
         })
     }
 
-    /// Lowers pipeline `pi` into a flat C-ABI `PlanOpDesc` array in a `rerail_blocks::vector::Vector` for
-    /// GPU-capable cost estimation and CPU/GPU/Hybrid placement decisions (`choose_placement`).
+    /// Flattens a single-producer `SinkPlan::Stream` chain starting at pipeline `pi` into one fused `PipelinePlan`
+    /// ending at `SinkPlan::Head` (returning a clone of `pipelines[pi]` if it already ends at `SinkPlan::Head`).
+    pub fn flatten_streamed_pipeline(&self, pi: usize) -> Option<PipelinePlan> {
+        let mut cur = self.pipelines.get(pi)?.clone();
+        let mut hops = 0usize;
+        while let SinkPlan::Stream { consumer, out, target_binds, target_consts, target_tests } = &cur.sink {
+            hops += 1;
+            if hops > self.pipelines.len() {
+                return None;
+            }
+            let cons = self.pipelines.get(*consumer)?;
+            cur = inline_stream_consumer(&cur, cons, out, target_binds, target_consts, target_tests)?;
+        }
+        Some(cur)
+    }
+
+    /// Lowers pipeline `pi` (flattening any `SinkPlan::Stream` tail) into a flat C-ABI `PlanOpDesc` array in a
+    /// `rerail_blocks::vector::Vector` for GPU-capable cost estimation and CPU/GPU/Hybrid placement (`choose_placement`).
     pub fn plan_descriptors(
         &self,
         pi: usize,
         input_rows: &[u32],
     ) -> rerail_blocks::vector::Vector<PlanOpDesc> {
         let mut out = rerail_blocks::vector::Vector::new();
-        let Some(p) = self.pipelines.get(pi) else {
+        let Some(p) = self.flatten_streamed_pipeline(pi).or_else(|| self.pipelines.get(pi).cloned()) else {
             return out;
         };
         let rows_of_scan = |src: ScanSrc| match src {
@@ -1467,16 +1483,16 @@ impl ConePlan {
                         500_000
                     },
                     arity: binds.len() as u32,
-                    gpu_capable: u32::from(matches!(src, ScanSrc::Input(_)) && range.is_none()),
+                    gpu_capable: u32::from(matches!(src, ScanSrc::Input(_) | ScanSrc::HeadFull(_))),
                     _pad: 0,
                     cost_weight: 2,
                 },
-                OpPlan::Probe { src, keys, range, neg, semi, .. } => PlanOpDesc {
+                OpPlan::Probe { src, keys, neg, semi, .. } => PlanOpDesc {
                     op_tag: if *neg { 3 } else if *semi { 2 } else { 1 },
                     src_rows: rows_of_probe(*src),
                     sel_ppm: if *neg { 750_000 } else if *semi { 500_000 } else { 1_000_000 },
                     arity: keys.len() as u32,
-                    gpu_capable: u32::from(matches!(src, ProbeSrc::Input(_)) && !keys.is_empty() && range.is_none()),
+                    gpu_capable: u32::from(matches!(src, ProbeSrc::Input(_) | ProbeSrc::HeadFull(_)) && !keys.is_empty()),
                     _pad: 0,
                     cost_weight: 12,
                 },
@@ -1489,7 +1505,16 @@ impl ConePlan {
                     _pad: 0,
                     cost_weight: 2,
                 },
-                OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => PlanOpDesc {
+                OpPlan::InSet { set, .. } => PlanOpDesc {
+                    op_tag: 4,
+                    src_rows: 0,
+                    sel_ppm: 300_000,
+                    arity: set.len() as u32,
+                    gpu_capable: u32::from(set.len() <= 64),
+                    _pad: 0,
+                    cost_weight: 3,
+                },
+                OpPlan::Let { .. } | OpPlan::DocOf { .. } => PlanOpDesc {
                     op_tag: 5,
                     src_rows: 0,
                     sel_ppm: 1_000_000,
@@ -1498,15 +1523,36 @@ impl ConePlan {
                     _pad: 0,
                     cost_weight: 2,
                 },
+                OpPlan::Func { name, args, texts, .. } => {
+                    let int_arith = !*texts
+                        && matches!(
+                            name.as_str(),
+                            "add" | "+" | "sub" | "-" | "mul" | "*" | "div" | "/" | "rem" | "mod" | "%"
+                                | "min" | "max" | "abs" | "neg" | "bitand" | "&" | "bitor" | "|"
+                                | "bitxor" | "^" | "shl" | "<<" | "shr" | ">>"
+                        );
+                    PlanOpDesc {
+                        op_tag: 5,
+                        src_rows: 0,
+                        sel_ppm: 1_000_000,
+                        arity: args.len() as u32,
+                        gpu_capable: u32::from(int_arith),
+                        _pad: 0,
+                        cost_weight: 3,
+                    }
+                }
                 OpPlan::Agg { src, keys, kind, .. } => PlanOpDesc {
                     op_tag: 6,
                     src_rows: rows_of_probe(*src),
                     sel_ppm: 1_000_000,
                     arity: keys.len() as u32,
                     gpu_capable: u32::from(
-                        matches!(src, ProbeSrc::Input(_))
+                        matches!(src, ProbeSrc::Input(_) | ProbeSrc::HeadFull(_))
                             && !keys.is_empty()
-                            && matches!(kind, AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max),
+                            && matches!(
+                                kind,
+                                AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max | AggKind::Exists
+                            ),
                     ),
                     _pad: 0,
                     cost_weight: 16,
@@ -1516,7 +1562,7 @@ impl ConePlan {
                     src_rows: 0,
                     sel_ppm: 500_000,
                     arity: 1,
-                    gpu_capable: 0,
+                    gpu_capable: 1,
                     _pad: 0,
                     cost_weight: 10,
                 },
@@ -1525,7 +1571,7 @@ impl ConePlan {
                     src_rows: 0,
                     sel_ppm: 250_000,
                     arity: captures.len() as u32,
-                    gpu_capable: 0,
+                    gpu_capable: 1,
                     _pad: 0,
                     cost_weight: 24,
                 },
