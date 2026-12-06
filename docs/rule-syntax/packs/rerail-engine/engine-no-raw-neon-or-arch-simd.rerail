@@ -1,0 +1,88 @@
+.policy "engine-no-raw-neon-or-arch-simd" revision 1
+.description "Use the engine's generic SIMD crates (rerail_simd, rerail_simd8, rerail_ukl_lanes::wide_ops) instead of raw NEON or ISA-specific arch SIMD intrinsics."
+.language rust
+.mode steer
+.scope include "native/crates/*/src/**/*.rs", "native/src/**/*.rs"
+.scope exclude "native/crates/simd/**", "native/crates/simd8/**", "native/crates/ukl_lanes/**", "native/crates/ukl_rust/**", "native/crates/ukl_vec/**", "native/crates/ukl_aot/**"
+#include "rust/rerail-engine.rerail"
+// Raw ISA SIMD intrinsics (NEON `vld1q_*` / `vmull_p64`, SSE/AVX `_mm*_`, raw `uint8x16_t` / `__m128i` types,
+// and `core::arch::{aarch64,x86_64}` SIMD imports) belong only in the SIMD backend crates (`simd`, `simd8`,
+// `ukl_lanes`, `ukl_rust`, `ukl_vec`, `ukl_aot`). Everywhere else, express vector work with generic SIMD shapes
+// (`rerail_simd::Simd<T, N>`, `rerail_simd8::Simd8x64`, `rerail_ukl_lanes::wide_ops`) so every target — Apple SME2,
+// AMX, NEON, x86-64 AVX2/AVX-512, SVE2, and WASM — gets accelerated code from one portable implementation.
+// Scalar hardware counters (`_rdtsc`) and cache prefetch hints (`_mm_prefetch`) are not SIMD and are allowed.
+//   use core::arch::aarch64::*;                                  RAW_ARCH_SIMD
+//   vld1q_u8(ptr)  vmull_p64(w, !0)  _mm_loadu_si128(p)          RAW_ARCH_SIMD
+//   struct S { c: [uint8x16_t; 4] }                              RAW_ARCH_SIMD
+//   use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};         not reported (cache prefetch hint)
+//   core::arch::x86_64::_rdtsc()                                 not reported (cycle counter)
+//   rerail_simd::u8x64::from_slice(b)                            not reported (generic SIMD)
+
+.violation RAW_ARCH_SIMD(at: node) code "RAW_ARCH_SIMD" "Raw ISA SIMD import, intrinsic, or vector type outside the SIMD backend crates: use rerail_simd, rerail_simd8, or rerail_ukl_lanes::wide_ops instead."
+
+.decl non_simd_arch_import(u: node)
+non_simd_arch_import(u) :- kind(u, "use_declaration"),
+    match("(?s:.*?)::(?:_rdtsc|_mm_prefetch|_MM_HINT_[A-Z0-9]+)\\s*;", u).
+non_simd_arch_import(u) :- kind(u, "use_declaration"),
+    match("(?s:.*?)::\\{\\s*(?:_rdtsc|_mm_prefetch|_MM_HINT_[A-Z0-9]+)(?:\\s*,\\s*(?:_rdtsc|_mm_prefetch|_MM_HINT_[A-Z0-9]+))*\\s*,?\\s*\\}\\s*;", u).
+
+.decl raw_arch_simd(at: node)
+// 1. `use core::arch::{aarch64,arm,x86_64,x86,wasm32}::...` (excluding scalar `_rdtsc` / `_mm_prefetch` hints).
+raw_arch_simd(u) :- kind(u, "use_declaration"),
+    match("(?s:.*?)\\b(?:core|std)::arch::(?:aarch64|arm|x86_64|x86|wasm32)\\b(?s:.*)", u),
+    !non_simd_arch_import(u).
+
+// 2. Direct calls to raw NEON, SSE/AVX/AVX-512, or WASM SIMD intrinsics.
+.decl raw_simd_intrinsic_name(x: symbol)
+raw_arch_simd(at) :- call_name(_, x, at),
+    match("v(?:ld|st|dup|mov|ceq|cgt|cge|clt|cle|add|sub|qsub|qadd|and|orr|eor|mvn|bic|bsl|shl|shr|padd|qtbl|qtbx|uzp|zip|ext|get|reinterpret|combine|maxv|minv|addv|cnt|tst|mul|mla|mls|rev|trn)[0-9a-z_]*_(?:u|s|f|p)(?:8|16|32|64)", x).
+raw_arch_simd(at) :- call_name(_, x, at), x = "vmull_p64".
+raw_arch_simd(at) :- call_name(_, x, at), match("_mm(?:256|512)?_[a-z0-9_]+", x), x != "_mm_prefetch".
+raw_arch_simd(at) :- call_name(_, x, at), match("(?:__cpuid(?:_count)?|_xgetbv)", x).
+raw_arch_simd(at) :- call_name(_, x, at), match("(?:u|i|f)(?:8x16|16x8|32x4|64x2)_[a-z0-9_]+|v128_[a-z0-9_]+", x).
+
+// 3. Raw ISA SIMD vector types (`uint8x16_t`, `__m128i`, `__m256i`, `__m512i`, `v128`, etc.).
+raw_arch_simd(t) :- kind(t, "type_identifier"),
+    match("(?:u?int(?:8x8|8x16|16x4|16x8|32x2|32x4|64x1|64x2)|float(?:32x2|32x4|64x1|64x2))(?:x[234])?_t|__m(?:128|256|512)[id]?|v128", t).
+
+RAW_ARCH_SIMD(at) :- raw_arch_simd(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at).
+
+.test raw_arch_simd_caught exactly
+    .fixture "native/crates/delta_core/src/sample.rs" ```
+        use core::arch::aarch64::*;
+        use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+        use core::arch::x86_64::_rdtsc;
+        use rerail_simd::prelude::*;
+
+        pub fn bad_neon(p: *const u8) -> uint8x16_t {
+            unsafe { vld1q_u8(p) }
+        }
+        pub fn bad_pmull(w: u64) -> u64 {
+            unsafe { core::arch::aarch64::vmull_p64(w, !0) as u64 }
+        }
+        pub fn bad_sse(p: *const __m128i) -> __m128i {
+            unsafe { _mm_loadu_si128(p) }
+        }
+        pub fn good_prefetch(p: *const i8) {
+            unsafe { _mm_prefetch(p, _MM_HINT_T0); }
+        }
+        pub fn good_rdtsc() -> u64 {
+            unsafe { _rdtsc() }
+        }
+        pub fn good_generic(b: &[u8; 64]) -> u64 {
+            u8x64::from_array(*b).simd_eq(u8x64::splat(b'\n')).to_bitmask()
+        }
+        #[cfg(test)]
+        mod tests {
+            use core::arch::aarch64::*;
+            fn test_only(p: *const u8) -> uint8x16_t { unsafe { vld1q_u8(p) } }
+        }
+        ```
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":1
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":6
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":7
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":10
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":12
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":12
+    .expect RAW_ARCH_SIMD at "native/crates/delta_core/src/sample.rs":13
+.end

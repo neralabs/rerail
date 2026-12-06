@@ -420,35 +420,10 @@ fn point_end_line<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
 /// Bytes a newline sample covers.
 const NL_SAMPLE: usize = 512;
 
-/// The newlines in `b`: 16 bytes a step (NEON), the rest one at a time.
+/// The newlines in `b`: delegates to `rerail_ukl_lanes::wide_ops::count_eq_u8` (SME2 / AVX-512 / AVX2 / NEON).
 #[inline(always)]
 fn newlines(b: &[u8]) -> u32 {
-    let mut n = 0u32;
-    let mut chunks = b.chunks_exact(16);
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: NEON is the target's baseline; each load is a chunk's 16 bytes. At most 32 steps a sample: no lane
-    // carries.
-    unsafe {
-        use core::arch::aarch64::*;
-        let nlv = vdupq_n_u8(b'\n');
-        let mut acc = vdupq_n_u8(0);
-        let mut k = 0;
-        for c in chunks.by_ref() {
-            acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(c.as_ptr()), nlv));
-            k += 1;
-            if k == 255 {
-                n += u32::from(vaddlvq_u8(acc));
-                acc = vdupq_n_u8(0);
-                k = 0;
-            }
-        }
-        n += u32::from(vaddlvq_u8(acc));
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    for c in chunks.by_ref() {
-        n += c.iter().filter(|&&x| x == b'\n').count() as u32;
-    }
-    n + chunks.remainder().iter().filter(|&&x| x == b'\n').count() as u32
+    rerail_ukl_lanes::wide_ops::count_eq_u8(b, b'\n') as u32
 }
 
 /// Byte `x`'s line and column by the source's text: its sample's newline count and the newlines after it to `x`;

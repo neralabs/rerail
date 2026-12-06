@@ -12,6 +12,7 @@ test-hooks = ["rerail-blocks/test-hooks", "rerail-prof/test-hooks", "rerail-rr-s
 [dependencies]
 # Its structures lie in blocks (`rerail_blocks::vector::Vector`, `maps`), as the engine\'s do.
 rerail-blocks = { path = "../blocks" }
+rerail-simd = { path = "../simd" }
 rerail-section = { path = "../section" }
 foldhash = "=0.2.0"
 rerail-prof = { path = "../prof" }

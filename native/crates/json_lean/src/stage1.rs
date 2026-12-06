@@ -1,84 +1,47 @@
-//! simdjson's arm64 stage 1 (`json_structural_indexer::index<64>`), translated: each struct and
-//! function is simdjson's, in its order, with its name. The source is simdjson 5.0.5's
-//! amalgamation (`native/vendor/simdjson-5.0.5/simdjson.cpp`); each item names the file it is from.
+//! simdjson's stage 1 (`json_structural_indexer::index<64>`), written over `rerail_simd::u8x64`
+//! and `rerail_ukl_lanes::wide_ops::prefix_xor_u64` (portable 64-byte SIMD across NEON, AVX2,
+//! AVX-512, and WASM).
 //!
 //! Every `simdjson_inline` is `#[inline(always)]`, and `index` is one function, as simdjson's
 //! `dom_parser_implementation::stage1` (`simdjson_flatten`) is.
 
-use core::arch::aarch64::*;
+use rerail_simd::prelude::*;
 
 use crate::Code;
 
 // ---------------------------------------------------------------------------------------------
-// simdjson/arm64/simd.h: `simd8x64<uint8_t>`, four vectors, and its bitmasks.
+// Portable 64-byte vector (`u8x64`) and its bitmasks.
 
-/// `simd8x64<T>`: a 64-byte block as four vectors.
+/// `simd8x64<u8>`: a 64-byte block as one generic `u8x64` vector.
 #[derive(Clone, Copy)]
-pub(crate) struct Simd8x64 {
-    pub(crate) chunks: [uint8x16_t; 4],
-}
-
-const BIT_MASK: [u8; 16] = [0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80];
+pub(crate) struct Simd8x64(pub(crate) u8x64);
 
 impl Simd8x64 {
     /// `simd8x64(const T ptr[64])`.
     #[inline(always)]
     pub(crate) unsafe fn load(ptr: *const u8) -> Self {
         // SAFETY: the caller's block has 64 bytes.
-        unsafe { Simd8x64 { chunks: [vld1q_u8(ptr), vld1q_u8(ptr.add(16)), vld1q_u8(ptr.add(32)), vld1q_u8(ptr.add(48))] } }
-    }
-
-    /// `simd8x64<bool>::to_bitmask`.
-    #[inline(always)]
-    pub(crate) fn to_bitmask(c: [uint8x16_t; 4]) -> u64 {
-        // SAFETY: NEON, a feature of every arm64 target.
-        unsafe {
-            let bit_mask = vld1q_u8(BIT_MASK.as_ptr());
-            let mut sum0 = vpaddq_u8(vandq_u8(c[0], bit_mask), vandq_u8(c[1], bit_mask));
-            let sum1 = vpaddq_u8(vandq_u8(c[2], bit_mask), vandq_u8(c[3], bit_mask));
-            sum0 = vpaddq_u8(sum0, sum1);
-            sum0 = vpaddq_u8(sum0, sum0);
-            vgetq_lane_u64::<0>(vreinterpretq_u64_u8(sum0))
-        }
+        Self(u8x64::from_slice(unsafe { core::slice::from_raw_parts(ptr, 64) }))
     }
 
     /// `eq`.
     #[inline(always)]
     pub(crate) fn eq(&self, m: u8) -> u64 {
-        // SAFETY: NEON.
-        unsafe {
-            let mask = vmovq_n_u8(m);
-            Self::to_bitmask([vceqq_u8(self.chunks[0], mask), vceqq_u8(self.chunks[1], mask), vceqq_u8(self.chunks[2], mask), vceqq_u8(self.chunks[3], mask)])
-        }
+        self.0.simd_eq(u8x64::splat(m)).to_bitmask()
     }
 
     /// `lteq`.
     #[inline(always)]
     pub(crate) fn lteq(&self, m: u8) -> u64 {
-        // SAFETY: NEON.
-        unsafe {
-            let mask = vmovq_n_u8(m);
-            Self::to_bitmask([vcleq_u8(self.chunks[0], mask), vcleq_u8(self.chunks[1], mask), vcleq_u8(self.chunks[2], mask), vcleq_u8(self.chunks[3], mask)])
-        }
-    }
-
-    /// `reduce_or`.
-    #[inline(always)]
-    fn reduce_or(&self) -> uint8x16_t {
-        // SAFETY: NEON.
-        unsafe { vorrq_u8(vorrq_u8(self.chunks[0], self.chunks[1]), vorrq_u8(self.chunks[2], self.chunks[3])) }
+        self.0.simd_le(u8x64::splat(m)).to_bitmask()
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // simdjson/arm64/bitmanipulation.h and bitmask.h.
 
-/// `prefix_xor`: arm64's is six shift-XOR rounds (simdjson leaves `vmull_p64` out: "We could do
-/// this with PMULL, but it is apparently slow"). `PMULL` makes it the multiply simdjson left out,
-/// `vmull_p64(-1, bitmask)`, to measure the two against each other (`tests::prefix_xor_forms`).
-/// Stage 1's forms of the string's toggle (`index::<FORM>`): simdjson's rounds, the multiply of
-/// the unescaped quotes (made in the general registers), and the multiply of the quotes as the
-/// vector registers hold them, the escaped ones taken back out.
+/// `prefix_xor`: `ROUNDS` uses six shift-XOR rounds; `PMULL` / `PMULL_RAW` delegate to
+/// `rerail_ukl_lanes::wide_ops::prefix_xor_u64` (hardware PMULL / PCLMULQDQ).
 pub(crate) const ROUNDS: u8 = 0;
 pub(crate) const PMULL: u8 = 1;
 pub(crate) const PMULL_RAW: u8 = 2;
@@ -86,8 +49,7 @@ pub(crate) const PMULL_RAW: u8 = 2;
 #[inline(always)]
 pub(crate) fn prefix_xor<const PMULL: bool>(mut bitmask: u64) -> u64 {
     if PMULL {
-        // SAFETY: the caller checked `pmull` (`stage1_form`); every Apple core has it.
-        return unsafe { vmull_p64(u64::MAX, bitmask) } as u64;
+        return rerail_ukl_lanes::wide_ops::prefix_xor_u64(bitmask);
     }
     bitmask ^= bitmask << 1;
     bitmask ^= bitmask << 2;
@@ -118,7 +80,7 @@ fn zero_leading_bit(rev_bits: u64, leading_zeroes: u32) -> u64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The arm64 implementation's `json_character_block::classify`.
+// `json_character_block::classify` over generic `u8x64`.
 
 /// `json_character_block`: white space and operators (`[]{},:`).
 #[derive(Clone, Copy)]
@@ -133,64 +95,36 @@ impl JsonCharacterBlock {
         !(self.op | self.whitespace)
     }
 
-    /// `classify`: an operator is a byte equal to its entry in `op_table`, indexed by
-    /// `(byte + 3) >> 4`; white space is a space or a byte whose `ws_table` entry (`tbx`, so a byte
-    /// past 15 keeps the space test) is set.
+    /// `classify`: an operator is a byte equal to its entry in `OP_TABLE`, indexed by
+    /// `(byte + 3) >> 4`; white space is a space (`0x20`) or a byte `< 16` whose `WS_TABLE` entry is non-zero.
     #[inline(always)]
     fn classify(input: &Simd8x64) -> Self {
         const OP_TABLE: [u8; 16] = [0xff, 0, b',', b':', 0, b'[', b']', b'{', b'}', 0, 0, 0, 0, 0, 0, 0];
         const WS_TABLE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0xff, 0, 0];
-        // SAFETY: NEON.
-        unsafe {
-            let op_table = vld1q_u8(OP_TABLE.as_ptr());
-            let ws_table = vld1q_u8(WS_TABLE.as_ptr());
-            let [d0_0, d0_1, d0_2, d0_3] = input.chunks;
-            let three = vdupq_n_u8(3);
-            let match_op_0 = vceqq_u8(vqtbl1q_u8(op_table, vshrq_n_u8::<4>(vaddq_u8(d0_0, three))), d0_0);
-            let match_op_1 = vceqq_u8(vqtbl1q_u8(op_table, vshrq_n_u8::<4>(vaddq_u8(d0_1, three))), d0_1);
-            let match_op_2 = vceqq_u8(vqtbl1q_u8(op_table, vshrq_n_u8::<4>(vaddq_u8(d0_2, three))), d0_2);
-            let match_op_3 = vceqq_u8(vqtbl1q_u8(op_table, vshrq_n_u8::<4>(vaddq_u8(d0_3, three))), d0_3);
-            let space = vdupq_n_u8(b' ');
-            let match_ws_0 = vqtbx1q_u8(vceqq_u8(d0_0, space), ws_table, d0_0);
-            let match_ws_1 = vqtbx1q_u8(vceqq_u8(d0_1, space), ws_table, d0_1);
-            let match_ws_2 = vqtbx1q_u8(vceqq_u8(d0_2, space), ws_table, d0_2);
-            let match_ws_3 = vqtbx1q_u8(vceqq_u8(d0_3, space), ws_table, d0_3);
-            let bit_mask = vld1q_u8(BIT_MASK.as_ptr());
-            let mut op_sum0 = vpaddq_u8(vandq_u8(match_op_0, bit_mask), vandq_u8(match_op_1, bit_mask));
-            let mut ws_sum0 = vpaddq_u8(vandq_u8(match_ws_0, bit_mask), vandq_u8(match_ws_1, bit_mask));
-            let op_sum1 = vpaddq_u8(vandq_u8(match_op_2, bit_mask), vandq_u8(match_op_3, bit_mask));
-            let ws_sum1 = vpaddq_u8(vandq_u8(match_ws_2, bit_mask), vandq_u8(match_ws_3, bit_mask));
-            op_sum0 = vpaddq_u8(op_sum0, op_sum1);
-            ws_sum0 = vpaddq_u8(ws_sum0, ws_sum1);
-            op_sum0 = vpaddq_u8(op_sum0, op_sum0);
-            ws_sum0 = vpaddq_u8(ws_sum0, ws_sum0);
-            let op = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(op_sum0));
-            let whitespace = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(ws_sum0));
-            JsonCharacterBlock { whitespace, op }
-        }
+        let d = input.0;
+        let op_idx = (d + u8x64::splat(3)) >> 4u8;
+        let op = op_idx.lookup16(Simd::from_array(OP_TABLE)).simd_eq(d).to_bitmask();
+        let ws = (d.simd_eq(u8x64::splat(b' ')) | d.lookup16(Simd::from_array(WS_TABLE)).simd_ne(u8x64::splat(0))).to_bitmask();
+        JsonCharacterBlock { whitespace: ws, op }
     }
 }
 
 /// `is_ascii`.
 #[inline(always)]
 fn is_ascii(input: &Simd8x64) -> bool {
-    // SAFETY: NEON.
-    unsafe { vmaxvq_u8(input.reduce_or()) < 0x80 }
+    !input.0.simd_ge(u8x64::splat(0x80)).any()
 }
 
-/// `must_be_2_3_continuation`.
+/// `must_be_2_3_continuation` over 64 byte lanes.
 #[inline(always)]
-fn must_be_2_3_continuation(prev2: uint8x16_t, prev3: uint8x16_t) -> uint8x16_t {
-    // SAFETY: NEON.
-    unsafe {
-        let is_third_byte = vqsubq_u8(prev2, vmovq_n_u8(0xe0 - 0x80));
-        let is_fourth_byte = vqsubq_u8(prev3, vmovq_n_u8(0xf0 - 0x80));
-        vorrq_u8(is_third_byte, is_fourth_byte)
-    }
+fn must_be_2_3_continuation(prev2: u8x64, prev3: u8x64) -> u8x64 {
+    let is_third_byte = prev2.saturating_sub(u8x64::splat(0xe0 - 0x80));
+    let is_fourth_byte = prev3.saturating_sub(u8x64::splat(0xf0 - 0x80));
+    is_third_byte | is_fourth_byte
 }
 
 // ---------------------------------------------------------------------------------------------
-// generic/stage1/utf8_lookup4_algorithm.h.
+// generic/stage1/utf8_lookup4_algorithm.h over 64-byte `u8x64`.
 
 const TOO_SHORT: u8 = 1 << 0;
 const TOO_LONG: u8 = 1 << 1;
@@ -257,91 +191,65 @@ const BYTE_2_HIGH: [u8; 16] = [
     TOO_SHORT,
     TOO_SHORT,
 ];
-/// `is_incomplete`'s `max_value`: the last 16 of `max_array`.
-const MAX_VALUE: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0xf0 - 1, 0xe0 - 1, 0xc0 - 1];
 
-/// `check_special_cases`.
+/// `check_special_cases` over 64 byte lanes.
 #[inline(always)]
-fn check_special_cases(input: uint8x16_t, prev1: uint8x16_t) -> uint8x16_t {
-    // SAFETY: NEON.
-    unsafe {
-        let byte_1_high = vqtbl1q_u8(vld1q_u8(BYTE_1_HIGH.as_ptr()), vshrq_n_u8::<4>(prev1));
-        let byte_1_low = vqtbl1q_u8(vld1q_u8(BYTE_1_LOW.as_ptr()), vandq_u8(prev1, vmovq_n_u8(0x0f)));
-        let byte_2_high = vqtbl1q_u8(vld1q_u8(BYTE_2_HIGH.as_ptr()), vshrq_n_u8::<4>(input));
-        vandq_u8(vandq_u8(byte_1_high, byte_1_low), byte_2_high)
-    }
+fn check_special_cases(input: u8x64, prev1: u8x64) -> u8x64 {
+    let byte_1_high = (prev1 >> 4u8).lookup16(Simd::from_array(BYTE_1_HIGH));
+    let byte_1_low = (prev1 & u8x64::splat(0x0f)).lookup16(Simd::from_array(BYTE_1_LOW));
+    let byte_2_high = (input >> 4u8).lookup16(Simd::from_array(BYTE_2_HIGH));
+    byte_1_high & byte_1_low & byte_2_high
 }
 
-/// `check_multibyte_lengths`.
-#[inline(always)]
-fn check_multibyte_lengths(input: uint8x16_t, prev_input: uint8x16_t, sc: uint8x16_t) -> uint8x16_t {
-    // SAFETY: NEON.
-    unsafe {
-        let prev2 = vextq_u8::<14>(prev_input, input);
-        let prev3 = vextq_u8::<13>(prev_input, input);
-        let must23 = must_be_2_3_continuation(prev2, prev3);
-        let must23_80 = vandq_u8(must23, vmovq_n_u8(0x80));
-        veorq_u8(must23_80, sc)
-    }
-}
-
-/// `is_incomplete`.
-#[inline(always)]
-fn is_incomplete(input: uint8x16_t) -> uint8x16_t {
-    // SAFETY: NEON.
-    unsafe { vcgtq_u8(input, vld1q_u8(MAX_VALUE.as_ptr())) }
-}
-
-/// `utf8_checker`.
+/// `utf8_checker` over 64-byte `u8x64` blocks.
 pub(crate) struct Utf8Checker {
-    error: uint8x16_t,
-    prev_input_block: uint8x16_t,
-    prev_incomplete: uint8x16_t,
+    error: u8x64,
+    prev_tail: [u8; 3],
+    prev_incomplete: bool,
+    incomplete_error: bool,
 }
 
 impl Utf8Checker {
     #[inline(always)]
     pub(crate) fn new() -> Self {
-        // SAFETY: NEON.
-        unsafe { Utf8Checker { error: vdupq_n_u8(0), prev_input_block: vdupq_n_u8(0), prev_incomplete: vdupq_n_u8(0) } }
-    }
-
-    #[inline(always)]
-    fn check_utf8_bytes(&mut self, input: uint8x16_t, prev_input: uint8x16_t) {
-        // SAFETY: NEON.
-        unsafe {
-            let prev1 = vextq_u8::<15>(prev_input, input);
-            let sc = check_special_cases(input, prev1);
-            self.error = vorrq_u8(self.error, check_multibyte_lengths(input, prev_input, sc));
+        Utf8Checker {
+            error: u8x64::splat(0),
+            prev_tail: [0; 3],
+            prev_incomplete: false,
+            incomplete_error: false,
         }
     }
 
     #[inline(always)]
     pub(crate) fn check_eof(&mut self) {
-        // SAFETY: NEON.
-        unsafe { self.error = vorrq_u8(self.error, self.prev_incomplete) }
+        self.incomplete_error |= self.prev_incomplete;
     }
 
     #[inline(always)]
     pub(crate) fn check_next_input(&mut self, input: &Simd8x64) {
         if is_ascii(input) {
-            // SAFETY: NEON.
-            unsafe { self.error = vorrq_u8(self.error, self.prev_incomplete) }
+            self.incomplete_error |= self.prev_incomplete;
+            self.prev_incomplete = false;
+            self.prev_tail = [0; 3];
         } else {
-            let [c0, c1, c2, c3] = input.chunks;
-            self.check_utf8_bytes(c0, self.prev_input_block);
-            self.check_utf8_bytes(c1, c0);
-            self.check_utf8_bytes(c2, c1);
-            self.check_utf8_bytes(c3, c2);
-            self.prev_incomplete = is_incomplete(c3);
-            self.prev_input_block = c3;
+            let arr = input.0.as_array();
+            let mut win = [0u8; 67];
+            win[..3].copy_from_slice(&self.prev_tail);
+            win[3..].copy_from_slice(arr);
+            let prev1 = u8x64::from_slice(&win[2..66]);
+            let prev2 = u8x64::from_slice(&win[1..65]);
+            let prev3 = u8x64::from_slice(&win[0..64]);
+            let sc = check_special_cases(input.0, prev1);
+            let must23 = must_be_2_3_continuation(prev2, prev3) & u8x64::splat(0x80);
+            self.error |= must23 ^ sc;
+            self.prev_tail = [arr[61], arr[62], arr[63]];
+            self.prev_incomplete = arr[61] >= 0xf0 || arr[62] >= 0xe0 || arr[63] >= 0xc0;
         }
     }
 
     #[inline(always)]
     pub(crate) fn errors(&self) -> Code {
-        // SAFETY: NEON.
-        if unsafe { vmaxvq_u32(vreinterpretq_u32_u8(self.error)) } != 0 { Code::Utf8Error } else { Code::Success }
+        if self.incomplete_error || self.error.simd_ne(u8x64::splat(0)).any() { Code::Utf8Error } else { Code::Success }
     }
 }
 
