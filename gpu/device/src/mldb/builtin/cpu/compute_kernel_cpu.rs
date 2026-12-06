@@ -623,13 +623,17 @@ impl Worker {
         Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8] }
     }
 
-    /// The ops of a batch in order, the first error stopping them, and the seconds they took.
+    /// The ops of a batch in order, the first error stopping them, and the seconds they took. An op that panics is
+    /// the batch's error: the thread goes on, and whoever waits for the batch is told (not left waiting).
     fn run(&mut self, ops: Vec<Op>) -> (Result<(), String>, f64) {
         let t = std::time::Instant::now();
         let mut r = Ok(());
         for op in ops {
             if r.is_ok() {
-                r = op(self);
+                r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(self))).unwrap_or_else(|p| {
+                    let what = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
+                    Err(format!("the CPU queue's work panicked: {}", what.unwrap_or_default()))
+                });
             }
         }
         (r, t.elapsed().as_secs_f64())
@@ -1080,6 +1084,20 @@ UKL_DEFINE_KERNEL(t, t_divergent,
         // A kernel of the library without Rust: its compiled build.
         let g = lib.get_function(&device, "t_group").unwrap();
         assert!(matches!(g.entry, Run::Compiled(_)));
+    }
+
+    /// Work that panics on the queue's thread is its batch's error: the waiter is told (not left waiting for ever),
+    /// and the thread runs the next batch.
+    #[test]
+    fn a_panic_on_the_queues_thread_is_its_batchs_error() {
+        let root = CpuQueueRoot::new(CpuDevice::host());
+        let q = CpuComputeQueue::new(&root);
+        q.push(|_| panic!("a kernel's fault"));
+        let e = q.finish().unwrap_err();
+        assert!(e.contains("panicked") && e.contains("a kernel's fault"), "{e}");
+        let q = CpuComputeQueue::new(&root);
+        q.push(|_| Ok(()));
+        assert_eq!(q.finish(), Ok(()));
     }
 
     /// A join kernel (`rerail_ukl_rust::JOIN_KERNELS`) without Rust is refused, never its UKL's build; any other

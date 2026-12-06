@@ -27,8 +27,8 @@ pub unsafe fn consolidate_encwords_items_w8(argv: *const *const u8, l: &Launch) 
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(10, 3072, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (25, 6912, 8, true, true), (27, 7424, 8, false, true), (28, 7680, 4, false, false)]);
+		fill(fp, argv, &[(10, 3072, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (25, 6912, 8, true, true), (27, 7424, 8, false, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i1d8cee22be245294(cx);
+		if00afd6ea7126b73(cx);
 	}
 }
