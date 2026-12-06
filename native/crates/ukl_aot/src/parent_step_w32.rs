@@ -1,7 +1,7 @@
 //! `parent_step` at 32 lanes (8 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -196,7 +196,9 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<8>) -> R<16> {
+unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, k_2: uint32x4_t, k_3: uint32x4_t, k_4: uint32x4_t, k_5: uint32x4_t, k_6: uint32x4_t, k_7: uint32x4_t, a0: u64, a1: u64, a2: u64, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t, a4_2: uint32x4_t, a4_3: uint32x4_t, a4_4: uint32x4_t, a4_5: uint32x4_t, a4_6: uint32x4_t, a4_7: uint32x4_t) -> R<16> {
+	let k = R([k_0, k_1, k_2, k_3, k_4, k_5, k_6, k_7]);
+	let a4 = R([a4_0, a4_1, a4_2, a4_3, a4_4, a4_5, a4_6, a4_7]);
 	let mut v8: R<8>;
 	let mut v16: u32;
 	let mut v24: u64;
@@ -703,7 +705,7 @@ unsafe fn b0_parent_step_p(cx: Cx, k: R<8>) {
 			v60 = any(&v59);
 			if v60 {
 				v63 = sub_r(v48, splat(1u32 as u32));
-				v64 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v59, v5, v6, v5, 0u32, v63);
+				v64 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v59[0], v59[1], v59[2], v59[3], v59[4], v59[5], v59[6], v59[7], v5, v6, v5, 0u32, v63[0], v63[1], v63[2], v63[3], v63[4], v63[5], v63[6], v63[7]);
 				v67 = eq64(and_r(v64, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v68 = and_r(v59, v67);
 				v70 = bsl_w(v68, cat_w(v63, R([vdupq_n_u32(0); 8])), splat64(v58 as u64));
@@ -863,7 +865,7 @@ unsafe fn b0_parent_step_f(cx: Cx) {
 			v59 = any(&v58);
 			if v59 {
 				v62 = sub_r(v48, splat(1u32 as u32));
-				v63 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v58, v5, v6, v5, 0u32, v62);
+				v63 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v58[0], v58[1], v58[2], v58[3], v58[4], v58[5], v58[6], v58[7], v5, v6, v5, 0u32, v62[0], v62[1], v62[2], v62[3], v62[4], v62[5], v62[6], v62[7]);
 				v66 = eq64(and_r(v63, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v67 = and_r(v58, v66);
 				v69 = bsl_w(v67, cat_w(v62, R([vdupq_n_u32(0); 8])), splat64(v57 as u64));

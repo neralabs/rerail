@@ -521,7 +521,7 @@ impl<'a> Mo<'a> {
         if let Some(why) = &why {
             let _ = writeln!(self.out, "//!\n//! Groups of one chunk: {why}.\n");
         }
-        self.out += "#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n";
+        self.out += "#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]\n\n";
         self.out += "use crate::Launch;\n";
         let _ = writeln!(self.out, "use {};", self.t.arch());
         self.out += "use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};\n";
@@ -1145,13 +1145,27 @@ impl<'m, 'a> Fp<'m, 'a> {
     fn function(&mut self) -> R<String> {
         let Role::Callee(id) = self.role else { unreachable!() };
         let f = self.f;
-        let mut ps = vec!["cx: &Cx".to_string(), "fp: *mut u8".to_string(), format!("k: R<{}>", self.p)];
+        // On NEON, a C function, its mask's and lanes' registers each a parameter: the C ABI passes them in v0–v7
+        // (Rust's passes each register array by a pointer to a copy the caller makes: 1.04 instructions a register a
+        // call, and a pointer an integer register, the arguments past x7 then stored to the stack).
+        let split = self.m.t == Target::Neon;
+        let mut ps = vec!["cx: &Cx".to_string(), "fp: *mut u8".to_string()];
+        let mut unsplit = String::new();
+        let mut lanes = |ps: &mut Vec<String>, name: String, n: u32| {
+            if split {
+                let rs: Vec<String> = (0..n).map(|r| format!("{name}_{r}")).collect();
+                ps.extend(rs.iter().map(|r| format!("{r}: uint32x4_t")));
+                let _ = writeln!(unsplit, "\tlet {name} = R([{}]);", rs.join(", "));
+            } else {
+                ps.push(format!("{name}: R<{n}>"));
+            }
+        };
+        lanes(&mut ps, "k".to_string(), self.p);
         for (j, &(m, sh)) in f.args.iter().enumerate() {
-            let ty = match sh {
-                Shape::Uniform => Self::uty(m)?.to_string(),
-                _ => self.lty(m),
-            };
-            ps.push(format!("a{j}: {ty}"));
+            match sh {
+                Shape::Uniform => ps.push(format!("a{j}: {}", Self::uty(m)?)),
+                _ => lanes(&mut ps, format!("a{j}"), self.regs(m)),
+            }
         }
         let ret = match f.ret.1 {
             Shape::Uniform if f.ret.0 != M::VOID => format!(" -> {}", Self::uty(f.ret.0)?),
@@ -1175,7 +1189,9 @@ impl<'m, 'a> Fp<'m, 'a> {
         } else {
             ""
         };
-        let _ = writeln!(head, "/// `{}`, called.\n{never}unsafe fn b{id}_{}({}){ret} {{", f.name, f.name, ps.join(", "));
+        let abi = if split { "extern \"C\" " } else { "" };
+        let _ = writeln!(head, "/// `{}`, called.\n{never}unsafe {abi}fn b{id}_{}({}){ret} {{\n{unsplit}", f.name, f.name, ps.join(", "));
+        head.pop();
         Ok(format!("{head}{}}}\n\n", self.out))
     }
 
@@ -2076,15 +2092,33 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
-                let mut args = vec!["cx".to_string(), format!("fp.wrapping_add({})", u64::from(region) * u64::from(SG)), self.mask(i.d)];
+                let split = self.m.t == Target::Neon;
+                let mut args = vec!["cx".to_string(), format!("fp.wrapping_add({})", u64::from(region) * u64::from(SG))];
+                // A callee's mask and lanes, on NEON each register an argument (`function`): an expression's value first
+                // bound, in the arguments' order.
+                let mut binds = Vec::new();
+                let mut lanes = |args: &mut Vec<String>, e: String, n: u32| {
+                    if !split {
+                        return args.push(e);
+                    }
+                    let e = if e.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                        e
+                    } else {
+                        binds.push(format!("let c{}: R<{n}> = {e};", binds.len()));
+                        format!("c{}", binds.len() - 1)
+                    };
+                    args.extend((0..n).map(|r| format!("{e}[{r}]")));
+                };
+                lanes(&mut args, self.mask(i.d), self.p);
                 for (j, &v) in self.f.args_of(i).to_vec().iter().enumerate() {
                     let (am, sh) = callee.args[j];
-                    args.push(match sh {
-                        Shape::Uniform => self.n(v),
-                        _ => self.lanes(v, am),
-                    });
+                    match sh {
+                        Shape::Uniform => args.push(self.n(v)),
+                        _ => lanes(&mut args, self.lanes(v, am), self.regs(am)),
+                    }
                 }
                 let call = format!("b{}_{}({})", i.a, self.m.ssa.funcs[i.a as usize].name, args.join(", "));
+                let call = if binds.is_empty() { call } else { format!("{{ {} {call} }}", binds.join(" ")) };
                 if i.shape == Shape::None || m == M::VOID || callee.ret.1 == Shape::None {
                     self.line(format!("{call};"));
                 } else if callee.ret.1 == Shape::Uniform && i.shape == Shape::Lanes {

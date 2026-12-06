@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Reduce in `ukl_tg_min`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -30,6 +30,6 @@ pub unsafe fn consolidate_sketch_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (5, 1792, 8, true), (6, 2048, 8, true), (8, 2560, 8, false), (9, 2816, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, true), (13, 3840, 8, true), (14, 4096, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i2850ffd25b3547cb(cx);
+		i4a3ae4c8425acda6(cx);
 	}
 }

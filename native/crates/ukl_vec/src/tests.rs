@@ -2151,7 +2151,7 @@ fn group_rust_at(prelude: &str, params: &str, body: &str, w: u32) -> Result<Stri
 fn instances_of<'a>(rust: &'a str, f: &str) -> Vec<&'a str> {
     let doc = format!("/// `{f}`");
     let lines: Vec<&str> = rust.lines().collect();
-    (0..lines.len()).filter(|&i| lines[i].starts_with(&doc)).filter_map(|i| lines[i + 1..].iter().take(3).find(|l| l.contains("unsafe fn ")).copied()).collect()
+    (0..lines.len()).filter(|&i| lines[i].starts_with(&doc)).filter_map(|i| lines[i + 1..].iter().take(3).find(|l| l.contains("unsafe fn ") || l.contains("unsafe extern \"C\" fn ")).copied()).collect()
 }
 
 /// A call of a function declared a call (`UKL_COLD`, C's `noinline`) is a call of its one function, of the chunk's
@@ -2169,8 +2169,8 @@ fn a_cold_call_is_its_scalar_version_once_a_lane() {
         let called = at(w, cold, "    uint32_t v = out[lid];\n    out[lid] = slow(out, v & 15u);");
         let f = instances_of(&called, "slow");
         assert!(f.len() == 1, "{w} lanes: `slow` not one function: {f:?}\n{called}");
-        let name = f[0].trim_start_matches("unsafe fn ").split('(').next().unwrap();
-        let doc = called.lines().position(|l| l.contains(&format!("unsafe fn {name}("))).unwrap();
+        let name = f[0].split(" fn ").nth(1).unwrap().split('(').next().unwrap();
+        let doc = called.lines().position(|l| l.contains(&format!(" fn {name}("))).unwrap();
         assert!(called.lines().nth(doc - 1) == Some("#[inline(never)]") && called.contains(&format!("{name}(cx")), "{w} lanes: `slow` inlinable, or not called:\n{called}");
     }
 }
@@ -2215,14 +2215,14 @@ fn kernels_share_an_instance_of_one_text_once() {
     let f = |k: u32| format!("UKL_COLD uint32_t f(UKL_GLOBAL uint32_t* out, uint32_t i) {{ if (i & 1u) {{ out[i ^ 1u] = i * {k}u; }} return i * {k}u + 1u; }}\n");
     let kernels = [("a", f(3), "    out[lid] = f(out, lid);"), ("b", f(3), "    out[lid] = f(out, lid) + 2u;"), ("c", f(5), "    out[lid] = f(out, lid);")];
     let modules: Vec<(String, String)> = kernels.iter().map(|(n, pre, body)| (n.to_string(), group_rust(pre, body).unwrap_or_else(|e| panic!("{n}: {e}")))).collect();
-    let instances = |t: &str| t.lines().filter(|l| l.contains("unsafe fn b") || l.contains("unsafe fn i")).count();
+    let instances = |t: &str| t.lines().filter(|l| l.contains(" fn b") || l.contains(" fn i")).count();
     assert!(modules.iter().all(|(_, t)| instances(t) >= 1), "each kernel an instance of `f`");
     let (shared, out) = super::rs::share(&modules, "shared", "//! The tests' kernels' shared Rust.\n").unwrap_or_else(|e| panic!("{}", e.0));
     // The shared instances, each its name and its text, by the function they are of (their doc line).
     let mut of: std::collections::HashMap<String, Vec<(String, String)>> = Default::default();
     let lines: Vec<&str> = shared.lines().collect();
     for (k, l) in lines.iter().enumerate() {
-        if let Some(r) = l.strip_prefix("pub(super) unsafe fn i").filter(|r| r.len() > 16 && r.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit) && r[16..].starts_with('(')) {
+        if let Some(r) = l.strip_prefix("pub(super) unsafe fn i").or_else(|| l.strip_prefix("pub(super) unsafe extern \"C\" fn i")).filter(|r| r.len() > 16 && r.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit) && r[16..].starts_with('(')) {
             let func = lines[..k].iter().rev().find_map(|l| l.strip_prefix("/// `")).map(|l| l[..l.find('`').unwrap()].to_string()).unwrap();
             let end = k + lines[k..].iter().position(|l| *l == "}").unwrap();
             of.entry(func).or_default().push((format!("i{}", &r[..16]), lines[k..=end].join("\n")));

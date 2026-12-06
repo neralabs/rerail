@@ -1,7 +1,7 @@
 //! `parent_group` at 32 lanes (8 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -196,7 +196,9 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<8>) -> R<16> {
+unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, k_2: uint32x4_t, k_3: uint32x4_t, k_4: uint32x4_t, k_5: uint32x4_t, k_6: uint32x4_t, k_7: uint32x4_t, a0: u64, a1: u64, a2: u64, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t, a4_2: uint32x4_t, a4_3: uint32x4_t, a4_4: uint32x4_t, a4_5: uint32x4_t, a4_6: uint32x4_t, a4_7: uint32x4_t) -> R<16> {
+	let k = R([k_0, k_1, k_2, k_3, k_4, k_5, k_6, k_7]);
+	let a4 = R([a4_0, a4_1, a4_2, a4_3, a4_4, a4_5, a4_6, a4_7]);
 	let mut v8: R<8>;
 	let mut v16: u32;
 	let mut v24: u64;
@@ -716,7 +718,7 @@ unsafe fn b0_parent_group_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 				v64 = any(&v63);
 				if v64 {
 					v79 = sub_r(v51, splat(1u32 as u32));
-					v80 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v63, v5, v6, v5, 0u32, v79);
+					v80 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v63[0], v63[1], v63[2], v63[3], v63[4], v63[5], v63[6], v63[7], v5, v6, v5, 0u32, v79[0], v79[1], v79[2], v79[3], v79[4], v79[5], v79[6], v79[7]);
 					v83 = eq64(and_r(v80, splat64(1u64 as u64)), splat64(0u64 as u64));
 					v84 = and_r(v63, v83);
 					v86 = bsl_w(v84, cat_w(v79, R([vdupq_n_u32(0); 8])), splat64(v62 as u64));
@@ -977,7 +979,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 						v190 = any(&v189);
 						if v190 {
 							v199 = sub_r(v184, splat(1u32 as u32));
-							v200 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v189, v5, v6, v5, 0u32, v199);
+							v200 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v189[0], v189[1], v189[2], v189[3], v189[4], v189[5], v189[6], v189[7], v5, v6, v5, 0u32, v199[0], v199[1], v199[2], v199[3], v199[4], v199[5], v199[6], v199[7]);
 							v203 = eq64(and_r(v200, splat64(1u64 as u64)), splat64(0u64 as u64));
 							v204 = and_r(v189, v203);
 							v206 = bsl_w(v204, cat_w(v199, R([vdupq_n_u32(0); 8])), splat64(v188 as u64));
@@ -1039,7 +1041,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 										v267 = any(&v266);
 										if v267 {
 											v270 = sub_r(v261, splat(1u32 as u32));
-											v271 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v266, v5, v6, v5, 0u32, v270);
+											v271 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v266[0], v266[1], v266[2], v266[3], v266[4], v266[5], v266[6], v266[7], v5, v6, v5, 0u32, v270[0], v270[1], v270[2], v270[3], v270[4], v270[5], v270[6], v270[7]);
 											v272 = bsl_w(v266, v271, v247);
 											v275 = eq64(and_r(v272, splat64(1u64 as u64)), splat64(0u64 as u64));
 											v276 = and_r(v266, v275);
@@ -1237,7 +1239,7 @@ unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
 				v63 = any(&v62);
 				if v63 {
 					v77 = sub_r(v51, splat(1u32 as u32));
-					v78 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v62, v5, v6, v5, 0u32, v77);
+					v78 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v62[0], v62[1], v62[2], v62[3], v62[4], v62[5], v62[6], v62[7], v5, v6, v5, 0u32, v77[0], v77[1], v77[2], v77[3], v77[4], v77[5], v77[6], v77[7]);
 					v81 = eq64(and_r(v78, splat64(1u64 as u64)), splat64(0u64 as u64));
 					v82 = and_r(v62, v81);
 					v84 = bsl_w(v82, cat_w(v77, R([vdupq_n_u32(0); 8])), splat64(v61 as u64));
@@ -1495,7 +1497,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 						v188 = any(&v187);
 						if v188 {
 							v197 = sub_r(v182, splat(1u32 as u32));
-							v198 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v187, v5, v6, v5, 0u32, v197);
+							v198 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v187[0], v187[1], v187[2], v187[3], v187[4], v187[5], v187[6], v187[7], v5, v6, v5, 0u32, v197[0], v197[1], v197[2], v197[3], v197[4], v197[5], v197[6], v197[7]);
 							v201 = eq64(and_r(v198, splat64(1u64 as u64)), splat64(0u64 as u64));
 							v202 = and_r(v187, v201);
 							v204 = bsl_w(v202, cat_w(v197, R([vdupq_n_u32(0); 8])), splat64(v186 as u64));
@@ -1557,7 +1559,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 										v265 = any(&v264);
 										if v265 {
 											v268 = sub_r(v259, splat(1u32 as u32));
-											v269 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v264, v5, v6, v5, 0u32, v268);
+											v269 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v264[0], v264[1], v264[2], v264[3], v264[4], v264[5], v264[6], v264[7], v5, v6, v5, 0u32, v268[0], v268[1], v268[2], v268[3], v268[4], v268[5], v268[6], v268[7]);
 											v270 = bsl_w(v264, v269, v245);
 											v273 = eq64(and_r(v270, splat64(1u64 as u64)), splat64(0u64 as u64));
 											v274 = and_r(v264, v273);
