@@ -1232,6 +1232,23 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     let (m, rule, n) = (rv.m, rv.rule, rv.n);
     let single = single_file(k, names, m, rule);
     let (head, head_arity, head_agg) = (rv.head_rel(b), rv.head_arity(b), rv.head_agg(b));
+    // A single-file chain's document variable (R14, S4d): the one a view's first column binds. A step on a relation
+    // (a context's `C`, an aggregate's `G`) reads it as the seed's document, a known column.
+    let docvar = if single {
+        (0..n).find_map(|x| {
+            let kind = rv.kind(x);
+            if kind == names[N_CMP] || kind == names[N_FN] {
+                return None;
+            }
+            view_of(names, rv.rel(b, x), rv.arity(b, x))?;
+            match rv.term(b, x, 0) {
+                (TAG_BIND, name) => Some(name),
+                _ => None,
+            }
+        })
+    } else {
+        None
+    };
     let mut w = W { b, o };
     // The term's step, and its place in key order.
     let (mut term, mut term_at, mut reads) = (None, NONE32, 0u32);
@@ -1445,6 +1462,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
                     Some(f) if f >= s => (TAG_SAME, w.get(f + 1)),
                     Some(f) => (TAG_READ, w.get(f + 1)),
                     None if single && view.is_some() && i == 0 => (TAG_BIND, loc(FCOL_NONE, SRC_DOC, 0)),
+                    None if view.is_none() && Some(val) == docvar => (TAG_READ, loc(FCOL_NONE, SRC_DOC, 0)),
                     None => {
                         let src = match view {
                             Some(v) => v,
@@ -1496,6 +1514,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let (tag, l) = match tag {
             TAG_BIND => match w.bound(s, val) {
                 Some(f) => (TAG_READ, w.get(f + 1)),
+                None if Some(val) == docvar => (TAG_READ, loc(FCOL_NONE, SRC_DOC, 0)),
                 None => return WHY_HEAD_UNBOUND,
             },
             TAG_WILD => return WHY_HEAD_UNBOUND,

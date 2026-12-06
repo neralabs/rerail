@@ -902,6 +902,19 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
     int64_t head = ch_pv_head_rel(ch, v);
     uint32_t head_arity = ch_pv_head_arity(k, ch, v), head_agg = ch_pv_head_agg(ch, v);
     int64_t cmp = ch_name(ch, CH_N_CMP), not_ = ch_name(ch, CH_N_NOT), fn = ch_name(ch, CH_N_FN);
+    // A single-file chain's document variable (R14, S4d): the one a view's first column binds. A step on a relation (a
+    // context's `C`, an aggregate's `G`) reads it as the seed's document, a known column.
+    int64_t docvar = 0;
+    bool has_doc = false;
+    for (uint32_t x = 0u; x < n && single && !has_doc; x++) {
+        uint32_t id = ch_pv_step(k, ch, v, x);
+        int64_t kd = ch_pv_kind(k, ch, v, id), name;
+        if (kd == cmp || kd == fn || ch_view_of(ch, ch_pv_rel(k, ch, v, id), ch_pv_arity(k, ch, v, id)) == NONE) continue;
+        if (ch_pv_term(k, ch, v, id, 0u, &name) == CH_TAG_BIND) {
+            docvar = name;
+            has_doc = true;
+        }
+    }
     // The term's step: its place in key order.
     uint32_t term_at = NONE, reads = 0u;
     for (uint32_t x = 0u; x < n; x++) {
@@ -1113,6 +1126,7 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
                 if (f != NONE && f >= s) { tag = CH_TAG_SAME; l = CW(f + 1u); }
                 else if (f != NONE) { tag = CH_TAG_READ; l = CW(f + 1u); }
                 else if (single && view != NONE && i == 0u) l = ch_loc(CH_FCOL_NONE, CH_SRC_DOC, 0u);
+                else if (view == NONE && has_doc && val == docvar) { tag = CH_TAG_READ; l = ch_loc(CH_FCOL_NONE, CH_SRC_DOC, 0u); }
                 else l = ch_loc(row, view == NONE ? CH_SRC_TRACE : view, i);
             }
             if (tag == CH_TAG_READ || tag == CH_TAG_SYM || tag == CH_TAG_NUM) mask |= 1u << i;
@@ -1156,9 +1170,9 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         uint32_t e = s + CH_STEP_WORDS + CH_COL_WORDS * i;
         if (tag == CH_TAG_BIND) {
             uint32_t f = ch_bound(ch, o, s, val);
-            if (f == NONE) return CH_WHY_HEAD_UNBOUND;
+            if (f == NONE && !(has_doc && val == docvar)) return CH_WHY_HEAD_UNBOUND;
             tag = CH_TAG_READ;
-            l = CW(f + 1u);
+            l = f != NONE ? CW(f + 1u) : ch_loc(CH_FCOL_NONE, CH_SRC_DOC, 0u);
         } else if (tag == CH_TAG_WILD) {
             return CH_WHY_HEAD_UNBOUND;
         } else if (tag == 0u) {

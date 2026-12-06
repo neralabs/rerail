@@ -50,6 +50,12 @@ UKL_INLINE uint32_t st_rel(CBlk ch, uint32_t s) { return U32(ch, s + 4u); }
 UKL_INLINE uint32_t st_side(CBlk ch, uint32_t s) { return U32(ch, s + 12u) >> 8u & 0xFFu; }
 UKL_INLINE uint32_t st_arity(CBlk ch, uint32_t s) { return U32(ch, s + 8u); }
 UKL_INLINE uint32_t st_view(CBlk ch, uint32_t s) { return U32(ch, s + 12u) & 0xFFu; }
+// Whether chain `x` is a single-file one (the twin's `chains::single_wave`): a rule's own, or an aggregate's part's
+// (R14, S4d).
+UKL_INLINE bool wv_single(CBlk ch, uint32_t x) {
+    uint32_t w = wv_wave(ch, x);
+    return w == CH_WAVE_SINGLE || w == CH_WAVE_SINGLE_CONTEXT || w == CH_WAVE_SINGLE_BODY;
+}
 UKL_INLINE bool st_neg(CBlk ch, uint32_t s) { return (U32(ch, s + 12u) >> 16u & 1u) != 0u; }
 UKL_INLINE uint32_t st_adds(CBlk ch, uint32_t s) { return U32(ch, s + 24u); }
 // Column `i`'s entry's byte, its tag, location and value.
@@ -147,9 +153,9 @@ UKL_INLINE int64_t wv_cell(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, uin
     return (int64_t)n;
 }
 
-// The value at location `l` for tuple `i` of frame `fin`: a view's cell at the node its frame column holds (`doc`'s,
-// the document's row), or the document.
-UKL_INLINE int64_t wv_value(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t l) {
+// The value at location `l` in its document for tuple `i` of frame `fin`: a view's cell at the node its frame column
+// holds (`doc`'s, the document's row), the document, or a value. A leaf: a location on a relation's row is `wv_xvalue`'s.
+UKL_INLINE int64_t wv_dvalue(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t l) {
     uint32_t f = l & 0xFFu, src = l >> 8u & 0xFFu, c = l >> 16u & 0xFFu;
     if (src == CH_SRC_DOC) return module;
     if (src == CH_SRC_VALUE) return wv_room_value(r->vals, FT(fin, i, T_COLS + f));
@@ -162,95 +168,14 @@ UKL_INLINE bool wv_known(CBlk ch, uint32_t e) {
     uint32_t tag = U32(ch, e);
     return tag == CH_TAG_READ || tag == CH_TAG_SYM || tag == CH_TAG_NUM;
 }
-UKL_INLINE int64_t wv_val(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t e) {
-    return U32(ch, e) == CH_TAG_READ ? wv_value(ch, r, module, fin, i, U32(ch, e + 4u)) : col_val(ch, e);
-}
 
-// Whether node `n` is a row of step `s`'s view that agrees with its known columns and its columns tested against
-// its own row.
-UKL_INLINE bool wv_fits(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t s, uint32_t n) {
-    uint32_t v = st_view(ch, s), ar = st_arity(ch, s);
-    if (!wv_live(r, v, n)) return false;
-    for (uint32_t c = 0u; c < ar; c++) {
-        uint32_t e = st_col(s, c);
-        if (U32(ch, e) == CH_TAG_SAME) {
-            if (wv_cell(ch, r, module, v, n, c) != wv_cell(ch, r, module, v, n, U32(ch, e + 4u) >> 16u & 0xFFu)) return false;
-            continue;
-        }
-        if (wv_known(ch, e) && wv_cell(ch, r, module, v, n, c) != wv_val(ch, r, module, fin, i, e)) return false;
-    }
-    return true;
-}
-
-// A view step's candidates for tuple `i` (the view probed as `tape::TapeView` probes), as its mode in the high word
-// and its node in the low: none (0); one node (1, the node); a parent's children (2, the parent); every node (3).
-#define WV_NONE 0u
-#define WV_ONE 1u
-#define WV_CHILDREN 2u
-#define WV_ALL 3u
-UKL_INLINE uint64_t wv_mode(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t s) {
-    uint32_t v = st_view(ch, s), len = rr_nodes(r), e0 = st_col(s, 0u);
-    if (wv_known(ch, e0) && wv_val(ch, r, module, fin, i, e0) != module) return (uint64_t)WV_NONE << 32u;
-    if (v == CH_VIEW_DOC) return (uint64_t)WV_ONE << 32u;
-    uint32_t en = st_col(s, v == 2u ? 3u : v == 3u ? 2u : 1u), ep = st_col(s, 1u);
-    if (wv_known(ch, en)) {
-        int64_t k = wv_val(ch, r, module, fin, i, en);
-        if (k < 0 || k >= (int64_t)len) return (uint64_t)WV_NONE << 32u;
-        return (uint64_t)WV_ONE << 32u | (uint64_t)k;
-    }
-    if ((v == 2u || v == 3u) && wv_known(ch, ep)) {
-        int64_t k = wv_val(ch, r, module, fin, i, ep);
-        if (k < 0 || k >= (int64_t)len) return (uint64_t)WV_NONE << 32u;
-        return (uint64_t)WV_CHILDREN << 32u | (uint64_t)k;
-    }
-    return (uint64_t)(len == 0u ? WV_NONE : WV_ALL) << 32u;
-}
-UKL_INLINE uint32_t wv_first(UKL_PRIVATE const Rr* r, uint32_t mode, uint32_t x) {
-    if (mode == WV_ONE) return x;
-    if (mode == WV_CHILDREN) return rr_first(r, x);
-    if (mode == WV_ALL) return 0u;
-    return NONE;
-}
-UKL_INLINE uint32_t wv_next(UKL_PRIVATE const Rr* r, uint32_t mode, uint32_t x, uint32_t n) {
-    if (mode == WV_CHILDREN) return rr_next(r, x, n);
-    if (mode == WV_ALL) return n + 1u < rr_nodes(r) ? n + 1u : NONE;
-    return NONE;
-}
-// Each match of step `s` for tuple `i`, in node order.
-#define WV_MATCHES(ch, r, module, fin, i, s, n)                                                                       \
-    uint64_t n##_q = wv_mode(ch, r, module, fin, i, s);                                                               \
-    uint32_t n##_x = (uint32_t)n##_q, n##_m = (uint32_t)(n##_q >> 32u);                                               \
-    for (uint32_t n = wv_first(r, n##_m, n##_x); n != NONE; n = wv_next(r, n##_m, n##_x, n))                          \
-        if (wv_fits(ch, r, module, fin, i, s, n))
-
-// An upper bound on `WV_MATCHES`' matches for tuple `i`, from the tape's links alone (no node's cells read): one node;
-// a parent's children, its child links followed; every node of the document (the twin's `match_bound`).
-UKL_INLINE uint32_t wv_match_bound(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t s) {
-    uint64_t q = wv_mode(ch, r, module, fin, i, s);
-    uint32_t x = (uint32_t)q, mode = (uint32_t)(q >> 32u), n = 0u;
-    if (mode == WV_ONE) return 1u;
-    if (mode == WV_ALL) return rr_nodes(r);
-    if (mode == WV_CHILDREN) RR_CHILDREN(r, x, c) n++;
-    return n;
-}
-
-// Whether a filter step holds for tuple `i`: its two terms compared by its code.
-UKL_INLINE bool wv_holds(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t s) {
-    int64_t a = wv_val(ch, r, module, fin, i, st_col(s, 0u)), b = wv_val(ch, r, module, fin, i, st_col(s, 1u));
-    uint32_t code = st_view(ch, s);
-    if (code == 0u) return a == b;
-    if (code == 1u) return a != b;
-    if (code == 2u) return a < b;
-    if (code == 3u) return a <= b;
-    if (code == 4u) return a > b;
-    return a >= b;
-}
 
 // Chain `x`'s part of its stratum (R14, S4; the twin's `chain_part`): an aggregate's context's, its body's, or its
 // rule's own.
 UKL_INLINE uint32_t wv_chain_part(CBlk ch, uint32_t x) {
     uint32_t w = wv_wave(ch, x);
-    return w == CH_WAVE_CONTEXT ? CH_PART_CONTEXT : w == CH_WAVE_BODY || w == CH_WAVE_REDERIVE ? CH_PART_BODY : CH_PART_RULE;
+    if (w == CH_WAVE_CONTEXT || w == CH_WAVE_SINGLE_CONTEXT) return CH_PART_CONTEXT;
+    return w == CH_WAVE_BODY || w == CH_WAVE_REDERIVE || w == CH_WAVE_SINGLE_BODY ? CH_PART_BODY : CH_PART_RULE;
 }
 
 // Whether chain `x` is of the run's (the twin's `of_run`): of its stratum (`RL_STRATUM_AT`; every chain is when it names
@@ -263,7 +188,8 @@ UKL_INLINE bool wv_of_run(CBlk ch, CBlk rels, uint32_t x, uint32_t mode) {
     if (part != U32(rels, RL_PART_AT)) return false;
     if (mode == MODE_BUILD && !wv_windowed_chain(ch, x)) return false;
     bool cold = mode == MODE_COLD || mode == MODE_BUILD;
-    bool pass = U32(ch, at + 20u) == CH_WAVE_REDERIVE ? mode == MODE_REDERIVE : (U32(ch, at + 16u) == NONE) == cold;
+    uint32_t w = U32(ch, at + 20u);
+    bool pass = w == CH_WAVE_REDERIVE ? mode == MODE_REDERIVE : wv_single(ch, x) ? mode == MODE_SINGLE : (U32(ch, at + 16u) == NONE) == cold;
     return part == CH_PART_RULE || pass;
 }
 
@@ -544,11 +470,17 @@ UKL_INLINE void px_insert(Blk map, uint32_t cap, uint32_t k, CBlk r, uint32_t pl
 // group: its join's column is not written yet; NONE, none); and `ps`, a member that proposed (NONE, none), with its
 // relation's entry `pe`, its head `ph`, its row `pid` and the join's frame column `pf`: the join's bound columns are
 // then known, each the member's cell that reads it.
+// A single-file tuple (R14, S4d) sets `doc`, its document in the docs block `docs` (the language's table `lang`): its
+// locations in its document (a view's cell, the document, a value) read there (`wv_xdoc`, a call), those on a
+// relation's row as a cross-file tuple's (NONE: a cross-file tuple, every location a row's). No pointer to a thread's
+// own memory is held: the document's reads are made where they are read.
 typedef struct Xt {
     CBlk t, ch, rels, fin;
     uint32_t i;
     Fx f;
     uint32_t uf, ps, pe, ph, pid, pf;
+    CBlk docs, lang;
+    uint32_t doc;
 } Xt;
 UKL_INLINE Xt xt_full(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f, uint32_t uf, uint32_t ps, uint32_t pe, uint32_t ph, uint32_t pid, uint32_t pf) {
     Xt x;
@@ -564,9 +496,41 @@ UKL_INLINE Xt xt_full(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f, ui
     x.ph = ph;
     x.pid = pid;
     x.pf = pf;
+    x.docs = 0;
+    x.lang = 0;
+    x.doc = NONE;
+    return x;
+}
+// `x` with a join's group's reads set (`xt_full`'s last six), its document kept.
+UKL_INLINE Xt xt_with(Xt x, uint32_t uf, uint32_t ps, uint32_t pe, uint32_t ph, uint32_t pid, uint32_t pf) {
+    x.uf = uf;
+    x.ps = ps;
+    x.pe = pe;
+    x.ph = ph;
+    x.pid = pid;
+    x.pf = pf;
     return x;
 }
 UKL_INLINE Xt xt_of(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f) { return xt_full(t, ch, rels, fin, i, f, NONE, NONE, 0u, 0u, 0u, NONE); }
+
+// Tuple `i`'s reads (`xt_of`), a single-file tuple's document set (S4d; the twin's `Env::tdoc`).
+UKL_INLINE Xt wv_tuple(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i) {
+    Xt x = xt_of(t, ch, rels, fin, i, f);
+    if (wv_single(ch, FT(fin, i, T_CHAIN))) {
+        x.docs = docs;
+        x.lang = lang;
+        x.doc = FT(fin, i, T_DOC);
+    }
+    return x;
+}
+
+// Whether tuple `i`'s step `s` reads its document (the twin's `view_step`): a single-file chain's step but one on a
+// relation (a context's `C`, an aggregate's `G`), which reads a trace state as a cross-file step does.
+UKL_INLINE bool wv_view_step(CBlk ch, CBlk fin, uint32_t i, uint32_t s) {
+    uint32_t op = st_op(ch, s);
+    bool rel = (op == CH_OP_SOURCE || op == CH_OP_JOIN || op == CH_OP_SEMI || op == CH_OP_ANTI) && st_view(ch, s) == CH_WHERE_TRACE;
+    return wv_single(ch, FT(fin, i, T_CHAIN)) && !rel;
+}
 
 // Entry `e`'s head on `side` for the tuple (the twin's `Env::head`): an output relation's its kept state (the rows of it
 // present, `wv_present`; its rows this run wrote are read only as a round's source); in a pass that reads no input's
@@ -596,7 +560,8 @@ UKL_INLINE int64_t wv_run_get(CBlk t, Fx f, uint32_t k, uint32_t place, uint32_t
 // The value at location `l` for the tuple: the cell of the row its frame column holds, in the state the step that
 // added the column read (a change's by the tuple's sign; a negation's change, whose sign is its key's flip, the
 // other).
-UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
+// A relation's row's cell at location `l` (a leaf; `wv_xvalue`'s).
+UKL_INLINE int64_t wv_xtrace(Xt x, uint32_t l) {
     uint32_t f = l & 0xFFu, c = l >> 16u & 0xFFu;
     if ((l >> 8u & 0xFFu) == CH_SRC_VALUE) return wv_room_value(x.f.vals, FT(x.fin, x.i, T_COLS + f));
     uint32_t s = wv_adder(x.ch, FT(x.fin, x.i, T_CHAIN), f);
@@ -619,6 +584,31 @@ UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
     }
     uint32_t head = wv_rhead(x, e, st_side(x.ch, s), sign);
     return rl_cell(x.t, x.rels, e, head, id, c);
+}
+// A single-file tuple's location `l` in its document (S4d): a call, so the document's reads are not inlined into every
+// cross-file read (decision 0672: the G13 numbers a function's loop exits in 8 bits).
+UKL_LARGE int64_t wv_xdoc(Xt x, uint32_t l) {
+    Rr r = wv_doc(x.t, x.docs, x.doc, x.lang, x.f.vals);
+    return wv_dvalue(x.ch, &r, docs_module(x.docs, x.doc), x.fin, x.i, l);
+}
+// The value at location `l` for the tuple `x` reads: a single-file tuple's location in its document there (S4d), any
+// other a row's.
+UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
+    if (x.doc != NONE && (l >> 8u & 0xFFu) != CH_SRC_TRACE) return wv_xdoc(x, l);
+    return wv_xtrace(x, l);
+}
+// A single-file tuple's relation row's cell at location `l` (S4d): a column a relation step bound, read by a later view
+// step. A single-file pass's relation steps read their after states (no change, no rounds; its outputs no chain reads),
+// so this is `wv_xtrace`'s after-state read alone: the row's cell, or the empty cell's 0. A call of plain words (the M3's
+// back end ran the view reads wrong with a call taking the tuple's `Xt`).
+UKL_INLINE int64_t wv_srow(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t l) {
+    uint32_t f = l & 0xFFu, c = l >> 16u & 0xFFu;
+    uint32_t s = wv_adder(ch, FT(fin, i, T_CHAIN), f), e = rl_find(rels, st_rel(ch, s)), id = FT(fin, i, T_COLS + f);
+    if ((U32(ch, s + 12u) & CH_WH_EMPTY) != 0u && (id & EMPTY_ROW) != 0u) {
+        if (c == st_arity(ch, s) - 1u || id == EMPTY_NONE) return 0;
+        id &= EMPTY_ROW - 1u;
+    }
+    return rl_cell(t, rels, e, rl(rels, e, RL_AFTER), id, c);
 }
 UKL_INLINE int64_t wv_xval(Xt x, uint32_t e) { return U32(x.ch, e) == CH_TAG_READ ? wv_xvalue(x, U32(x.ch, e + 4u)) : col_val(x.ch, e); }
 
@@ -646,6 +636,100 @@ UKL_INLINE int64_t wv_xv(Xt x, uint32_t s, uint32_t c) {
     uint32_t en = st_col(s, c);
     if (U32(x.ch, en) == CH_TAG_BIND) return rl_cell(x.t, x.rels, x.pe, x.ph, x.pid, wv_pcol(x, c));
     return wv_xval(x, en);
+}
+
+// ---- a single-file tuple's view steps (its document's reads `r`, its module `module`; S4d) ---------------------------
+
+// Entry `e`'s value for the single-file tuple `xt` in its document `r`: a constant's; a location in its document read
+// there; one on a relation's row (a column a relation step bound) through `wv_srow`.
+UKL_INLINE int64_t wv_tval(Xt xt, UKL_PRIVATE const Rr* r, int64_t module, uint32_t e) {
+    if (U32(xt.ch, e) != CH_TAG_READ) return col_val(xt.ch, e);
+    uint32_t l = U32(xt.ch, e + 4u);
+    if ((l >> 8u & 0xFFu) == CH_SRC_TRACE) return wv_srow(xt.t, xt.ch, xt.rels, xt.fin, xt.i, l);
+    return wv_dvalue(xt.ch, r, module, xt.fin, xt.i, l);
+}
+
+// Whether node `n` is a row of step `s`'s view that agrees with its known columns and its columns tested against
+// its own row.
+UKL_INLINE bool wv_fits(Xt xt, UKL_PRIVATE const Rr* r, int64_t module, uint32_t s, uint32_t n) {
+    CBlk ch = xt.ch;
+    uint32_t v = st_view(ch, s), ar = st_arity(ch, s);
+    if (!wv_live(r, v, n)) return false;
+    for (uint32_t c = 0u; c < ar; c++) {
+        uint32_t e = st_col(s, c);
+        if (U32(ch, e) == CH_TAG_SAME) {
+            if (wv_cell(ch, r, module, v, n, c) != wv_cell(ch, r, module, v, n, U32(ch, e + 4u) >> 16u & 0xFFu)) return false;
+            continue;
+        }
+        if (wv_known(ch, e) && wv_cell(ch, r, module, v, n, c) != wv_tval(xt, r, module, e)) return false;
+    }
+    return true;
+}
+
+// A view step's candidates for tuple `i` (the view probed as `tape::TapeView` probes), as its mode in the high word
+// and its node in the low: none (0); one node (1, the node); a parent's children (2, the parent); every node (3).
+#define WV_NONE 0u
+#define WV_ONE 1u
+#define WV_CHILDREN 2u
+#define WV_ALL 3u
+UKL_INLINE uint64_t wv_mode(Xt xt, UKL_PRIVATE const Rr* r, int64_t module, uint32_t s) {
+    CBlk ch = xt.ch;
+    uint32_t v = st_view(ch, s), len = rr_nodes(r), e0 = st_col(s, 0u);
+    if (wv_known(ch, e0) && wv_tval(xt, r, module, e0) != module) return (uint64_t)WV_NONE << 32u;
+    if (v == CH_VIEW_DOC) return (uint64_t)WV_ONE << 32u;
+    uint32_t en = st_col(s, v == 2u ? 3u : v == 3u ? 2u : 1u), ep = st_col(s, 1u);
+    if (wv_known(ch, en)) {
+        int64_t k = wv_tval(xt, r, module, en);
+        if (k < 0 || k >= (int64_t)len) return (uint64_t)WV_NONE << 32u;
+        return (uint64_t)WV_ONE << 32u | (uint64_t)k;
+    }
+    if ((v == 2u || v == 3u) && wv_known(ch, ep)) {
+        int64_t k = wv_tval(xt, r, module, ep);
+        if (k < 0 || k >= (int64_t)len) return (uint64_t)WV_NONE << 32u;
+        return (uint64_t)WV_CHILDREN << 32u | (uint64_t)k;
+    }
+    return (uint64_t)(len == 0u ? WV_NONE : WV_ALL) << 32u;
+}
+UKL_INLINE uint32_t wv_first(UKL_PRIVATE const Rr* r, uint32_t mode, uint32_t x) {
+    if (mode == WV_ONE) return x;
+    if (mode == WV_CHILDREN) return rr_first(r, x);
+    if (mode == WV_ALL) return 0u;
+    return NONE;
+}
+UKL_INLINE uint32_t wv_next(UKL_PRIVATE const Rr* r, uint32_t mode, uint32_t x, uint32_t n) {
+    if (mode == WV_CHILDREN) return rr_next(r, x, n);
+    if (mode == WV_ALL) return n + 1u < rr_nodes(r) ? n + 1u : NONE;
+    return NONE;
+}
+// Each match of view step `s` for the tuple `xt`, in its document `r`, in node order.
+#define WV_MATCHES(xt, r, module, s, n)                                                                               \
+    uint64_t n##_q = wv_mode(xt, r, module, s);                                                                       \
+    uint32_t n##_x = (uint32_t)n##_q, n##_m = (uint32_t)(n##_q >> 32u);                                               \
+    for (uint32_t n = wv_first(r, n##_m, n##_x); n != NONE; n = wv_next(r, n##_m, n##_x, n))                          \
+        if (wv_fits(xt, r, module, s, n))
+
+// An upper bound on `WV_MATCHES`' matches for tuple `i`, from the tape's links alone (no node's cells read): one node;
+// a parent's children, its child links followed; every node of the document (the twin's `match_bound`).
+UKL_INLINE uint32_t wv_match_bound(Xt xt, UKL_PRIVATE const Rr* r, int64_t module, uint32_t s) {
+    uint64_t q = wv_mode(xt, r, module, s);
+    uint32_t nx = (uint32_t)q, mode = (uint32_t)(q >> 32u), n = 0u;
+    if (mode == WV_ONE) return 1u;
+    if (mode == WV_ALL) return rr_nodes(r);
+    if (mode == WV_CHILDREN) RR_CHILDREN(r, nx, c) n++;
+    return n;
+}
+
+// Whether a filter step holds for tuple `i`: its two terms compared by its code.
+UKL_INLINE bool wv_holds(Xt xt, UKL_PRIVATE const Rr* r, int64_t module, uint32_t s) {
+    CBlk ch = xt.ch;
+    int64_t a = wv_tval(xt, r, module, st_col(s, 0u)), b = wv_tval(xt, r, module, st_col(s, 1u));
+    uint32_t code = st_view(ch, s);
+    if (code == 0u) return a == b;
+    if (code == 1u) return a != b;
+    if (code == 2u) return a < b;
+    if (code == 3u) return a <= b;
+    if (code == 4u) return a > b;
+    return a >= b;
 }
 
 // Whether row `id` of relation `e`'s state at `h` agrees with step `s`'s known columns and its columns tested against
@@ -1064,7 +1148,7 @@ UKL_INLINE uint32_t wv_proposer(Xt x, uint32_t s, UKL_PRIVATE uint32_t* n, UKL_P
     *probed = 0u;
     uint32_t g = (U32(x.ch, s + 12u) & CH_WH_GROUP_MASK) >> CH_WH_GROUP_SHIFT, best = NONE, m = s;
     if (st_op(x.ch, s) != CH_OP_JOIN || g == 0u || wv_xown(x, s)) return NONE;
-    Xt u = xt_full(x.t, x.ch, x.rels, x.fin, x.i, x.f, st_adds(x.ch, s), NONE, 0u, 0u, 0u, NONE);
+    Xt u = xt_with(x, st_adds(x.ch, s), NONE, 0u, 0u, 0u, NONE);
     for (uint32_t d = 0u; d < 8u && (g >> d) != 0u; d++) {
         m += 4u * (CH_STEP_WORDS + CH_COL_WORDS * st_arity(x.ch, m));
         if ((g >> d & 1u) == 0u || wv_xown(x, m)) continue;
@@ -1083,7 +1167,7 @@ UKL_INLINE uint32_t wv_proposer(Xt x, uint32_t s, UKL_PRIVATE uint32_t* n, UKL_P
 // counted or written from place `at` of `out`. Their count.
 UKL_INLINE uint32_t wv_proposed(Xt x, uint32_t s, uint32_t m, Blk out, uint32_t at) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, m)), side = st_side(x.ch, m), n = 0u;
-    Xt u = xt_full(x.t, x.ch, x.rels, x.fin, x.i, x.f, st_adds(x.ch, s), NONE, 0u, 0u, 0u, NONE);
+    Xt u = xt_with(x, st_adds(x.ch, s), NONE, 0u, 0u, 0u, NONE);
     uint32_t h = wv_rhead(u, e, side, (int32_t)FT(x.fin, x.i, T_SIGN));
     if (h == NONE) return 0u;
     // The kept rows: the after state's, live in the before state too.
@@ -1095,7 +1179,7 @@ UKL_INLINE uint32_t wv_proposed(Xt x, uint32_t s, uint32_t m, Blk out, uint32_t 
     for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
         if (kept && (id >= bend || !state_live(x.t, b, id))) continue;
         if (!wv_xfits(u, m, e, h, id)) continue;
-        n += wv_xwalk(xt_full(x.t, x.ch, x.rels, x.fin, x.i, x.f, NONE, m, e, h, id, st_adds(x.ch, s)), s, false, out, at + n);
+        n += wv_xwalk(xt_with(x, NONE, m, e, h, id, st_adds(x.ch, s)), s, false, out, at + n);
     }
     return n;
 }
@@ -1162,28 +1246,30 @@ UKL_INLINE uint32_t wv_outputs(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels,
         if (out != 0) wv_put(fin, i, out, at, 1, NONE, 0u);
         return 1u;
     }
-    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xoutputs(xt_of(t, ch, rels, fin, i, f), cands, s, out, at);
+    Xt x = wv_tuple(t, ch, docs, lang, rels, f, fin, i);
+    if (!wv_view_step(ch, fin, i, s)) return wv_xoutputs(x, cands, s, out, at);
     uint32_t d = FT(fin, i, T_DOC);
     Rr r = wv_doc(t, docs, d, lang, f.vals);
     int64_t module = docs_module(docs, d);
     uint32_t n = 0u;
     if (k == CH_OP_SOURCE || k == CH_OP_JOIN) {
         uint32_t adds = st_adds(ch, s);
-        WV_MATCHES(ch, &r, module, fin, i, s, m) {
+        WV_MATCHES(x, &r, module, s, m) {
             if (out != 0) wv_put(fin, i, out, at + n, 1, adds, m);
             n++;
         }
         return n;
     }
     if (k == CH_OP_SEMI) {
+        // The first match ends the walk, by the loop's test (no `break` out of the match loop: the M3's back end ran
+        // that shape wrong, S4d).
         bool found = false;
-        WV_MATCHES(ch, &r, module, fin, i, s, m) {
-            found = true;
-            break;
-        }
+        uint64_t q = wv_mode(x, &r, module, s);
+        uint32_t qx = (uint32_t)q, qm = (uint32_t)(q >> 32u);
+        for (uint32_t m = wv_first(&r, qm, qx); m != NONE && !found; m = wv_next(&r, qm, qx, m)) found = wv_fits(x, &r, module, s, m);
         n = found != st_neg(ch, s) ? 1u : 0u;
     } else {
-        n = wv_holds(ch, &r, module, fin, i, s) ? 1u : 0u;
+        n = wv_holds(x, &r, module, s) ? 1u : 0u;
     }
     if (n == 1u && out != 0) wv_put(fin, i, out, at, 1, NONE, 0u);
     return n;
@@ -1196,18 +1282,19 @@ UKL_INLINE uint32_t wv_outputs(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels,
 UKL_INLINE uint32_t wv_bound(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, CBlk cands, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t k) {
     uint32_t op = st_op(ch, s);
     if (wv_is_end(op)) return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);
-    if (wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE) {
+    Xt x = wv_tuple(t, ch, docs, lang, rels, f, fin, i);
+    if (wv_view_step(ch, fin, i, s)) {
         if (op == CH_OP_SEMI || op == CH_OP_ANTI) return 1u;
         if (op != CH_OP_SOURCE && op != CH_OP_JOIN) return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);
         uint32_t d = FT(fin, i, T_DOC);
         Rr r = wv_doc(t, docs, d, lang, f.vals);
-        return wv_match_bound(ch, &r, docs_module(docs, d), fin, i, s);
+        return wv_match_bound(x, &r, docs_module(docs, d), s);
     }
-    if (op == CH_OP_SOURCE) return wv_xbound(xt_of(t, ch, rels, fin, i, f), s);
+    if (op == CH_OP_SOURCE) return wv_xbound(x, s);
     // A join's group: the fewest matches of its atoms (§5a).
     if (op == CH_OP_JOIN) {
         uint32_t n = 0u, probed = 0u;
-        wv_proposer(xt_of(t, ch, rels, fin, i, f), s, &n, &probed);
+        wv_proposer(x, s, &n, &probed);
         return n;
     }
     if (op == CH_OP_SEMI || op == CH_OP_ANTI) return 1u;
@@ -1216,9 +1303,9 @@ UKL_INLINE uint32_t wv_bound(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, C
 
 // A join's group's work past its join's probe (§5a; the twin's `extra`): its members counted, a probe each, and, where
 // a member proposed, the join's probe by its whole key for each of the member's matches (the count's bound).
-UKL_INLINE uint32_t wv_group_work(CBlk t, CBlk ch, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s) {
-    if (st_op(ch, s) != CH_OP_JOIN || wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE) return 0u;
-    uint32_t n = 0u, probed = 0u, m = wv_proposer(xt_of(t, ch, rels, fin, i, f), s, &n, &probed);
+UKL_INLINE uint32_t wv_group_work(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s) {
+    if (st_op(ch, s) != CH_OP_JOIN || wv_view_step(ch, fin, i, s)) return 0u;
+    uint32_t n = 0u, probed = 0u, m = wv_proposer(wv_tuple(t, ch, docs, lang, rels, f, fin, i), s, &n, &probed);
     return probed + (m != NONE ? n : 0u);
 }
 
@@ -1297,7 +1384,8 @@ UKL_INLINE uint32_t wv_seeds(CBlk ch, CBlk docs, CBlk cands, CBlk pick, CBlk cac
     if (mode != MODE_RECHECK && mode != MODE_REDERIVE && round != 0u && U32(cands, CD_DONE_AT) != 0u) return 0u;
     if (mode == MODE_REDERIVE) return U32(ch, CH_DERIVES_AT) * cd_n(cands);
     if (mode == MODE_BUILD) return U64(cache, CACHE_HELD_AT) != 0ull ? 0u : U32(ch, CH_AGGS_AT);
-    if (mode == MODE_SINGLE) return U32(ch, CH_SINGLE_AT) * docs_len(docs);
+    // A document's rules' own chains, then its aggregates' parts' (R14, S4d: `wv_of_run` keeps the pass's part's).
+    if (mode == MODE_SINGLE) return (U32(ch, CH_SINGLE_AT) + U32(ch, CH_SAGGS_AT)) * docs_len(docs);
     // A cold run's chains, then the aggregates' parts' (R14, S4: `wv_of_run` keeps the run's part's cold ones).
     if (mode == MODE_COLD) return U32(ch, CH_COLD_AT) + U32(ch, CH_AGGS_AT);
     if (mode == MODE_TERMS && round >= 2u && U32(cands, CD_PHASE_AT) != PH_READD) return U32(ch, CH_ROUNDS_AT) - wv_terms_from(ch, cands);
@@ -1361,9 +1449,9 @@ DELTA_LANES(wave_seed_seed)
     Blk out = SLOT(S_OUT);
     uint32_t mode = PARAMS(WaveP).mode, stride = fr_stride(out), o = ft_at(out, i, 0u), x, doc = 0u, col0 = 0u;
     if (mode == MODE_SINGLE) {
-        uint32_t single = U32(ch, CH_SINGLE_AT);
-        x = wv_list(ch, CH_SINGLE_AT, i % single);
-        doc = i / single;
+        uint32_t single = U32(ch, CH_SINGLE_AT), all = single + U32(ch, CH_SAGGS_AT), j = i % all;
+        x = j < single ? wv_list(ch, CH_SINGLE_AT, j) : wv_list(ch, CH_SAGGS_AT, j - single);
+        doc = i / all;
     } else if (mode == MODE_COLD) {
         uint32_t n = U32(ch, CH_COLD_AT);
         x = i < n ? wv_list(ch, CH_COLD_AT, i) : wv_list(ch, CH_AGGS_AT, i - n);
@@ -1487,7 +1575,7 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         if (((K) == CH_OP_SOURCE || (K) == CH_OP_JOIN) && !end && n != 0u) wv_add64(SLOT(F_CANDS), CD_READ_AT, n);    \
         if (((K) == CH_OP_SOURCE || (K) == CH_OP_JOIN) && !end && n != 0u && wv_scans(ch, s))                         \
             wv_add64(SLOT(F_CANDS), CD_SCANNED_AT, n);                                                                \
-        uint32_t gw = (K) == CH_OP_JOIN && !end ? wv_group_work(t, ch, SLOT(F_RELS), f, fin, i, s) : 0u;              \
+        uint32_t gw = (K) == CH_OP_JOIN && !end ? wv_group_work(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), f, fin, i, s) : 0u; \
         if (gw != 0u) wv_add64(SLOT(F_CANDS), CD_PROBES_AT, gw);                                                      \
     }
 
@@ -1517,8 +1605,8 @@ typedef struct Fw {
 } Fw;
 UKL_INLINE Fw wv_fw(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i) {
     Fw w;
-    w.single = wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE;
-    w.x = xt_of(t, ch, rels, fin, i, f);
+    w.single = wv_single(ch, FT(fin, i, T_CHAIN));
+    w.x = wv_tuple(t, ch, docs, lang, rels, f, fin, i);
     w.module = 0;
     if (w.single) {
         uint32_t d = FT(fin, i, T_DOC);
@@ -1528,7 +1616,9 @@ UKL_INLINE Fw wv_fw(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk
     return w;
 }
 UKL_INLINE int64_t wv_fw_at(UKL_PRIVATE const Fw* w, CBlk ch, CBlk fin, uint32_t i, uint32_t l) {
-    return w->single ? wv_value(ch, &w->r, w->module, fin, i, l) : wv_xvalue(w->x, l);
+    // A relation row's cell, single-file or not, is `wv_xvalue`'s: one state read inlined here (decision 0672's loop exits).
+    if (!w->single || (l >> 8u & 0xFFu) == CH_SRC_TRACE) return wv_xvalue(w->x, l);
+    return wv_dvalue(ch, &w->r, w->module, fin, i, l);
 }
 
 // Map step `s`'s call for tuple `i` (the twin's `fn_call`): its function (its `where`'s low byte) of its arguments,
@@ -2104,7 +2194,8 @@ UKL_INLINE uint32_t wv_end_rel(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_
 UKL_INLINE uint32_t wv_counts(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p) {
     uint32_t e = wv_end_rel(ch, rels, fin, i, p);
     uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p);
-    if (e == NONE || !st_counted(ch, s) || st_windowed(ch, s)) return NONE;
+    // A single-file part's counted head (a context's `C`, S4d) is a set's: its document computed whole, nothing before.
+    if (e == NONE || !st_counted(ch, s) || st_windowed(ch, s) || wv_single(ch, FT(fin, i, T_CHAIN))) return NONE;
     return rl(rels, e, RL_COUNTS);
 }
 
@@ -2135,7 +2226,7 @@ UKL_INLINE uint32_t wv_end(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p,
         out = rl(rels, e, RL_OUT);
     }
     if (out == NONE || out / OUTS != group) return NONE;
-    if (e != NONE && st_counted(ch, s)) {
+    if (e != NONE && st_counted(ch, s) && !wv_single(ch, x)) {
         uint32_t ce = rl(rels, e, RL_COUNTS), cout = ce == NONE ? NONE : rl(rels, ce, RL_OUT);
         if (cout == NONE || cout / OUTS != group) return WV_MISBOUND;
     }
@@ -2145,10 +2236,7 @@ UKL_INLINE bool wv_writes(uint32_t end) { return end != NONE && end != WV_CHECK 
 
 // Head column `c`'s value for tuple `i` ending at step `s`.
 UKL_INLINE int64_t wv_head_col(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t c) {
-    if (wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) return wv_xval(xt_of(t, ch, rels, fin, i, f), st_col(s, c));
-    uint32_t d = FT(fin, i, T_DOC);
-    Rr r = wv_doc(t, docs, d, lang, f.vals);
-    return wv_val(ch, &r, docs_module(docs, d), fin, i, st_col(s, c));
+    return wv_xval(wv_tuple(t, ch, docs, lang, rels, f, fin, i), st_col(s, c));
 }
 
 // A head row's place in the set's table: its output and sign, and its columns mixed (the twin's `row_hash`).

@@ -61,6 +61,132 @@ fn p2_reads_as_k0_does(text: &str, path: &str) {
     }
 }
 
+/// `crate::ukl::SINGLE_AGGS`: each checked against `k_arg`'s rows (each clause's children, the same wave's plain rows)
+/// aggregated here, over two documents run in one wave, whose groups stay apart.
+use crate::ukl::SINGLE_AGGS;
+
+/// `single_file`'s rows of `SINGLE_AGGS` over the documents `texts` (modules 1, 2, …), by relation.
+fn single_aggs_rows(texts: &[&str]) -> Vec<BTreeSet<Vec<i64>>> {
+    let mut fx = Fx::new();
+    let prog = fx.doc(SINGLE_AGGS, "aggs.rerail");
+    let p = fx.rows(&prog, 1).unwrap();
+    let mut heads = [None; crate::kform::RELATIONS.len()];
+    for (k, rs) in p.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
+        let mut t = Trace::new(&shape(k)).unwrap();
+        let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
+        heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs).unwrap());
+    }
+    let ch = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap();
+    assert_eq!((ch.answer.refused, ch.answer.unported), (0, 0), "the rules lowered, their heads K-form relations");
+    let docs: Vec<crate::k0::K0Doc> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let d = fx.doc(t, &format!("m{i}.rerail"));
+            crate::k0::K0Doc { module: i as i64 + 1, src: fx.place(&d.ids.source), tape: fx.place(&d.ids.tape), syms: fx.place(&d.syms).block }
+        })
+        .collect();
+    let docs = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, &docs).unwrap();
+    let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
+    let runs: [BlockId; crate::kform::RELATIONS.len()] = core::array::from_fn(|k| Trace::new(&shape(k)).unwrap().open(&mut fx.dir, 64));
+    single_file(&fx.ops, &mut fx.dir, &ch, docs.first, lang, &runs).unwrap();
+    (0..RELATIONS.len())
+        .map(|k| {
+            // A run no head wrote is begun by none: no rows.
+            if !fx.dir.begun(runs[k]) {
+                return BTreeSet::new();
+            }
+            let l = fx.dir.read("t", &[runs[k]]).unwrap();
+            let r = Runs::new(l.block(0));
+            let got: BTreeSet<Vec<i64>> = (0..r.len())
+                .map(|i| {
+                    assert_eq!(r.diff(i), 1);
+                    (0..RELATIONS[k].1).map(|c| r.get(i, c)).collect()
+                })
+                .collect();
+            assert_eq!(got.len(), r.len(), "{}: each row once", RELATIONS[k].0);
+            got
+        })
+        .collect()
+}
+
+#[test]
+fn single_file_aggregates_group_each_documents_rows() {
+    let got = single_aggs_rows(&["a(x) :- b(x), c(x, y), d(y).\ne(x, z) :- f(x), g(z).\n", "h(x) :- i(x).\n"]);
+    let rel = |name: &str| RELATIONS.iter().position(|r| r.0 == name).unwrap();
+    // Each clause's children (d, p) → [(n, x)], from `k_arg`.
+    let mut kids: std::collections::BTreeMap<(i64, i64), Vec<(i64, i64)>> = std::collections::BTreeMap::new();
+    for r in &got[rel("k_arg")] {
+        kids.entry((r[0], r[1])).or_default().push((r[2], r[3]));
+    }
+    assert_eq!(kids.keys().map(|k| k.0).collect::<BTreeSet<_>>(), BTreeSet::from([1, 2]), "both documents' clauses");
+    assert_eq!(kids.len(), 3, "three clauses");
+    // A clause's rows, by its document, its node and its children.
+    type Rows<'a> = dyn Fn(i64, i64, &[(i64, i64)]) -> Vec<Vec<i64>> + 'a;
+    let per = |f: &Rows<'_>| -> BTreeSet<Vec<i64>> { kids.iter().flat_map(|(&(d, p), c)| f(d, p, c)).collect() };
+    assert_eq!(got[rel("k_num")], per(&|d, p, c| vec![vec![d, p, c.len() as i64]]), "count");
+    assert_eq!(got[rel("k_str")], per(&|d, p, c| vec![vec![d, p, c.iter().map(|k| k.1).sum()]]), "sum");
+    assert_eq!(got[rel("k_var")], per(&|d, p, c| vec![vec![d, p, c.iter().map(|k| k.0).min().unwrap()]]), "min");
+    assert_eq!(got[rel("k_rule")], per(&|d, p, c| vec![vec![d, p, c.iter().map(|k| k.0).max().unwrap()]]), "max");
+    let past10 = |c: &[(i64, i64)]| c.iter().filter(|k| k.0 > 10).count() as i64;
+    assert!(kids.values().any(|c| past10(c) == 0) && kids.values().any(|c| past10(c) > 0), "an empty group and a full one: {kids:?}");
+    assert_eq!(got[rel("k_step")], per(&|d, p, c| c.iter().map(|&(n, x)| vec![d, p, n, x, c.iter().filter(|k| k.1 < x).count() as i64, past10(c)]).collect()), "rank, and a count with empty groups (0)");
+}
+
+/// `SINGLE_AGGS` as the file grain's reader (S4d), over a document on disk edited (a clause's children changed, one
+/// clause gone and one come): the step's change is the diff of two cold runs (L1's law), every aggregate's rows among
+/// those it changes, and nothing kept between the runs but the K-form rows.
+#[test]
+fn single_file_aggregates_step_as_the_diff_of_two_cold_runs() {
+    use crate::boot::DocSet;
+    use crate::contract::{Bench, GlobalIn, Instance, oracle_rows, reference};
+    use crate::files::World;
+    use crate::files::tests::{root, write};
+    const V1: &str = "a(x) :- b(x), c(x, y), d(y).\ne(x, z) :- f(x), g(z).\n";
+    const V2: &str = "a(x) :- b(x), d(x).\nh(x) :- i(x), j(x), k(x), l(x).\n";
+    let mut bench = Bench::new().unwrap();
+    let atoms = crate::sym::Atoms::new(&mut bench.dir);
+    let rows = |bench: &Bench, inst: &Instance| -> Vec<BTreeSet<Vec<i64>>> { inst.outs.iter().map(|t| oracle_rows(&bench.dir, t, t.head()).unwrap()).collect() };
+    // The program: L1 over the rules' file, cold.
+    let (r1, s1) = root("s4d-prog");
+    write(&r1.join("aggs.rerail"), SINGLE_AGGS, 60);
+    let mut l1_docs = DocSet::new(World::new(r1, s1, &bench.dir, [None; 3]).unwrap(), &bench.dir, None, None).unwrap();
+    let mut l1 = Instance::new(&crate::l1::L1, &mut bench.dir).unwrap();
+    crate::boot::run(&crate::l1::L1, &mut l1, "aggs.rerail", "aggs", atoms, &mut l1_docs, &mut bench, None).unwrap();
+    let heads: [Option<BlockId>; crate::kform::RELATIONS.len()] = l1.heads().try_into().unwrap();
+    let ch = chains(&bench.ops, &mut bench.dir, &heads, atoms.0).unwrap();
+    assert_eq!((ch.answer.refused, ch.answer.unported), (0, 0));
+    let lang = crate::intern::language(&bench.ops, &mut bench.dir).unwrap();
+    let wave = crate::l1::FileGrain(Wave { chains: ch, lang });
+    // The wave over the document, cold.
+    let (root2, s2) = root("s4d-wave");
+    write(&root2.join("m.rerail"), V1, 60);
+    let mut docs = DocSet::new(World::new(root2.clone(), s2, &bench.dir, [None; 3]).unwrap(), &bench.dir, None, None).unwrap();
+    let mut inst = Instance::new(&wave, &mut bench.dir).unwrap();
+    let (pins, ..) = crate::boot::run(&wave, &mut inst, "m.rerail", "m", atoms, &mut docs, &mut bench, None).unwrap();
+    let cold = rows(&bench, &inst);
+    let rel = |name: &str| RELATIONS.iter().position(|r| r.0 == name).unwrap();
+    assert_eq!(cold[rel("k_num")].len(), 2, "a count a clause: {:?}", cold[rel("k_num")]);
+    // The document edited.
+    write(&root2.join("m.rerail"), V2, 20);
+    let (tape0, atoms0) = (docs.tape.head(), u64::from(atoms.count(&bench.dir)));
+    let _before = bench.dir.block(tape0.unwrap()).unwrap();
+    let (_, doc, _) = crate::boot::run(&wave, &mut inst, "m.rerail", "m", atoms, &mut docs, &mut bench, Some(&pins)).unwrap();
+    assert!(!doc.is_identity());
+    let ins = [(&docs.tape, tape0, docs.tape.head())];
+    let g = [GlobalIn { block: atoms.0, before: Some(atoms0), after: u64::from(atoms.count(&bench.dir)) }];
+    let want = reference(&wave, &mut bench.cx(), &ins, &g).unwrap();
+    let after = rows(&bench, &inst);
+    for k in 0..RELATIONS.len() {
+        let (b, a) = (&cold[k], &after[k]);
+        let (added, gone): (BTreeSet<_>, BTreeSet<_>) = (a.difference(b).cloned().collect(), b.difference(a).cloned().collect());
+        assert_eq!((&added, &gone), (&want[k].added, &want[k].gone), "{}", RELATIONS[k].0);
+    }
+    for name in ["k_num", "k_str", "k_var", "k_rule", "k_step"] {
+        assert_ne!(cold[rel(name)], after[rel(name)], "{name}: the edit changed its aggregate's rows");
+    }
+}
+
 /// The wave as a delta operator (B§4's file grain, its reader the wave), over l0 on disk: P2, the K-form L1 makes of
 /// l0, read by its wave over its own copy of l0, cold, gives L1's rows of l0 (but `k_order`'s, the cross-file wave's);
 /// and an edited l0's delta is the diff of two cold runs (L1's law), the gone tape's rows retracted, the new read.

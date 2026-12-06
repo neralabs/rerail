@@ -369,7 +369,8 @@ fn aggregates_refuse_by_name() {
 /// the document's variable is shared, so a group is the document's. A clause's children counted: its body binds `d` and
 /// `n`, and the rule probes `G` by both once `kind` binds them. A child's rank among its siblings: its body only tests
 /// `i`, so its context, the rule's `child(d, p, i, n)`, binds `d`, `p` and `i` into `C`, counted, which the body reads
-/// first.
+/// first, by its document (S4d: a step on a relation reads the document's variable as the seed's document, so each
+/// document's seed probes its own rows of `C`).
 #[test]
 fn single_file_aggregates_lower_per_document() {
     let mut fx = Fx::new();
@@ -383,7 +384,7 @@ fn single_file_aggregates_lower_per_document() {
     let want = [
         r#"C1.0 single context: source child(d@doc, p@0.1, i@0.2, n@0.3) +0 -> C1.0(d, p, i) counted"#,
         r#"G0.0 single body: source child(d@doc, n@0.1, _, k@0.3) +0 -> G0.0(d, n, 1) count"#,
-        r#"G1.0 single body: source C1.0(d@0.0, p@0.1, i@0.2) +0; join child(d, p, j@1.2, _) +1; filter <(j, i) -> G1.0(d, p, i, 1) count"#,
+        r#"G1.0 single body: source C1.0(d, p@0.1, i@0.2) +0; join child(d@doc, p, j@1.2, _) +1; filter <(j, i) -> G1.0(d, p, i, 1) count"#,
         r#"a single: source kind(d@doc, n@0.1, "clause") +0; join G0.0(d, n, c@1.2) empty +1 -> a(d, n, c)"#,
         r#"r single: source child(d@doc, p@0.1, i@0.2, n@0.3) +0; join G1.0(d, p, i, c@1.3) empty +1 -> r(d, n, c)"#,
     ];
