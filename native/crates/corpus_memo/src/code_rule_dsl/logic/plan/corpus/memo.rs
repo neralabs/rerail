@@ -2827,19 +2827,29 @@ pub(super) fn remember_all_but(store: &ContentStore, program: &Program, entries:
     // is not found (collected meanwhile), nothing: the write is dropped, and a reader misses.
     let space = crate::content_store::local_space(&plan);
     let over_parts: Vector<i64> = rows.iter().filter(|r| r.over).map(|r| r.part).collect();
-    let mut under = if over_parts.is_empty() { HashMap::new() } else { store.memo_entries(&space, &over_parts, !crate::code_rule_dsl::logic::profile::inside_waves())? };
+    let stored_ok = !crate::code_rule_dsl::logic::profile::inside_waves();
+    let mut under = if over_parts.is_empty() || (!stored_ok && !store.memo_admitted(&space)) {
+        HashMap::new()
+    } else {
+        store.memo_entries(&space, &over_parts, stored_ok)?
+    };
     let keys: Vec<(crate::content_store::write_back::Key, Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>)> = rows
         .iter()
         .zip(&contents)
         .enumerate()
         .filter_map(|(i, (r, c))| {
+            let key = queued_content(*c, &r.path, program)?;
             let bytes = segments.entry(i);
             let blob = if !r.over {
                 Some(crate::content_store::MemoBlob { path: r.path.clone(), digest: r.digest, key: r.key, bytes, over: None })
             } else {
-                under.remove(&r.part).filter(|b| b.digest == r.digest && b.key == r.key && b.path == r.path).map(|b| crate::content_store::MemoBlob { path: b.path.clone(), digest: b.digest, key: b.key, bytes: b.bytes.clone(), over: Some(bytes) })
+                under
+                    .remove(&r.part)
+                    .or_else(|| store.pending::<crate::content_store::MemoBlob>(&key))
+                    .filter(|b| b.digest == r.digest && b.key == r.key && b.path == r.path)
+                    .map(|b| crate::content_store::MemoBlob { path: b.path.clone(), digest: b.digest, key: b.key, bytes: b.bytes.clone(), over: Some(bytes) })
             };
-            Some((queued_content(*c, &r.path, program)?, blob.map(|b| std::sync::Arc::new(b) as std::sync::Arc<dyn std::any::Any + Send + Sync>)))
+            Some((key, blob.map(|b| std::sync::Arc::new(b) as std::sync::Arc<dyn std::any::Any + Send + Sync>)))
         })
         .collect();
     // The queue's measure: what the job holds in memory, its rows; the images are the OS's pages.
