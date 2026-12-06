@@ -153,7 +153,7 @@ mod native {
         })
     }
 
-    const DEFAULT_SHARED_MIN_ROWS: usize = 4096;
+    const DEFAULT_SHARED_MIN_ROWS: usize = 65_536;
 
     struct JitCompiler {
         module: JITModule,
@@ -211,7 +211,7 @@ mod native {
             })
         }
 
-        /// Returns a process-wide shared `Arc<CraneliftJit>` gated by `RERAIL_CLASS_JIT_MIN_ROWS` (default 4096) so
+        /// Returns a process-wide shared `Arc<CraneliftJit>` gated by `RERAIL_CLASS_JIT_MIN_ROWS` (default 65536) so
         /// tiny/incremental strata skip Cranelift compilation while hot strata compile once and hit the lock-free-read
         /// cache across worker threads.
         pub fn shared() -> Arc<Self> {
