@@ -142,11 +142,12 @@ up_chain_name(e, cat(r, @slice(de, strlen(x), strlen(de))), how) :- head_ref(e, 
 builtin_at(e, x) :- sym_at(e, q), split_dot(q, "builtins", x).
 
 // ---- call arguments ----------------------------------------------------------------------------------------------
-// Ruff's Arguments: `args` (positional, `*xs` included) and `keywords` (`x=v` and `**kw`), comments ignored.
+// Ruff's Arguments: `args` (positional, `*xs` included) and `keywords` (`x=v` and `**kw`), comments and `\`
+// line continuations ignored.
 //   f(a, *b, c=1, **d)     up_arg(f, 0, a); up_kwarg(f, "c", <c=1>); up_argc 4
 .decl up_arglist(c: node, a: node, j: number)
 up_arglist(c, a, j) :- kind(c, "call"), field(c, "arguments", l), kind(l, "argument_list"), child(l, a, j),
-    !kind(a, "comment").
+    !kind(a, "comment"), !kind(a, "line_continuation").
 // `f(x for x in y)`: a lone generator is the arguments node itself.
 up_arglist(c, g, 0) :- kind(c, "call"), field(c, "arguments", g), kind(g, "generator_expression").
 .decl up_keyword(a: node)
