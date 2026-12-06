@@ -3019,7 +3019,7 @@ fn eval_step(
                     }
                 } else if let Some(ix) = st.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
                     let key = make_small_key(group_srcs, regs);
-                    for &ri in ix.probe(&key) {
+                    for &ri in ix.probe(&key, &st.rows, w) {
                         push_row(&st.rows[ri as usize * w..(ri as usize + 1) * w]);
                     }
                 }
