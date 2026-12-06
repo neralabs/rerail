@@ -29,6 +29,6 @@ pub unsafe fn merge_seal_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i3740c5b3103213a7(cx);
+		i9d6877f58dbb2171(cx);
 	}
 }

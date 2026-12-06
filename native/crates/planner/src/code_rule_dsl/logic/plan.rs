@@ -361,11 +361,13 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
         let Some(name) = rel.name.clone() else {
             return Err(anyhow::anyhow!("class executor exit relation has no name"));
         };
-        let rec = Arc::new(rel);
+        // Expose zero-copy to any downstream setfix fallback stratum, compute column sketches, and update planner stats
+        // (`live_stats`) so downstream strata see the true row count, NDV, fanout, frequencies, and key sets.
+        let (rec, live) = super::native::component::hold_held(self.db, &name, rel);
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
-        held.publish_derived(&name, Arc::clone(&rec));
-        // Expose zero-copy to any downstream setfix fallback stratum.
-        super::native::component::hold_held(self.db, &name, rec);
+        held.publish_derived(&name, rec);
+        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+        live_stats(&mut self.model, &name, live);
         self.native_rels.insert(name);
         Ok(())
     }
@@ -1208,28 +1210,16 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        {
+        let (n, live) = {
             let _span = super::profile::span(|| "form rows: held".to_owned());
-            component::retain_cells(self.db, rel, out.cells, vec![b'i'; width])?;
-        }
-        self.native_rels.insert(rel.to_owned());
-        let source = component::derived(self.db, rel).expect("just retained");
-        let stats = {
-            let _span = super::profile::span(|| "form rows: statistics".to_owned());
-            source.statistics().expect("retained relations own their statistics")
+            component::retain_cells_live(self.db, rel, out.cells, vec![b'i'; width])?
         };
-        live_stats(&mut self.model, rel, LiveRel {
-            n: source.len() as i64,
-            delta: source.len() as i64,
-            ndv: stats.iter().map(|s| s.2).collect(),
-            sq: stats.iter().map(|s| s.3).collect(),
-            freq: Vec::new(),
-            keys: Vec::new(),
-            counts: Vec::new(),
-        });
+        self.native_rels.insert(rel.to_owned());
+        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+        live_stats(&mut self.model, rel, live);
         let asked = || calls.iter().map(|(c, k)| k.as_ref().map_or("all keys".to_owned(), |k| format!("{} keys asked of column {c}", k.len()))).collect::<Vec<_>>().join(", ");
-        super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), source.len()));
-        Ok(source.len())
+        super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), n));
+        Ok(n)
     }
 
     /// One producer invocation for a completed demand relation; native rows never take a SQL round trip.
@@ -4392,13 +4382,18 @@ impl<'a> Run<'a, '_> {
             }
         }
         let mut specs = Vec::with_capacity(cone.strata.len());
+        let mut ran_keys: Vec<PlanKey> = Vec::new();
         let mut ok = true;
         for &m in &cone.strata {
             let scc = super::front::CompAt::of(sccs, m);
             let rules = &by_stratum[m];
-            match self.setfix_spec(&scc, rules)? {
-                Specced::Made(specd) => specs.push(specd.spec),
-                Specced::Ended(_) => {
+            match self.setfix_spec(&scc, rules) {
+                Ok(Specced::Made(specd)) => {
+                    ran_keys.extend(specd.keys.into_iter().flatten());
+                    ran_keys.extend(specd.whole_lines.keys.into_values());
+                    specs.push(specd.spec);
+                }
+                Ok(Specced::Ended(_)) | Err(_) => {
                     ok = false;
                     break;
                 }
@@ -4436,7 +4431,12 @@ impl<'a> Run<'a, '_> {
             return Ok(false);
         };
         match prep.run(self) {
-            Ok(rerail_exec::Ran::Done) => Ok(true),
+            Ok(rerail_exec::Ran::Done) => {
+                for key in ran_keys {
+                    Model::ran(key, 1.0);
+                }
+                Ok(true)
+            }
             Ok(_) => Ok(false),
             Err(e) => Err(Error::Plan(format!("fused cone {cone_name}: {e:#}"))),
         }
@@ -4490,6 +4490,16 @@ impl<'a> Run<'a, '_> {
         };
         if let Some(ref ce) = class_exec {
             if let Some(res) = try_exec(self, ce)? {
+                if matches!(res, Native::Ran) {
+                    if let Some(specd) = self.specd.take() {
+                        for key in specd.keys.into_iter().flatten() {
+                            Model::ran(key, 1.0);
+                        }
+                        for key in specd.whole_lines.keys.into_values() {
+                            Model::ran(key, 1.0);
+                        }
+                    }
+                }
                 return Ok(res);
             }
         }
@@ -8745,7 +8755,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // input lives as long as the view's last reader. Dropped after the view's own stratum, a maintained reader of the
     // view read its rows now (`moved_versions`) as none, and every edit reached all of them (0090 §4).
     let held_views: HashSet<String> = run.views.iter().cloned().chain(sccs.iter().zip(&by_stratum).filter_map(|(scc, rules)| run.view_shaped(scc, rules).map(str::to_owned))).collect();
-    let last = last_reads(f0, &run_vs, &sccs, &by_stratum, &held_views);
+    let mut last = last_reads(f0, &run_vs, &sccs, &by_stratum, &held_views);
     let first = first_reads(f0, &run_vs, &sccs, &by_stratum, &run.views);
     let stratum_of: HashMap<&str, usize> = sccs.iter().enumerate().flat_map(|(j, scc)| scc.iter().map(move |r| (r, j))).collect();
     let mut unloaded: BTreeSet<String> = BTreeSet::new();
@@ -8925,16 +8935,43 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
             })
             .collect();
-        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
+        let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).chain(stays.iter().cloned()).collect();
         for cone in rerail_exec::cones::ConeGraph::discover(&nodes, &leaving) {
             if let Some(&exit_at) = cone.strata.last() {
                 for &m in &cone.strata {
                     if m != exit_at {
                         cone_deferred.insert(m);
+                        // Ensure inputs scheduled to load at a deferred stratum are loaded by `exit_at` at latest.
+                        let deferred_loads = std::mem::take(&mut loads[m]);
+                        loads[exit_at].extend(deferred_loads);
                     }
                     for r in &nodes[m].reads {
                         if !cone.internals.contains(r) {
                             pinned.insert(r.clone());
+                            // Keep external cone inputs alive until `exit_at` finishes.
+                            let prev_last = last.get(r).copied();
+                            let entry = last.entry(r.clone()).or_insert(exit_at);
+                            if *entry < exit_at {
+                                *entry = exit_at;
+                                if let Some(pl) = prev_last {
+                                    let old_b = (pl + 1).min(sccs.len());
+                                    let new_b = (exit_at + 1).min(sccs.len());
+                                    if old_b != new_b
+                                        && let Some(pos) = after_last[old_b].iter().position(|x| x == r)
+                                    {
+                                        let moved = after_last[old_b].swap_remove(pos);
+                                        after_last[new_b].push(moved);
+                                    }
+                                }
+                            }
+                            for u_pos in m..=exit_at {
+                                if let Some(idx) = unloads[u_pos].iter().position(|x| x == r) {
+                                    let moved = unloads[u_pos].swap_remove(idx);
+                                    if exit_at + 1 < unloads.len() {
+                                        unloads[exit_at + 1].push(moved);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -9030,6 +9067,13 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             continue;
         }
         if let Some(cone) = cone_at_exit.remove(&at) {
+            // Load any inputs scheduled for this exit (including those moved from deferred cone strata) before running.
+            if let Some(load) = hooks.load.as_deref_mut() {
+                let now: Vec<String> = std::mem::take(&mut loads[at]);
+                if !now.is_empty() {
+                    load(&now)?;
+                }
+            }
             if run.try_run_fused_cone(&sccs, &by_stratum, &cone)? {
                 for &m in &cone.strata {
                     outcome.native.insert(stratum_key(&sccs[m]));

@@ -29,6 +29,6 @@ pub unsafe fn house_clear_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i26014650a2024e11(cx);
+		i8858f1e8129ba65b(cx);
 	}
 }

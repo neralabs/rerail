@@ -27,6 +27,6 @@ pub unsafe fn k0_pass_place_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia9c42ba8ca53ada0(cx);
+		i78f8c27ff6d21339(cx);
 	}
 }

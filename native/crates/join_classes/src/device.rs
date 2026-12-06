@@ -1543,7 +1543,7 @@ impl Launch {
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             let records = Held::of(bytes.iter().copied())?;
-            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks.first().copied(), &parts[first]), parts, records, pipe });
+            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks.first().copied(), &parts[first], r.indexes), parts, records, pipe });
         }
         let caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess.min(GUESS_MOST)).max(TG).next_power_of_two()).collect();
         // The pool first as the queues' guesses together: a phase takes what it needs of it, not a room of its own.
@@ -1939,7 +1939,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         if over.is_some() && fp.nkeys != 0 {
             return Err("a first scan keyed by constants over a head".into());
         }
-        let rows = if over.is_some() { 0 } else { scanned(blocks.first().copied(), fp) };
+        let rows = if over.is_some() { 0 } else { scanned(blocks.first().copied(), fp, r.indexes) };
         let pipe = class_pipe(i, r.views)?;
         let probes = chain.iter().filter(|n| **n == "Probe").count();
         if heads[r.head].lat.is_some() && probes > LATTICE_PROBES {
@@ -2417,7 +2417,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
 /// The rows a first scan's grid covers: its relation's, or where it is keyed by constants (`scan_by`), their
 /// bucket's in its index.
 #[cfg(feature = "device")]
-fn scanned(block: Option<&Block>, p: &ClassPart) -> usize {
+fn scanned(block: Option<&Block>, p: &ClassPart, builds: &[IndexBuild]) -> usize {
     // A view's every row, a lane a row (`cp_scan`).
     if p.is_view() {
         return p.vrows as usize;
@@ -2427,6 +2427,12 @@ fn scanned(block: Option<&Block>, p: &ClassPart) -> usize {
     if p.nkeys == 0 {
         let to = if p.to != 0 { p.to } else { rel.rows.len() };
         return to.saturating_sub(p.from) as usize;
+    }
+    // Keyed by constants over an index its launch builds (its first block's, `RuleRun::indexes`): no bucket to count
+    // yet, so its relation's rows, which bound every bucket (a lane past its bucket's end reads nothing, `cp_scan`):
+    // as many lanes as the build before it. Counted, the unbuilt index's empty bucket gave the scan no lane.
+    if builds.iter().any(|b| b.block == 0 && u64::from(b.rel) == p.rel) {
+        return rel.rows.len() as usize;
     }
     let h = p.key[..p.nkeys as usize].iter().fold(rerail_blocks::SEED, |h, &k| rerail_blocks::mix(h, p.consts[(k & !(3 << 30)) as usize]));
     rel.group(p.index as usize, h).len()

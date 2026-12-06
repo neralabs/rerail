@@ -27,6 +27,6 @@ pub unsafe fn named_blocks_named_blocks_items_w8(argv: *const *const u8, l: &Lau
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4a22a748a68d18b9(cx);
+		i1c9ef4d59b550a61(cx);
 	}
 }

@@ -1575,6 +1575,20 @@ impl Rel {
     pub fn wave_room(&self) -> Arc<rows::WaveRoom> {
         Arc::clone(self.room.get_or_init(|| Arc::new(rows::WaveRoom::open(&self.data, self.k, self.lat.is_some()))))
     }
+    /// A relation of `k` columns for a writer other than its own, with room for `rows` rows (`Part::for_writes`),
+    /// made beside its rows where their block has room (`Part::for_writes_beside`): past `after` (the wave's lot
+    /// placed last, which its rows follow), else its own last part. So a reader binds its parts, these appended to
+    /// them (`Rows::append_part`), as one relation (`Rows::links`: every part in one block), as a device class's head
+    /// (decision 0724) writes them; a block of their own only where that one has no room.
+    pub fn part_beside(&self, after: Option<&Placed>, rows: usize) -> rows::Part {
+        let near = match after {
+            Some(Placed::Part(p)) => Some(p),
+            Some(Placed::Tail { lent, .. }) => Some(lent.tail()),
+            Some(Placed::Wave { room, r, .. }) => Some(room.part(*r)),
+            None => self.data.last_part(),
+        };
+        near.and_then(|p| rows::Part::for_writes_beside(p, self.k, rows)).unwrap_or_else(|| rows::Part::for_writes(self.k, rows))
+    }
     /// Room for `n` rows past its rows in its tail's block, for the device to write them there (decision 0384 step
     /// 3): the tail, and the place in it of the first. `push_fresh` then claims them (`Placed::Tail`).
     pub fn tail_room(&self, n: usize) -> Option<crate::code_rule_dsl::facts::rows::Lent> {
@@ -2215,6 +2229,9 @@ impl Rel {
                 }
                 self.n += 1;
             }
+            // Its rows in the order the fold first met their keys, no order its writer states: recorded as they lie
+            // (the design "Planned Row Orders", step 4: every row is recorded in an order).
+            self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, 0, self.n as u32);
             return m > 0;
         }
         // A lattice's derived rows are folded, each read where it lies: its wave room is a relation of their own
@@ -2223,6 +2240,7 @@ impl Rel {
             debug_assert!(!pend, "a lattice relation in a gate's place");
             f.settle(self);
             let mut any = false;
+            let cols = self.idx[0].cols.clone();
             if let Some(slots) = f.slots() {
                 let ids: Vec<u32> = (0..f.n as u32).collect();
                 let from = self.n as u32;
@@ -2231,7 +2249,6 @@ impl Rel {
                 // first came (`Lat::group`): the rows it adds lie in the first order, recorded so (the design
                 // "Planned Row Orders", step 4: every row is recorded in an order).
                 // That holds where the first order leads with the keys (a key's row is one, its value the fold's).
-                let cols = self.idx[0].cols.clone();
                 let keys = self.lat.as_ref().map_or(0, |l| l.keys);
                 if cols.len() >= keys && (0..keys).all(|c| cols[..keys].contains(&c)) {
                     self.sorted.note(&self.data, self.k, &cols, from, self.n as u32);
@@ -2241,10 +2258,14 @@ impl Rel {
                     }
                 }
             }
+            // The device's lots folded as they lie, in no order their writer states: the rows they add recorded as
+            // they lie.
+            let from = self.n as u32;
             for (p, _) in &placed {
                 let ids: Vec<u32> = (0..p.len()).collect();
                 any |= self.fold_rows(p, &ids);
             }
+            self.sorted.note_as_they_lie(&self.data, self.k, &cols, from, self.n as u32);
             drop((f, placed));
             drop(self.room.take());
             return any;
@@ -2364,6 +2385,10 @@ impl Rel {
                     r0 += n;
                 }
                 debug_assert!(runs.is_empty() || r0 as usize == at + m as usize, "a lot's runs its rows");
+            } else {
+                // A lot its writer put in no order (a device head it did not sort, `Fresh::place`): recorded as it
+                // lies, as the room's lots below are.
+                self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, at as u32, (at + m as usize) as u32);
             }
             at += m as usize;
         }
@@ -3109,9 +3134,8 @@ pub struct ClassLot {
 }
 
 impl ClassLot {
-    /// An empty lot of `k` columns: room for its first rows reserved, its block's room address space.
-    pub(super) fn new(k: usize) -> ClassLot {
-        let part = crate::code_rule_dsl::facts::rows::Part::for_writes_with_room(k, 1024, 0).unwrap_or_else(|e| panic!("a class's head rows' lot: {e}"));
+    /// An empty lot in `part` (room for its first rows reserved).
+    pub(super) fn new(part: crate::code_rule_dsl::facts::rows::Part) -> ClassLot {
         ClassLot { part, seen: Default::default(), n: 0, runs: Vec::new(), checked: true }
     }
     /// Its row `i`'s values, where they lie.
@@ -3368,10 +3392,14 @@ impl RowData for Slots<'_> {
 
 impl Fresh {
     /// The lot a class writes its head rows into (`Emit<InOrder>`): this writer's last, which it goes on writing past
-    /// (its `seen` holds each of its rows), else a new one of `k` columns. Taken out while the class runs, and given
-    /// back (`give_lot`).
-    pub(super) fn take_lot(&mut self, k: usize) -> ClassLot {
-        self.lots.pop().unwrap_or_else(|| ClassLot::new(k))
+    /// (its `seen` holds each of its rows), else a new one, a relation of `rel`'s made beside its rows
+    /// (`Rel::part_beside`: a reader binds them and the lot's as one). Taken out while the class runs, and given back
+    /// (`give_lot`).
+    pub(super) fn take_lot(&mut self, rel: &Rel) -> ClassLot {
+        match self.lots.pop() {
+            Some(lot) => lot,
+            None => ClassLot::new(rel.part_beside(self.last_placed(), 1024)),
+        }
     }
     /// A lot taken (`take_lot`) given back, its rows `made` offered (kept or not).
     pub(super) fn give_lot(&mut self, lot: ClassLot, made: u64) {
@@ -9085,16 +9113,37 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
 /// Holds `table` in `conn`'s run as `rel`, a relation it already holds under another name: a quiet stratum's
 /// relation is its kept one, unchanged (decision 0101 §1), shared with its indexes.
 /// Registers a finished `HeldRel` produced by a class or cone executor (`RunAt::publish_exit`) into setfix's derived
-/// map zero-copy so any downstream setfix fallback stratum sees its rows in place.
-pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::held::HeldRel>) {
+/// map zero-copy so any downstream setfix fallback stratum sees its rows in place, populates column sketches on both
+/// the `HeldRel` and `InRel`, and returns the live statistics (`Live`) for the planner's cost model (`live_stats`).
+pub fn hold_held(
+    conn: impl Scoped,
+    table: &str,
+    mut rel: rerail_exec::plan_at::held::HeldRel,
+) -> (Arc<rerail_exec::plan_at::held::HeldRel>, Live) {
     let conn = conn.db();
-    let k = rec.k;
-    let n = rec.n;
+    let _ = symbols(conn);
+    let k = rel.k;
+    let n = rel.n;
+    let (types, syms) = split_types(&rel.types);
+    let sketches = if rel.view.is_none() {
+        sketches_of(&syms, &rel.rows, k, n, &rel.dead)
+    } else {
+        Vec::new()
+    };
+    if rel.sketches.is_empty() && !sketches.is_empty() {
+        rel.sketches = sketches
+            .iter()
+            .map(|sk| rerail_exec::plan_at::ColumnSketch { ndv: sk.ndv(), sq: sk.sq() })
+            .collect();
+    }
+    let live_n = n.saturating_sub(rel.ndead);
+    let live = live_from(live_n, live_n, &sketches);
+    let rec = Arc::new(rel);
     let mut sorted = runs::Sorted::no_rows();
     for (lo, hi, cols) in &rec.lying {
         sorted.note(&rec.rows, k, cols, *lo, *hi);
     }
-    let rel = Arc::new(InRel {
+    let in_rel = Arc::new(InRel {
         vers: Default::default(),
         viewed: false,
         keyed: rec.view.as_ref().and_then(|v| Keyed::of(&v.src, &v.cols)),
@@ -9103,13 +9152,13 @@ pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::
         rows: rec.rows.clone(),
         view: rec.view.as_ref().map(|v| View::of_held(Arc::clone(v))),
         base: rec.base,
-        types: rec.types.clone(),
-        syms: Vec::new(),
+        types,
+        syms,
         stored: 0,
         idx: Mutex::new(HashMap::default()),
         chains: Vec::new(),
         sorted,
-        sketches: Vec::new(),
+        sketches,
         serves: Vec::new(),
         dead: rec.dead.clone(),
         ndead: rec.ndead,
@@ -9125,10 +9174,11 @@ pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::
         uid: Default::default(),
         level: crate::code_rule_dsl::facts::rows::vector_in(None, 0),
         stats: None,
-        record: Some(rec),
+        record: Some(Arc::clone(&rec)),
     });
-    let _ = rel.name.set(table.to_owned());
-    hold_as(conn, table, rel);
+    let _ = in_rel.name.set(table.to_owned());
+    hold_as(conn, table, in_rel);
+    (rec, live)
 }
 
 pub fn hold_as(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
@@ -9188,8 +9238,36 @@ pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, type
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
-    holds_sorted(conn, table, InRel::of_cells(cells, n, types));
+    holds_sorted(conn, table, InRel::of_cells_unsorted_flag(cells, n, types, false));
     Ok(())
+}
+
+/// Like `retain_cells`, and also computes column sketches in-place (attaching them to the `InRel`) and returns the
+/// relation's `Live` statistics directly — avoiding a redundant `stated_sorted` pass and a full `measured()` HashMap
+/// pass over every column on form outputs.
+pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<(usize, Live)> {
+    let conn = conn.db();
+    let k = types.len();
+    if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
+    let n = sort_cells(cells.as_mut_slice(), k);
+    cells.truncate(n * k);
+    let mut sketches = vec![Sketch::default(); k];
+    if n > 0 {
+        let flat = cells.as_slice();
+        for (c, sk) in sketches.iter_mut().enumerate() {
+            with_stat_hash(false, |stat| {
+                for i in 0..n {
+                    sk.add_by(flat[i * k + c], stat);
+                }
+            });
+            sk.grow(|| (0..n).map(|i| flat[i * k + c]));
+        }
+    }
+    let live = live_from(n, n, &sketches);
+    let mut rel = InRel::of_cells_unsorted_flag(cells, n, types, false);
+    Arc::get_mut(&mut rel).expect("a new relation").sketches = sketches;
+    holds_sorted(conn, table, rel);
+    Ok((n, live))
 }
 
 /// Sorts `cells`' rows of `k` cells and moves each row once to the front: the rows kept.
@@ -9213,11 +9291,15 @@ fn holds_sorted(conn: impl Scoped, table: &str, mut rel: Arc<InRel>) {
 fn sort_cells(cells: &mut [i64], k: usize) -> usize {
     fn sorted<const K: usize>(cells: &mut [i64]) -> usize {
         let (rows, _) = cells.as_chunks_mut::<K>();
-        rows.sort_unstable();
+        if !rows.is_sorted() {
+            rows.sort_unstable();
+        }
         let mut n = 0;
         for i in 0..rows.len() {
             if n == 0 || rows[i] != rows[n - 1] {
-                rows[n] = rows[i];
+                if n != i {
+                    rows[n] = rows[i];
+                }
                 n += 1;
             }
         }
@@ -9528,9 +9610,12 @@ impl InRel {
     }
     /// A relation of `n` rows given flat, `types.len()` cells each, held where they lie.
     pub fn of_cells(flat: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
+        Self::of_cells_unsorted_flag(flat, n, types, true)
+    }
+    fn of_cells_unsorted_flag(flat: Vector<i64>, n: usize, types: Vec<u8>, scan_sorted: bool) -> Arc<InRel> {
         let k = types.len();
         let rows = Rows::frozen(k, flat, n);
-        let sorted = stated_sorted(&rows, k, n);
+        let sorted = if scan_sorted { stated_sorted(&rows, k, n) } else { runs::Sorted::no_rows() };
         Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a

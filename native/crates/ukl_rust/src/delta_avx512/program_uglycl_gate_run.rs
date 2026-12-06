@@ -29,6 +29,6 @@ pub unsafe fn uglycl_gate_run_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5a41178ebe3324c2(cx);
+		i25b17220be69d92b(cx);
 	}
 }

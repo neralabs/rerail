@@ -93,15 +93,26 @@ impl Parents {
     }
 }
 
+/// Where `At::parent` reads a tape's parents: eager (`Built`) or built on first `Dir::Up` (`Lazy`), so purely
+/// downward binders never pay `Parents::of(tape)`.
+enum ParentSource<'t> {
+    Built(&'t Parents),
+    Lazy(&'t std::cell::OnceCell<Parents>),
+}
+
 /// The tape a binding is read at, with its parents.
 struct At<'t> {
     tape: &'t TapeDoc,
-    parents: &'t Parents,
+    parents: ParentSource<'t>,
 }
 
 impl At<'_> {
     fn parent(&self, n: u32) -> Option<u32> {
-        self.parents.of_node(n)
+        let p = match self.parents {
+            ParentSource::Built(p) => p,
+            ParentSource::Lazy(cell) => cell.get_or_init(|| Parents::of(self.tape)),
+        };
+        p.of_node(n)
     }
 
     /// `n`'s ancestors, nearest first.
@@ -133,6 +144,15 @@ impl Binder {
     /// Each capture's node at `root`, a root W's rule matches, into `out`; false where one is not bound there (W
     /// gives that root no row).
     pub fn bind(&self, tape: &TapeDoc, parents: &Parents, root: u32, out: &mut Vec<u32>) -> bool {
+        self.bind_with(tape, ParentSource::Built(parents), root, out)
+    }
+
+    /// As `bind`, building `Parents::of(tape)` inside `parents` only if a path actually walks up (`Dir::Up`).
+    pub fn bind_lazy(&self, tape: &TapeDoc, parents: &std::cell::OnceCell<Parents>, root: u32, out: &mut Vec<u32>) -> bool {
+        self.bind_with(tape, ParentSource::Lazy(parents), root, out)
+    }
+
+    fn bind_with(&self, tape: &TapeDoc, parents: ParentSource<'_>, root: u32, out: &mut Vec<u32>) -> bool {
         out.clear();
         let at = At { tape, parents };
         for path in &self.paths {

@@ -27,8 +27,8 @@ pub unsafe fn wave_head_count_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584), 8); core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
+		core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584), 8); core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7f5b95b5d190d772(cx);
+		i9df58dcbd5b80932(cx);
 	}
 }
