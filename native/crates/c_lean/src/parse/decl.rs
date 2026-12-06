@@ -1088,8 +1088,8 @@ impl<'a> P<'a> {
                     Fam::Type => (K::ReferenceDeclarator, K::ReferenceTypeDeclarator),
                     Fam::Abstract => (K::AbstractReferenceDeclarator, K::AbstractReferenceDeclarator),
                 };
-                // `T &... args`: a variadic reference, in no supertype.
-                let variadic = fam == Fam::Decl && self.kind_at(1) == T::DotDotDot;
+                // `T &... args`: a variadic reference, in no supertype (only in variadic parameter context).
+                let variadic = fam == Fam::Decl && s.ctx == Ctx::Bare && self.kind_at(1) == T::DotDotDot;
                 let n = if variadic { self.open(kind, s.field, C_NONE) } else { self.open_in(kind, s) };
                 let k = punct(t.kind).expect("a reference");
                 self.tk(if variadic { K::VariadicReferenceDeclarator } else { rule }, k)?;
@@ -1103,7 +1103,7 @@ impl<'a> P<'a> {
                 self.close(n);
                 return Ok(n);
             }
-            T::DotDotDot if self.cpp && fam == Fam::Decl => {
+            T::DotDotDot if self.cpp && fam == Fam::Decl && s.ctx == Ctx::Bare => {
                 let n = self.variadic_declarator_in(s.field)?;
                 return Ok(n);
             }

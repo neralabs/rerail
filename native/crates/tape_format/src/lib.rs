@@ -1289,9 +1289,10 @@ impl<L: Layout> Writer<L> {
 
     /// A node at the end, in preorder: its key and start. Its size and tail are written at its
     /// close: every node is closed before `finish_16`. Its code is written when it is committed.
+    /// Keys may carry slot/class bits at `CLASS_SHIFT` or above (decision 0698), e.g. when a
+    /// `reread` re-emits already-slotted nodes; `ThreadNumbers::of` handles keys past `ID_SLOTS`.
     #[inline(always)]
     pub fn push(&mut self, key: u32, start: u32) -> usize {
-        debug_assert!((key as usize) < ID_SLOTS);
         let node = self.n;
         let c = node - self.base;
         if c == self.cap {

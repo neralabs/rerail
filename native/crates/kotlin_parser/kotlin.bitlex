@@ -225,15 +225,14 @@ escape "a `*/*/` in a block comment" when f_block & slash & prev(star) & prev(sl
 
 mask w          = code & (word | high)
 mask word_run       = fill(w & (alpha | high) & ~prev(w), ~w)
-# A word's bytes from its first letter, or a hex number's from its `0x` and digit, read over the
-# bytes alone (stage 1's): a region's bytes at its start and end touch no word of code (a quote, a
-# `/`, a line end).
-mask word_span      = fill((word | high) & (alpha | high | zero & next(x_letter) & next(hex_digit, 2)) & ~prev(word | high), ~(word | high))
+# A decimal digit span read over the bytes alone (stage 1's): starts at a decimal digit not after a
+# word byte and runs over `decd` (`0-9`, `_`). Because `.` is not a word byte, fractional digits
+# (`1.5e-2`, `.5e+2`) also start a `dec_span`, while any intervening letter (`0ee+1`, `0a1e+2`,
+# `a1e+5`, `0x1e+5`, `0b1e+5`) or trailing `.` (`1.e-1`) breaks it before `e`.
+mask dec_span       = fill(digit & ~prev(word | high), ~decd)
 # A digit after a `.` is a fraction's, but after `..` a number's first (`1..2`). After an
-# exponent's sign it is the exponent's (`1e+5`), as the lean lexer's `exponent` reads it: an `e`
-# of code in no word is a number's, as a name's first byte is a letter (`x1e+5` is `x1e + 5`), and
-# a hex number's `e` a digit (`0x1e+5` is `0x1e + 5`).
-mask num_start  = w & digit & ~prev(w) & ~prev(dot & ~prev(dot)) & ~prev(sign & prev(w & e_letter & ~word_span))
+# exponent's sign it is the exponent's (`1e+5`), as the lean lexer's `exponent` reads it.
+mask num_start  = w & digit & ~prev(w) & ~prev(dot & ~prev(dot)) & ~prev(sign & prev(w & e_letter & prev(dec_span)))
 
 # A number, as the lean lexer reads one: hex (`0x`) and binary (`0b`) digits; else decimal
 # digits, then a fraction (a `.` and digits), an exponent (`e`, a sign, digits) and an `f`,
@@ -345,8 +344,6 @@ assume "a decimal number is no hex number" in integer_literal hx = empty
 assume "a decimal number is no binary number" in integer_literal bx = empty
 assume "a decimal number is no hex number" in real_literal hx = empty
 assume "a decimal number is no binary number" in real_literal bx = empty
-assume "a decimal number is in no name: its digits start after no word byte" in integer_literal word_span = empty
-assume "a decimal number is in no name: its digits start after no word byte" in real_literal word_span = empty
 assume "a hex number is no decimal number" in hex_literal nb = empty
 assume "a hex number is no binary number" in hex_literal bx = empty
 assume "a binary number is no decimal number" in bin_literal nb = empty

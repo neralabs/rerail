@@ -120,6 +120,9 @@ impl P<'_> {
     /// to its outdent.
     pub(super) fn indented_block(&mut self, field: u8, at: u32) -> R<u32> {
         if self.is_word(w::CASE) && !matches!(self.word_at(1), w::CLASS | w::OBJECT) {
+            if !matches!(field, f::NONE | f::BODY) {
+                return self.refuse();
+            }
             let n = self.t.open(K::IndentedCases, field, at);
             self.with_fol(v::OUTDENT | v::COMMA_OUTDENT, |p| {
                 // To the outdent: a `case` after it is an enclosing match's.

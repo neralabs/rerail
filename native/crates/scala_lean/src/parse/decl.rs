@@ -108,11 +108,22 @@ impl P<'_> {
         Ok(())
     }
 
+    fn annotation_type(&mut self) -> R<u32> {
+        let next = self.tok();
+        if matches!(next.kind, T::Int | T::Float | T::Char | T::Str)
+            || next.kind == T::Id && matches!(next.code, w::TRUE | w::FALSE)
+            || next.kind == T::Op && next.code == op::MINUS
+        {
+            return self.refuse();
+        }
+        self.simple_type()
+    }
+
     /// `@T(args)` (`annotation`: `name`, `arguments`).
     pub(super) fn annotation(&mut self) -> R<()> {
         let n = self.open(K::Annotation);
         self.tk(K::TAt)?;
-        let t = self.simple_type()?;
+        let t = self.annotation_type()?;
         self.t.refield(t, f::NAME);
         while self.peek() == T::LParen && self.touching() {
             self.arguments(f::ARGUMENTS)?;
@@ -385,7 +396,7 @@ impl P<'_> {
         let a = self.open(K::Annotation);
         // Kept: the annotation's automaton (the plain annotation's) drops it.
         self.stored(K::TAt, f::NONE, true)?;
-        let t = self.simple_type()?;
+        let t = self.annotation_type()?;
         self.t.refield(t, f::NAME);
         if self.peek() == T::LParen && self.touching() {
             if self.kind_at(1) != T::RParen {
