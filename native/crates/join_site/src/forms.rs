@@ -166,7 +166,7 @@ impl<'a> Segs<'a> {
         self.reads[p][c].get(id.wrapping_add(self.add[p]))
     }
 
-    /// Column `c` of ids `lo..lo + out.len()`, part by part.
+    /// Column `c` of ids `lo..lo + out.len()`, part by part via [`ColRead::read_slice`].
     pub fn read_range(&self, c: usize, lo: u32, out: &mut [i64]) {
         let mut at = 0usize;
         while at < out.len() {
@@ -174,10 +174,73 @@ impl<'a> Segs<'a> {
             let p = self.at(id);
             let end = self.first.get(p + 1).map_or(out.len(), |&f| ((f - lo) as usize).min(out.len()));
             let (r, add) = (&self.reads[p][c], self.add[p]);
-            for (o, i) in out[at..end].iter_mut().zip(id..) {
-                *o = r.get(i.wrapping_add(add));
-            }
+            r.read_slice(id.wrapping_add(add), &mut out[at..end]);
             at = end;
+        }
+    }
+
+    /// Column `c` at arbitrary row ids `ids`, batched through [`ColRead::gather`] so chunk & encoding
+    /// lookup is amortized across contiguous runs instead of paid per row.
+    #[inline]
+    pub fn gather(&self, c: usize, ids: &[u32], out: &mut [i64]) {
+        debug_assert_eq!(ids.len(), out.len());
+        if ids.is_empty() {
+            return;
+        }
+        if self.first.len() == 1 {
+            let add = self.add[0];
+            let r = &self.reads[0][c];
+            if add == 0 {
+                r.gather(ids, out);
+            } else {
+                let mut shifted = [0u32; 256];
+                let mut i = 0usize;
+                while i < ids.len() {
+                    let m = (ids.len() - i).min(shifted.len());
+                    for j in 0..m {
+                        shifted[j] = ids[i + j].wrapping_add(add);
+                    }
+                    r.gather(&shifted[..m], &mut out[i..i + m]);
+                    i += m;
+                }
+            }
+            return;
+        }
+        let mut shifted = [0u32; 256];
+        let mut i = 0usize;
+        while i < ids.len() {
+            let p = self.at(ids[i]);
+            let lo = self.first[p];
+            let hi = self.first.get(p + 1).copied().unwrap_or(u32::MAX);
+            let add = self.add[p];
+            let mut m = 0usize;
+            let lim = (ids.len() - i).min(shifted.len());
+            while m < lim {
+                let id = ids[i + m];
+                if id < lo || id >= hi {
+                    break;
+                }
+                shifted[m] = id.wrapping_add(add);
+                m += 1;
+            }
+            self.reads[p][c].gather(&shifted[..m], &mut out[i..i + m]);
+            i += m;
+        }
+    }
+
+    /// Column `c` at mapped row ids `table[ps[i]]`, batched through [`Segs::gather`].
+    #[inline]
+    pub fn gather_mapped(&self, c: usize, table: &[u32], ps: &[u32], out: &mut [i64]) {
+        debug_assert_eq!(ps.len(), out.len());
+        let mut ids = [0u32; 256];
+        let mut i = 0usize;
+        while i < ps.len() {
+            let m = (ps.len() - i).min(ids.len());
+            for j in 0..m {
+                ids[j] = table[ps[i + j] as usize];
+            }
+            self.gather(c, &ids[..m], &mut out[i..i + m]);
+            i += m;
         }
     }
 }
@@ -709,6 +772,11 @@ impl<'a> KeyLedRead<'a> {
     fn get(&self, id: u32, c: usize) -> i64 {
         self.segs.get(id, self.cols[c])
     }
+
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.segs.gather(self.cols[c], ps, out);
+    }
 }
 
 /// `Search<KeyLed>`'s data: each key searched from the run's fences.
@@ -733,12 +801,20 @@ impl At for KeyLedSearch<'_> {
     fn at(&self, p: u32, c: usize) -> i64 {
         self.0.get(p, c)
     }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.0.gather(c, ps, out);
+    }
 }
 
 impl At for KeyLedMerge<'_> {
     #[inline(always)]
     fn at(&self, p: u32, c: usize) -> i64 {
         self.read.get(p, c)
+    }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.read.gather(c, ps, out);
     }
 }
 
@@ -788,6 +864,10 @@ impl At for KeyLedRanged<'_> {
     #[inline(always)]
     fn at(&self, p: u32, c: usize) -> i64 {
         self.read.get(p, c)
+    }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.read.gather(c, ps, out);
     }
 }
 
@@ -981,6 +1061,10 @@ impl At for GroupRead<'_> {
     fn at(&self, p: u32, c: usize) -> i64 {
         self.cols[c].get(p)
     }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.cols[c].gather(ps, out);
+    }
 }
 
 impl Probed for GroupRead<'_> {
@@ -1060,6 +1144,10 @@ impl At for ByValueRead<'_> {
     fn at(&self, p: u32, c: usize) -> i64 {
         self.segs.get(p, self.cols[c])
     }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.segs.gather(self.cols[c], ps, out);
+    }
 }
 
 impl Probed for ByValueRead<'_> {
@@ -1118,6 +1206,11 @@ impl At for KeyLedRuns<'_> {
         let id = self.ids.borrow()[p as usize];
         self.segs.get(id, self.cols[c])
     }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        let ids = self.ids.borrow();
+        self.segs.gather_mapped(self.cols[c], &ids, ps, out);
+    }
 }
 
 impl Probed for KeyLedRuns<'_> {
@@ -1172,6 +1265,10 @@ impl At for HashLedSearch<'_> {
     fn at(&self, p: u32, c: usize) -> i64 {
         let id = self.ids[p as usize];
         self.segs.get(id, self.cols[c])
+    }
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.segs.gather_mapped(self.cols[c], &self.ids, ps, out);
     }
 }
 
