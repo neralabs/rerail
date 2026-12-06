@@ -339,10 +339,10 @@ fn persisted_image_round_trips_without_parsing() {
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
     // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
     // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
-    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
+    // of format 17's (AD-004 to AD-008, TS-001/TS-002 E and granule lists), the run's default (17p, AD-010).
     assert_eq!(
         digest,
-        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
+        "9d3125e369fa26ffc09e9b84c31492154cea2144dbdb8aab62c9b8a7df28c4a2"
     );
 }
 
@@ -1958,7 +1958,7 @@ fn simdjson_tapes(source: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
 fn keyless(image: &TapeImage) -> Vec<u8> {
     let mut b = image.to_bytes().unwrap();
     if let Some(aux) = image.aux_bytes() {
-        let at = b.len() - aux.len();
+        let at = rerail_tape_format::f16::g17::home_end(&b) - aux.len();
         b[at + 24..at + 32].fill(0);
     }
     b

@@ -949,6 +949,7 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
+        let has_e = buf.len() >= g17::HEAD && buf.starts_with(MAGIC17) && u32_at(buf, g17::E_AT) != 0;
         let buf = &buf[..g17::home_end(buf)];
         let (end, blocks) = if buf.starts_with(MAGIC17) {
             g17::end_and_blocks(buf)?
@@ -965,7 +966,8 @@ impl<'a> StoredPresence<'a> {
         if end > buf.len() {
             return None;
         }
-        let at = presence::find(buf, end, blocks).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
+        let found = if has_e { presence::find_before_e(buf, end, blocks) } else { presence::find(buf, end, blocks) };
+        let at = found.ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
         Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
     }
@@ -1179,16 +1181,37 @@ impl Written {
             Written::F16(t) => (&mut t.buf, &mut t.p),
             Written::F16Z(t) => (&mut t.buf, &mut t.p),
             // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
-            // lays it with the presence where it is given `lay`).
+            // lays it with the presence where it is given `lay`). Where an E/granule list already sits after the
+            // presence (`E_AT`), relocate it after the newly laid index so `presence::find` sees the index.
             Written::F17(t) => {
-                if t.presence_bytes().is_none() || t.aux_bytes().is_some() {
+                let Some((pres_at, pres_end)) = t.presence_range() else {
+                    return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
+                };
+                if t.aux_bytes().is_some() {
                     return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
                 }
                 crate::aux_index::AuxIndex::read(aux)?;
-                let mut v = t.bytes().to_vec();
-                let at = presence::aux_at(t.bytes().len() - t.presence_bytes().map_or(0, <[u8]>::len), v.len());
+                let old_e = t.e_at();
+                let mut v = t.bytes()[..pres_end].to_vec();
+                let at = presence::aux_at(pres_at, pres_end);
                 v.resize(at, 0);
                 v.extend_from_slice(aux);
+                if old_e != 0 {
+                    let new_e = v.len().next_multiple_of(8);
+                    v.resize(new_e, 0);
+                    v.extend_from_slice(&t.bytes()[old_e..]);
+                    let delta = u32::try_from(new_e.checked_sub(old_e).ok_or("E list moved backwards")?)
+                        .map_err(|_| "format 17 E list offset overflow")?;
+                    for off in [0usize, 4, 8, 12, 16] {
+                        let cur = u32_at(&v, new_e + off);
+                        if off < 16 || cur != 0 {
+                            let next = cur.checked_add(delta).ok_or("format 17 E list offset overflow")?;
+                            v[new_e + off..new_e + off + 4].copy_from_slice(&next.to_le_bytes());
+                        }
+                    }
+                    let new_e32 = u32::try_from(new_e).map_err(|_| "format 17 E list offset overflow")?;
+                    v[g17::E_AT..g17::E_AT + 4].copy_from_slice(&new_e32.to_le_bytes());
+                }
                 *t = g17::Tape17::from_bytes(&v)?;
                 return Ok(());
             }
@@ -1288,7 +1311,7 @@ pub mod presence {
     }
 
     /// The bytes of the presence at `at` in the home `buf`, from its header (`HEAD`, its words, its faults).
-    fn len_at(buf: &[u8], at: usize) -> u64 {
+    pub(super) fn len_at(buf: &[u8], at: usize) -> u64 {
         let w = |k: usize| u64::from(u32_at(buf, at + 4 * k));
         HEAD as u64 + 8 * (w(0) + w(1)) * w(2) + 4 * w(3)
     }
@@ -1298,7 +1321,17 @@ pub mod presence {
     /// or one more than the blocks, then, where the home holds one, its auxiliary index (`aux_at`), whose header and
     /// directory are checked (`AuxIndex::read`). An auxiliary index is laid only after a presence.
     pub(super) fn find(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
-        if buf.len() == end {
+        find_in(buf, end, blocks, false)
+    }
+
+    /// [`find`] over the prefix of a format 17 home before its 8-byte-aligned E/granule list (`E_AT`), permitting
+    /// 0..7 zero alignment bytes after the presence or auxiliary index.
+    pub(super) fn find_before_e(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
+        find_in(buf, end, blocks, true)
+    }
+
+    fn find_in(buf: &[u8], end: usize, blocks: usize, padded_to_8: bool) -> Result<(usize, usize), String> {
+        if buf.len() == end || (padded_to_8 && end <= buf.len() && end.next_multiple_of(8) == buf.len() && buf[end..].iter().all(|&b| b == 0)) {
             return Ok((0, 0));
         }
         let at = at(end);
@@ -1313,7 +1346,7 @@ pub mod presence {
             return Err(bad());
         }
         let past = past as usize;
-        if past == buf.len() {
+        if past == buf.len() || (padded_to_8 && past.next_multiple_of(8) == buf.len() && buf[past..].iter().all(|&b| b == 0)) {
             return Ok((at, 0));
         }
         let aux = aux_at(at, past);
@@ -1321,7 +1354,8 @@ pub mod presence {
             return Err(bad());
         }
         let index = crate::aux_index::AuxIndex::read(&buf[aux..]).map_err(|e| format!("a tape's auxiliary index in its home: {e}"))?;
-        if aux + index.extent() != buf.len() {
+        let aux_end = aux + index.extent();
+        if aux_end != buf.len() && !(padded_to_8 && aux_end <= buf.len() && aux_end.next_multiple_of(8) == buf.len() && buf[aux_end..].iter().all(|&b| b == 0)) {
             return Err("a tape's home with bytes past its auxiliary index".into());
         }
         Ok((at, aux))

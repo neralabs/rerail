@@ -450,10 +450,46 @@ impl Head17 {
             }
         }
         let e_at = u32_at(bytes, E_AT) as usize;
-        if e_at != 0 && (!e_at.is_multiple_of(8) || e_at + 16 > bytes.len()) {
-            return Err(bad());
-        }
-        let (presence, aux) = presence::find(&bytes[..home_end(bytes)], end, blocks)?;
+        let (presence, aux) = if e_at != 0 {
+            if e_at < end || !e_at.is_multiple_of(8) || e_at + 24 > bytes.len() {
+                return Err(bad());
+            }
+            let mut cursor = e_at + 24;
+            for k in 0..2 {
+                let (starts, entries) = (u32_at(bytes, e_at + 8 * k) as usize, u32_at(bytes, e_at + 8 * k + 4) as usize);
+                let starts_end = starts.checked_add(4 * (side_blocks + 1)).ok_or_else(bad)?;
+                if starts != cursor || starts_end != entries || entries > bytes.len() {
+                    return Err(bad());
+                }
+                let mut last = 0usize;
+                for blk in 0..=side_blocks {
+                    let x = u32_at(bytes, starts + 4 * blk) as usize;
+                    if (blk == 0 && x != 0) || x < last {
+                        return Err(bad());
+                    }
+                    last = x;
+                }
+                cursor = entries.checked_add(8usize.checked_mul(last).ok_or_else(bad)?).ok_or_else(bad)?;
+                if cursor > bytes.len() {
+                    return Err(bad());
+                }
+            }
+            let (g_entries, g_count) = (u32_at(bytes, e_at + 16) as usize, u32_at(bytes, e_at + 20) as usize);
+            if g_entries != 0 {
+                if g_entries != cursor {
+                    return Err(bad());
+                }
+                cursor = g_entries.checked_add(8usize.checked_mul(g_count).ok_or_else(bad)?).ok_or_else(bad)?;
+            } else if g_count != 0 {
+                return Err(bad());
+            }
+            if cursor != bytes.len() {
+                return Err(bad());
+            }
+            presence::find_before_e(&bytes[..e_at], end, blocks)?
+        } else {
+            presence::find(bytes, end, blocks)?
+        };
         let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
         Ok(Head17 { n, mark, source_len, newlines, at, presence, aux, e: e_at })
     }
@@ -529,13 +565,30 @@ impl Tape17 {
     pub fn lines_at(&self) -> usize {
         self.at[2]
     }
+    /// Its E/granule list's start offset in its home, or 0 if none.
+    pub(super) fn e_at(&self) -> usize {
+        self.e
+    }
+    /// Its presence's unpadded byte range `(start, end)` in its home, if it has one.
+    pub(super) fn presence_range(&self) -> Option<(usize, usize)> {
+        (self.presence != 0).then(|| (self.presence, self.presence + presence::len_at(self.bytes(), self.presence) as usize))
+    }
     /// Its auxiliary index's bytes in its home, if it has one.
     pub fn aux_bytes(&self) -> Option<&[u8]> {
         (self.aux != 0).then(|| &self.bytes()[self.aux..self.home_end()])
     }
     /// Its presence's bytes in its home, if it has one.
     pub fn presence_bytes(&self) -> Option<&[u8]> {
-        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.home_end() } else { self.aux }])
+        (self.presence != 0).then(|| {
+            let end = if self.aux != 0 {
+                self.aux
+            } else if self.e != 0 {
+                self.presence + presence::len_at(self.bytes(), self.presence) as usize
+            } else {
+                self.home_end()
+            };
+            &self.bytes()[self.presence..end]
+        })
     }
     /// Its groups' first byte's address (a multiple of 64 where its home is at a cache line).
     pub fn groups_addr(&self) -> usize {
