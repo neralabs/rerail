@@ -39,7 +39,7 @@ impl P<'_> {
             return self.leaf(K::Identifier, field);
         }
         if t.kind == T::Op && !op::is_reserved(t.code) && t.code != op::ARROW {
-            return self.leaf(K::OperatorIdentifier, field);
+            return self.operator_identifier(field);
         }
         self.refuse()
     }
@@ -71,6 +71,17 @@ impl P<'_> {
         let n = self.open_field(K::Identifier, field);
         self.tk(K::TExtension)?;
         Ok(self.close(n))
+    }
+
+    /// `operator_identifier` (the rule, not an aliased infix/postfix operator): `*` wraps `TStar`.
+    pub(super) fn operator_identifier(&mut self, field: u8) -> R<u32> {
+        if self.tok().code == op::STAR {
+            let n = self.open_field(K::OperatorIdentifier, field);
+            self.tk(K::TStar)?;
+            Ok(self.close(n))
+        } else {
+            self.leaf(K::OperatorIdentifier, field)
+        }
     }
 
     // ---- Expressions.
@@ -560,7 +571,7 @@ impl P<'_> {
             T::Int | T::Float | T::Char | T::Str => self.literal(),
             T::Op if t.code == op::MINUS && matches!(self.kind_at(1), T::Int | T::Float) && self.adjacent(0) => self.literal(),
             T::Op if self.xml_ahead() => self.xml_expression(),
-            T::Op if !op::is_reserved(t.code) && t.code != op::ARROW => self.leaf(K::OperatorIdentifier, f::NONE),
+            T::Op if !op::is_reserved(t.code) && t.code != op::ARROW => self.operator_identifier(f::NONE),
             T::LParen => self.paren_expression(),
             T::LBrace => self.block_or_cases(),
             T::Quote => self.quote_expression(),

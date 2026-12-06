@@ -336,7 +336,7 @@ impl P<'_, '_> {
             T::Punct => matches!(self.byte(t.s), b';' | b')'),
             T::Word => {
                 let ws = self.words()?;
-                ws.iter().any(|&(_, k)| matches!(k, K::KeywordFrom | K::KeywordWhere | K::KeywordUnion | K::KeywordExcept | K::KeywordIntersect | K::KeywordOrder | K::KeywordLimit | K::KeywordGroup | K::KeywordInto))
+                ws.iter().any(|&(_, k)| matches!(k, K::KeywordFrom | K::KeywordWhere | K::KeywordUnion | K::KeywordExcept | K::KeywordIntersect | K::KeywordOrder | K::KeywordLimit | K::KeywordGroup | K::KeywordInto | K::KeywordFor))
             }
             _ => false,
         })

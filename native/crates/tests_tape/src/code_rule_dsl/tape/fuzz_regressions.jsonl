@@ -114,3 +114,10 @@
 {"id":"c-lean-bare-cr-before-preproc-arg","dialect":"c","issue":"c_lean skipped bare CR before preproc_arg where tree-sitter-c captures CR into preproc_arg","text":"#define N\r777\n"}
 {"id":"c-lean-top-level-seh-leave","dialect":"c","issue":"c_lean parsed __leave; at top level as seh_leave_statement even though _top_level_statement excludes SEH statements","text":"__leave;\n"}
 {"id":"c-lean-empty-decl-with-modifier","dialect":"c","issue":"c_lean emitted _empty_declaration with preceding modifier (__thiscall c;) instead of refusing","text":"__thiscall c;\n"}
+{"id":"scala-lean-whitespace-only-root-start","dialect":"scala","issue":"scala_lean closed compilation_unit with start 0 instead of first token/extra offset on whitespace-only input","text":"\n"}
+{"id":"scala-lean-star-operator-identifier-child","dialect":"scala","issue":"scala_lean emitted bare '*' operator_identifier as leaf instead of wrapping TStar child","text":"* "}
+{"id":"scala-lean-trailing-slash-operator","dialect":"scala","issue":"scala_lean op_end accepted multi-char operators ending in '/' like '/-/'","text":"/-/"}
+{"id":"scala-lean-empty-hex-literal","dialect":"scala","issue":"scala_lean lexed '0x' without hex digits as integer_literal instead of refusing","text":"0x?_"}
+{"id":"go-lean-labeled-stmt-across-newline","dialect":"go","issue":"go_lean parsed identifier followed by newline and ':' as LabeledStatement instead of enforcing ASI","text":"p:main\n\nin\n:main\n\nin\n\n"}
+{"id":"markdown-inline-lean-group-ltp-disagreement","dialect":"markdown-inline","issue":"markdown_inline_lean unioned LTP across '[' literal and link_text versions on '[_<'","text":"[_<"}
+{"id":"sql-lean-select-ends-before-for","dialect":"sql","issue":"sql_lean ends_select() missed KeywordFor so 'SELECT fOR' parsed fOR as a column identifier","text":"SELECT fOR \\M f());"}

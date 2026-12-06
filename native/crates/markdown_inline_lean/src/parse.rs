@@ -444,7 +444,7 @@ impl<'a> P<'a> {
                 }
                 if let Some(tok) = tok {
                     if ext & (x::LTW | x::LTP) != 0 {
-                        self.relex_risk(&now[a..z], &tok)?;
+                        self.relex_risk(&now[a..z], &tok, ext)?;
                     }
                     for v in &now[a..z] {
                         out.clear();
@@ -515,10 +515,24 @@ impl<'a> P<'a> {
     /// and an emphasis delimiter the scanner opened may close instead. Which readings it reduces
     /// apart depends on how its stacks merged, which this parser does not keep: a text where some
     /// version's emphasis would close on such a lexing is refused.
-    fn relex_risk(&self, vs: &[V], tok: &Tok) -> R<()> {
+    fn relex_risk(&self, vs: &[V], tok: &Tok, ext: u16) -> R<()> {
         let at = tok.s;
         if !matches!(self.src.get(at), Some(b'*' | b'_' | b'~')) {
             return Ok(());
+        }
+        // If versions in the same group disagree on LTW/LTP and an emphasis opener's scan depends
+        // on those flags (e.g. `[_<` where literal `[` sets LTP but `link_text`'s `[` does not),
+        // tree-sitter's per-version lexing diverges from the group union; refuse.
+        if vs.len() > 1 && matches!(tok.t, T::X(Ext::Open(_))) {
+            for v in vs {
+                let (_, vext) = valid(v);
+                if vext & (x::LTW | x::LTP) != ext & (x::LTW | x::LTP) {
+                    let mut sc = v.sc;
+                    if scan(self.src, &self.b, at, vext, &mut sc).ok().flatten().map(|(e, _)| T::X(e)) != Some(tok.t) {
+                        return Err(Refusal::Parse(at as u32));
+                    }
+                }
+            }
         }
         // After an image's merge with its reading as `!` and a link, the stack holds both
         // readings, and a reduction across them lexes again: an opener that needs the last

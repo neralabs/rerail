@@ -82,7 +82,7 @@ impl<'a> P<'a> {
 
     /// Whether a label ends the statement list ahead (`L:` before `}`).
     fn empty_label_ahead(&mut self) -> bool {
-        self.is_ident() && self.kind_at(1) == T::Colon && self.kind_at(2) == T::RBrace
+        self.is_ident() && self.kind_at(1) == T::Colon && self.peek_at(1).nl == NO_NL && self.kind_at(2) == T::RBrace
     }
 
     /// A statement in slot `s`.
@@ -154,7 +154,7 @@ impl<'a> P<'a> {
                     self.close(n);
                     return Ok(n);
                 }
-                _ if !reserved(t.word) && self.kind_at(1) == T::Colon => {
+                _ if !reserved(t.word) && self.kind_at(1) == T::Colon && self.peek_at(1).nl == NO_NL => {
                     let n = self.open_in(K::LabeledStatement, s);
                     self.leaf(K::LabelName, f::LABEL, C_NONE)?;
                     self.tk(K::LabeledStatement, K::TColon)?;

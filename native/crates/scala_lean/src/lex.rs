@@ -687,6 +687,9 @@ impl<'s> Lexer<'s> {
                 && !ch.is_alphanumeric() && !ch.is_whitespace() {
                     return Err(Refusal::Lex(e as u32));
                 }
+        if e > s + 1 && self.src[e - 1] == b'/' {
+            return Err(Refusal::Lex((e - 1) as u32));
+        }
         Ok(e)
     }
 
@@ -707,7 +710,7 @@ impl<'s> Lexer<'s> {
             }
         };
         let mut i = s;
-        if self.at(i) == b'0' && matches!(self.at(i + 1), b'x' | b'X') {
+        if self.at(i) == b'0' && matches!(self.at(i + 1), b'x' | b'X') && self.at(i + 2).is_ascii_hexdigit() {
             i += 2;
             loop {
                 i = swar::class_end(src, i, &HEX);

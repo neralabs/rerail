@@ -529,8 +529,9 @@ impl<'a> P<'a> {
             return Err(Refusal::Lex(t.start));
         }
         let end = self.src.len() as u32;
+        let first = self.t.extras.first().map_or(t.start, |x| x.1).min(if self.t.w.len() > 1 { self.t.w.start(1) } else { t.start });
         self.t.flush(end + 1);
-        self.t.close_root(root, 0, end);
+        self.t.close_root(root, first, end);
         Ok(())
     }
 
