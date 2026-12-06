@@ -98,7 +98,6 @@ pub mod calls;
 pub mod prepared;
 pub use rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::maintain;
 pub mod retain;
-pub mod w_references;
 pub use rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::keptstats;
 pub mod input_delta;
 pub use inputs::parameters as input_parameters;
@@ -3712,19 +3711,6 @@ fn run_observed_within(
         _ => None,
     };
     let memoised = memo.is_some() && t.is_none() && unlocated.is_empty() && !reads_declared && std::env::var("RERAIL_CORPUS_MEMO").map_or(true, |v| v != "off") && options.get("memo").and_then(|v| v.as_str()) != Some("off");
-    // W's reference graph, for a program that reads it from W's Rust (`python/references_w.rerail`): its Python files
-    // summarized as their documents are built, linked once they all are, and bound for the cross-file part
-    // (`w_references`). Not memoised: the graph needs every file's tape, which a memo hit does not build.
-    let w_graph = if label == "python" {
-        let paths: Vec<String> = docs.iter().map(|(_, p)| p.clone()).filter(|p| !text_document(root, p, label)).collect();
-        w_references::Files::new(&head_settings, &read, &paths)?
-    } else {
-        None
-    };
-    // Its entries are still written: the program's run reads the stage's (decision 0734), and a stage reading W's graph
-    // otherwise left the program to derive every relation and build every document again. It reads none: W's graph
-    // needs every file's tape, which a hit does not build, so every file is evaluated.
-    let memo_reads = w_graph.is_none();
     crate::code_rule_dsl::logic::profile::decision("per-file memo", || match (&located, memoised) {
         (_, true) => format!("each file's file-local rows are memoised under its content, path and the run's plan; {} relations given a document column", located.as_ref().map_or(0, Vec::len)),
         (Err(blocked), _) => format!("{}: off: rows of {blocked:?} name no document", phases::current().as_deref().unwrap_or("the program")),
@@ -4133,8 +4119,6 @@ fn run_observed_within(
         // file-local part reads (`tsx/node-resolve.rerail`'s `spec_resolved`, read at the target of the file that names
         // it, decision 0677): bound once in the run's database, measured for every chunk (`repository_stats`). Not a
         // chunk's own values, nor an answer of the world, which the chunk and the cross part make.
-        // W's reference graph's relations (`w_references`) are bound so too, empty, for what plans before the documents
-        // are built; the graph's rows replace them in the cross-file part once they are (below).
         let local_own: Vec<String> = local_f
             .inputs()
             .filter(|rel| !crate::code_rule_dsl::typing::file_local::CHUNK_VALUES.contains(rel) && !crate::code_rule_dsl::logic::rr::WORLD.iter().any(|(r, _)| r == rel))
@@ -4471,7 +4455,7 @@ fn run_observed_within(
     // Without a session, the tape cache's memo keeps them: read from the blob the last run of this plan wrote.
     // Kept with no base relation too (decision 0727: the cross part reads none): the keeper's counted files are what
     // the kept route knows an unchanged file by, a hit then read for its outputs alone (decision 0117 step 1).
-    let keeping = memoised && memo_reads && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
+    let keeping = memoised && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
     // The space's last program (`memo::last_program`) is this run's already: "none" is marked only before the run's
     // first entry is written, and the program again at its end only then. A run that writes no entry writes neither
     // (decision 0250; the run after a cold one wrote both).
@@ -4574,7 +4558,6 @@ fn run_observed_within(
     // lookups & decodes with mmap'd `docs.blk` + `out-*.blk` + `probe-*.blk`.
     let memo_layer_enabled = durable.is_some()
         && memoised
-        && memo_reads
         && call_reads.is_empty()
         && !memo_tree_stats
         && !embedded
@@ -4699,7 +4682,7 @@ fn run_observed_within(
         use sha2::{Digest as _, Sha256};
         // Inside the waves (a load's files), the store is not read (decision 0104): each file is new to the run, its
         // source and tape handed to the writer as it is parsed.
-        let reading = memo_reads && !crate::code_rule_dsl::logic::profile::inside_waves();
+        let reading = !crate::code_rule_dsl::logic::profile::inside_waves();
         // The run on each item's thread (`run_state::Carry`, decision 0442): a stolen item's span and work counts are
         // its run's. Without it a pool thread that took one read the profile outside any run and aborted.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
@@ -4960,10 +4943,8 @@ fn run_observed_within(
                 }));
             }
             // A file the index knew, read again because its entry was missing, is not looked up a second time. In
-            // the waves every content is looked up by its digest, in the frames held in memory (decision 0104). A run
-            // that reads no entry (`memo_reads`: W's reference graph, which needs every file built) finds none here
-            // either: found by its digest, a file was a hit, never built, and the graph had no file of it.
-            if memoised && memo_reads {
+            // the waves every content is looked up by its digest, in the frames held in memory (decision 0104).
+            if memoised {
                 let asked: Vector<usize> = (0..rest.len()).filter(|r| contents[*r].is_some() && !(known[rest[*r]].is_some() && known[rest[*r]] == contents[*r].and_then(memo::Content::stored))).collect();
                 // A file read because its stat could not be trusted (git's racy rule, `RACY_NS`: written just before
                 // the last run recorded it) whose content is the one the keeper counted: its outputs alone, as a file
@@ -5692,7 +5673,7 @@ fn run_observed_within(
             ),
             None if memo_layer_enabled => format!("no prior layer loaded ({} docs, kept_route={kept_route}); will persist snapshot at end of run", docs.len()),
             None => format!(
-                "disabled (durable={} memoised={memoised} memo_reads={memo_reads} call_reads={} tree_stats={memo_tree_stats} stored={} shared={})",
+                "disabled (durable={} memoised={memoised} call_reads={} tree_stats={memo_tree_stats} stored={} shared={})",
                 durable.is_some(),
                 call_reads.len(),
                 stored.len(),
@@ -5738,7 +5719,7 @@ fn run_observed_within(
         // the files looked up already (decision 0104: read before the first wave). When `loading.is_none()`, waves
         // cannot load any file outside `docs`, so admitting extra entries is unused.
         let (entries, entry_bytes, _) = match memo {
-            Some(memo::Memo::Stored(_)) if memoised && memo_reads && (loading.is_some() || embedded) => {
+            Some(memo::Memo::Stored(_)) if memoised && (loading.is_some() || embedded) => {
                 let _s = crate::code_rule_dsl::logic::profile::span(|| "the memo entries the waves may look up, admitted".into());
                 let looked: std::collections::HashSet<&str> = docs.iter().map(|(_, p)| world::store_path(p)).collect();
                 store.admit_memo_entries(&crate::content_store::local_space(&memo::plan_digest(&memo_program)), &looked, &|b| memo::hold(store, b.iter().copied())).map_err(|e| Error::Plan(e.to_string()))?
@@ -6067,7 +6048,7 @@ fn run_observed_within(
         });
     }
     let chunk_matchers = { let _s = crate::code_rule_dsl::logic::profile::span(|| "the chunks' matchers, compiled".into()); matchers::compiled(matchers, &demand, &ProgramFields::policies(head)).map_err(Error::Plan)? };
-    let keep_tapes = !chunk_matchers.is_empty() || read.iter().any(|rel| syntax::taped(rel)) || w_graph.is_some();
+    let keep_tapes = !chunk_matchers.is_empty() || read.iter().any(|rel| syntax::taped(rel));
     if !chunk_matchers.is_empty() {
         crate::code_rule_dsl::logic::profile::decision("ast matchers (decision 0106)", || format!("{} matchers run by the transducer over each chunk's tapes", chunk_matchers.len()));
     }
@@ -6292,12 +6273,6 @@ fn run_observed_within(
         };
         let (facts, tape, digest) = held.as_ref();
         let tape = tape.as_ref();
-        if let Some(w) = &w_graph
-            && own == "python"
-        {
-            let doc = tape.ok_or_else(|| Error::Plan(format!("{path}: no tape for W's reference graph")))?;
-            w.add(path, &file.source, facts, doc)?;
-        }
         // The tape, in the file's context: kept only for a program that reads W's values, f-string trees or string
         // annotations off it, or runs matchers over it (decision 0106).
         let tape = tape.cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
@@ -7634,8 +7609,6 @@ fn run_observed_within(
     // What the run wrote before its waves is a wave: the combined program, the prepared sources, the plan holds.
     crate::content_store::write_back::end_wave(crate::content_store::write_back::Boundary::Before);
     drop(psec.take());
-    // W's reference graph's relations (`w_references`), linked inside the scope once every file is built.
-    let mut w_relations: Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)> = Vec::new();
     let worker_cpu = crate::threads::scope(|jobs| -> Result<((f64, f64), (f64, f64), Vec<crate::content_store::SourceId>, Vector<[u8; 32]>)> {
     // The main thread's error or end stops the builder: no job it starts after is left running.
     let _stop = Stopper(&builder.stopped);
@@ -8687,13 +8660,6 @@ fn run_observed_within(
         got
     };
     drain(&mut process, true)?;
-    // W's reference graph (`w_references`), every file built: linked once, read by the cone of requests (below) and the
-    // cross-file part, each in place of the empty binding the repository gave its relations.
-    if let Some(w) = &w_graph {
-        let intern = |values: &[&str]| -> Result<Vec<i64>> { Ok(store.intern_atoms(values).map_err(|e| Error::Plan(e.to_string()))?.iter().map(|&a| i64::from(a)).collect()) };
-        w_relations = w.relations(&intern, &read)?.into_iter().map(|(rel, columns, values)| (rel.to_owned(), crate::code_rule_dsl::logic::native::component::columns_source(columns, values, rerail_blocks::order::Order::on(0, &[])))).collect();
-    }
-    let w_relations = &w_relations;
     // The chunks' connections are closed beside the run once the loads' chunks are evaluated too: what follows runs
     // on the run's.
     let close_workers = || for (wdb, wmodules) in std::mem::take(&mut *worker_conns.lock()) {
@@ -8739,17 +8705,13 @@ fn run_observed_within(
             .map(|a| load.rel_name(a.rel()).to_owned())
             .collect::<BTreeSet<String>>()
             .into_iter()
-            .filter(|r| phased.contains_key(r) || w_relations.iter().any(|(w, _)| w == r))
-            .map(|r| match w_relations.iter().find(|(w, _)| *w == r) {
-                // W's reference graph, as the cross-file part binds it.
-                Some((_, source)) => Ok((r.clone(), Arc::clone(source))),
-                None => {
-                    let types = head.columns_of(&r).expect("a phase's export the program declares");
-                    if let Some(block) = phased_blocks.get(&r).filter(|b| b.arity() == types.len()) {
-                        Ok((r.clone(), block.source((0..types.len()).map(|c| format!("c{c}")).collect())))
-                    } else {
-                        Ok((r.clone(), atoms_source(store, &types, phased[&r].iter())?))
-                    }
+            .filter(|r| phased.contains_key(r))
+            .map(|r| {
+                let types = head.columns_of(&r).expect("a phase's export the program declares");
+                if let Some(block) = phased_blocks.get(&r).filter(|b| b.arity() == types.len()) {
+                    Ok((r.clone(), block.source((0..types.len()).map(|c| format!("c{c}")).collect())))
+                } else {
+                    Ok((r.clone(), atoms_source(store, &types, phased[&r].iter())?))
                 }
             })
             .collect::<Result<_>>()?;
@@ -11064,16 +11026,6 @@ fn run_observed_within(
         cross_stats.probed_by(&rel, source.as_ref(), true);
         cross_inputs.push((rel.clone(), Arc::clone(&source)));
         modules.bind(db, &rel, source)?;
-    }
-    // W's reference graph (`w_relations`), in place of the empty binding the repository gave its relations, measured
-    // for the cross-file part's plan.
-    for (rel, source) in &w_relations {
-        cross_stats.measured(rel, syntax::statistics(source.as_ref()).into_iter().map(|(c, rows, ndv, sq, sqd)| (c, [rows, ndv, sq, sqd])), []);
-        match cross_inputs.iter_mut().find(|(r, _)| r == rel) {
-            Some((_, held)) => *held = Arc::clone(source),
-            None => cross_inputs.push((rel.clone(), Arc::clone(source))),
-        }
-        modules.bind(db, rel, Arc::clone(source))?;
     }
     // One fixpoint (no bounded rounds) reads each export from `x` when its first reader runs and drops it, and each
     // base relation held for it, after its last; rounds read them all, every round. A session's run keeps its

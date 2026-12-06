@@ -110,12 +110,21 @@ pub struct Compiled {
     _module: cranelift_jit::JITModule,
     pub entry: Entry,
     pub width: u32,
-    /// Whether its SIMD groups run as chunks of `width` lanes (a cross-lane kernel below 32 lanes): the kernel's
-    /// code a loop over the chunks in each region between its exchanges (`Cg::split`).
+    /// The SIMD group width (`1, 2, 4, 8, 16, 32`) this specialization was compiled for: launches with
+    /// `threads <= sg_lanes` run without dead lanes past `sg_lanes` and without chunking when `width == sg_lanes`.
+    pub sg_lanes: u32,
+    /// Whether the kernel's entry reads any frame-addressed slot (`O::FrameAddr`): false means all parameters are
+    /// read directly from `sg.args` (`argv`), so the runtime skips per-workgroup 32-lane `fill()` into `sg.frame`.
+    pub needs_frame_params: bool,
+    /// Whether its SIMD groups run as chunks of `width` lanes (a cross-lane kernel below `sg_lanes` lanes): the
+    /// kernel's code a loop over the chunks in each region between its exchanges (`Cg::split`).
     pub chunked: bool,
     /// Whether its SIMD groups wait for each other (a barrier, a poll): the runtime runs them as fibers then, and
     /// else calls each SIMD group's code in turn.
     pub waits: bool,
+    /// Whether the kernel polls another threadgroup's progress (`Yield`): only yielding kernels require co-scheduled
+    /// resident groups; barrier-only kernels have independent threadgroups and fan out across CPU cores.
+    pub yields: bool,
     /// Each function's machine code as text (`compile_listed`; the kernel's for a chunk whose lanes all run last),
     /// else none.
     pub listing: Vec<String>,
@@ -271,46 +280,57 @@ fn width_mask(m: M) -> i64 {
 /// cross-lane operation below 32 lanes runs its SIMD groups as chunks (`Compiled::chunked`); one that calls a function
 /// with one runs at 32 lanes only.
 pub fn compile(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
-    compile_with(ssa, name, w, places, false)
+    compile_with(ssa, name, w, 32, places, false)
+}
+
+/// `compile`, specialized for a SIMD group of at most `sg_lanes` lanes (`1, 2, 4, 8, 16, 32`):
+/// launches with `threads <= sg_lanes` never compile wider than `sg_lanes`, and cross-lane kernels with
+/// `w == sg_lanes` run directly in registers with `chunked = false`.
+pub fn compile_sg(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
+    compile_with(ssa, name, w, sg_lanes, places, false)
 }
 
 /// `compile`, with each function's machine code as text (`Compiled::listing`): for tests of the code's shape.
 #[cfg(feature = "test-hooks")]
 pub fn compile_listed(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
-    compile_with(ssa, name, w, places, true)
+    compile_with(ssa, name, w, 32, places, true)
 }
 
-fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) -> R<(Compiled, Option<Vec<u8>>)> {
+fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, listed: bool) -> R<(Compiled, Option<Vec<u8>>)> {
+    let sg_lanes = sg_lanes.clamp(1, 32).next_power_of_two();
     let w = if w == 0 {
         let ps = crate::pressure::of(ssa);
         let files = crate::pressure::Files::host();
-        let w = crate::pressure::width(&ps, files);
+        let w = crate::pressure::width_for(&ps, files, sg_lanes);
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
             let row: Vec<String> = crate::pressure::WIDTHS
                 .iter()
                 .enumerate()
+                .filter(|&(_, &ww)| ww <= sg_lanes)
                 .map(|(k, &w)| {
                     let (v, i) = ps.iter().fold((0, 0), |(v, i), p| (v.max(p.at[k].vec + p.at[k].float), i.max(p.at[k].int)));
-                    format!("w{w} {v}v {i}i {:.1}", crate::pressure::lane_cost(&ps, k, files))
+                    format!("w{w} {v}v {i}i {:.1}", crate::pressure::lane_cost_for(&ps, k, files, sg_lanes))
                 })
                 .collect();
             let ops: Vec<String> = ps.iter().map(|p| format!("{:.0} lanes {:.0} each {:.0} bytes {:.0} other", p.lanes, p.scalar, p.bytes, p.other)).collect();
-            eprintln!("PRESSURE {name}: {} -> w{w} ({})", row.join(", "), ops.join("; "));
+            eprintln!("PRESSURE {name} (sg={sg_lanes}): {} -> w{w} ({})", row.join(", "), ops.join("; "));
         }
         // The chunks of a SIMD group take turns at the kernel's own exchanges, not at its callees'.
-        if ssa.funcs[1..].iter().any(|f| f.cross) { 32 } else { w }
+        if ssa.funcs[1..].iter().any(|f| f.cross) { sg_lanes } else { w }
     } else {
-        w
+        w.min(sg_lanes)
     };
     if !matches!(w, 1 | 2 | 4 | 8 | 16 | 32) {
         return Err(Error(format!("{name}: a width of {w} lanes")));
     }
-    let chunked = ssa.funcs[0].cross && w < 32;
+    let chunked = ssa.funcs[0].cross && w < sg_lanes;
     let r = Regs { w, bits: if wide_registers(w) { 256 } else { 128 } };
     if chunked && let Some(f) = ssa.funcs[1..].iter().find(|f| f.cross) {
-        return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at 32 lanes, not {w}", f.name)));
+        return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at {sg_lanes} lanes, not {w}", f.name)));
     }
+    let needs_frame_params = ssa.funcs[0].insts.iter().any(|i| i.op == O::FrameAddr);
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
+    let yields = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Yield)));
     // Which functions may fail the SIMD group (integer div/rem by 0, `Agree`, or transitively calling one that may):
     // calls to non-faulting callees skip `check_failed` and avoid splitting basic blocks at every helper call.
     let mut can_fail: Vec<bool> = ssa
@@ -353,7 +373,13 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     let mut ctx = module.make_context();
     // The kernel's function again for a chunk whose lanes all run (`Cg::full`), after the SSA's functions.
     let full_id = module.declare_function("full", Linkage::Local, &sigs[0]).map_err(|e| Error(format!("{name}: {e}")))?;
-    let mut kept = Some(Kept::new(w | u32::from(chunked) << 16 | u32::from(waits) << 17, ssa.funcs.len() + 2));
+    let wc = w
+        | u32::from(chunked) << 16
+        | u32::from(waits) << 17
+        | u32::from(yields) << 18
+        | u32::from(needs_frame_params) << 19
+        | (sg_lanes & 0x3f) << 20;
+    let mut kept = Some(Kept::new(wc, ssa.funcs.len() + 2));
     // A development hook: each machine instruction's SSA value, to the file `RERAIL_UKL_VEC_CL_MAP` names (appended),
     // for a profile of the compiled code: `start end kernel function value operation`.
     let map = std::env::var("RERAIL_UKL_VEC_CL_MAP").ok();
@@ -380,7 +406,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             let mut local_fbc = FunctionBuilderContext::new();
             {
                 let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
-                let mut g = Cg::new(b, ssa, f, *k == 0, r, places, cc, Vec::new(), &can_fail);
+                let mut g = Cg::new(b, ssa, f, *k == 0, r, sg_lanes, places, cc, Vec::new(), &can_fail);
                 g.full = *full;
                 if chunked && *k == 0 {
                     g.chunked = true;
@@ -442,7 +468,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             {
                 let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
                 let refs = Vec::new();
-                let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs, &can_fail);
+                let mut g = Cg::new(b, ssa, f, k == 0, r, sg_lanes, places, cc, refs, &can_fail);
                 g.full = full;
                 if chunked && k == 0 {
                     g.chunked = true;
@@ -487,7 +513,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
         let kernel = module.declare_func_in_func(ids[0], b.func);
         let full = module.declare_func_in_func(full_id, b.func);
-        entry(&mut b, kernel, full, r, chunked, places);
+        entry(&mut b, kernel, full, r, sg_lanes, chunked, places);
         b.seal_all_blocks();
         b.finalize();
     }
@@ -537,7 +563,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             let _ = fh.write_all(out.as_bytes());
         }
     }
-    Ok((Compiled { _module: module, entry, width: w, chunked, waits, listing }, kept.map(|k| k.out)))
+    Ok((Compiled { _module: module, entry, width: w, sg_lanes, needs_frame_params, chunked, waits, yields, listing }, kept.map(|k| k.out)))
 }
 
 /// What the compiled code is: the host's target and features, and the compiler's own source (the SSA's, its
@@ -558,7 +584,7 @@ pub fn host() -> String {
 }
 
 /// The kept form's first bytes, and its version.
-const KEPT: &[u8; 8] = b"UKLCL002";
+const KEPT: &[u8; 8] = b"UKLCL005";
 
 /// The relocations a kept form holds: a call of another of its functions, each target's.
 const RELOCS: [cranelift_codegen::binemit::Reloc; 10] = {
@@ -617,7 +643,14 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
     }
     let u32_of = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
     let wc = u32_of(take(4)?);
-    let (w, chunked, waits) = (wc & 0xffff, wc >> 16 & 1 == 1, wc >> 17 & 1 == 1);
+    let (w, chunked, waits, yields, needs_frame_params, sg_lanes) = (
+        wc & 0xffff,
+        wc >> 16 & 1 == 1,
+        wc >> 17 & 1 == 1,
+        wc >> 18 & 1 == 1,
+        wc >> 19 & 1 == 1,
+        ((wc >> 20) & 0x3f).clamp(1, 32),
+    );
     let n = u32_of(take(4)?) as usize;
     if n == 0 {
         return None;
@@ -650,7 +683,7 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
     module.finalize_definitions().ok()?;
     // SAFETY: the kept form's last function is its entry, of `Entry`'s signature.
     let entry = unsafe { std::mem::transmute::<*const u8, Entry>(module.get_finalized_function(*ids.last()?)) };
-    Some(Compiled { _module: module, entry, width: w, chunked, waits, listing: Vec::new() })
+    Some(Compiled { _module: module, entry, width: w, sg_lanes, needs_frame_params, chunked, waits, yields, listing: Vec::new() })
 }
 
 /// The address space a kernel's code is in: one arena, so a call of one of its functions by another is in a direct
@@ -786,7 +819,7 @@ fn push_shape(to: &mut Vec<AbiParam>, m: M, sh: Shape, r: Regs) {
 /// The entry's body: for each chunk of `w` lanes, its lanes of the SIMD group's (`live`), the kernel's function
 /// called if it has one; `chunked`, the kernel's function once, which runs the chunks itself (`Cg::split`): the full
 /// one where every lane of the SIMD group runs.
-fn entry(b: &mut FunctionBuilder, kernel: ir::FuncRef, full: ir::FuncRef, r: Regs, chunked: bool, pl: &Places) {
+fn entry(b: &mut FunctionBuilder, kernel: ir::FuncRef, full: ir::FuncRef, r: Regs, sg_lanes: u32, chunked: bool, pl: &Places) {
     let w = r.w;
     let e = b.create_block();
     b.append_block_params_for_function_params(e);
@@ -797,7 +830,8 @@ fn entry(b: &mut FunctionBuilder, kernel: ir::FuncRef, full: ir::FuncRef, r: Reg
     if chunked {
         // Its first lane and its mask parameters unread: each chunk's are the function's own.
         let zero = b.ins().iconst(I64, 0);
-        let is_full = b.ins().icmp_imm(IntCC::Equal, live, 0xffff_ffff);
+        let all_sg = if sg_lanes == 32 { 0xffff_ffff } else { (1i64 << sg_lanes) - 1 };
+        let is_full = b.ins().icmp_imm(IntCC::Equal, live, all_sg);
         let (fb, pb, join) = (b.create_block(), b.create_block(), b.create_block());
         b.ins().brif(is_full, fb, &[], pb, &[]);
         for (blk, f) in [(fb, full), (pb, kernel)] {
@@ -809,6 +843,19 @@ fn entry(b: &mut FunctionBuilder, kernel: ir::FuncRef, full: ir::FuncRef, r: Reg
             b.ins().jump(join, &[]);
         }
         b.switch_to_block(join);
+        b.ins().return_(&[]);
+        return;
+    }
+    if w == sg_lanes {
+        // Single chunk covering the entire SIMD group: zero loop overhead.
+        let zero = b.ins().iconst(I64, 0);
+        let bits = if w == 32 { live } else { b.ins().band_imm(live, (1i64 << w) - 1) };
+        let (body, done) = (b.create_block(), b.create_block());
+        b.ins().brif(bits, body, &[], done, &[]);
+        b.switch_to_block(body);
+        call_kernel(b, kernel, full, bits, r, sg, fp, zero);
+        b.ins().jump(done, &[]);
+        b.switch_to_block(done);
         b.ins().return_(&[]);
         return;
     }
@@ -829,7 +876,7 @@ fn entry(b: &mut FunctionBuilder, kernel: ir::FuncRef, full: ir::FuncRef, r: Reg
     b.ins().jump(next, &[]);
     b.switch_to_block(next);
     let l = b.ins().iadd_imm(lane0, i64::from(w));
-    let more = b.ins().icmp_imm(IntCC::UnsignedLessThan, l, 32);
+    let more = b.ins().icmp_imm(IntCC::UnsignedLessThan, l, i64::from(sg_lanes));
     b.ins().brif(more, head, &[BlockArg::Value(l)], done, &[]);
     b.switch_to_block(done);
     b.ins().return_(&[]);
@@ -975,6 +1022,7 @@ struct Cg<'a, 'b> {
     f: &'a Func,
     kernel: bool,
     w: u32,
+    sg_lanes: u32,
     /// Its registers (`w`, and their bits).
     r: Regs,
     pl: &'a Places,
@@ -1083,7 +1131,7 @@ struct Cg<'a, 'b> {
 
 impl<'a, 'b> Cg<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
-    fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, r: Regs, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>, can_fail: &'a [bool]) -> Self {
+    fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, r: Regs, sg_lanes: u32, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>, can_fail: &'a [bool]) -> Self {
         let w = r.w;
         // The lanes it runs under: its entry's, or every lane (the kernel's all-lanes function, `Ssa::full`).
         let entry_v = (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::Entry).or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes)).unwrap_or(NONE);
@@ -1094,6 +1142,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             f,
             kernel,
             w,
+            sg_lanes,
             r,
             pl,
             cc,
@@ -1187,7 +1236,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.fp = ps[1];
         self.env = self.b.ins().load(I64, mf(), self.sg, self.pl.env);
         // A SIMD group of 32 lanes at 32 is one chunk, its first lane 0.
-        self.lane0 = if w == 32 { self.b.ins().iconst(I64, 0) } else { ps[2] };
+        self.lane0 = if w == self.sg_lanes && !self.chunked { self.b.ins().iconst(I64, 0) } else { ps[2] };
         let mp = self.r.mask_parts();
         if self.full {
             // Every lane of the chunk: as `mask_of_bits` of all its lanes' bits.
@@ -1784,7 +1833,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.b.switch_to_block(next);
         let c = self.b.block_params(next)[0];
         let c1 = self.b.ins().iadd_imm(c, 1);
-        let more = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, c1, i64::from(32 / w));
+        let more = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, c1, i64::from(self.sg_lanes / w));
         self.b.ins().brif(more, each, &[BlockArg::Value(c1)], end, &[]);
         self.b.switch_to_block(end);
         let nx = self.b.ins().stack_load(I32, st, 4);
@@ -1966,7 +2015,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             None => {
                 let o = self.save_size as i32;
-                self.save_size += self.r.bytes() as u32 * n * (32 / self.w);
+                self.save_size += self.r.bytes() as u32 * n * (self.sg_lanes / self.w);
                 self.saved.insert(v, (o, kind, tys));
                 o
             }
@@ -4272,7 +4321,9 @@ impl<'a, 'b> Cg<'a, 'b> {
         let per = self.r.lanes_of(m);
         // A lane of the register's lane type: loaded into its vector (`load_lane`), in order with the other loads,
         // its first lane's splat (`ld1r`); no lane's value held apart from the vector (decision 0756).
-        if matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg() && t.lane_bits() == 8 * m.bytes() {
+        // Cranelift's x64 ISLE backend does not implement `load_lane` for float vectors (`F32X4`/`F64X2`), so keep
+        // float loads on `load` + `insertlane` on non-aarch64 targets.
+        if matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg() && (!m.float() || cfg!(target_arch = "aarch64")) && t.lane_bits() == 8 * m.bytes() {
             let lt = t.lane_type();
             return (0..n as u32)
                 .map(|p| {
@@ -4746,6 +4797,32 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let one = self.b.ins().iconst(ty, 1);
                 self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, one)
             }
+            Builtin::LocalAtomicAdd => {
+                let xv = to_ty(&mut self.b, x);
+                let o = self.b.ins().load(ty, af, ptr, 0);
+                let n = self.b.ins().iadd(o, xv);
+                self.b.ins().store(af, n, ptr, 0);
+                o
+            }
+            Builtin::LocalAtomicSub => {
+                let xv = to_ty(&mut self.b, x);
+                let o = self.b.ins().load(ty, af, ptr, 0);
+                let n = self.b.ins().isub(o, xv);
+                self.b.ins().store(af, n, ptr, 0);
+                o
+            }
+            Builtin::LocalAtomicInc => {
+                let o = self.b.ins().load(ty, af, ptr, 0);
+                let n = self.b.ins().iadd_imm(o, 1);
+                self.b.ins().store(af, n, ptr, 0);
+                o
+            }
+            Builtin::LocalAtomicDec => {
+                let o = self.b.ins().load(ty, af, ptr, 0);
+                let n = self.b.ins().iadd_imm(o, -1);
+                self.b.ins().store(af, n, ptr, 0);
+                o
+            }
             Builtin::AtomicMin => {
                 let xv = to_ty(&mut self.b, x);
                 let op = if m.signed() { ir::AtomicRmwOp::Smin } else { ir::AtomicRmwOp::Umin };
@@ -5048,10 +5125,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             O::Any if self.lane_test(i.a).is_some() => {
                 // Whether lane `u` is in the chunk: `u - lane0 < w`.
                 let uv = self.lane_test(i.a).expect("a lane's test");
-                if self.w == 32 {
-                    // A SIMD group's one chunk: a lane under 32 runs.
+                if self.w == self.sg_lanes && !self.chunked {
+                    // A SIMD group's one chunk: a lane under `sg_lanes` runs.
                     if let Some(k) = self.konst(uv) {
-                        return Ok(Rp::U(self.b.ins().iconst(I64, i64::from(k < 32))));
+                        return Ok(Rp::U(self.b.ins().iconst(I64, i64::from(k < u64::from(self.sg_lanes)))));
                     }
                 }
                 let u = self.u(uv);
@@ -5254,6 +5331,15 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::L((0..pa.len()).map(|p| self.b.ins().fma(pa[p], pb[p], pc[p])).collect())
                 }
             }
+            O::LaneOp if Builtin::of(u32::from(i.sub)) == Builtin::Sqrt => {
+                if i.shape == Shape::Uniform {
+                    let a = self.u(i.a);
+                    Rp::U(self.b.ins().sqrt(a))
+                } else {
+                    let pa = self.lanes(i.a, m);
+                    Rp::L((0..pa.len()).map(|p| self.b.ins().sqrt(pa[p])).collect())
+                }
+            }
             O::LaneOp => {
                 let bi = Builtin::of(u32::from(i.sub));
                 let from = M(i.c);
@@ -5323,6 +5409,8 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let l0 = if self.chunked { Some(self.b.ins().ireduce(I32, self.lane0)) } else { None };
                 let size = if wide(m) { 8 } else { 4 };
                 let (_, lt) = Regs::ONE.parts(m);
+                let lim = if self.chunked { self.sg_lanes } else { w };
+                let lim_mask = i64::from(lim - 1);
                 let mut out = Vec::new();
                 for l in 0..w {
                     let idx = self.extract(&pl, M::U32, l);
@@ -5332,21 +5420,25 @@ impl<'a, 'b> Cg<'a, 'b> {
                         None => self.b.ins().iconst(I32, i64::from(l)),
                     };
                     let (src, inrange, keep) = match bi {
-                        Builtin::SubGroupShuffle => (self.b.ins().band_imm(idx, 31), None, false),
+                        Builtin::SubGroupShuffle => {
+                            let ok = (lim < 32).then(|| self.b.ins().icmp_imm(IntCC::UnsignedLessThan, idx, i64::from(lim)));
+                            (self.b.ins().band_imm(idx, lim_mask), ok, false)
+                        }
                         Builtin::SubGroupShuffleXor => {
                             let s = self.b.ins().bxor(lv, idx);
-                            (self.b.ins().band_imm(s, 31), None, false)
+                            let ok = (lim < 32).then(|| self.b.ins().icmp_imm(IntCC::UnsignedLessThan, s, i64::from(lim)));
+                            (self.b.ins().band_imm(s, lim_mask), ok, false)
                         }
                         Builtin::SubGroupShuffleUp => {
                             let ok = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, idx, lv);
                             let s = self.b.ins().isub(lv, idx);
-                            let s = self.b.ins().band_imm(s, 31);
+                            let s = self.b.ins().band_imm(s, lim_mask);
                             (s, Some(ok), true)
                         }
                         _ => {
                             let s = self.b.ins().iadd(lv, idx);
-                            let ok = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, s, 32);
-                            let s = self.b.ins().band_imm(s, 31);
+                            let ok = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, s, i64::from(lim));
+                            let s = self.b.ins().band_imm(s, lim_mask);
                             (s, Some(ok), true)
                         }
                     };
@@ -5386,7 +5478,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                     let word = self.b.ins().load(I32, mf(), at, XWORD);
                     let size = if wide(m) { 8 } else { 4 };
                     let (_, lt) = Regs::ONE.parts(m);
-                    Rp::U(self.fold(bi, m, 32, &mut |g, l| {
+                    Rp::U(self.fold(bi, m, self.sg_lanes, &mut |g, l| {
                         let on = g.b.ins().ushr_imm(word, i64::from(l));
                         let on = g.b.ins().band_imm(on, 1);
                         let on = g.b.ins().icmp_imm(IntCC::NotEqual, on, 0);
@@ -5403,7 +5495,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                 // minimum, a maximum) at one address the lanes' combination and one atomic, as written by hand.
                 let unread = self.nuse[x as usize] == 0;
                 let combined = match bi {
-                    Builtin::AtomicAdd => Some(Builtin::SubGroupReduceAdd),
+                    Builtin::AtomicAdd | Builtin::LocalAtomicAdd => Some(Builtin::SubGroupReduceAdd),
                     Builtin::AtomicMin => Some(Builtin::SubGroupReduceMin),
                     Builtin::AtomicMax => Some(Builtin::SubGroupReduceMax),
                     _ => None,
