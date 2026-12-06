@@ -514,6 +514,15 @@ impl<'s, 'b> P<'s, 'b> {
         }
     }
 
+    /// Whether any unflushed comment starts in `from..to` (inside a multi-token literal span).
+    #[inline]
+    pub(super) fn has_extra_in(&self, from: usize, to: usize) -> bool {
+        self.extras[self.flushed..].iter().any(|&(_, s, _)| {
+            let s = s as usize;
+            s >= from && s < to
+        })
+    }
+
     /// The program, the root: open before anything is read. Its span is from its first child or
     /// comment (the text's end where it has none) to the text's end; the comments before its first
     /// statement and after its last are its own.

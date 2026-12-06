@@ -295,6 +295,12 @@ impl<'a> P<'a> {
                     }
                 }
                 T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq => {
+                    // Inside `_expr_hack_at_ternary_binary_suffix`, `directly_assignable_expression`
+                    // (prec 0) beats the hack's reduction (prec -2), shifting `=` inside the hack;
+                    // refuse so `+w+&c= ser` doesn't attach `=` to the outer expression.
+                    if cx.hack {
+                        return self.refuse();
+                    }
                     // In `try`'s operand: a `try_expression` is never assignable.
                     if !cx.shifts(-3) && cx.stop != 1 {
                         return Ok(());
@@ -625,7 +631,7 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::AS | w::ASYNC | w::CASE | w::DEFAULT | w::DO | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
+                        w::AS | w::IS | w::ASYNC | w::CASE | w::DEFAULT | w::DO | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
                             return self.refuse();
                         }
                         w::UNSAFE if !self.peek_at(1).nl && matches!(self.kind_at(1), T::Name | T::LParen | T::Int | T::Str | T::LBracket) => {
@@ -636,7 +642,28 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::CONSUME | w::COPY | w::EACH | w::REPEAT | w::UNSAFE | w::DISCARD if self.kind_at(1) == T::Name && !self.peek_at(1).nl => {
+                        w::EACH | w::REPEAT
+                            if !self.peek_at(1).nl
+                                && !matches!(
+                                    self.kind_at(1),
+                                    T::Eof
+                                        | T::Semi
+                                        | T::RParen
+                                        | T::RBracket
+                                        | T::RBrace
+                                        | T::Comma
+                                        | T::Colon
+                                        | T::Eq
+                                        | T::PlusEq
+                                        | T::MinusEq
+                                        | T::StarEq
+                                        | T::SlashEq
+                                        | T::PercentEq
+                                ) =>
+                        {
+                            return self.refuse();
+                        }
+                        w::CONSUME | w::COPY | w::UNSAFE | w::DISCARD if self.kind_at(1) == T::Name && !self.peek_at(1).nl => {
                             return self.refuse();
                         }
                         _ => {}
@@ -1163,7 +1190,14 @@ impl<'a> P<'a> {
             _ => {
                 let name = self.peek_at(1);
                 let text = &self.src[name.start as usize..name.end as usize];
-                if text.starts_with(b"if") || text.starts_with(b"elseif") || text.starts_with(b"else") || text.starts_with(b"endif") {
+                if text.starts_with(b"if")
+                    || text.starts_with(b"elseif")
+                    || text.starts_with(b"else")
+                    || text.starts_with(b"endif")
+                    || text.starts_with(b"error")
+                    || text.starts_with(b"warning")
+                    || text.starts_with(b"sourceLocation")
+                {
                     return self.refuse();
                 }
                 let n = self.open(K::MacroInvocation);

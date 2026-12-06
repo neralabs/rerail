@@ -61,7 +61,11 @@ pub fn latest(base: &Placed, keys: &dyn Fn(&str) -> Vec<Vec<usize>>) -> Result<O
     }
     let Some(f) = Fields::of(base) else { return Ok(None) };
     let v: &Version = &base.v;
-    let heads: BTreeSet<RelId> = v.rules().map(|r| r.head().rel()).collect();
+    let heads: BTreeSet<RelId> = v
+        .rules()
+        .filter(|r| r.body().any(|l| matches!(l.view(), Lit::Agg { op: AggRef::Max | AggRef::Min | AggRef::Bounded { .. }, .. })))
+        .map(|r| r.head().rel())
+        .collect();
     let chosen: BTreeSet<String> = heads
         .into_iter()
         .filter(|&r| {

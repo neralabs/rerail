@@ -174,6 +174,73 @@ impl HeldRel {
         });
         Some(Arc::clone(ord))
     }
+
+    /// Returns `(order, built_new)` for an exact-prefix unhashed `LocalOrder` over `0..self.n` answering
+    /// `key_cols` (in exact order) and optional `range_col`. Shares the same `shared_orders` cache as
+    /// [`Self::get_or_build_order`], so CPU (`runner`/`aot`) and GPU (`ukl_cone`) reuse the exact same
+    /// `LocalOrderBlock` zero-copy.
+    pub fn get_or_build_order_exact(
+        &self,
+        key_cols: &[usize],
+        range_col: Option<usize>,
+    ) -> Option<(Arc<crate::local::LocalOrder>, bool)> {
+        if self.k == 0 || key_cols.is_empty() {
+            return None;
+        }
+        let n = self.n as u32;
+        let exact_match = |s: &SharedOrderSlot| {
+            s.upto == n
+                && s.hashed == 0
+                && s.cols.starts_with(key_cols)
+                && range_col.is_none_or(|rc| s.cols.get(key_cols.len()) == Some(&rc))
+        };
+        let hit = {
+            let guard = self.shared_orders.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .iter()
+                .find(|s| exact_match(s))
+                .map(|s| (s.cols.clone(), s.key_len, Arc::clone(&s.cell)))
+        };
+        let (slot_cols, slot_key_len, cell) = if let Some(h) = hit {
+            h
+        } else {
+            let mut cols = key_cols.to_vec();
+            if let Some(rc) = range_col {
+                if !cols.contains(&rc) {
+                    cols.push(rc);
+                } else {
+                    return None;
+                }
+            }
+            for c in 0..self.k {
+                if !cols.contains(&c) {
+                    cols.push(c);
+                }
+            }
+            let mut guard = self.shared_orders.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(s) = guard.iter().find(|s| exact_match(s)) {
+                (s.cols.clone(), s.key_len, Arc::clone(&s.cell))
+            } else {
+                let cell = Arc::new(OnceLock::new());
+                guard.push(SharedOrderSlot {
+                    cols: cols.clone(),
+                    key_len: key_cols.len(),
+                    hashed: 0,
+                    upto: n,
+                    cell: Arc::clone(&cell),
+                });
+                (cols, key_cols.len(), cell)
+            }
+        };
+        let mut built = false;
+        let ord = cell.get_or_init(|| {
+            built = true;
+            let mut o = crate::local::LocalOrder::key_led_with_keys(slot_cols, slot_key_len);
+            o.sync(&self.rows, self.k, n);
+            Arc::new(o)
+        });
+        Some((Arc::clone(ord), built))
+    }
 }
 
 /// A view of a source's rows, read in place (a base input over a bound source, a version's rows by their ids, a

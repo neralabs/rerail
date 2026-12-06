@@ -4581,7 +4581,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_7 = false;
                     fill_10 = (!xs_3 && fs_10);
                     fill_11 = ((xs_3 && fs_10) || fs_11);
-                    (l, 0, true, 0x800, 0)
+                    (l, 0, true, 0x1000, 0)
                 }
 ,
                 1 => {
@@ -4653,7 +4653,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_7 = false;
                     fill_10 = (!xs_3 && fs_10);
                     fill_11 = ((xs_3 && fs_10) || fs_11);
-                    (l, 0, true, 0x1800, 0)
+                    (l, 0, true, 0x3000, 0)
                 }
 ,
                 2 => {
@@ -4672,6 +4672,9 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&m_name_more, s), l, "assume in simple_identifier at byte {s}");
                     let l = l.max(s);
+                    if (bcount_in(n, base, k_m_high, s, l, |p: isize, esc: &mut u64| unsafe { w_m_high(src, n, p, esc) }) >= 1) {
+                        hits |= 1 << 10;
+                    }
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in simple_identifier: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in simple_identifier: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t32, l), "assume in simple_identifier: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -5653,7 +5656,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     fill_7 = false;
                     fill_10 = (!xs_3 && fs_10);
                     fill_11 = (!xs_3 && fs_11);
-                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x400, 0)
+                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x800, 0)
                 }
 ,
                 18 => {
@@ -5733,6 +5736,10 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                 // `real`
                 if (tested >> 9 & 1 == 1) {
                     marks |= 1 << 9;
+                }
+                // `hi_id`
+                if (tested >> 10 & 1 == 1) {
+                    marks |= 1 << 10;
                 }
             from = s + 1;
             before = word;
@@ -6640,7 +6647,6 @@ fn bfirst_in(n: usize, base: usize, k: u64, a: usize, b: usize, w: impl FnMut(is
 
 /// `wcount_in` from block `base`'s word `k` where `a` is in the block, then windows past it.
 #[inline(always)]
-#[cfg(feature = "test-hooks")]
 fn bcount_in(n: usize, base: usize, k: u64, a: usize, b: usize, w: impl FnMut(isize, &mut u64) -> u64) -> u32 {
     if a > b {
         return 0;
@@ -7938,7 +7944,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     fill_7 = false;
                     fill_10 = (!xs_3 && fs_10);
                     fill_11 = ((xs_3 && fs_10) || fs_11);
-                    (l, 0, true, 0x800, 0)
+                    (l, 0, true, 0x1000, 0)
                 }
 ,
                 1 => {
@@ -8007,7 +8013,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     fill_7 = false;
                     fill_10 = (!xs_3 && fs_10);
                     fill_11 = ((xs_3 && fs_10) || fs_11);
-                    (l, 0, true, 0x1800, 0)
+                    (l, 0, true, 0x3000, 0)
                 }
 ,
                 2 => {
@@ -8025,6 +8031,9 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
+                    if (bcount_in(n, base, k_m_high, s, l, |p: isize, esc: &mut u64| unsafe { w_m_high(src, n, p, esc) }) >= 1) {
+                        hits |= 1 << 10;
+                    }
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = fs_7;  x };
                     fill_7 = { let f = fs_7;  f };
@@ -8531,7 +8540,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     fill_7 = false;
                     fill_10 = (!xs_3 && fs_10);
                     fill_11 = (!xs_3 && fs_11);
-                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x400, 0)
+                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x800, 0)
                 }
 ,
                 18 => {
@@ -8610,6 +8619,10 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 // `real`
                 if (tested >> 9 & 1 == 1) {
                     marks |= 1 << 9;
+                }
+                // `hi_id`
+                if (tested >> 10 & 1 == 1) {
+                    marks |= 1 << 10;
                 }
             from = s + 1;
             before = word;

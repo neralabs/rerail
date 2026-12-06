@@ -45,7 +45,7 @@ pub static CHAINS: Signature = Signature::of(
 
 /// The chain block's facts by meaning: its counters, names, the language's symbols and the single-file chains; the
 /// cross-file wave's lists in order (cold chains, terms with their round chains first, recheck chains), and the
-/// aggregates' (contexts', then bodies'); its patterns; each rule's item; each rule not refused, its aggregates'
+/// aggregates' (contexts', then bodies'), and a single-file rule's aggregates' the same; its patterns; each rule's item; each rule not refused, its aggregates'
 /// records' words, and each of its chains' words (a refused rule's chains are partly written, and none of them is read).
 pub fn chains_facts(_: &Table<'_>, _: usize, ch: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let w = |at: usize| i64::from(word::<u32>(ch, at));
@@ -72,7 +72,7 @@ pub fn chains_facts(_: &Table<'_>, _: usize, ch: &[u8], _: Option<usize>) -> Vec
         (0..twin::KINDS + twin::FIELDS).map(|k| w(twin::CH_LSYMS_AT + 4 * k)).collect::<Vec<_>>(),
         twin::singles(ch).map(i64::from).collect::<Vec<_>>(),
     ];
-    rows.extend([twin::CH_COLD_AT, twin::CH_TERMS_AT, twin::CH_RECHECKS_AT, twin::CH_AGGS_AT].map(|at| twin::list(ch, at).map(i64::from).collect::<Vec<_>>()));
+    rows.extend([twin::CH_COLD_AT, twin::CH_TERMS_AT, twin::CH_RECHECKS_AT, twin::CH_AGGS_AT, twin::CH_SAGGS_AT].map(|at| twin::list(ch, at).map(i64::from).collect::<Vec<_>>()));
     rows.extend(twin::patterns(ch).map(|(r, a, m, g)| vec![-1, i64::from(r), i64::from(a), i64::from(m), i64::from(g)]));
     for i in 0..word::<u32>(ch, twin::CH_RULES_AT) as usize {
         let (first, n, why) = twin::item(ch, i);
@@ -339,7 +339,7 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
             let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms, memo };
             // The memo's entries made; then, for a test's drawn orders (`with_drawn_orders`), each line's joins in an
             // order drawn for it, by `plan_order`.
-            let rels = crate::wave::rels_block(dir, &[], &[], None)?;
+            let rels = crate::wave::rels_block(dir, &[], &[], crate::wave::Select::ALL)?;
             let mut ran = plan_lines(ops, dir, &chains, rels, true);
             let seed = order_seed();
             if seed != 0 && ran.is_ok() {

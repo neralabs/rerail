@@ -1592,6 +1592,26 @@ impl ProgramPass for SpanPatterns {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::logic::rr::lower::span_patterns;
         let v = cx.v();
+        let has_rx = v.rel("rx_span").is_some_and(|r| v.readers(r).next().is_some());
+        if !has_rx {
+            let Some(ast_rel) = v.rel("ast_match") else { return Ok(()) };
+            let mut found_patterns: BTreeSet<String> = BTreeSet::new();
+            for (_, a) in v.readers(ast_rel) {
+                if let Some(TermRef::Str(x)) = a.args().next() {
+                    found_patterns.insert(v.text(x).to_owned());
+                }
+            }
+            if found_patterns.is_empty() {
+                return Ok(());
+            }
+            let was_patterns = v.ast_patterns()?;
+            let mut patterns = was_patterns.clone();
+            patterns.extend(found_patterns);
+            if patterns != was_patterns {
+                w.on()?.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::AstPatterns(&patterns));
+            }
+            return Ok(());
+        }
         let found = with_span_program(v, self.library.as_ref().map(|(spans, _)| &**spans), span_patterns)?.map_err(|e| e.to_string())?;
         let (was_spans, was_patterns) = (v.rx_spans()?, v.ast_patterns()?);
         let (mut spans, mut patterns) = (was_spans.clone(), was_patterns.clone());
@@ -1694,20 +1714,23 @@ impl ProgramPass for Findings {
                         _ => false,
                     })
             }),
-            reads_tool_call: v.rules().flat_map(|r| r.body()).find_map(|l| match l.view() {
-                L::Atom(a) => crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.into_iter().find(|t| v.rel_name(a.rel()) == *t),
-                _ => None,
-            }),
+            reads_tool_call: {
+                let mut found = None;
+                if crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.iter().any(|t| v.rel(t).is_some_and(|r| v.readers(r).next().is_some())) {
+                    found = v.rules().flat_map(|r| r.body()).find_map(|l| match l.view() {
+                        L::Atom(a) => crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.into_iter().find(|t| v.rel_name(a.rel()) == *t),
+                        _ => None,
+                    });
+                }
+                found
+            },
             heads: v.rules().map(|r| v.rel_name(r.head().rel()).to_owned()).collect(),
             reads_guests: {
                 let reads = |v: &Version| {
-                    v.rules().flat_map(|r| r.body()).any(|l| match l.view() {
-                        L::Atom(a) | L::Agg { atom: a, .. } => super::super::guests::READS.contains(&v.rel_name(a.rel())),
-                        _ => false,
-                    })
+                    super::super::guests::READS.iter().any(|name| v.rel(name).is_some_and(|r| v.readers(r).next().is_some()))
                 };
                 let declared = |rel: &str| v.declares(rel) || self.library.as_ref().is_some_and(|l| l.declares(rel));
-                (reads(v) || self.library.as_deref().is_some_and(reads)) && declared("guest_place") && declared("tape_of")
+                declared("guest_place") && declared("tape_of") && (reads(v) || self.library.as_deref().is_some_and(reads))
             },
         };
         let input = std::sync::Arc::clone(w.input());

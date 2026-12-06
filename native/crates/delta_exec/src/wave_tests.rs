@@ -163,7 +163,7 @@ fn two_rules_op(fx: &mut Fx) -> Cross<TwoRules> {
     let ch = lowered(fx, &[("two.rerail", TWO_RULES)]);
     assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "every rule cross-file");
     let outs = vec![fx.s("two") as u32, fx.s("tagged") as u32, fx.s("link") as u32, fx.s("starts") as u32, COUNTS, COUNTS, COUNTS];
-    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5), None, Some(6)], stratum: None, ports: core::marker::PhantomData }
+    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5), None, Some(6)], select: crate::wave::Select::ALL, ports: core::marker::PhantomData }
 }
 
 /// Each row's derivations among `derived` (a row once a derivation): the rows, and their counts as `(row, count)`.
@@ -290,7 +290,7 @@ fn negations_whose_matches_come_and_go_keep_the_laws() {
     let ch = lowered(&mut fx, &[("neg.rerail", NEG_RULES)]);
     assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "both rules cross-file");
     let outs = vec![fx.s("lone") as u32, fx.s("bare") as u32, COUNTS];
-    let op: Cross<NegRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![None, Some(2)], stratum: None, ports: core::marker::PhantomData };
+    let op: Cross<NegRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![None, Some(2)], select: crate::wave::Select::ALL, ports: core::marker::PhantomData };
     let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
     for seed in 0..4 {
         let chain = fact_chain(seed, 2, 10);
@@ -410,7 +410,7 @@ fn k_order_over_boot_and_doc_keeps_the_laws() {
         vec![vec![(boot(0, 0), -1), (boot(2, 2), -1), (boot(2, 3), 1)], vec![(doc(2), -1), (edit(2), 1), (doc(0), 1)]],
         vec![vec![(boot(1, 5), -1)], vec![(edit(1), -1)]],
     ];
-    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32, COUNTS], docs: Some(1), counts: vec![Some(1)], chains: ch, stratum: None, ports: core::marker::PhantomData };
+    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32, COUNTS], docs: Some(1), counts: vec![Some(1)], chains: ch, select: crate::wave::Select::ALL, ports: core::marker::PhantomData };
     let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
     for drop_at in [1, 4] {
         let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[boot_shape(), crate::l1::tape_shape()], &chain).unwrap();
@@ -515,4 +515,390 @@ fn range_bounds_hold_where_the_comparison_does() {
             }
         }
     }
+}
+
+/// A chain of edits of one relation of singletons over a small domain: each step some rows gone and some added, every
+/// fourth the identity.
+fn set_chain(seed: u64, steps: usize) -> Vec<Vec<(Vec<i64>, i32)>> {
+    let mut z = seed ^ 0x5157;
+    let mut next = move || {
+        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        rerail_blocks::layer::mix(z)
+    };
+    let mut live = BTreeSet::new();
+    (0..steps)
+        .map(|s| {
+            let mut step = Vec::new();
+            if s % 4 == 3 {
+                return step;
+            }
+            for x in 0..6i64 {
+                match next() % 3 {
+                    0 if live.remove(&x) => step.push((vec![x], -1)),
+                    1 if live.insert(x) => step.push((vec![x], 1)),
+                    _ => {}
+                }
+            }
+            step
+        })
+        .collect()
+}
+
+/// A chain of edits of an aggregate's `G` (R14, S4): a row a key at most, its value never 0 (a group's value 0 is no
+/// row). Each step some keys gone, some given a new value (their row gone, the new one added), some added; every fourth
+/// the identity.
+fn cell_chain(seed: u64, steps: usize) -> Vec<Vec<(Vec<i64>, i32)>> {
+    let mut z = seed ^ 0xce11;
+    let mut next = move || {
+        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        rerail_blocks::layer::mix(z)
+    };
+    let mut live = std::collections::BTreeMap::<i64, i64>::new();
+    (0..steps)
+        .map(|s| {
+            let mut step = Vec::new();
+            if s % 4 == 3 {
+                return step;
+            }
+            for x in 0..6i64 {
+                let v = (next() % 4) as i64 + 1;
+                match (next() % 4, live.get(&x).copied()) {
+                    (0, Some(old)) => {
+                        live.remove(&x);
+                        step.push((vec![x, old], -1));
+                    }
+                    (1, Some(old)) if old != v => {
+                        live.insert(x, v);
+                        step.push((vec![x, old], -1));
+                        step.push((vec![x, v], 1));
+                    }
+                    (2, None) => {
+                        live.insert(x, v);
+                        step.push((vec![x, v], 1));
+                    }
+                    _ => {}
+                }
+            }
+            step
+        })
+        .collect()
+}
+
+/// A rule with a `count`, its own stage (R14, S4): `a` and the aggregate's `G` in, `p` out.
+struct AggOwn;
+
+impl crate::contract::PortSet for AggOwn {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 1;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "a", shape: cols(1) }, Port { name: "G0.0", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "p", shape: pair() }] }
+    }
+}
+
+/// S4a's check of the empty cell: `p(x, n) :- a(x), n = count : { b(x, y) }.`'s own stage over chains of edits of `a`
+/// and of the aggregate's `G` (each key's value coming, changing and going), every law kept, its cold rows each `x` of
+/// `a` with its group's value, 0 where `G` holds no row of it. The stage runs its rule's own chains alone: the body's
+/// read `b`, which it binds nothing for.
+#[test]
+fn an_aggregates_empty_cell_reads_as_0_and_keeps_the_laws() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("agg.rerail", "p(x, n) :- a(x), n = count : { b(x, y) }.\n")]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "a cross-file rule");
+    let g = rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G);
+    let op: Cross<AggOwn> = Cross { chains: ch, ins: vec![fx.s("a") as u32, g], outs: vec![fx.s("p") as u32], docs: None, counts: vec![None], select: Select::ALL, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..4 {
+        let (a, cells) = (set_chain(seed, 12), cell_chain(seed, 12));
+        let chain: crate::contract::Chain = a.into_iter().zip(cells).map(|(a, g)| vec![a, g]).collect();
+        let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[cols(1), pair()], &chain).unwrap();
+        cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
+            let cell = |x: i64| live[1].iter().find(|r| r[0] == x).map_or(0, |r| r[1]);
+            vec![live[0].iter().map(|r| vec![r[0], cell(r[0])]).collect()]
+        });
+        let globals = vec![Vec::new(); heads.len()];
+        if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, 2, None) {
+            panic!("seed {seed}: {b:?}");
+        }
+    }
+}
+
+/// A rule with a context, its contexts' stage (R14, S4): `b` in, the context `C` and its counts out.
+struct AggContexts;
+
+impl crate::contract::PortSet for AggContexts {
+    const INS: usize = 1;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 2;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "b", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "C0.0", shape: pair() }, Port { name: "C0.0#counts", shape: cols(3) }] }
+    }
+}
+
+/// S4a's check of a stage's part: `p(x, n) :- b(x, j), n = count : { b(x, i), i < j }.`'s contexts' stage, its context
+/// `C(x, j)` (the rule's `b(x, j)`, which binds the tested `j`) counted, over chains of edits of `b`, every law kept.
+/// It runs the context's chains alone: the rule's own and the body's write `p` and `G`, which it binds nothing for.
+#[test]
+fn a_stage_of_contexts_runs_its_part_alone_and_keeps_the_laws() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("ctx.rerail", "p(x, n) :- b(x, j), n = count : { b(x, i), i < j }.\n")]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "a cross-file rule");
+    let c = rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_C);
+    let select = Select { stratum: None, part: rerail_delta_twins::chains::PART_CONTEXT };
+    let op: Cross<AggContexts> = Cross { chains: ch, ins: vec![fx.s("b") as u32], outs: vec![c, COUNTS], docs: None, counts: vec![Some(1), None], select, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..4 {
+        let chain = fact_chain(seed, 1, 10);
+        for drop_at in [1, 3] {
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair()], &chain).unwrap();
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| vec![live[0].clone(), live[0].iter().map(|r| vec![r[0], r[1], 1]).collect()]);
+            let globals = vec![Vec::new(); heads.len()];
+            if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+                panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
+            }
+        }
+    }
+}
+
+/// An aggregate's bodies' stage (R14, S4): `b` in, its `G` out.
+struct AggBodies;
+
+impl crate::contract::PortSet for AggBodies {
+    const INS: usize = 1;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 1;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "b", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "G0.0", shape: pair() }] }
+    }
+}
+
+/// S4b's check of `group` for `count` and `sum`: rule `src`'s bodies' stage over chains of edits of `b`, every law
+/// kept, its cold rows each group's value `value(its rows' second columns)` where it is not 0 (`G` holds no 0). Groups
+/// come, go, change, and (for `sum`) reach 0 with rows left (each `y` 0).
+fn groups_keep_the_laws(src: &str, value: fn(&[i64]) -> i64) {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("agg.rerail", src)]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "a cross-file rule");
+    let g = rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G);
+    let select = Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    let op: Cross<AggBodies> = Cross { chains: ch, ins: vec![fx.s("b") as u32], outs: vec![g], docs: None, counts: vec![None], select, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..6 {
+        let chain = fact_chain(seed, 1, 12);
+        for drop_at in [1, 3] {
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair()], &chain).unwrap();
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
+                let mut groups = std::collections::BTreeMap::<i64, Vec<i64>>::new();
+                for r in &live[0] {
+                    groups.entry(r[0]).or_default().push(r[1]);
+                }
+                vec![groups.into_iter().map(|(x, ys)| vec![x, value(&ys)]).filter(|r| r[1] != 0).collect()]
+            });
+            let globals = vec![Vec::new(); heads.len()];
+            if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+                panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_count_groups_its_bodys_bindings_and_keeps_the_laws() {
+    groups_keep_the_laws("p(x, n) :- a(x), n = count : { b(x, y) }.\n", |ys| ys.len() as i64);
+}
+
+#[test]
+fn a_sum_groups_its_bodys_values_and_keeps_the_laws() {
+    groups_keep_the_laws("p(x, t) :- a(x), t = sum y : { b(x, y) }.\n", |ys| ys.iter().sum());
+}
+
+/// Two rules' aggregates in one bodies' stage (R14, S4): `b` in, the `count`'s `G` (rule 0) and the `sum`'s (rule 1)
+/// out.
+struct TwoGroups;
+
+impl crate::contract::PortSet for TwoGroups {
+    const INS: usize = 1;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 2;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "b", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "G0.0", shape: pair() }, Port { name: "G1.0", shape: pair() }] }
+    }
+}
+
+/// S4b: a `count` and a `sum` over the same body relation, two rules' groups in one stage (each `G` named by its rule's
+/// item: C9's `wave_head_groups` binds them so), every law kept.
+#[test]
+fn two_rules_groups_in_one_stage_keep_the_laws() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("group.rerail", "p(x, n) :- a(x), n = count : { b(x, y) }.\nq(x, t) :- a(x), t = sum y : { b(x, y) }.\n")]);
+    let g = |item| rerail_delta_twins::chains::agg_rel(item, 0, rerail_delta_twins::chains::AGG_G);
+    let select = Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    let op: Cross<TwoGroups> = Cross { chains: ch, ins: vec![fx.s("b") as u32], outs: vec![g(0), g(1)], docs: None, counts: vec![None, None], select, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..4 {
+        let chain = fact_chain(seed, 1, 12);
+        let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair()], &chain).unwrap();
+        cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
+            let mut groups = std::collections::BTreeMap::<i64, Vec<i64>>::new();
+            for r in &live[0] {
+                groups.entry(r[0]).or_default().push(r[1]);
+            }
+            let of = |f: fn(&[i64]) -> i64| groups.iter().map(|(x, ys)| vec![*x, f(ys)]).filter(|r| r[1] != 0).collect();
+            vec![of(|ys| ys.len() as i64), of(|ys| ys.iter().sum())]
+        });
+        let globals = vec![Vec::new(); heads.len()];
+        if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, 2, None) {
+            panic!("seed {seed}: {b:?}");
+        }
+    }
+}
+
+/// A context's rule's bodies' stage (R14, S4): `b` and the context `C` in, `G(x, j, n)` out.
+struct CtxBodies;
+
+impl crate::contract::PortSet for CtxBodies {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 1;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "b", shape: pair() }, Port { name: "C0.0", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "G0.0", shape: cols(3) }] }
+    }
+}
+
+/// A context's rule's own stage (R14, S4): `b` and `G(x, j, n)` in, `r(x, j, n)` out.
+struct CtxOwn;
+
+impl crate::contract::PortSet for CtxOwn {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 1;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "b", shape: pair() }, Port { name: "G0.0", shape: cols(3) }], globals: Vec::new(), outs: vec![Port { name: "r", shape: cols(3) }] }
+    }
+}
+
+/// A rule's chains a stage of its program's: the one lowering's, its part `part` of every stratum.
+fn part_of<P: crate::contract::PortSet>(ch: &Chains, ins: Vec<u32>, outs: Vec<u32>, counts: Vec<Option<usize>>, part: u32) -> Cross<P> {
+    let chains = Chains { block: ch.block, answer: ch.answer, patterns: ch.patterns.clone(), kform: ch.kform, atoms: ch.atoms, memo: ch.memo };
+    Cross { chains, ins, outs, docs: None, counts, select: Select { stratum: None, part }, ports: core::marker::PhantomData }
+}
+
+/// A rule's rows at a state, from its live inputs' rows.
+type Oracle<'a> = dyn Fn(&[BTreeSet<Vec<i64>>]) -> BTreeSet<Vec<i64>> + 'a;
+
+/// `stages` wired by `wires` over the pipeline's inputs of `shapes`, stepped through `chain`'s states (L6 at each),
+/// the last stage's first output at each state `want`'s rows of that state's live inputs.
+fn stages_give(bench: &mut crate::contract::Bench, stages: &mut [Box<dyn crate::contract::Stage + '_>], wires: &[Vec<crate::contract::Wire>], shapes: &[rerail_blocks::layer::Shape], chain: &crate::contract::Chain, want: &Oracle<'_>) {
+    let mut live: Vec<BTreeSet<Vec<i64>>> = vec![BTreeSet::new(); shapes.len()];
+    let mut states = vec![live.clone()];
+    for step in chain {
+        for (p, rows) in step.iter().enumerate() {
+            for (r, s) in rows {
+                if *s > 0 { live[p].insert(r.clone()) } else { live[p].remove(r) };
+            }
+        }
+        states.push(live.clone());
+    }
+    let mut feed = crate::contract::Feed::new(shapes, &vec![None; shapes.len()], chain).unwrap();
+    let last = stages.len() - 1;
+    let n = stages.len();
+    let mut check = |k: usize, composed: &[Vec<BTreeSet<Vec<i64>>>], _: &[crate::contract::StageStep], whole: &[Vec<BTreeSet<Vec<i64>>>]| -> Result<(), crate::contract::Broken> {
+        let w = want(&states[k]);
+        if composed[last][0] != w || whole[last][0] != w {
+            return Err(crate::contract::Broken { law: "oracle", step: k, what: format!("state {k}: composed {:?}, threaded {:?}, want {w:?}", composed[last][0], whole[last][0]) });
+        }
+        Ok(())
+    };
+    if let Err(b) = crate::contract::pipeline_laws_with(bench, &mut feed, &vec![Vec::new(); chain.len() + 1], stages, wires, &vec![Vec::new(); n], &mut check, &mut |_, _, _| Ok(())) {
+        panic!("{b:?}");
+    }
+}
+
+/// S4b's named cases through the three stages (bodies, then the rule's own; no context here), `count` and `sum`: a
+/// group's first row, a group emptied (its value 0, read by the empty cell), a row moving between groups, a key of `a`
+/// added with no group and one taken away, a group's sum reaching 0 with rows left; then the identity.
+fn groups_through_stages(src: &str, value: fn(&[i64]) -> i64) {
+    use crate::contract::Wire;
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("agg.rerail", src)]);
+    let (a, b, p) = (fx.s("a") as u32, fx.s("b") as u32, fx.s(if src.starts_with('p') { "p" } else { "q" }) as u32);
+    let g = rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G);
+    let bodies: Cross<AggBodies> = part_of(&ch, vec![b], vec![g], vec![None], rerail_delta_twins::chains::PART_BODY);
+    let own: Cross<AggOwn> = part_of(&ch, vec![a, g], vec![p], vec![None], rerail_delta_twins::chains::PART_RULE);
+    let row = |r: &[i64], s: i32| (r.to_vec(), s);
+    let chain: crate::contract::Chain = vec![
+        vec![vec![row(&[1], 1), row(&[2], 1), row(&[3], 1)], vec![row(&[1, 5], 1), row(&[1, 6], 1), row(&[2, 7], 1)]],
+        vec![vec![], vec![row(&[3, 1], 1)]],
+        vec![vec![], vec![row(&[2, 7], -1)]],
+        vec![vec![], vec![row(&[1, 5], -1), row(&[3, 5], 1)]],
+        vec![vec![row(&[1], -1), row(&[4], 1)], vec![]],
+        vec![vec![], vec![row(&[3, -6], 1)]],
+        vec![vec![], vec![]],
+    ];
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    let mut stages: Vec<Box<dyn crate::contract::Stage + '_>> = vec![Box::new(crate::contract::Staged::new(&bodies, &mut bench.dir).unwrap()), Box::new(crate::contract::Staged::new(&own, &mut bench.dir).unwrap())];
+    let wires = vec![vec![Wire::Input(1)], vec![Wire::Input(0), Wire::Stage(0, 0)]];
+    stages_give(&mut bench, &mut stages, &wires, &[cols(1), pair()], &chain, &|live| {
+        live[0].iter().map(|x| {
+            let ys: Vec<i64> = live[1].iter().filter(|r| r[0] == x[0]).map(|r| r[1]).collect();
+            vec![x[0], value(&ys)]
+        }).collect()
+    });
+}
+
+#[test]
+fn a_counts_stages_give_its_rules_rows() {
+    groups_through_stages("p(x, n) :- a(x), n = count : { b(x, y) }.\n", |ys| ys.len() as i64);
+}
+
+#[test]
+fn a_sums_stages_give_its_rules_rows() {
+    groups_through_stages("q(x, t) :- a(x), t = sum y : { b(x, y) }.\n", |ys| ys.iter().sum());
+}
+
+/// S4b's context cases through all three stages: `r(x, j, n) :- b(x, j), n = count : { b(x, i), i < j }.`, its
+/// context `C(x, j)` (the rule's `b(x, j)`, which binds the tested `j`) counted, then the body `C ⋈ b` grouped, then
+/// the rule. A context key added (a row below others moves their counts), one taken away, a group whose context has
+/// no binding below it (its count 0), a row added at the bottom of a group; then the identity.
+#[test]
+fn a_contexts_stages_give_its_rules_rows() {
+    use crate::contract::Wire;
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("ctx.rerail", "r(x, j, n) :- b(x, j), n = count : { b(x, i), i < j }.\n")]);
+    let (b, r) = (fx.s("b") as u32, fx.s("r") as u32);
+    let part = |p| rerail_delta_twins::chains::agg_rel(0, 0, p);
+    let (c, g) = (part(rerail_delta_twins::chains::AGG_C), part(rerail_delta_twins::chains::AGG_G));
+    let contexts: Cross<AggContexts> = part_of(&ch, vec![b], vec![c, COUNTS], vec![Some(1), None], rerail_delta_twins::chains::PART_CONTEXT);
+    let bodies: Cross<CtxBodies> = part_of(&ch, vec![b, c], vec![g], vec![None], rerail_delta_twins::chains::PART_BODY);
+    let own: Cross<CtxOwn> = part_of(&ch, vec![b, g], vec![r], vec![None], rerail_delta_twins::chains::PART_RULE);
+    let row = |r: &[i64], s: i32| (r.to_vec(), s);
+    let chain: crate::contract::Chain = vec![
+        vec![vec![row(&[1, 1], 1), row(&[1, 3], 1), row(&[2, 5], 1)]],
+        vec![vec![row(&[1, 2], 1)]],
+        vec![vec![row(&[1, 1], -1), row(&[1, 2], -1)]],
+        vec![vec![row(&[2, 0], 1), row(&[3, 9], 1)]],
+        vec![vec![]],
+    ];
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    let mut stages: Vec<Box<dyn crate::contract::Stage + '_>> = vec![
+        Box::new(crate::contract::Staged::new(&contexts, &mut bench.dir).unwrap()),
+        Box::new(crate::contract::Staged::new(&bodies, &mut bench.dir).unwrap()),
+        Box::new(crate::contract::Staged::new(&own, &mut bench.dir).unwrap()),
+    ];
+    let wires = vec![vec![Wire::Input(0)], vec![Wire::Input(0), Wire::Stage(0, 0)], vec![Wire::Input(0), Wire::Stage(1, 0)]];
+    stages_give(&mut bench, &mut stages, &wires, &[pair()], &chain, &|live| {
+        live[0].iter().map(|x| vec![x[0], x[1], live[0].iter().filter(|y| y[0] == x[0] && y[1] < x[1]).count() as i64]).collect()
+    });
 }

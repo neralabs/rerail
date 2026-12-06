@@ -389,6 +389,18 @@ struct Lowerer {
     /// Each derived relation's body relations, over every clause (`context`: a derived atom joins a context only
     /// where it does not depend on the clause's heads).
     deps: BTreeMap<String, BTreeSet<String>>,
+    /// Seeded scope dependency map shared read-only across modules lowered in the same scope.
+    seed_deps: Option<std::sync::Arc<BTreeMap<String, BTreeSet<String>>>>,
+    /// Seeded scope natives shared read-only across modules lowered in the same scope.
+    seed_natives: Option<std::sync::Arc<BTreeMap<String, Native>>>,
+    /// Natives added by this module during lowering (mirrors `prog`'s own natives for O(log N) lookup).
+    own_natives: BTreeMap<String, Native>,
+    /// Dirty flags tracking whether this module wrote to each `.about` field in `prog` (so `unseed` skips untouched fields).
+    dirty_kindsets: bool,
+    dirty_lattice: bool,
+    dirty_tapes: bool,
+    dirty_column_types: bool,
+    dirty_qualifiers: bool,
     /// A context for a `match_all` over a span (`aggregate`): made of the rule's literals, not inputs alone, so it
     /// binds the span where the rule does and `span_patterns` finds its containers (decision 0081).
     span_context: bool,
@@ -968,8 +980,14 @@ pub struct Module {
     /// The bound families it declares (`.pragma "bound-family"`), read off its version once: each scope that reaches
     /// it reads them (`seeds`).
     families: Vec<String>,
-    /// What it gives each scope that reaches it (`Lowerer::seed`), read off its version once.
-    given: Given,
+    /// What it gives each scope that reaches it (`Lowerer::seed`), read off its version lazily on first scope inclusion.
+    given: std::sync::Arc<std::sync::OnceLock<Given>>,
+}
+
+impl Module {
+    fn given(&self) -> &Given {
+        self.given.get_or_init(|| Given::of(&self.l, &self.version))
+    }
 }
 
 /// A module's header less its helpers (`Lowerer::made`): what it gives the scopes that reach it (`Lowerer::seed`).
@@ -1013,8 +1031,19 @@ impl Given {
 /// with what it took and the scope's tape types. Every program of a run in the same scope starts from a copy.
 pub struct Seeds {
     l: Lowerer,
+    /// Stripped `Builder<'static>` holding only seeded declarations and inputs (without the 6 `.about` tables),
+    /// cloned per module in `lower_module_seeded_written` so lowering never clones or unseeds library `.about` rows.
+    lower_prog: crate::code_rule_dsl::logic::program_image::Builder<'static>,
     seeded: Seeded,
     given: BTreeMap<String, Vec<String>>,
+    /// Seeded scope dependency map shared via `Arc` instead of deep-cloning `l.deps` per module.
+    deps: std::sync::Arc<BTreeMap<String, BTreeSet<String>>>,
+    /// Seeded scope natives shared via `Arc` for O(log N) lookups without seeding natives into `lower_prog`.
+    natives: std::sync::Arc<BTreeMap<String, Native>>,
+    /// Seeded scope kindsets, copied into a module only for kindsets the module actually uses.
+    kindsets: BTreeMap<String, Vec<String>>,
+    /// Seeded scope qualifiers cached once for `document_rules::check_in`.
+    qualifiers: BTreeMap<String, BTreeSet<String>>,
     /// The demands the scope's modules stated.
     printed: BTreeSet<String>,
     /// The bound families the scope's modules declared (`.pragma "bound-family"`), for the module's readers.
@@ -1025,14 +1054,15 @@ pub struct Seeds {
 pub fn seeds(scope: &[&Module]) -> Seeds {
     let _seeding = crate::code_rule_dsl::logic::profile::span(|| "seed a scope".to_owned());
     let mut l = Lowerer::default();
-    let seeded = l.seed(scope);
+    let (seeded, lower_prog, natives, kindsets, qualifiers) = l.seed(scope);
+    let deps = std::sync::Arc::new(std::mem::take(&mut l.deps));
     let mut given: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for m in scope {
         given.extend(m.written.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     let printed = scope.iter().flat_map(|m| m.l.printed_demands.iter().cloned()).collect();
     let families = scope.iter().flat_map(|m| m.families.iter().cloned()).collect();
-    Seeds { l, seeded, given, printed, families }
+    Seeds { l, lower_prog, seeded, given, deps, natives: std::sync::Arc::new(natives), kindsets, qualifiers, printed, families }
 }
 
 /// `statements` lowered as a module of a scope seeded already (`seeds`), its rules written as a version in the walk
@@ -1055,13 +1085,22 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         .collect();
     super::tape_type::check_in(&statements, &seeds.given)?;
     super::place_type::check_in(&statements, &seeds.given)?;
-    super::document_rules::check_in(&statements, &seeds.given, &seeds.l.prog.qualifiers())?;
+    super::document_rules::check_in(&statements, &seeds.given, &seeds.qualifiers)?;
     drop(typing);
     let reading = crate::code_rule_dsl::logic::profile::span(|| "read the statements".to_owned());
     let declares_docof = statements.iter().any(|s| s.what() == Some(S::Decl("docof")));
-    let mut l = seeds.l.clone();
-    l.without = firsts.without.clone();
-    let seeded = seeds.seeded.clone();
+    let mut l = Lowerer {
+        prog: seeds.lower_prog.clone(),
+        lattices: seeds.l.lattices.clone(),
+        three: seeds.l.three.clone(),
+        violations: seeds.l.violations.clone(),
+        docof_of_locs: seeds.l.docof_of_locs,
+        seed_deps: Some(std::sync::Arc::clone(&seeds.deps)),
+        seed_natives: Some(std::sync::Arc::clone(&seeds.natives)),
+        without: firsts.without.clone(),
+        ..Lowerer::default()
+    };
+    let seeded = &seeds.seeded;
     let mut clauses = Vec::new();
     // `.shape` binds to the rule just before it (O-join-shape-directives): its heads, then each directive and its line.
     let mut last_heads: Option<Vec<String>> = None;
@@ -1190,9 +1229,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
             own_deps.entry(h.to_owned()).or_default().extend(rels.iter().cloned());
         }
     }
-    for (rel, reads) in &own_deps {
-        l.deps.entry(rel.clone()).or_default().extend(reads.iter().cloned());
-    }
+    l.deps = own_deps;
     // The demands the text states (a printed program's): its own declarations, as read, and those its includes
     // stated. A demand an include's lowering made is not one: this module makes its own.
     l.printed_demands = DEMANDS.iter().chain(WORLD.iter().map(|(_, d)| d)).filter(|d| l.prog.declares(d) && !seeded.decls.contains(**d)).map(|d| (*d).to_owned()).collect();
@@ -1211,7 +1248,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         l.prog.edit(|b| b.shapes(), |s| Field::Shapes(s), |s| s.push(shape.clone()));
     }
     drop(rules);
-    let places = l.unseed(seeded);
+    let places = l.unseed(seeded, &seeds.kindsets);
     l.stated = l.prog.input_names().iter().take_while(|r| stated.contains(*r)).count();
     // The inputs its lowering added are a set, by name: in no order of the clauses that first read them, so a link
     // of modules orders them as one lowering of them all (`append_fields`).
@@ -1220,7 +1257,9 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         inputs[l.stated..].sort();
         l.prog.fields().set_inputs(&inputs);
     }
-    l.deps = own_deps;
+    l.seed_deps = None;
+    l.seed_natives = None;
+    l.own_natives.clear();
     let docof = declares_docof.then_some(l.docof_of_locs);
     // The module's header goes into its version with its rules: what the link and the modules that include it read.
     let version = std::mem::take(&mut l.out).version(std::mem::take(&mut l.prog))?;
@@ -1232,8 +1271,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
     shapes_hold(&version, &shapes)?;
     let version = l.name_helpers(version)?;
     let families = bound_family::specs(&*version);
-    let given = Given::of(&l, &version);
-    Ok(Module { l, written, docof, places, version, families, given })
+    Ok(Module { l, written, docof, places, version, families, given: std::sync::Arc::new(std::sync::OnceLock::new()) })
 }
 
 /// Each `.shape`'s rules, read in `version`, read its relation (and what it waits after), and have each variable it
@@ -1389,8 +1427,7 @@ impl Module {
             l.deps.entry(r).or_default().insert(x);
         }
         let families = bound_family::specs(&*version);
-        let given = Given::of(&l, &version);
-        Ok(Module { l, written: p.written.into_iter().collect(), docof: p.docof, places: p.places, version, families, given })
+        Ok(Module { l, written: p.written.into_iter().collect(), docof: p.docof, places: p.places, version, families, given: std::sync::Arc::new(std::sync::OnceLock::new()) })
     }
 }
 
@@ -1460,7 +1497,7 @@ impl Lowerer {
     ///
     /// Each module's header was read once (`Given`); the scope's natives, kind sets, lattice, tapes and qualifiers are
     /// gathered over its modules, in order, and each field stated once.
-    fn seed(&mut self, scope: &[&Module]) -> Seeded {
+    fn seed(&mut self, scope: &[&Module]) -> (Seeded, crate::code_rule_dsl::logic::program_image::Builder<'static>, BTreeMap<String, Native>, BTreeMap<String, Vec<String>>, BTreeMap<String, BTreeSet<String>>) {
         let mut seeded = Seeded { decls: BTreeSet::new(), inputs: BTreeSet::new(), natives: BTreeSet::new(), kindsets: BTreeSet::new(), lattice: BTreeSet::new(), tapes: BTreeSet::new(), column_types: BTreeSet::new(), qualifiers: BTreeSet::new(), lattices: BTreeSet::new(), three: BTreeSet::new(), violations: Vec::new() };
         let mut natives = BTreeMap::new();
         let mut kindsets = BTreeMap::new();
@@ -1469,7 +1506,7 @@ impl Lowerer {
         let mut column_types: BTreeMap<String, BTreeMap<usize, String>> = BTreeMap::new();
         let mut qualifiers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for m in scope {
-            let g = &m.given;
+            let g = m.given();
             for (rel, cols) in &g.decls {
                 seeded.decls.insert(rel.clone());
                 self.prog.declare_cols(rel, cols.iter().map(|(c, t)| (c.as_str(), t.as_str())));
@@ -1516,11 +1553,14 @@ impl Lowerer {
                 self.docof_of_locs = d;
             }
         }
+        // Snapshot the decls + inputs-only header BEFORE writing the 6 `.about` tables so per-module lowering
+        // starts from a slim `Builder` without cloning or later stripping hundreds of seeded `.about` rows.
+        let lower_prog = self.prog.clone();
         if !natives.is_empty() {
-            self.prog.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.extend(natives));
+            self.prog.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.extend(natives.iter().map(|(r, v)| (r.clone(), v.clone()))));
         }
         if !kindsets.is_empty() {
-            self.prog.edit(|b| b.kindsets(), |k| Field::Kindsets(k), |k| k.extend(kindsets));
+            self.prog.edit(|b| b.kindsets(), |k| Field::Kindsets(k), |k| k.extend(kindsets.iter().map(|(r, v)| (r.clone(), v.clone()))));
         }
         if !lattice.is_empty() {
             self.prog.edit(|b| b.lattice(), |d| Field::Lattice(d), |d| d.extend(lattice));
@@ -1532,32 +1572,50 @@ impl Lowerer {
             self.prog.edit(|b| b.column_types(), |t| Field::ColumnTypes(t), |t| column_types.into_iter().for_each(|(rel, cols)| t.entry(rel).or_default().extend(cols)));
         }
         if !qualifiers.is_empty() {
-            self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| qualifiers.into_iter().for_each(|(rel, qs)| q.entry(rel).or_default().extend(qs)));
+            self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| qualifiers.iter().for_each(|(rel, qs)| q.entry(rel.clone()).or_default().extend(qs.iter().cloned())));
         }
-        seeded
+        (seeded, lower_prog, natives, kindsets, qualifiers)
     }
 
     /// The module's own part: what `seed` took from its includes taken out. The includes' `.violation`s its rules
     /// gave a place to are returned.
-    fn unseed(&mut self, seeded: Seeded) -> BTreeSet<String> {
+    fn unseed(&mut self, seeded: &Seeded, seed_kindsets: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
         let uses = std::mem::take(&mut self.uses);
         let p = &mut self.prog;
-        for r in p.declared_names() {
-            if seeded.decls.contains(&r) && !uses.contains(&r) {
-                p.fields().undeclare(&r);
+        for r in &seeded.decls {
+            if !uses.contains(r) {
+                p.fields().undeclare(r);
             }
         }
         p.fields().retain_inputs(|r| !seeded.inputs.contains(r) || uses.contains(r));
-        p.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.retain(|r, _| !seeded.natives.contains(r)));
-        p.edit(|b| b.kindsets(), |k| Field::Kindsets(k), |k| k.retain(|r, _| !seeded.kindsets.contains(r) || uses.contains(r)));
-        p.edit(|b| b.lattice(), |d| Field::Lattice(d), |d| d.retain(|r, _| !seeded.lattice.contains(r)));
-        p.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| t.retain(|r, _| !seeded.tapes.contains(r)));
-        p.edit(|b| b.column_types(), |t| Field::ColumnTypes(t), |t| t.retain(|r, _| !seeded.column_types.contains(r)));
-        p.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| q.retain(|r, _| !seeded.qualifiers.contains(r)));
+        if self.own_natives.keys().any(|r| seeded.natives.contains(r)) {
+            p.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.retain(|r, _| !seeded.natives.contains(r)));
+        }
+        let used_seeded_ks: Vec<(&String, &Vec<String>)> = uses.iter().filter_map(|r| seed_kindsets.get(r).map(|k| (r, k))).collect();
+        if self.dirty_kindsets || !used_seeded_ks.is_empty() {
+            p.edit(|b| b.kindsets(), |k| Field::Kindsets(k), |k| {
+                k.retain(|r, _| !seeded.kindsets.contains(r) || uses.contains(r));
+                for (r, ks) in &used_seeded_ks {
+                    k.entry((*r).clone()).or_insert_with(|| (*ks).clone());
+                }
+            });
+        }
+        if self.dirty_lattice {
+            p.edit(|b| b.lattice(), |d| Field::Lattice(d), |d| d.retain(|r, _| !seeded.lattice.contains(r)));
+        }
+        if self.dirty_tapes {
+            p.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| t.retain(|r, _| !seeded.tapes.contains(r)));
+        }
+        if self.dirty_column_types {
+            p.edit(|b| b.column_types(), |t| Field::ColumnTypes(t), |t| t.retain(|r, _| !seeded.column_types.contains(r)));
+        }
+        if self.dirty_qualifiers {
+            p.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| q.retain(|r, _| !seeded.qualifiers.contains(r)));
+        }
         self.lattices.retain(|r, _| !seeded.lattices.contains(r));
         self.three.retain(|r| !seeded.three.contains(r));
         let given: Vec<Violation> = self.violations.drain(..seeded.violations.len()).collect();
-        given.into_iter().zip(seeded.violations).filter(|(v, had)| v.places && !had).map(|(v, _)| v.name).collect()
+        given.into_iter().zip(&seeded.violations).filter(|(v, had)| v.places && !**had).map(|(v, _)| v.name).collect()
     }
 
     /// Module `m` after the modules linked so far, what the lowerer knows of it added to theirs. A helper's name is its
@@ -2152,9 +2210,9 @@ pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fi
     use crate::code_rule_dsl::logic::program_facts::Field;
     let seeded = &seeds.seeded;
     let gone = |r: &str| !core.contains(r) && library.is_none_or(|l| l.declares(r));
-    for r in program.declared_names() {
-        if seeded.decls.contains(&r) && gone(&r) {
-            program.undeclare(&r);
+    for r in &seeded.decls {
+        if gone(r) && program.declares(r) {
+            program.undeclare(r);
         }
     }
     if program.input_names().iter().any(|r| seeded.inputs.contains(r) && gone(r)) {
@@ -3418,6 +3476,18 @@ impl Lowerer {
     /// States on the header the fields the walk's declarations edited (`DeclFields`).
     fn state_decl_fields(&mut self) {
         let DeclFields { qualifiers, tapes, column_types, lattice } = std::mem::take(&mut self.decl_fields);
+        if qualifiers.is_some() {
+            self.dirty_qualifiers = true;
+        }
+        if tapes.is_some() {
+            self.dirty_tapes = true;
+        }
+        if column_types.is_some() {
+            self.dirty_column_types = true;
+        }
+        if lattice.is_some() {
+            self.dirty_lattice = true;
+        }
         let mut f = self.prog.fields();
         if let Some(q) = qualifiers {
             f.set_field(Field::Qualifiers(&q));
@@ -3431,6 +3501,27 @@ impl Lowerer {
         if let Some(d) = lattice {
             f.set_field(Field::Lattice(&d));
         }
+    }
+
+    fn has_native(&self, rel: &str) -> bool {
+        self.own_natives.contains_key(rel) || self.seed_natives.as_deref().is_some_and(|m| m.contains_key(rel))
+    }
+
+    fn get_native(&self, rel: &str) -> Option<&Native> {
+        self.own_natives.get(rel).or_else(|| self.seed_natives.as_deref().and_then(|m| m.get(rel)))
+    }
+
+    fn find_native(&self, native: &Native) -> Option<String> {
+        self.own_natives
+            .iter()
+            .find(|(_, n)| *n == native)
+            .or_else(|| self.seed_natives.as_deref().and_then(|m| m.iter().find(|(_, n)| *n == native)))
+            .map(|(name, _)| name.clone())
+    }
+
+    fn add_native(&mut self, rel: &str, native: Native) {
+        self.own_natives.insert(rel.to_owned(), native.clone());
+        self.prog.set_native(rel, native);
     }
 
     fn decl(&mut self, name: String, cols: Vec<(String, String)>, tail: &[String]) -> Result<(), Error> {
@@ -3837,6 +3928,7 @@ impl Lowerer {
                 if !self.prog.has_input(rel) {
                     self.prog.fields().add_input(rel);
                     self.prog.declare_cols(rel, cols.iter().copied());
+                    self.dirty_tapes = true;
                     self.prog.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| t.entry(rel.to_owned()).or_default().extend(super::tape_type::tape_columns(rel)));
                 }
             }
@@ -4708,7 +4800,7 @@ impl Lowerer {
             }
             Ok(())
         });
-        self.prog.set_native(name, Native::MatchAll { input: input.to_owned(), pattern: re.to_owned(), groups: gs.to_vec(), positions });
+        self.add_native(name, Native::MatchAll { input: input.to_owned(), pattern: re.to_owned(), groups: gs.to_vec(), positions });
     }
 
     /// A clause that is a natively made relation's definition as `print` writes it, whose relation lowering would
@@ -4728,7 +4820,7 @@ impl Lowerer {
         }
         let T::Var(s) = self.tv(s) else { return false };
         let (input, re) = (input.as_str(), re.as_str());
-        if m != "match_all" || scanned != s || h.modal.is_some() || self.prog.natives().contains_key(h.rel.as_str()) {
+        if m != "match_all" || scanned != s || h.modal.is_some() || self.has_native(h.rel.as_str()) {
             return false;
         }
         let coordinates = &args[2..];
@@ -4765,14 +4857,14 @@ impl Lowerer {
         let (T::Var(input), T::Var(targets), T::Str(context), T::Str(member)) = (self.tv(input), self.tv(targets), self.tv(context), self.tv(member)) else { return false };
         let cols = [c, f, r, o];
         let distinct: BTreeSet<String> = cols.iter().filter_map(|t| if let T::Var(x) = self.tv(t) { Some(x) } else { None }).collect();
-        if rel != "python_candidates" || h.modal.is_some() || distinct.len() != 4 || h.args.len() != 4 || !h.args.iter().zip(cols).all(|(a, b)| self.same(a, b)) || self.prog.natives().contains_key(h.rel.as_str()) {
+        if rel != "python_candidates" || h.modal.is_some() || distinct.len() != 4 || h.args.len() != 4 || !h.args.iter().zip(cols).all(|(a, b)| self.same(a, b)) || self.has_native(h.rel.as_str()) {
             return false;
         }
         if !crate::code_rule_dsl::facts::core::PYTHON_CONTEXTS.contains(&context.as_str()) {
             return false;
         }
         let native = Native::PythonCandidates { input, targets, context, member };
-        if self.prog.natives().values().any(|n| *n == native) {
+        if self.find_native(&native).is_some() {
             return false;
         }
         self.python_candidates_native(&h.rel, native);
@@ -5124,6 +5216,7 @@ impl Lowerer {
             }
             T::Str(kind) => {
                 let name = kind_set_name(&kind);
+                self.dirty_kindsets = true;
                 self.prog.set_kindset(&name, vec![kind]);
                 self.uses.insert(name.clone());
                 Ok(name)
@@ -5263,9 +5356,8 @@ impl Lowerer {
                     if !self.prog.columns_of(name.as_str()).is_some_and(|cols| cols.len() == 1) {return Err(Error::Syntax(format!("python_candidates: {name} must be a declared unary relation")));}
                 }
                 let native=Native::PythonCandidates{input:input.clone(),targets:targets.clone(),context,member};
-                let natives = self.prog.natives();
                 // Named by its native's content (decision 0639 §4): one native, one relation, in every module.
-                let rel=if let Some((name,_))=natives.iter().find(|(_,n)|**n==native) {name.clone()}else {
+                let rel=if let Some(name)=self.find_native(&native) {name}else {
                     let Native::PythonCandidates{input,targets,context,member}=&native else {unreachable!("built above")};
                     let mut key=Vec::new();
                     for part in [input,targets,context,member] {put_bytes(&mut key, part.as_bytes());}
@@ -5319,7 +5411,7 @@ impl Lowerer {
             p.put_atom(&mut o, "node", &[T::Var("d"), T::Var(n), T::Wild, T::Wild, T::Wild], false, false);
         }
         self.close(o);
-        self.prog.set_native(name, native);
+        self.add_native(name, native);
     }
 
     fn python_producer(&mut self, kind:&str, input:&str, targets:Option<&str>)->String {
@@ -5327,8 +5419,7 @@ impl Lowerer {
         let base = format!("rr_python_{kind}_{input}_{}",targets.unwrap_or(""));
         let mut rel = base.clone();
         let mut collision = 0;
-        let natives = self.prog.natives();
-        while let Some(existing) = natives.get(&rel) {
+        while let Some(existing) = self.get_native(&rel) {
             if existing == &native { return rel; }
             collision += 1;
             rel = format!("{base}__{collision}");
@@ -5352,7 +5443,7 @@ impl Lowerer {
             }
         }
         self.close(o);
-        self.prog.set_native(&rel, native);
+        self.add_native(&rel, native);
         rel
     }
 
@@ -5364,7 +5455,7 @@ impl Lowerer {
             Some(roots) => format!("rr_dfsm_{edge}_{target}_{roots}"),
             None => format!("rr_dfs_{edge}_{target}"),
         };
-        if self.prog.natives().contains_key(rel.as_str()) {
+        if self.has_native(rel.as_str()) {
             return rel;
         }
         use crate::code_rule_dsl::logic::program_image::T;
@@ -5382,7 +5473,7 @@ impl Lowerer {
         let ty = |c: usize, or: &str| edge_cols.as_ref().and_then(|cols| cols.get(c)).map_or_else(|| or.to_owned(), |(_, t)| t.clone());
         let cols = [("r".to_owned(), ty(0, "node")), ("hit".to_owned(), ty(1, "node")), ("first".to_owned(), ty(2, "int"))];
         self.prog.declare_cols(&rel, cols.iter().map(|(c, t)| (c.to_string(), t.to_string())));
-        self.prog.set_native(&rel, Native::DfsFirst { edge: edge.to_owned(), target: target.to_owned(), roots: roots.map(str::to_owned) });
+        self.add_native(&rel, Native::DfsFirst { edge: edge.to_owned(), target: target.to_owned(), roots: roots.map(str::to_owned) });
         rel
     }
 
@@ -5391,7 +5482,7 @@ impl Lowerer {
     /// after them and in the cross-file part; the evaluator makes its rows, not the rule.
     fn components(&mut self, edge: &str, own: &str) -> String {
         let rel = format!("rr_components_{edge}_{own}");
-        if self.prog.natives().contains_key(rel.as_str()) {
+        if self.has_native(rel.as_str()) {
             return rel;
         }
         use crate::code_rule_dsl::logic::program_image::T;
@@ -5404,7 +5495,7 @@ impl Lowerer {
         self.close(o);
         let cols = [("d".to_owned(), "int".to_owned()), ("c".to_owned(), "int".to_owned()), ("k".to_owned(), "sym".to_owned())];
         self.prog.declare_cols(&rel, cols.iter().map(|(c, t)| (c.to_string(), t.to_string())));
-        self.prog.set_native(&rel, Native::Components { edge: edge.to_owned(), own: own.to_owned() });
+        self.add_native(&rel, Native::Components { edge: edge.to_owned(), own: own.to_owned() });
         rel
     }
 
@@ -5499,6 +5590,7 @@ impl Lowerer {
         // Neither may depend on the clause's heads: through one, the context would sit in the heads' recursion.
         let (head_vars, heads_now, first_atom) = (self.head_vars.clone(), self.heads.clone(), self.first_atom.clone());
         let deps = &self.deps;
+        let seed_deps = self.seed_deps.as_deref();
         let reaches_heads = |rel: &str| -> bool {
             let mut seen: BTreeSet<&str> = BTreeSet::new();
             let mut todo = vec![rel];
@@ -5508,6 +5600,9 @@ impl Lowerer {
                 }
                 if seen.insert(r) {
                     todo.extend(deps.get(r).into_iter().flatten().map(String::as_str));
+                    if let Some(sd) = seed_deps {
+                        todo.extend(sd.get(r).into_iter().flatten().map(String::as_str));
+                    }
                 }
             }
             false
@@ -5851,6 +5946,7 @@ impl Lowerer {
             // Stored (decision 0099's `no_inline`): the cover is the groups the context reaches, made once. Unfolded
             // into its reader (an aggregate's witnesses), its join runs again for every witness: `p49_rr_cover5`'s
             // `need` and `reset` of each name in a document, 45 s of one stratum over 91 files of the data layer.
+            self.dirty_qualifiers = true;
             self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |all| {
                 all.entry(rel.clone()).or_default().insert("no_inline".to_owned());
             });

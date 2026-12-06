@@ -85,6 +85,7 @@ impl<'a> P<'a> {
                 }
                 let n = self.wrap(left, K::BinaryExpression, s, slot(f::LEFT, Ctx::Expr));
                 self.leaf(op, f::OPERATOR, C_NONE)?;
+                self.paren_top = paren;
                 self.expr_prec(slot(f::RIGHT, Ctx::Expr), p + 1)?;
                 self.close(n);
                 left = n;
@@ -107,8 +108,9 @@ impl<'a> P<'a> {
             }
             if let Some(op) = assignment(t.kind).or_else(|| self.alt_assignment(t)) {
                 // An assignment binds an assignable operand of a tighter operator too: `a * b = c`
-                // is `a * (b = c)` (tree-sitter's only valid reading).
-                if ASSIGN < min && !Self::assignable(left.kind) {
+                // is `a * (b = c)` (tree-sitter's only valid reading) — except alone in C++
+                // parentheses (`(a ^ b = c)`), where `(a ^ b)` is itself assignable.
+                if ASSIGN < min && (paren || !Self::assignable(left.kind)) {
                     break;
                 }
                 if !Self::assignable(left.kind) {

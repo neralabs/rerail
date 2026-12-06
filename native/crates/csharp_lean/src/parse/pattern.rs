@@ -261,12 +261,15 @@ impl<'a> P<'a> {
     /// `constant_alone`'s reading by the chain's last operand alone.
     fn alone_by_last(&mut self, from: usize) -> Option<bool> {
         let c = self.chain_scan(from)?;
-        if let Some(j) = c.last_is
-            && j + 1 == c.last
-        {
-            // A dotted name there is a member access over its `is` (`(c is T).U`): not read.
-            let dotted = (j + 1..c.end).any(|k| self.kind_at(k) == T::Dot);
-            return (self.plain_is_ends(&c, j) && !dotted).then_some(true);
+        if let Some(j) = c.last_is {
+            if j + 1 == c.last {
+                // A dotted name there is a member access over its `is` (`(c is T).U`): not read.
+                let dotted = (j + 1..c.end).any(|k| self.kind_at(k) == T::Dot);
+                return (self.plain_is_ends(&c, j) && !dotted).then_some(true);
+            }
+            // Another `is` followed by further operators (`p || b is np || b is X || f(T)`):
+            // tree-sitter's GLR resolution across multiple `is` in one chain is not read.
+            return None;
         }
         let mut k = c.last;
         while matches!(self.kind_at(k), T::Minus | T::Plus | T::Bang | T::Tilde) {

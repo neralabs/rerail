@@ -965,9 +965,10 @@ impl<'s> Lexer<'s> {
                     b'i' => return (if self.word_at(i, b"import") { Asi::Zero } else { Asi::No }, from as u32),
                     b'/' if matches!(self.at(i + 1), b'/' | b'*') => {
                         // The scanner declines; the comment is lexed; the scanner runs again after it.
+                        // `line_comment` is `//.*`, which reads `\r` and stops only at `\n`.
                         let end = if self.at(i + 1) == b'/' {
                             let mut k = i + 2;
-                            while k < n && !matches!(self.src[k], b'\n' | b'\r') {
+                            while k < n && self.src[k] != b'\n' {
                                 k += 1;
                             }
                             k

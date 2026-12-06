@@ -518,12 +518,15 @@ impl<'a> P<'a> {
             self.t.token(K::TBang, f::NONE, first.start + 1, first.end);
             let e = self.lx.blocks.eol(first.end as usize);
             self.t.last_end = e as u32;
+            // Drop any comments lexed by lookahead inside the shebang line so they are not
+            // flushed after `shebang_line` out of byte order.
+            self.t.extras.truncate(self.t.flushed);
             self.relex_at(e);
             self.close(n);
         }
         while self.peek() != T::Eof {
             self.statement(true)?;
-            if !self.semi()? && self.peek() != T::Eof && !self.directive_next() {
+            if !self.semi()? && self.peek() != T::Eof && !(self.tok().nl && self.directive_next()) {
                 return self.refuse();
             }
         }
@@ -536,9 +539,14 @@ impl<'a> P<'a> {
         Ok(())
     }
 
-    /// Whether `#error`, `#warning` or `#sourceLocation` is next.
+    /// Whether `#error`, `#warning` or `#sourceLocation` is next (`/(error|warning|sourceLocation)[^\r\n]*/`).
     fn diagnostic_next(&mut self) -> bool {
-        self.peek() == T::Hash && self.adjacent(0) && matches!(self.word_at(1), w::ERROR | w::WARNING | w::SOURCELOCATION)
+        if self.peek() != T::Hash || !self.adjacent(0) {
+            return false;
+        }
+        let s = self.peek_at(1).start as usize;
+        let rest = &self.src[s..];
+        rest.starts_with(b"error") || rest.starts_with(b"warning") || rest.starts_with(b"sourceLocation")
     }
 
     /// `diagnostic`: `#` and the rest of its line (the grammar's `/error([^\r\n]*)/`).
@@ -546,6 +554,8 @@ impl<'a> P<'a> {
         let t = self.bump()?;
         let e = self.lx.blocks.eol(t.end as usize);
         self.t.leaf(K::Diagnostic, f::NONE, t.start, e as u32);
+        // Drop any comments lexed by lookahead inside the diagnostic line.
+        self.t.extras.truncate(self.t.flushed);
         self.relex_at(e);
         self.t.last_end = e as u32;
         Ok(())
@@ -610,7 +620,7 @@ impl<'a> P<'a> {
                     p.bump()?;
                 } else {
                     p.statement(false)?;
-                    if !p.semi()? && !p.statements_end(entry) && !p.directive_next() {
+                    if !p.semi()? && !p.statements_end(entry) && !(p.tok().nl && p.directive_next()) {
                         return p.refuse();
                     }
                 }

@@ -833,12 +833,15 @@ impl<'a> P<'a> {
             return Ok(());
         }
         let first = self.list_element(EXPR, false)?;
+        let mut has_splat = first.kind == K::ListSplat;
         let mut count = 1;
         let mut trailing = Option::None;
         while self.peek() == T::Comma {
             let comma = self.bump();
             if can_start_expr(self.peek()) && self.peek() != T::Yield {
-                self.list_element(EXPR, true)?;
+                if self.list_element(EXPR, true)?.kind == K::ListSplat {
+                    has_splat = true;
+                }
                 count += 1;
             } else {
                 trailing = Some(comma);
@@ -889,7 +892,7 @@ impl<'a> P<'a> {
             }
             _ => {
                 if let Some(comma) = trailing {
-                    if first.kind == K::ListSplat {
+                    if has_splat || (self.peek() == T::Newline && !matches!(self.peek_at(1), T::Eof | T::Dedent)) {
                         self.no_join = true;
                         return self.refuse();
                     }
